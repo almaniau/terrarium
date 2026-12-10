@@ -18,7 +18,7 @@ fn layer_hash(w: &World, f: impl Fn(usize) -> u8) -> u64 {
 
 #[test]
 fn v1_save_migrates_with_terrain_intact_and_a_band() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let loaded = save::decode(V1_FIXTURE, &cfg).expect("v1 fixture must still load");
     let s = &loaded.sim;
     assert_eq!(loaded.saved_at_unix, 1_765_000_000);
@@ -49,7 +49,7 @@ fn v1_save_migrates_with_terrain_intact_and_a_band() {
 }
 
 fn run(seed: u64, ticks: u64) -> (SimConfig, SimState) {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let mut s = SimState::new(seed, &cfg).unwrap();
     for _ in 0..ticks {
         s.step(&cfg);
@@ -59,7 +59,7 @@ fn run(seed: u64, ticks: u64) -> (SimConfig, SimState) {
 
 #[test]
 fn starting_band_thrives_for_three_days() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let days = 3 * u64::from(cfg.time.ticks_per_day);
     for seed in [1, 42, 9001] {
         let (_, s) = run(seed, days);

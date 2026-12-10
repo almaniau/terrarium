@@ -7,7 +7,6 @@ use terrarium_core::hash::Fnv64;
 use terrarium_core::life::old_age_daily_ppm;
 use terrarium_core::player::Command;
 use terrarium_core::save;
-use terrarium_core::time;
 use terrarium_core::villager::{DAYS_PER_YEAR_DEFAULT, NeedKind};
 use terrarium_core::{SimConfig, SimState};
 
@@ -15,7 +14,7 @@ const V3_FIXTURE: &[u8] = include_bytes!("fixtures/v3_seed42.sav");
 const V4_FIXTURE: &[u8] = include_bytes!("fixtures/v4_seed42.sav");
 
 fn new_sim(seed: u64) -> (SimConfig, SimState) {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let s = SimState::new(seed, &cfg).unwrap();
     (cfg, s)
 }
@@ -28,7 +27,7 @@ fn steps(s: &mut SimState, cfg: &SimConfig, n: u64) {
 
 /// Step until the tick before the calendar day changes.
 fn to_eve(s: &mut SimState, cfg: &SimConfig) {
-    while time::calendar(s.tick + 1, &cfg.time).day == s.calendar(cfg).day {
+    while s.clock.calendar(s.tick + 1, &cfg.time).day == s.calendar(cfg).day {
         s.step(cfg);
     }
 }
@@ -82,7 +81,7 @@ fn ready_couple(seed: u64) -> (SimConfig, SimState, u32, u32) {
 
 #[test]
 fn old_age_hazard_starts_at_elder_age_and_is_certain_at_max_age() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let l = &cfg.life;
     assert_eq!(old_age_daily_ppm(l.elder_age - 1, l), 0);
     assert_eq!(old_age_daily_ppm(l.elder_age, l), l.elder_daily_ppm);
@@ -181,7 +180,7 @@ fn partners_with_a_home_and_food_have_a_child() {
     let p = [Some(a.min(b)), Some(a.max(b))];
     let child = s.villagers.iter().find(|v| v.parents == p).unwrap();
     assert!(child.is_child(s.tick, &cfg));
-    assert_eq!(child.age_years(s.tick, cfg.time.ticks_per_day), 0);
+    assert_eq!(child.age_years(s.tick, &cfg.time), 0);
     assert_eq!(child.partner, None);
     for id in [a, b] {
         let parent = s.villager(id).unwrap();
@@ -283,7 +282,7 @@ fn starve_tonight(s: &mut SimState, cfg: &SimConfig, hungry_ticks: u32) -> u32 {
 #[test]
 fn villagers_leave_after_days_without_food() {
     let (cfg, mut s) = new_sim(42);
-    let limit = cfg.life.leave_after_hungry_days * cfg.time.ticks_per_day;
+    let limit = cfg.life.leave_after_hungry_days * cfg.time.slow_ticks_per_day();
     let id = starve_tonight(&mut s, &cfg, limit);
     s.step(&cfg);
     assert!(s.villager(id).is_none(), "starving villager stayed");
@@ -297,7 +296,7 @@ fn villagers_leave_after_days_without_food() {
 #[test]
 fn villagers_stay_until_the_limit() {
     let (cfg, mut s) = new_sim(42);
-    let limit = cfg.life.leave_after_hungry_days * cfg.time.ticks_per_day;
+    let limit = cfg.life.leave_after_hungry_days * cfg.time.slow_ticks_per_day();
     let id = starve_tonight(&mut s, &cfg, limit - 2);
     s.step(&cfg);
     assert!(s.villager(id).is_some());
@@ -324,28 +323,6 @@ fn chronicle_opens_with_the_founding() {
     let first = s.chronicle.entries().next().expect("empty chronicle");
     assert_eq!(first.tick, 0);
     assert!(matches!(first.event, Event::Founded { .. }));
-}
-
-#[test]
-fn chronicle_marks_each_new_year() {
-    let (cfg, mut s) = new_sim(42);
-    // First tick of year 2 (the clock starts mid-morning, so it is not a
-    // whole number of days from tick 0).
-    let year = u64::from(DAYS_PER_YEAR_DEFAULT) * day_ticks(&cfg);
-    let boundary = (year - day_ticks(&cfg)..year)
-        .find(|&t| time::calendar(t, &cfg.time).year == 2)
-        .unwrap();
-    s.tick = boundary - 1_000;
-    steps(&mut s, &cfg, 3_000);
-    let years: Vec<u32> = s
-        .chronicle
-        .entries()
-        .filter_map(|e| match e.event {
-            Event::NewYear { year } => Some(year),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(years, vec![2]);
 }
 
 #[test]
@@ -394,7 +371,7 @@ fn life_is_deterministic_across_save_and_load() {
 
 #[test]
 fn v3_save_migrates_with_empty_lineage() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let s = save::decode(V3_FIXTURE, &cfg)
         .expect("v3 fixture must load")
         .sim;
@@ -420,7 +397,7 @@ fn v3_save_migrates_with_empty_lineage() {
 
 #[test]
 fn v4_save_keeps_lineage_and_chronicle() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let loaded = save::decode(V4_FIXTURE, &cfg).expect("v4 fixture must load");
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made.

@@ -8,7 +8,7 @@ use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
 use terrarium_core::{SimConfig, SimState, Terrain};
 
 fn main() {
-    let mut cfg = SimConfig::embedded().unwrap();
+    let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
     // Lineage worth saving (v4+): one couple, made at tick 1000, has a child
     // at the next day change (births forced on).
     cfg.life.birth_daily_ppm = 1_000_000;

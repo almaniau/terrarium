@@ -12,7 +12,7 @@ const V2_FIXTURE: &[u8] = include_bytes!("fixtures/v2_seed42.sav");
 const V3_FIXTURE: &[u8] = include_bytes!("fixtures/v3_seed42.sav");
 
 fn new_sim(seed: u64) -> (SimConfig, SimState) {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let s = SimState::new(seed, &cfg).unwrap();
     (cfg, s)
 }
@@ -376,7 +376,7 @@ fn queued_command_survives_save_and_load() {
 
 #[test]
 fn v2_save_loads_with_default_player_state() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let loaded = save::decode(V2_FIXTURE, &cfg).expect("v2 fixture must still load");
     let s = &loaded.sim;
     assert_eq!(loaded.saved_at_unix, 1_765_000_000);
@@ -405,7 +405,7 @@ fn v2_save_loads_with_default_player_state() {
 
 #[test]
 fn v3_save_keeps_player_state_exactly() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let loaded = save::decode(V3_FIXTURE, &cfg).expect("v3 fixture must load");
     let mut s = loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made. (The

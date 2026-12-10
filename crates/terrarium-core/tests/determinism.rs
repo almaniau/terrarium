@@ -3,7 +3,7 @@
 use terrarium_core::{SimConfig, SimState};
 
 fn run(seed: u64, ticks: u64) -> SimState {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let mut s = SimState::new(seed, &cfg).unwrap();
     for _ in 0..ticks {
         s.step(&cfg);

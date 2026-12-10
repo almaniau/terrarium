@@ -12,6 +12,10 @@ fn main() {
     }
     let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(42);
     let mut s = SimState::new(seed, &cfg).unwrap();
+    // A 5th argument starts the world on the 1st of that month (2026), 08:00.
+    if let Some(m) = args.get(5).and_then(|a| a.parse::<u32>().ok()) {
+        s.clock.epoch_unix = terrarium_core::time::days_from_civil(2026, m, 1) * 86_400 + 8 * 3600;
+    }
     println!(
         "camp {} terrain {:?}",
         s.camp.tile,

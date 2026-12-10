@@ -786,4 +786,97 @@ mod tests {
         assert_eq!(max_scroll(10, 3), 7);
         assert_eq!(max_scroll(2, 5), 0);
     }
+
+    #[test]
+    fn the_mail_button_sits_in_the_bar_before_the_speed_buttons() {
+        let center = |r: Rect| r.point() + r.size() * 0.5;
+        for screen in [SMALL, SCREEN] {
+            for dev in [false, true] {
+                let l = Layout::new(screen, 2.0, false).with_speed_controls(dev);
+                let m = l.mail;
+                assert!(m.w > 0.0 && m.x >= 0.0 && m.y >= 0.0);
+                assert!(m.y + m.h <= l.bar.h, "inside the bar at {screen}");
+                let right = if dev { l.buttons[0].x } else { screen.x };
+                assert!(m.x + m.w <= right, "before the speed buttons at {screen}");
+                assert!(l.text_limit() <= m.x, "text stops before the mail button");
+                assert_eq!(l.click(center(m)), Some(UiAction::Mail));
+            }
+        }
+    }
+
+    #[test]
+    fn a_modal_sits_mid_screen_and_takes_every_click() {
+        for screen in [SMALL, SCREEN] {
+            for kind in [Modal::CatchingUp, Modal::Letter, Modal::Card] {
+                let l = Layout::new(screen, 2.0, true)
+                    .with_chronicle(true)
+                    .with_modal(Some(kind), 12);
+                let m = l.modal.unwrap();
+                assert!(m.x >= 0.0 && m.x + m.w <= screen.x, "{kind:?} at {screen}");
+                assert!(m.y >= l.bar.h, "{kind:?} under the top bar at {screen}");
+                assert!(m.y + m.h <= screen.y, "{kind:?} off screen at {screen}");
+                assert!(l.modal_rows() >= 4, "{kind:?} too short at {screen}");
+                // Everything outside the modal's buttons is swallowed.
+                for p in [vec2(1.0, screen.y / 2.0), vec2(screen.x - 2.0, screen.y - 2.0)] {
+                    assert!(l.contains(p));
+                    assert_eq!(l.click(p), Some(UiAction::Nothing), "{kind:?}");
+                }
+            }
+        }
+        let none = Layout::new(SCREEN, 2.0, false).with_modal(None, 12);
+        assert!(none.modal.is_none());
+        assert!(!none.contains(vec2(SCREEN.x / 2.0, SCREEN.y / 2.0)));
+    }
+
+    #[test]
+    fn modal_buttons_do_what_they_say() {
+        let center = |r: Rect| r.point() + r.size() * 0.5;
+        let cases = [
+            (Modal::CatchingUp, vec![("Skip", UiAction::SkipCatchUp)]),
+            (
+                Modal::Letter,
+                vec![
+                    ("Older", UiAction::OlderLetter),
+                    ("Newer", UiAction::NewerLetter),
+                    ("Close", UiAction::CloseModal),
+                ],
+            ),
+            (
+                Modal::Card,
+                vec![("Claim gift", UiAction::ClaimGift), ("Later", UiAction::CloseModal)],
+            ),
+        ];
+        for (kind, want) in cases {
+            let l = Layout::new(SCREEN, 2.0, false).with_modal(Some(kind), 8);
+            let got: Vec<(&str, UiAction)> = l.modal_buttons().map(|(_, t, a)| (t, a)).collect();
+            assert_eq!(got, want, "{kind:?}");
+            let m = l.modal.unwrap();
+            let rects: Vec<Rect> = l.modal_buttons().map(|(r, _, _)| r).collect();
+            for (i, r) in rects.iter().enumerate() {
+                assert!(m.contains(r.point()) && m.contains(r.point() + r.size()));
+                assert_eq!(l.click(center(*r)), Some(want[i].1));
+                if let Some(next) = rects.get(i + 1) {
+                    assert!(r.x + r.w <= next.x, "buttons overlap");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_daily_card_shows_once_a_day_until_claimed_or_put_off() {
+        assert!(card_due(true, 100, None));
+        assert!(!card_due(false, 100, None), "already claimed today");
+        assert!(!card_due(true, 100, Some(100)), "put off until tomorrow");
+        assert!(card_due(true, 101, Some(100)), "a new day, a new card");
+    }
+
+    #[test]
+    fn browsing_letters_stays_in_the_mailbox() {
+        assert_eq!(browse(3, true, 5), 2);
+        assert_eq!(browse(0, true, 5), 0, "nothing older");
+        assert_eq!(browse(3, false, 5), 4);
+        assert_eq!(browse(4, false, 5), 4, "nothing newer");
+        assert_eq!(browse(9, false, 5), 4, "clamped");
+        assert_eq!(browse(0, false, 0), 0, "empty mailbox");
+    }
 }

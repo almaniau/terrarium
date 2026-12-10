@@ -205,6 +205,7 @@ mod tests {
     use terrarium_core::chronicle::{Entry, Event};
     use terrarium_core::settlement::{Settlement, Tier};
     use terrarium_core::time::{Hemisphere, WorldClock};
+    use terrarium_core::away::{AwayReport, Letter, LetterBody};
     use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
     use terrarium_core::{SimConfig, SimState};
 
@@ -436,5 +437,171 @@ mod tests {
         assert_eq!(store[1], "Villagers drop off and take goods here");
         let farm = building_lines(&sim, &building(BuildingKind::Farm, 200, vec![]), &cfg);
         assert!(farm[1].starts_with("Fields: "), "{}", farm[1]);
+    }
+
+    #[test]
+    fn milestone_birthdays_read_as_sentences() {
+        let of_age = Event::CameOfAge {
+            id: 1,
+            name: s("Ada"),
+        };
+        let elder = Event::BecameElder {
+            id: 2,
+            name: s("Bo"),
+        };
+        assert_eq!(event_text(&of_age), "Ada came of age");
+        assert_eq!(event_text(&elder), "Bo became an elder");
+    }
+
+    #[test]
+    fn durations_read_naturally() {
+        let t = SimConfig::embedded().unwrap().time;
+        let h = t.ticks_per_hour();
+        assert_eq!(duration_text(0, &t), "a moment");
+        assert_eq!(duration_text(h / 60, &t), "1 minute");
+        assert_eq!(duration_text(h / 60 * 45, &t), "45 minutes");
+        assert_eq!(duration_text(h, &t), "1 hour");
+        assert_eq!(duration_text(3 * h + h / 2, &t), "3 hours");
+        assert_eq!(duration_text(24 * h, &t), "1 day");
+        assert_eq!(duration_text(25 * h, &t), "1 day and 1 hour");
+        assert_eq!(duration_text(51 * h, &t), "2 days and 3 hours");
+        assert_eq!(duration_text(100 * 24 * h + 5 * h, &t), "100 days");
+    }
+
+    fn report(t: &TimeConfig) -> AwayReport {
+        let h = t.ticks_per_hour();
+        AwayReport {
+            from_tick: 0,
+            to_tick: 75 * h,
+            rested_ticks: 39 * h,
+            quiet_days: 1,
+            simulated_ticks: 12 * h,
+            population_before: 9,
+            population_after: 14,
+            food_before: 50,
+            food_after: 84,
+            tier_before: Tier::Camp,
+            tier_after: Tier::Hamlet,
+            born: 4,
+            died: 1,
+            left: 0,
+            arrived: 1,
+            partnered: 2,
+            built: 3,
+            birthdays: 2,
+            highlights: vec![
+                Entry {
+                    tick: 40 * h,
+                    event: Event::Partnered {
+                        a: s("Bo"),
+                        b: s("Cy"),
+                    },
+                },
+                Entry {
+                    tick: 70 * h,
+                    event: Event::CameOfAge {
+                        id: 3,
+                        name: s("Ada"),
+                    },
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_letter_tells_what_happened() {
+        let t = SimConfig::embedded().unwrap().time;
+        let clock = WorldClock::starting_at(1_796_061_600, 0, Hemisphere::North);
+        let r = report(&t);
+        let letter = Letter {
+            tick: r.to_tick,
+            read: false,
+            body: LetterBody::Away(r.clone()),
+        };
+        let lines = letter_lines(&letter, &clock, &t);
+        assert_eq!(lines[0], "While you were away (3 days and 3 hours)");
+        let has = |want: &str| lines.iter().any(|l| l == want);
+        assert!(has("Population 9 -> 14, food 50 -> 84"), "{lines:?}");
+        assert!(has("The settlement grew into a Hamlet"), "{lines:?}");
+        assert!(
+            has("4 born, 1 died, 1 arrived, 2 new couples, 3 buildings, 2 birthdays"),
+            "{lines:?}"
+        );
+        assert!(
+            has("The world rested for 1 day and 15 hours, then 1 quiet day passed, then 12 hours were lived in full"),
+            "{lines:?}"
+        );
+        let n = lines.len();
+        assert_eq!(lines[n - 2], chronicle_line(&r.highlights[0], &clock, &t));
+        assert_eq!(lines[n - 1], chronicle_line(&r.highlights[1], &clock, &t));
+    }
+
+    #[test]
+    fn a_short_letter_skips_what_did_not_happen() {
+        let t = SimConfig::embedded().unwrap().time;
+        let clock = WorldClock::default();
+        let mut r = report(&t);
+        let h = t.ticks_per_hour();
+        r.to_tick = 2 * h;
+        (r.rested_ticks, r.quiet_days, r.simulated_ticks) = (0, 0, 2 * h);
+        (r.born, r.died, r.arrived, r.partnered, r.built, r.birthdays) = (0, 0, 0, 0, 0, 0);
+        r.tier_after = r.tier_before;
+        r.highlights.clear();
+        let letter = Letter {
+            tick: r.to_tick,
+            read: true,
+            body: LetterBody::Away(r),
+        };
+        let lines = letter_lines(&letter, &clock, &t);
+        assert_eq!(
+            lines,
+            vec![
+                s("While you were away (2 hours)"),
+                s("Population 9 -> 14, food 50 -> 84"),
+                s("A quiet time: nothing much happened"),
+                s("2 hours were lived in full"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_daily_card_greets_and_points_to_a_villager() {
+        let cfg = SimConfig::embedded().unwrap();
+        let sim = SimState::new(42, &cfg).unwrap();
+        let lines = daily_card_lines(&sim, &cfg);
+        // The default world starts at 08:00 on Mar 21, 2026.
+        assert_eq!(lines[0], "Good morning! It is Sat, Mar 21, 2026");
+        assert_eq!(
+            lines[1],
+            format!("Spring in {}", settlement_text(&sim.settlement))
+        );
+        assert!(
+            sim.villagers.iter().any(|v| lines[2].contains(&v.name)),
+            "a villager to visit: {}",
+            lines[2]
+        );
+        assert_eq!(
+            lines.last().unwrap(),
+            &format!("A gift of {} influence is waiting", cfg.away.gift_influence)
+        );
+        assert_eq!(daily_card_lines(&sim, &cfg), lines, "the same all day");
+    }
+
+    #[test]
+    fn greetings_follow_the_hour() {
+        assert_eq!(greeting(5 * 60), "Good morning");
+        assert_eq!(greeting(11 * 60 + 59), "Good morning");
+        assert_eq!(greeting(12 * 60), "Good afternoon");
+        assert_eq!(greeting(17 * 60), "Good evening");
+        assert_eq!(greeting(2 * 60), "Good evening");
+    }
+
+    #[test]
+    fn catch_up_progress_reads_as_a_percentage() {
+        assert_eq!(catch_up_text(0.0), "Catching up on time away...  0%");
+        assert_eq!(catch_up_text(0.425), "Catching up on time away...  42%");
+        assert_eq!(catch_up_text(1.0), "Catching up on time away...  100%");
+        assert_eq!(catch_up_text(1.7), "Catching up on time away...  100%");
+        assert_eq!(catch_up_text(-1.0), "Catching up on time away...  0%");
     }
 }

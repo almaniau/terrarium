@@ -201,6 +201,25 @@ fn partners_with_a_home_and_food_have_a_child() {
 }
 
 #[test]
+fn grown_children_move_out_so_huts_get_planned() {
+    let (cfg, mut s, a, b) = ready_couple(42);
+    next_day(&mut s, &cfg);
+    let p = [Some(a.min(b)), Some(a.max(b))];
+    let i = s.villagers.iter().position(|v| v.parents == p).unwrap();
+    let home = s.villagers[i].home.expect("child lives with the family");
+    let id = s.villagers[i].id;
+    // Come of age tonight.
+    set_age(&mut s, i, cfg.life.adult_age);
+    next_day(&mut s, &cfg);
+    let v = s.villager(id).unwrap();
+    let hut = s.buildings.iter().find(|x| x.id == home).unwrap();
+    assert!(
+        v.home.is_none() || hut.residents.contains(&id),
+        "adult still lodging uncounted in the family hut"
+    );
+}
+
+#[test]
 fn no_births_without_spare_food() {
     let (mut cfg, mut s, a, b) = ready_couple(42);
     cfg.life.birth_food_per_villager = 10_000;

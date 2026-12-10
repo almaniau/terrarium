@@ -29,7 +29,9 @@ use pacing::FramePacer;
 use render::ChunkCache;
 use render::entities;
 use render::paint::{DEEP, icon_rgba};
-use ui::{Layout, SPEEDS, Ui, UiAction};
+use targeting::Targeting;
+use terrarium_core::player::POWERS;
+use ui::{HudState, Layout, SPEEDS, Ui, UiAction};
 
 #[global_allocator]
 static GLOBAL: debug::CountingAlloc = debug::CountingAlloc;
@@ -38,6 +40,9 @@ const AUTOSAVE_EVERY: Duration = Duration::from_secs(60);
 const MAX_TICKS_PER_FRAME: u32 = 20;
 const BAKES_PER_FRAME: u32 = 4;
 const NOTICE_SECONDS: f64 = 8.0;
+/// Power outcome notices are short-lived.
+const OUTCOME_SECONDS: f64 = 3.5;
+const PAUSED_NOTE: &str = "Paused: the power takes effect when time resumes.";
 const DEFAULT_BENCH_TICKS: u64 = 36_000; // one real hour at 10 Hz
 const DEFAULT_BENCH_VILLAGERS: u32 = 500;
 /// Night tint strength at full darkness.
@@ -53,8 +58,11 @@ usage: terrarium [--seed N] [--new] [--save PATH] [--bench [TICKS]] [--villagers
   --bench [TICKS] headless benchmark, default 36000 ticks; prints timings and exits
   --villagers N   population for --bench (default 500)
 controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
-          click a villager to inspect, Esc to close, Space to pause,
-          1/2/3 for 1x/4x/16x speed, F3 debug overlay";
+          click a villager to inspect, F to follow them, Esc to close,
+          Space to pause, 1/2/3 for 1x/2x/4x speed, F3 debug overlay
+powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
+          8 send traveler; aimed powers: click to use (Shift+click lowers
+          land), right-click or Esc to stop";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -198,10 +206,11 @@ fn window_conf() -> Conf {
     }
 }
 
-fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2) {
+/// Centered message whose bottom edge sits at `bottom`.
+fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2, bottom: f32) {
     let pad = 4.0 * s;
     let (w, h) = (Font::width(text, s), 7.0 * s);
-    let (x, y) = ((screen.x - w) * 0.5, screen.y - h - 4.0 * pad);
+    let (x, y) = ((screen.x - w) * 0.5, bottom - h - pad);
     draw_rectangle(
         x - pad,
         y - pad,
@@ -215,7 +224,8 @@ fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2) {
 async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let save_path = args.save.clone().unwrap_or_else(default_save_path);
     let (mut sim, first_notice) = load_or_create(&args, &cfg, &save_path);
-    let mut notice = first_notice.map(|n| (n, get_time()));
+    // Message and the time it disappears.
+    let mut notice = first_notice.map(|n| (n, get_time() + NOTICE_SECONDS));
 
     let world_size = vec2(sim.world.width() as f32, sim.world.height() as f32);
     // Open on the camp, close enough to see the villagers.
@@ -237,6 +247,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut hud = Ui::new();
     let mut speed = 0usize;
     let mut selected: Option<u32> = None;
+    let mut following = false;
+    let mut targeting = Targeting::default();
 
     prevent_quit();
     loop {
@@ -249,13 +261,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 sim.step(&cfg);
             }
             overlay.record_tick(t.elapsed().as_secs_f32() * 1e3 / ticks as f32);
+            for o in sim.take_outcomes() {
+                if let Some(text) = targeting::notice_for(&o) {
+                    notice = Some((text.into(), get_time() + OUTCOME_SECONDS));
+                }
+            }
         }
 
         if last_save.elapsed() >= AUTOSAVE_EVERY {
             if write_save(&save_path, &sim).is_err() {
                 notice = Some((
                     "Autosave failed. Check disk space and permissions.".into(),
-                    get_time(),
+                    get_time() + NOTICE_SECONDS,
                 ));
             }
             last_save = Instant::now();
@@ -272,13 +289,25 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if selected.is_some_and(|id| sim.villager(id).is_none()) {
                 selected = None;
             }
+            following &= selected.is_some();
             let layout = Layout::new(screen, s, selected.is_some());
 
             if is_key_pressed(KeyCode::F3) {
                 overlay.visible = !overlay.visible;
             }
             if is_key_pressed(KeyCode::Escape) {
-                selected = None;
+                if targeting.armed().is_some() {
+                    targeting.cancel();
+                } else {
+                    selected = None;
+                    following = false;
+                }
+            }
+            if is_mouse_button_pressed(MouseButton::Right) {
+                targeting.cancel();
+            }
+            if is_key_pressed(KeyCode::F) && selected.is_some() {
+                following = !following;
             }
             let mut ui_action = None;
             if is_key_pressed(KeyCode::Space) {
@@ -287,6 +316,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             for (key, i) in [(KeyCode::Key1, 0), (KeyCode::Key2, 1), (KeyCode::Key3, 2)] {
                 if is_key_pressed(key) {
                     ui_action = Some(UiAction::SetSpeed(i));
+                }
+            }
+            let power_keys = [
+                KeyCode::Key4,
+                KeyCode::Key5,
+                KeyCode::Key6,
+                KeyCode::Key7,
+                KeyCode::Key8,
+            ];
+            for (key, kind) in power_keys.into_iter().zip(POWERS) {
+                if is_key_pressed(key) {
+                    ui_action = Some(UiAction::Power(kind));
                 }
             }
             if is_mouse_button_pressed(MouseButton::Left) {
@@ -299,18 +340,50 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     clock.set_speed(SPEEDS[i]);
                     clock.paused = false;
                 }
-                Some(UiAction::CloseInspect) => selected = None,
+                Some(UiAction::CloseInspect) => {
+                    selected = None;
+                    following = false;
+                }
+                Some(UiAction::Power(kind)) => {
+                    if let Some(cmd) = targeting.select(kind) {
+                        sim.command(cmd);
+                        if clock.paused {
+                            notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
+                        }
+                    }
+                }
                 Some(UiAction::Nothing) | None => {}
             }
 
+            controller.no_double_click = targeting.armed().is_some();
             let clicked =
                 controller.update(&mut camera, get_frame_time(), screen, world_size, |p| {
                     layout.contains(p)
                 });
+            let (ww, wh) = (sim.world.width(), sim.world.height());
+            let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             if let Some(click) = clicked {
                 let world_pt = camera.screen_to_world(click, screen);
-                let radius = (8.0 / camera.scale).max(0.8);
-                selected = entities::pick_villager(&sim, world_pt, alpha, radius);
+                if targeting.armed().is_some() {
+                    let tile = targeting::tile_at(world_pt, ww, wh);
+                    if let Some(cmd) = targeting.click(tile, shift) {
+                        sim.command(cmd);
+                        if clock.paused {
+                            notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
+                        }
+                    }
+                } else {
+                    let radius = (8.0 / camera.scale).max(0.8);
+                    selected = entities::pick_villager(&sim, world_pt, alpha, radius);
+                }
+            }
+            if following && (controller.is_dragging() || CameraController::keys_panning()) {
+                following = false;
+            }
+            if following && let Some(v) = selected.and_then(|id| sim.villager(id)) {
+                let target = entities::villager_pos(v, ww, alpha);
+                camera.follow(target, get_frame_time());
+                camera.clamp_to(world_size);
             }
 
             clear_background(sea);
@@ -324,6 +397,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.draw(&camera, screen);
             let t = get_time();
             entities::draw(&sim, &camera, screen, alpha, selected, t);
+            targeting::draw_effects(&sim, &camera, screen);
 
             let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
             if darkness > 0.0 {
@@ -337,16 +411,29 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 entities::draw_lights(&sim, &camera, screen, darkness);
             }
 
+            let mouse = Vec2::from(mouse_position());
+            if !layout.contains(mouse)
+                && let Some(tile) =
+                    targeting::tile_at(camera.screen_to_world(mouse, screen), ww, wh)
+            {
+                targeting::draw_brush(&sim, &cfg, &targeting, &camera, screen, tile, shift);
+            }
+
             let layout = Layout::new(screen, s, selected.is_some());
-            let inspected = selected.and_then(|id| sim.villager(id));
-            let shown_speed = (!clock.paused).then_some(speed);
-            hud.draw(&layout, &font, &sim, &cfg, shown_speed, inspected);
+            let st = HudState {
+                speed: (!clock.paused).then_some(speed),
+                selected: selected.and_then(|id| sim.villager(id)),
+                following,
+                armed: targeting.armed(),
+                mouse,
+            };
+            hud.draw(&layout, &font, &sim, &cfg, &st);
             overlay.record_frame(get_frame_time() * 1e3);
             overlay.draw(&font, &layout, &sim, chunks.stats, window, &camera);
 
-            if let Some((text, since)) = &notice {
-                if t - since < NOTICE_SECONDS {
-                    draw_notice(&font, s, text, screen);
+            if let Some((text, until)) = &notice {
+                if t < *until {
+                    draw_notice(&font, s, text, screen, layout.notice_bottom());
                 } else {
                     notice = None;
                 }

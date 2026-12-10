@@ -10,6 +10,8 @@ const PAN_SPEED_PX: f32 = 900.0;
 const DRAG_THRESHOLD_PX: f32 = 4.0;
 const DOUBLE_CLICK_S: f64 = 0.35;
 const DOUBLE_CLICK_SLOP_PX: f32 = 6.0;
+/// Follow-cam catch-up rate, per second.
+const FOLLOW_RATE: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -33,6 +35,13 @@ impl Camera {
 
     pub fn screen_to_world(&self, s: Vec2, screen: Vec2) -> Vec2 {
         (s - screen * 0.5) / self.scale + self.center
+    }
+
+    /// Ease the view toward `target` (follow-cam). Frame-rate independent
+    /// and never overshoots.
+    pub fn follow(&mut self, target: Vec2, dt: f32) {
+        let k = 1.0 - (-FOLLOW_RATE * dt.max(0.0)).exp();
+        self.center += (target - self.center) * k;
     }
 
     /// Zoom by `factor`, keeping the world point under `cursor` fixed.
@@ -67,9 +76,33 @@ pub struct CameraController {
     last_mouse: Vec2,
     dragging: bool,
     last_click: Option<(f64, Vec2)>,
+    /// Double-click recenters the view. Off while a power is armed, so
+    /// repeated clicks with a brush do not jump the camera.
+    pub no_double_click: bool,
 }
 
 impl CameraController {
+    /// True while the mouse is dragging the view.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// True if a pan key is held.
+    pub fn keys_panning() -> bool {
+        [
+            KeyCode::W,
+            KeyCode::A,
+            KeyCode::S,
+            KeyCode::D,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Left,
+            KeyCode::Right,
+        ]
+        .into_iter()
+        .any(is_key_down)
+    }
+
     /// Pan, zoom, and click handling. Presses and wheel events where
     /// `over_ui` is true belong to the UI and are ignored. Returns the screen
     /// position of a completed single click (no drag) on the world.
@@ -141,6 +174,10 @@ impl CameraController {
 
     fn on_click(&mut self, cam: &mut Camera, mouse: Vec2, screen: Vec2) {
         let now = get_time();
+        if self.no_double_click {
+            self.last_click = None;
+            return;
+        }
         match self.last_click {
             Some((t, p))
                 if now - t <= DOUBLE_CLICK_S && p.distance(mouse) <= DOUBLE_CLICK_SLOP_PX =>

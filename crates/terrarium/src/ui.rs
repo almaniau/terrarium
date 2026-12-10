@@ -1,6 +1,7 @@
-//! Top bar (population, influence, settlement, date, stockpile, speed
+//! Top bar (population, influence, settlement, date, stockpile, mail, speed
 //! buttons), the power bar along the bottom, the villager and building
-//! inspect panel, the chronicle, and the rename box. Layout is computed from
+//! inspect panel, the chronicle, the rename box, and the centered panel for
+//! catching up, letters, and the daily card. Layout is computed from
 //! the screen size alone, so
 //! the same rectangles serve hit-testing (before the camera sees the mouse)
 //! and drawing.
@@ -31,6 +32,10 @@ const CHRONICLE_CHARS: f32 = 52.0;
 pub const POWER_KEYS: [&str; 5] = ["4", "5", "6", "7", "8"];
 /// Widest power button label, in characters ("8 Travel").
 const POWER_CHARS: f32 = 8.0;
+/// The mail button is sized for its widest label.
+const MAIL_WIDEST: &str = "Mail 99";
+/// Widest centered panel line, in characters, when the screen allows.
+const MODAL_CHARS: f32 = 56.0;
 
 const BAR_BG: Color = Color::new(0.08, 0.09, 0.11, 0.82);
 const PANEL_BG: Color = Color::new(0.08, 0.09, 0.11, 0.88);
@@ -74,8 +79,61 @@ pub enum UiAction {
     SetSpeed(usize),
     CloseInspect,
     Power(PowerKind),
+    /// Open or close the mailbox.
+    Mail,
+    SkipCatchUp,
+    ClaimGift,
+    OlderLetter,
+    NewerLetter,
+    /// Close the letter, or put the daily card off until tomorrow.
+    CloseModal,
     /// Swallowed click on a panel background.
     Nothing,
+}
+
+/// What the centered panel shows. While it is open it takes every click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modal {
+    CatchingUp,
+    Letter,
+    Card,
+}
+
+impl Modal {
+    fn buttons(self) -> &'static [(&'static str, UiAction)] {
+        match self {
+            Modal::CatchingUp => &[("Skip", UiAction::SkipCatchUp)],
+            Modal::Letter => &[
+                ("Older", UiAction::OlderLetter),
+                ("Newer", UiAction::NewerLetter),
+                ("Close", UiAction::CloseModal),
+            ],
+            Modal::Card => &[
+                ("Claim gift", UiAction::ClaimGift),
+                ("Later", UiAction::CloseModal),
+            ],
+        }
+    }
+}
+
+/// The daily card shows while today's gift waits, unless the player put it
+/// off today.
+pub fn card_due(gift_ready: bool, today: i64, put_off: Option<i64>) -> bool {
+    gift_ready && put_off != Some(today)
+}
+
+/// The letter to show after Older (`older`) or Newer from `index`, staying
+/// within a mailbox of `len` letters (oldest first).
+pub fn browse(index: usize, older: bool, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let i = index.min(len - 1);
+    if older {
+        i.saturating_sub(1)
+    } else {
+        (i + 1).min(len - 1)
+    }
 }
 
 /// Largest scroll (entries skipped from the newest) that still fills `rows`.
@@ -112,6 +170,13 @@ pub struct Layout {
     close: Option<Rect>,
     /// The chronicle (C), down the right side.
     chronicle: Option<Rect>,
+    /// Mail button (M), in the top bar before the speed buttons.
+    pub mail: Rect,
+    /// Centered panel for catching up, a letter, or the daily card.
+    pub modal: Option<Rect>,
+    modal_kind: Option<Modal>,
+    modal_buttons: [Rect; 3],
+    screen_h: f32,
 }
 
 impl Layout {
@@ -155,7 +220,7 @@ impl Layout {
         } else {
             (None, None)
         };
-        Self {
+        let mut l = Self {
             s,
             pad,
             ps,
@@ -166,7 +231,81 @@ impl Layout {
             panel,
             close,
             chronicle: None,
+            mail: Rect::default(),
+            modal: None,
+            modal_kind: None,
+            modal_buttons: [Rect::default(); 3],
+            screen_h: screen.y,
+        };
+        l.place_mail();
+        l
+    }
+
+    /// The mail button sits just before the speed buttons (or at the bar's
+    /// right edge when they are hidden).
+    fn place_mail(&mut self) {
+        let pad = self.pad;
+        let w = Font::width(MAIL_WIDEST, self.s) + 2.0 * pad;
+        let right = if self.buttons[0].w > 0.0 {
+            self.buttons[0].x - pad * 0.5
+        } else {
+            self.bar.w - pad
+        };
+        self.mail = Rect::new(right - w, pad * 0.5, w, self.bar.h - pad);
+    }
+
+    /// Add the centered panel for `kind`, tall enough for `lines` lines of
+    /// text and its buttons when the screen allows.
+    pub fn with_modal(mut self, kind: Option<Modal>, lines: usize) -> Self {
+        self.modal_kind = kind;
+        let Some(kind) = kind else {
+            self.modal = None;
+            return self;
+        };
+        let (s, pad) = (self.s, self.pad);
+        let line = LINE * s;
+        let button_h = line + pad;
+        let w = (MODAL_CHARS * ADVANCE * s + 2.0 * pad).min(self.bar.w - 2.0 * pad);
+        let (top, bottom) = (self.bar.h + pad, self.screen_h - pad);
+        let want = lines as f32 * line + button_h + 3.0 * pad;
+        let h = want.min(bottom - top);
+        let x = ((self.bar.w - w) * 0.5).round();
+        let y = (top + (bottom - top - h) * 0.5).round();
+        self.modal = Some(Rect::new(x, y, w, h));
+        let mut bx = x + w - pad;
+        for (i, (label, _)) in kind.buttons().iter().enumerate().rev() {
+            let bw = Font::width(label, s) + 2.0 * pad;
+            bx -= bw;
+            self.modal_buttons[i] = Rect::new(bx, y + h - pad - button_h, bw, button_h);
+            bx -= pad;
         }
+        self
+    }
+
+    /// Text lines that fit in the centered panel above its buttons.
+    pub fn modal_rows(&self) -> usize {
+        self.modal.map_or(0, |m| {
+            let line = LINE * self.s;
+            ((m.h - line - 4.0 * self.pad) / line).floor().max(0.0) as usize
+        })
+    }
+
+    /// Characters that fit on one line of the centered panel.
+    pub fn modal_chars(&self) -> usize {
+        self.modal.map_or(0, |m| {
+            ((m.w - 2.0 * self.pad) / (ADVANCE * self.s))
+                .floor()
+                .max(0.0) as usize
+        })
+    }
+
+    /// The centered panel's buttons: where, label, and action.
+    pub fn modal_buttons(&self) -> impl Iterator<Item = (Rect, &'static str, UiAction)> + '_ {
+        let labels: &[(&str, UiAction)] = self.modal_kind.map_or(&[], Modal::buttons);
+        labels
+            .iter()
+            .zip(self.modal_buttons)
+            .map(|(&(label, action), r)| (r, label, action))
     }
 
     /// Add the chronicle panel: right of the inspect panel, between the top
@@ -211,7 +350,8 @@ impl Layout {
 
     /// True if `p` is over any UI element (the camera must ignore it).
     pub fn contains(&self, p: Vec2) -> bool {
-        self.bar.contains(p)
+        self.modal.is_some()
+            || self.bar.contains(p)
             || self.power_bar.contains(p)
             || self.panel.is_some_and(|r| r.contains(p))
             || self.over_chronicle(p)
@@ -224,12 +364,13 @@ impl Layout {
             let edge = Rect::new(self.bar.w, 0.0, 0.0, 0.0);
             self.buttons = [edge; 4];
         }
+        self.place_mail();
         self
     }
 
-    /// Right edge for top bar text (the speed buttons start after it).
+    /// Right edge for top bar text (the mail button starts after it).
     pub fn text_limit(&self) -> f32 {
-        self.buttons[0].x - self.pad
+        self.mail.x - self.pad
     }
 
     /// The power whose button is under `p`.
@@ -247,6 +388,13 @@ impl Layout {
     }
 
     pub fn click(&self, p: Vec2) -> Option<UiAction> {
+        if self.modal.is_some() {
+            let hit = self.modal_buttons().find(|(r, _, _)| r.contains(p));
+            return Some(hit.map_or(UiAction::Nothing, |(_, _, a)| a));
+        }
+        if self.mail.contains(p) {
+            return Some(UiAction::Mail);
+        }
         if let Some(k) = self.power_at(p) {
             return Some(UiAction::Power(k));
         }
@@ -280,6 +428,10 @@ pub struct HudState<'a> {
     pub naming: Option<&'a NameEntry>,
     pub armed: Option<PowerKind>,
     pub mouse: Vec2,
+    /// The centered panel's lines and (catching up) progress; the layout
+    /// says which panel it is.
+    pub modal_lines: &'a [String],
+    pub progress: Option<f32>,
 }
 
 impl Ui {
@@ -357,6 +509,24 @@ impl Ui {
             font.draw(label, b.x + pad, ty, s, tc);
         }
 
+        let unread = sim.mailbox.unread();
+        let m = l.mail;
+        draw_rectangle(
+            m.x,
+            m.y,
+            m.w,
+            m.h,
+            if unread > 0 { BUTTON_ON } else { BUTTON_BG },
+        );
+        self.text.clear();
+        if unread > 0 {
+            let _ = write!(self.text, "Mail {}", unread.min(99));
+        } else {
+            self.text.push_str("Mail");
+        }
+        let tc = if unread > 0 { BLACK } else { TEXT };
+        font.draw(&self.text, m.x + pad, m.y + (m.h - 7.0 * s) * 0.5, s, tc);
+
         self.draw_powers(l, font, sim, cfg, st);
 
         if let Some(v) = st.selected {
@@ -368,6 +538,7 @@ impl Ui {
         if let Some(n) = st.naming {
             draw_name_entry(l, font, n);
         }
+        draw_modal(l, font, st);
     }
 
     fn draw_powers(
@@ -602,6 +773,48 @@ fn draw_chronicle(l: &Layout, font: &Font, sim: &SimState, cfg: &SimConfig, scro
 }
 
 /// The rename box (N), centered over the map.
+/// The centered panel: a dimmed world behind it, its lines (the first as a
+/// heading), a progress bar while catching up, and its buttons.
+fn draw_modal(l: &Layout, font: &Font, st: &HudState) {
+    let Some(m) = l.modal else {
+        return;
+    };
+    let (s, pad) = (l.s, l.pad);
+    let line = LINE * s;
+    draw_rectangle(
+        0.0,
+        0.0,
+        l.bar.w,
+        l.screen_h,
+        Color::new(0.0, 0.0, 0.0, 0.35),
+    );
+    draw_rectangle(m.x, m.y, m.w, m.h, PANEL_BG);
+    let chars = l.modal_chars();
+    let mut y = m.y + pad;
+    for (i, text) in st.modal_lines.iter().take(l.modal_rows()).enumerate() {
+        font.draw(
+            &fit_chars(text, chars),
+            m.x + pad,
+            y,
+            s,
+            if i == 0 { TEXT } else { DIM },
+        );
+        y += if i == 0 { line * 1.5 } else { line };
+        if i == 0
+            && let Some(p) = st.progress
+        {
+            let w = m.w - 2.0 * pad;
+            draw_rectangle(m.x + pad, y, w, 5.0 * s, Color::new(1.0, 1.0, 1.0, 0.12));
+            draw_rectangle(m.x + pad, y, w * p.clamp(0.0, 1.0), 5.0 * s, BUTTON_ON);
+            y += line;
+        }
+    }
+    for (r, label, _) in l.modal_buttons() {
+        draw_rectangle(r.x, r.y, r.w, r.h, BUTTON_BG);
+        font.draw(label, r.x + pad, r.y + (r.h - 7.0 * s) * 0.5, s, TEXT);
+    }
+}
+
 fn draw_name_entry(l: &Layout, font: &Font, n: &NameEntry) {
     let (s, pad) = (l.s, l.pad);
     let first = format!("{}: {}_", n.prompt(), n.text());
@@ -817,7 +1030,10 @@ mod tests {
                 assert!(m.y + m.h <= screen.y, "{kind:?} off screen at {screen}");
                 assert!(l.modal_rows() >= 4, "{kind:?} too short at {screen}");
                 // Everything outside the modal's buttons is swallowed.
-                for p in [vec2(1.0, screen.y / 2.0), vec2(screen.x - 2.0, screen.y - 2.0)] {
+                for p in [
+                    vec2(1.0, screen.y / 2.0),
+                    vec2(screen.x - 2.0, screen.y - 2.0),
+                ] {
                     assert!(l.contains(p));
                     assert_eq!(l.click(p), Some(UiAction::Nothing), "{kind:?}");
                 }
@@ -843,7 +1059,10 @@ mod tests {
             ),
             (
                 Modal::Card,
-                vec![("Claim gift", UiAction::ClaimGift), ("Later", UiAction::CloseModal)],
+                vec![
+                    ("Claim gift", UiAction::ClaimGift),
+                    ("Later", UiAction::CloseModal),
+                ],
             ),
         ];
         for (kind, want) in cases {

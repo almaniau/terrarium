@@ -1,7 +1,8 @@
-//! Words for what the sim records: chronicle lines, lineage, buildings, and
-//! the settlement's label. Pure functions, so the wording is unit-tested and
+//! Words for what the sim records: chronicle lines, lineage, buildings, the
+//! settlement's label, letters from time away, and the daily card. Pure functions, so the wording is unit-tested and
 //! the drawing code only lays text out.
 
+use terrarium_core::away::{Letter, LetterBody};
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::settlement::Settlement;
@@ -29,6 +30,8 @@ pub fn event_text(e: &Event) -> String {
         }
         Event::Renamed { old, new, .. } => format!("{old} is now called {new}"),
         Event::SettlementRenamed { old, new } => format!("{old} was renamed {new}"),
+        Event::CameOfAge { name, .. } => format!("{name} came of age"),
+        Event::BecameElder { name, .. } => format!("{name} became an elder"),
     }
 }
 
@@ -79,6 +82,163 @@ pub fn chronicle_line(e: &Entry, clock: &WorldClock, t: &TimeConfig) -> String {
 /// "Fernley (Hamlet)" for the top bar.
 pub fn settlement_text(s: &Settlement) -> String {
     format!("{} ({})", s.name, s.tier.name())
+}
+
+/// "1 hour", "3 hours": a count with its noun, plural when not one.
+fn counted(n: u64, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// How long `ticks` of world time is, in words: minutes under an hour,
+/// hours under a day, days and hours under a week, then whole days.
+pub fn duration_text(ticks: u64, t: &TimeConfig) -> String {
+    let tph = t.ticks_per_hour().max(1);
+    let minutes = ticks * 60 / tph;
+    if minutes == 0 {
+        return "a moment".into();
+    }
+    if minutes < 60 {
+        return counted(minutes, "minute");
+    }
+    let hours = ticks / tph;
+    if hours < 24 {
+        return counted(hours, "hour");
+    }
+    let (days, rest) = (hours / 24, hours % 24);
+    if days >= 7 || rest == 0 {
+        counted(days, "day")
+    } else {
+        format!("{} and {}", counted(days, "day"), counted(rest, "hour"))
+    }
+}
+
+/// A letter as lines: what changed, what happened, how the time passed,
+/// then the latest notable events, dated.
+pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<String> {
+    let LetterBody::Away(r) = &letter.body;
+    let mut lines = vec![
+        format!(
+            "While you were away ({})",
+            duration_text(r.to_tick.saturating_sub(r.from_tick), t)
+        ),
+        format!(
+            "Population {} -> {}, food {} -> {}",
+            r.population_before, r.population_after, r.food_before, r.food_after
+        ),
+    ];
+    if r.tier_after > r.tier_before {
+        lines.push(format!(
+            "The settlement grew into a {}",
+            r.tier_after.name()
+        ));
+    }
+    let happened: Vec<String> = [
+        (r.born, "{} born"),
+        (r.died, "{} died"),
+        (r.left, "{} left"),
+        (r.arrived, "{} arrived"),
+    ]
+    .into_iter()
+    .filter(|&(n, _)| n > 0)
+    .map(|(n, f)| f.replace("{}", &n.to_string()))
+    .chain(
+        [
+            (r.partnered, "new couple"),
+            (r.built, "building"),
+            (r.birthdays, "birthday"),
+        ]
+        .into_iter()
+        .filter(|&(n, _)| n > 0)
+        .map(|(n, noun)| counted(u64::from(n), noun)),
+    )
+    .collect();
+    lines.push(if happened.is_empty() {
+        "A quiet time: nothing much happened".into()
+    } else {
+        happened.join(", ")
+    });
+    let mut spent = Vec::new();
+    if r.rested_ticks > 0 {
+        spent.push(format!(
+            "The world rested for {}",
+            duration_text(r.rested_ticks, t)
+        ));
+    }
+    if r.quiet_days > 0 {
+        spent.push(format!(
+            "{} passed",
+            counted(u64::from(r.quiet_days), "quiet day")
+        ));
+    }
+    if r.simulated_ticks > 0 {
+        let d = duration_text(r.simulated_ticks, t);
+        let verb = if d.starts_with("1 ") && !d.contains(" and ") {
+            "was"
+        } else {
+            "were"
+        };
+        spent.push(format!("{d} {verb} lived in full"));
+    }
+    if !spent.is_empty() {
+        lines.push(spent.join(", then "));
+    }
+    lines.extend(r.highlights.iter().map(|e| chronicle_line(e, clock, t)));
+    lines
+}
+
+/// "Good morning" from 05:00, "Good afternoon" from noon, "Good evening"
+/// from 17:00 through the night.
+pub fn greeting(minute_of_day: u32) -> &'static str {
+    match minute_of_day / 60 {
+        5..=11 => "Good morning",
+        12..=16 => "Good afternoon",
+        _ => "Good evening",
+    }
+}
+
+/// The card that greets the player each game day: the date, the season, a
+/// villager to look in on (the same one all day), and the gift.
+pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
+    let cal = sim.calendar(cfg);
+    let mut lines = vec![
+        format!(
+            "{}! It is {}, {}",
+            greeting(cal.minute_of_day),
+            weekday(&cal.date),
+            date_text(&cal.date)
+        ),
+        format!(
+            "{} in {}",
+            cal.season.name(),
+            settlement_text(&sim.settlement)
+        ),
+    ];
+    let n = sim.villagers.len() as i64;
+    lines.push(if n == 0 {
+        "Nobody lives here yet".into()
+    } else {
+        let v = &sim.villagers[cal.day.rem_euclid(n) as usize];
+        format!(
+            "Drop by and see {}, age {}",
+            v.name,
+            v.age_years(sim.tick, &cfg.time)
+        )
+    });
+    lines.push(format!(
+        "A gift of {} influence is waiting",
+        cfg.away.gift_influence
+    ));
+    lines
+}
+
+/// The catch-up screen's line.
+pub fn catch_up_text(progress: f32) -> String {
+    let pct = (progress.clamp(0.0, 1.0) * 100.0).floor() as u32;
+    format!("Catching up on time away...  {pct}%")
 }
 
 /// `text` cut to at most `max` characters, ending in "..." when cut (if
@@ -201,11 +361,11 @@ pub fn building_lines(sim: &SimState, b: &Building, cfg: &SimConfig) -> Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use terrarium_core::away::{AwayReport, Letter, LetterBody};
     use terrarium_core::camp::{Building, BuildingKind};
     use terrarium_core::chronicle::{Entry, Event};
     use terrarium_core::settlement::{Settlement, Tier};
     use terrarium_core::time::{Hemisphere, WorldClock};
-    use terrarium_core::away::{AwayReport, Letter, LetterBody};
     use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
     use terrarium_core::{SimConfig, SimState};
 
@@ -528,7 +688,9 @@ mod tests {
             "{lines:?}"
         );
         assert!(
-            has("The world rested for 1 day and 15 hours, then 1 quiet day passed, then 12 hours were lived in full"),
+            has(
+                "The world rested for 1 day and 15 hours, then 1 quiet day passed, then 12 hours were lived in full"
+            ),
             "{lines:?}"
         );
         let n = lines.len();

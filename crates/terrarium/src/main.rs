@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use macroquad::miniquad::conf::Icon;
 use macroquad::prelude::*;
+use terrarium_core::away::CatchUp;
 use terrarium_core::rng::SplitMix64;
 use terrarium_core::save::{self, LoadOutcome};
 use terrarium_core::time::{Hemisphere, WorldClock};
@@ -35,7 +36,7 @@ use render::entities::{self, Selection};
 use render::paint::{DEEP, icon_rgba};
 use targeting::Targeting;
 use terrarium_core::player::POWERS;
-use ui::{HudState, Layout, SPEEDS, Ui, UiAction};
+use ui::{HudState, Layout, Modal, SPEEDS, Ui, UiAction, browse, card_due};
 
 #[global_allocator]
 static GLOBAL: debug::CountingAlloc = debug::CountingAlloc;
@@ -44,9 +45,15 @@ const AUTOSAVE_EVERY: Duration = Duration::from_secs(60);
 const MAX_TICKS_PER_FRAME: u32 = 20;
 /// Extra ticks a frame may run to close a small gap with the real clock.
 const KEEP_UP_EXTRA: u32 = 20;
-/// Seconds behind the real clock after which the world rests up to it
-/// instead of catching up tick by tick.
+/// Seconds behind the real clock after which the world catches up on the
+/// time away (rest, quiet days, then a lived window) behind a progress
+/// screen instead of tick by tick.
 const KEEP_UP_GAP_SECONDS: u64 = 60;
+/// Time a frame spends catching up, so the progress screen stays live.
+const CATCH_UP_FRAME: Duration = Duration::from_millis(12);
+/// Simulated ticks per catch-up chunk (the frame budget is checked between
+/// chunks).
+const CATCH_UP_CHUNK: u64 = 64;
 /// How often to look for a time zone or daylight saving change.
 const OFFSET_CHECK_EVERY: Duration = Duration::from_secs(60);
 const BAKES_PER_FRAME: u32 = 4;
@@ -74,7 +81,7 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --villagers N   population for --bench (default 500)
 controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
-          C chronicle, N rename, F3 debug overlay (with --dev: Space to
+          C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
           pause, 1/2/3 for 1x/2x/4x speed)
 powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
           8 send traveler; aimed powers: click to use (Shift+click lowers
@@ -259,6 +266,45 @@ fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2, bottom: f32) {
     font.draw(text, x, y, s, WHITE);
 }
 
+/// What the centered panel shows, its lines, and the catch-up progress.
+/// Catching up comes first, then an open letter, then the daily card.
+fn modal_view(
+    sim: &SimState,
+    cfg: &SimConfig,
+    catch_up: Option<&CatchUp>,
+    letter: Option<usize>,
+    card_put_off: Option<i64>,
+    naming: bool,
+) -> (Option<Modal>, Vec<String>, Option<f32>) {
+    if let Some(c) = catch_up {
+        let p = c.progress();
+        let lines = vec![
+            story::catch_up_text(p),
+            "Skip lets the rest of the time pass quietly.".into(),
+        ];
+        return (Some(Modal::CatchingUp), lines, Some(p));
+    }
+    if let Some(i) = letter
+        && let Some(l) = sim.mailbox.letters().nth(i)
+    {
+        let n = sim.mailbox.len();
+        let mut lines = vec![format!("Letter {} of {n}", i + 1)];
+        lines.extend(story::letter_lines(l, &sim.clock, &cfg.time));
+        return (Some(Modal::Letter), lines, None);
+    }
+    if !naming && card_due(sim.gift_ready(cfg), sim.calendar(cfg).day, card_put_off) {
+        return (Some(Modal::Card), story::daily_card_lines(sim, cfg), None);
+    }
+    (None, Vec::new(), None)
+}
+
+/// Open the newest letter and mark it read.
+fn open_newest(sim: &mut SimState) -> Option<usize> {
+    let i = sim.mailbox.len().checked_sub(1)?;
+    sim.mailbox.mark_read(i);
+    Some(i)
+}
+
 async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let save_path = args.save.clone().unwrap_or_else(default_save_path);
     let (mut sim, first_notice) = load_or_create(&args, &cfg, &save_path);
@@ -294,6 +340,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut chronicle_open = false;
     let mut chronicle_scroll = 0usize;
     let mut naming: Option<NameEntry> = None;
+    let mut catch_up: Option<CatchUp> = None;
+    // The open letter (index into the mailbox, oldest first).
+    let mut letter: Option<usize> = None;
+    // The game day the player put the daily card off.
+    let mut card_put_off: Option<i64> = None;
 
     prevent_quit();
     loop {
@@ -301,15 +352,36 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
 
         let planned = clock.advance(Instant::now());
         // Keep the world on the player's clock (unless paused in dev mode).
-        let ticks = if clock.paused {
+        let ticks = if let Some(c) = catch_up.as_mut() {
+            let t = Instant::now();
+            while !c.done() && t.elapsed() < CATCH_UP_FRAME {
+                c.run(&mut sim, &cfg, CATCH_UP_CHUNK);
+            }
+            if c.done() {
+                let c = catch_up.take().expect("catching up");
+                if c.finish(&mut sim, &cfg) {
+                    letter = open_newest(&mut sim);
+                }
+                if write_save(&save_path, &sim).is_err() {
+                    notice = Some((
+                        "Save failed. Check disk space and permissions.".into(),
+                        get_time() + NOTICE_SECONDS,
+                    ));
+                }
+                last_save = Instant::now();
+            }
+            0
+        } else if clock.paused {
             planned
         } else {
             let real = clock::real_tick(&sim.clock, unix_now_ms(), &cfg.time);
             let k = clock::keep_up(sim.tick, real, planned, keep_up_gap, KEEP_UP_EXTRA);
-            if let Some(t) = k.rest_to {
-                sim.rest_until(t);
+            if k.rest_to.is_some() {
+                catch_up = CatchUp::begin(&mut sim, real, &cfg);
+                0
+            } else {
+                k.steps
             }
-            k.steps
         };
         if last_offset_check.elapsed() >= OFFSET_CHECK_EVERY {
             let offset = local_utc_offset();
@@ -331,7 +403,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
         }
 
-        if last_save.elapsed() >= AUTOSAVE_EVERY {
+        if catch_up.is_none() && last_save.elapsed() >= AUTOSAVE_EVERY {
             if write_save(&save_path, &sim).is_err() {
                 notice = Some((
                     "Autosave failed. Check disk space and permissions.".into(),
@@ -341,6 +413,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             last_save = Instant::now();
         }
         if is_quit_requested() {
+            // Quitting mid catch-up lets the rest of the time pass quietly,
+            // so the letter still arrives.
+            if let Some(mut c) = catch_up.take() {
+                c.skip(&mut sim);
+                c.finish(&mut sim, &cfg);
+            }
             let _ = write_save(&save_path, &sim);
             break;
         }
@@ -357,9 +435,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             following &= selected.is_some();
             let inspecting = selected.is_some() || selected_building.is_some();
+            let (modal, modal_lines, _) = modal_view(
+                &sim,
+                &cfg,
+                catch_up.as_ref(),
+                letter,
+                card_put_off,
+                naming.is_some(),
+            );
             let layout = Layout::new(screen, s, inspecting)
                 .with_chronicle(chronicle_open)
-                .with_speed_controls(args.dev);
+                .with_speed_controls(args.dev)
+                .with_modal(modal, modal_lines.len() + 2);
 
             let mut ui_action = None;
             if let Some(entry) = naming.as_mut() {
@@ -393,8 +480,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 if is_key_pressed(KeyCode::F3) {
                     overlay.visible = !overlay.visible;
                 }
+                if is_key_pressed(KeyCode::M) {
+                    ui_action = Some(UiAction::Mail);
+                }
                 if is_key_pressed(KeyCode::Escape) {
-                    if targeting.armed().is_some() {
+                    if matches!(modal, Some(Modal::Letter | Modal::Card)) {
+                        ui_action = Some(UiAction::CloseModal);
+                    } else if targeting.armed().is_some() {
                         targeting.cancel();
                     } else {
                         selected = None;
@@ -427,11 +519,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     KeyCode::Key8,
                 ];
                 for (key, kind) in power_keys.into_iter().zip(POWERS) {
-                    if is_key_pressed(key) {
+                    if modal.is_none() && is_key_pressed(key) {
                         ui_action = Some(UiAction::Power(kind));
                     }
                 }
-                if is_key_pressed(KeyCode::N) {
+                if modal.is_none() && is_key_pressed(KeyCode::N) {
                     naming = Some(
                         selected
                             .and_then(|id| NameEntry::for_villager(&sim, id))
@@ -477,6 +569,42 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         if clock.paused {
                             notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
                         }
+                    }
+                }
+                Some(UiAction::Mail) if catch_up.is_some() => {}
+                Some(UiAction::Mail) => {
+                    if letter.is_some() {
+                        letter = None;
+                    } else if sim.mailbox.is_empty() {
+                        notice = Some(("No letters yet".into(), get_time() + OUTCOME_SECONDS));
+                    } else {
+                        letter = open_newest(&mut sim);
+                    }
+                }
+                Some(UiAction::SkipCatchUp) => {
+                    if let Some(c) = catch_up.as_mut() {
+                        c.skip(&mut sim);
+                    }
+                }
+                Some(UiAction::ClaimGift) => {
+                    if let Some(points) = sim.claim_gift(&cfg) {
+                        let text = format!("A gift: {points} influence");
+                        notice = Some((text, get_time() + OUTCOME_SECONDS));
+                    }
+                }
+                Some(a @ (UiAction::OlderLetter | UiAction::NewerLetter)) => {
+                    if let Some(i) = letter {
+                        let older = a == UiAction::OlderLetter;
+                        let i = browse(i, older, sim.mailbox.len());
+                        sim.mailbox.mark_read(i);
+                        letter = Some(i);
+                    }
+                }
+                Some(UiAction::CloseModal) => {
+                    if modal == Some(Modal::Letter) {
+                        letter = None;
+                    } else {
+                        card_put_off = Some(sim.calendar(&cfg).day);
                     }
                 }
                 Some(UiAction::Nothing) | None => {}
@@ -557,9 +685,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
 
             let inspecting = selected.is_some() || selected_building.is_some();
+            let (modal, modal_lines, progress) = modal_view(
+                &sim,
+                &cfg,
+                catch_up.as_ref(),
+                letter,
+                card_put_off,
+                naming.is_some(),
+            );
             let layout = Layout::new(screen, s, inspecting)
                 .with_chronicle(chronicle_open)
-                .with_speed_controls(args.dev);
+                .with_speed_controls(args.dev)
+                .with_modal(modal, modal_lines.len() + 2);
             let st = HudState {
                 speed: (!clock.paused).then_some(speed),
                 selected: selected.and_then(|id| sim.villager(id)),
@@ -570,6 +707,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 naming: naming.as_ref(),
                 armed: targeting.armed(),
                 mouse,
+                modal_lines: &modal_lines,
+                progress,
             };
             hud.draw(&layout, &font, &sim, &cfg, &st);
             overlay.record_frame(get_frame_time() * 1e3);

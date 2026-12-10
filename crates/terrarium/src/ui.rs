@@ -318,6 +318,7 @@ mod tests {
         let center = |r: Rect| r.point() + r.size() * 0.5;
         assert_eq!(l.click(center(l.buttons[0])), Some(UiAction::TogglePause));
         assert_eq!(l.click(center(l.buttons[3])), Some(UiAction::SetSpeed(2)));
+        assert_eq!(l.click(center(l.buttons[2])), Some(UiAction::SetSpeed(1)));
         assert_eq!(
             l.click(center(l.close.unwrap())),
             Some(UiAction::CloseInspect)
@@ -331,6 +332,53 @@ mod tests {
         let l = Layout::new(SCREEN, 2.0, false);
         assert!(!l.contains(vec2(20.0, l.bar.h + 40.0)));
         assert!(l.contains(vec2(20.0, 4.0)));
+    }
+
+    const SMALL: Vec2 = Vec2::new(640.0, 360.0);
+
+    #[test]
+    fn speeds_are_one_two_and_four_times() {
+        assert_eq!(SPEEDS, [1, 2, 4]);
+    }
+
+    #[test]
+    fn power_buttons_fit_a_small_window_without_overlap() {
+        let l = Layout::new(SMALL, 2.0, false);
+        for w in l.powers.windows(2) {
+            assert!(w[0].x + w[0].w <= w[1].x);
+        }
+        for b in l.powers {
+            assert!(b.x >= 0.0 && b.x + b.w <= SMALL.x);
+            assert!(b.y > SMALL.y / 2.0 && b.y + b.h <= SMALL.y);
+            assert!(l.contains(b.point()));
+        }
+    }
+
+    #[test]
+    fn power_clicks_map_to_powers() {
+        let l = Layout::new(SCREEN, 2.0, false);
+        let center = |r: Rect| r.point() + r.size() * 0.5;
+        for (b, kind) in l.powers.iter().zip(POWERS) {
+            assert_eq!(l.click(center(*b)), Some(UiAction::Power(kind)));
+        }
+    }
+
+    #[test]
+    fn inspect_panel_sits_above_the_power_bar() {
+        for screen in [SMALL, SCREEN] {
+            let l = Layout::new(screen, 2.0, true);
+            let p = l.panel.unwrap();
+            let top = l.powers.iter().map(|b| b.y).fold(f32::MAX, f32::min);
+            assert!(p.y + p.h <= top, "panel overlaps the power bar at {screen}");
+        }
+    }
+
+    #[test]
+    fn population_and_influence_always_fit() {
+        let l = Layout::new(SMALL, 2.0, false);
+        let worst = status_text(9_999, 100, 100);
+        assert!(worst.contains("9999") && worst.contains("100"));
+        assert!(l.pad + Font::width(&worst, l.s) <= l.text_limit());
     }
 
     #[test]

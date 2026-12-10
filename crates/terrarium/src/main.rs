@@ -8,6 +8,7 @@ mod font;
 mod pacing;
 mod platform;
 mod render;
+mod targeting;
 mod ui;
 
 use std::path::{Path, PathBuf};

@@ -157,6 +157,24 @@ impl CameraController {
 mod tests {
     use super::*;
 
+    #[test]
+    fn follow_eases_toward_target_without_overshoot() {
+        let target = vec2(10.0, -4.0);
+        let mut cam = Camera::new(Vec2::ZERO, 16.0);
+        cam.follow(target, 0.0);
+        assert_eq!(cam.center, Vec2::ZERO);
+        let mut last = cam.center.distance(target);
+        for _ in 0..30 {
+            cam.follow(target, 1.0 / 60.0);
+            let d = cam.center.distance(target);
+            assert!(d < last, "follow must close the distance every frame");
+            last = d;
+        }
+        cam.follow(target, 10.0);
+        assert!(cam.center.distance(target) < 1e-3);
+        assert!(cam.center.x <= target.x && cam.center.y >= target.y);
+    }
+
     const SCREEN: Vec2 = Vec2::new(1280.0, 720.0);
 
     #[test]

@@ -618,7 +618,8 @@ pub fn act(v: &mut Villager, ctx: &mut Ctx) {
 
     match v.task.stage {
         Stage::Walk(leg) if v.next.is_none() && v.path.is_empty() => arrive(v, leg, ctx),
-        Stage::Work => work(v, ctx),
+        // Walking runs every tick; work only on the villager's slow ticks.
+        Stage::Work if cfg.time.is_slow_tick(ctx.tick, v.id) => work(v, ctx),
         _ => {}
     }
 }

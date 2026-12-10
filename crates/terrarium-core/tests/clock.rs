@@ -44,7 +44,10 @@ fn the_shipped_game_runs_in_real_time() {
     assert_eq!(t.life_days_per_day, 24);
     assert_eq!(t.rollover_hour, 5);
     let f = TimeConfig::fast();
-    assert_eq!((f.ticks_per_day, f.pace, f.life_days_per_day), (12_000, 1, 1));
+    assert_eq!(
+        (f.ticks_per_day, f.pace, f.life_days_per_day),
+        (12_000, 1, 1)
+    );
 }
 
 #[test]
@@ -71,7 +74,11 @@ fn civil_dates_round_trip() {
 fn the_world_shows_the_players_local_time_and_date() {
     let cfg = real();
     // 20:30 UTC is 15:30 five hours west of Greenwich.
-    let c = clock_at(unix(2026, 12, 10, 20, 30), -5 * HOUR as i32, Hemisphere::North);
+    let c = clock_at(
+        unix(2026, 12, 10, 20, 30),
+        -5 * HOUR as i32,
+        Hemisphere::North,
+    );
     let cal = c.calendar(0, &cfg.time);
     assert_eq!(cal.minute_of_day, 15 * 60 + 30);
     assert_eq!(
@@ -261,7 +268,10 @@ fn ages_follow_the_life_clock() {
     let cfg = real();
     let c = WorldClock::default();
     let h = cfg.time.ticks_per_hour();
-    assert_eq!(c.life_day(h * 5, &cfg.time), c.life_day(h * 4, &cfg.time) + 1);
+    assert_eq!(
+        c.life_day(h * 5, &cfg.time),
+        c.life_day(h * 4, &cfg.time) + 1
+    );
 }
 
 #[test]
@@ -287,7 +297,10 @@ fn hunger_is_counted_in_real_days() {
         s.step(&cfg);
     }
     s.step(&cfg);
-    assert!(s.villagers.iter().all(|v| v.id != id), "left after 3 real days");
+    assert!(
+        s.villagers.iter().all(|v| v.id != id),
+        "left after 3 real days"
+    );
 }
 
 #[test]
@@ -310,7 +323,10 @@ fn time_settings_are_validated() {
     assert!(bad(|t| t.pace = 0));
     assert!(bad(|t| t.pace = 7), "pace must divide the day");
     assert!(bad(|t| t.life_days_per_day = 0));
-    assert!(bad(|t| t.life_days_per_day = 7), "life days must divide the day");
+    assert!(
+        bad(|t| t.life_days_per_day = 7),
+        "life days must divide the day"
+    );
     assert!(bad(|t| t.rollover_hour = 24));
     assert!(!bad(|_| {}));
 }
@@ -332,7 +348,12 @@ fn v5_saves_move_onto_the_real_calendar() {
         );
     }
     // History keeps its day counts.
-    for (a, b) in live.sim.chronicle.entries().zip(slow.sim.chronicle.entries()) {
+    for (a, b) in live
+        .sim
+        .chronicle
+        .entries()
+        .zip(slow.sim.chronicle.entries())
+    {
         assert_eq!(a.tick, b.tick * factor);
     }
     // Everyone keeps their age.
@@ -351,7 +372,11 @@ fn v5_saves_move_onto_the_real_calendar() {
 fn the_clock_survives_save_and_load() {
     let cfg = real();
     let mut s = SimState::new(42, &cfg).unwrap();
-    s.clock = clock_at(unix(2026, 12, 10, 9, 0), -8 * HOUR as i32, Hemisphere::South);
+    s.clock = clock_at(
+        unix(2026, 12, 10, 9, 0),
+        -8 * HOUR as i32,
+        Hemisphere::South,
+    );
     for _ in 0..20 {
         s.step(&cfg);
     }

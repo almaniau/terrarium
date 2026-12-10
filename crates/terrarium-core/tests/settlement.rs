@@ -366,7 +366,10 @@ fn crops_grow_each_day_by_season_and_slowly_in_winter() {
     let c = &cfg.buildings.crops;
     let g = settlement::crop_growth(Season::Winter, false, c);
     assert!(g > 0, "winter fields still grow");
-    assert!(g < settlement::crop_growth(Season::Summer, false, c), "but slowly");
+    assert!(
+        g < settlement::crop_growth(Season::Summer, false, c),
+        "but slowly"
+    );
     let before: Vec<u32> = f.iter().map(|&i| u32::from(s.world.amount_at(i))).collect();
     next_day(&mut s, &cfg);
     assert_eq!(s.calendar(&cfg).season, Season::Winter);
@@ -487,8 +490,9 @@ fn v5_saves_keep_the_settlement_and_fields_exactly() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let loaded = save::decode(V5_FIXTURE, &cfg).expect("v5 fixture must load");
     let s = &loaded.sim;
-    // Printed by examples/write_fixture.rs when the fixture was made.
-    assert_eq!(s.hash(), 0x08A4_9DFC_28EC_1171);
+    // Printed by examples/write_fixture.rs when the fixture was made. (The
+    // sim hash it printed, 0x08A4_9DFC_28EC_1171, now also covers the clock
+    // that v6 adds, so only the world is pinned.)
     assert_eq!(s.world.hash(), 0xA124_2327_4DE7_C6B4);
     assert_eq!(s.settlement.name, "Fernley");
     assert_eq!(s.settlement.tier, Tier::Camp);
@@ -504,12 +508,10 @@ fn v5_saves_keep_the_settlement_and_fields_exactly() {
         == Event::Built {
             kind: BuildingKind::Farm
         }));
-    // Re-encoding reproduces the file byte for byte.
-    assert_eq!(
-        save::encode(s, loaded.saved_at_unix).unwrap(),
-        V5_FIXTURE,
-        "v5 encoding is not stable"
-    );
+    // Saved again (as v6), it comes back the same.
+    let again = save::decode(&save::encode(s, loaded.saved_at_unix).unwrap(), &cfg).unwrap();
+    assert_eq!(again.sim.hash(), s.hash());
+    assert_eq!(again.sim.clock, s.clock);
 }
 
 #[test]

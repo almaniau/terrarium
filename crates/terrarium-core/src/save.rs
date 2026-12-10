@@ -16,7 +16,10 @@
 //! (influence, queued commands, cooldowns, effects) after the v2 body. v4
 //! (M4) adds lineage, hunger, and acquaintances to villagers and the
 //! chronicle to the sim; the v2/v3 body is frozen in `v2`. v5 (M4b) adds
-//! the settlement's name and tier; the v4 body is frozen in `v4`.
+//! the settlement's name and tier; the v4 body is frozen in `v4`. v6 (M5a)
+//! adds the world clock; the v5 body is frozen in `v5`. Saves before v6
+//! ran at 12,000 ticks a day and move onto the configured clock when
+//! loaded (`SimState::adopt_clock`), anchored at their `saved_at_unix`.
 
 use std::fs;
 use std::io::{self, Write};
@@ -34,9 +37,10 @@ use crate::world::{Layers, World, WorldError};
 mod v1;
 pub(crate) mod v2;
 pub(crate) mod v4;
+pub(crate) mod v5;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -68,6 +72,13 @@ struct SaveV4 {
 
 #[derive(Deserialize)]
 struct SaveV5 {
+    saved_at_unix: u64,
+    sim: v5::SimStateV5,
+    player: PlayerState,
+}
+
+#[derive(Deserialize)]
+struct SaveV6 {
     saved_at_unix: u64,
     sim: SimState,
     player: PlayerState,
@@ -170,6 +181,15 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
         }
         5 => {
             let s: SaveV5 = postcard::from_bytes(body)?;
+            let mut sim = SimState::from_v5(s.sim, cfg);
+            sim.player = s.player;
+            Loaded {
+                sim,
+                saved_at_unix: s.saved_at_unix,
+            }
+        }
+        6 => {
+            let s: SaveV6 = postcard::from_bytes(body)?;
             let mut sim = s.sim;
             sim.player = s.player;
             Loaded {
@@ -180,6 +200,9 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
         v => return Err(SaveError::Unsupported(v)),
     };
+    if version < 6 {
+        loaded.sim.adopt_clock(loaded.saved_at_unix, cfg);
+    }
     loaded.sim.validate()?;
     Ok(loaded)
 }

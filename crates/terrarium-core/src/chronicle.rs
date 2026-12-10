@@ -105,6 +105,14 @@ impl Chronicle {
     }
 
     /// Oldest first.
+    /// Stretch every entry's tick by `factor` (an old save moving onto a
+    /// faster tick rate).
+    pub(crate) fn rescale_ticks(&mut self, factor: u64) {
+        for e in &mut self.entries {
+            e.tick *= factor;
+        }
+    }
+
     pub fn entries(&self) -> impl DoubleEndedIterator<Item = &Entry> + ExactSizeIterator {
         self.entries.iter()
     }

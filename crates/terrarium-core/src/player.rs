@@ -219,9 +219,22 @@ impl PlayerState {
     }
 
     /// Charge for a power that took effect and start its cooldown.
-    pub(crate) fn charge(&mut self, kind: PowerKind, tick: u64, cfg: &PowersConfig) {
+    /// `pace` converts the configured slow ticks into ticks.
+    pub(crate) fn charge(&mut self, kind: PowerKind, tick: u64, cfg: &PowersConfig, pace: u32) {
         self.influence_milli -= cfg.cost(kind) * 1000;
-        self.ready_at[kind.index()] = tick + u64::from(cfg.cooldown_ticks(kind));
+        self.ready_at[kind.index()] = tick + u64::from(cfg.cooldown_ticks(kind)) * u64::from(pace);
+    }
+
+    /// Stretch every stored tick by `factor` (moving an old save onto a
+    /// faster tick rate): ticks before `now` keep their distance in days.
+    pub(crate) fn rescale_ticks(&mut self, factor: u64) {
+        for r in &mut self.ready_at {
+            *r *= factor;
+        }
+        for e in &mut self.effects {
+            e.until_tick *= factor;
+        }
+        self.regen_acc = (u64::from(self.regen_acc) * factor).min(u64::from(u32::MAX)) as u32;
     }
 
     pub(crate) fn add_effect(&mut self, e: Effect) {
@@ -465,7 +478,7 @@ mod tests {
         p.add_influence(u32::MAX, &c);
         assert_eq!(p.influence(), c.powers.influence.cap);
         assert_eq!(p.check(PowerKind::Traveler, 10, &c.powers), Ok(()));
-        p.charge(PowerKind::Traveler, 10, &c.powers);
+        p.charge(PowerKind::Traveler, 10, &c.powers, 1);
         assert_eq!(
             p.check(PowerKind::Traveler, 10, &c.powers),
             Err(Rejection::OnCooldown)

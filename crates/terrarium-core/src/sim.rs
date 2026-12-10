@@ -16,7 +16,7 @@ use crate::rng::SplitMix64;
 use crate::settlement::{self, NameError, Settlement};
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
-use crate::time::{self, Calendar, Season};
+use crate::time::{self, Calendar, Season, WorldClock};
 use crate::villager::{Good, Villager};
 use crate::world::{World, WorldError};
 use crate::worldgen;
@@ -44,6 +44,9 @@ pub struct SimState {
     pub chronicle: Chronicle,
     /// Name and tier (save v5+).
     pub settlement: Settlement,
+    /// Where tick 0 sits in real time, the player's UTC offset, and their
+    /// hemisphere (save v6+).
+    pub clock: WorldClock,
     /// Influence, queued commands, cooldowns, and lasting effects. Real
     /// state, but saved as its own block after the rest (save format v3) so
     /// v2 saves still decode; `hash()` includes it.
@@ -109,6 +112,7 @@ impl SimState {
             path_queue: VecDeque::new(),
             chronicle: Chronicle::default(),
             settlement: Settlement::founded(seed, &cfg.settlement),
+            clock: WorldClock::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         };
@@ -178,6 +182,28 @@ impl SimState {
         )
     }
 
+    /// Rebuild a v5 body (before the world clock). The clock is set by
+    /// `adopt_clock` once the save time is known.
+    pub(crate) fn from_v5(old: save::v5::SimStateV5, cfg: &SimConfig) -> Self {
+        Self {
+            seed: old.seed,
+            tick: old.tick,
+            world: old.world,
+            rng: old.rng,
+            villagers: old.villagers,
+            next_villager_id: old.next_villager_id,
+            camp: old.camp,
+            buildings: old.buildings,
+            next_building_id: old.next_building_id,
+            path_queue: old.path_queue,
+            chronicle: old.chronicle,
+            settlement: old.settlement,
+            clock: WorldClock::default(),
+            player: PlayerState::new(&cfg.powers),
+            rt: Runtime::default(),
+        }
+    }
+
     /// Rebuild a v4 body (before the settlement had a name and tier). The
     /// name comes from the seed; the tier is whatever the save already meets.
     pub(crate) fn from_v4(old: save::v4::SimStateV4, cfg: &SimConfig) -> Self {
@@ -197,6 +223,7 @@ impl SimState {
             path_queue: old.path_queue,
             chronicle: old.chronicle,
             settlement,
+            clock: WorldClock::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -337,7 +364,8 @@ impl SimState {
                 });
             }
         }
-        self.player.charge(kind, self.tick, &cfg.powers);
+        self.player
+            .charge(kind, self.tick, &cfg.powers, cfg.time.pace);
         Ok(())
     }
 
@@ -365,7 +393,59 @@ impl SimState {
     }
 
     pub fn calendar(&self, cfg: &SimConfig) -> Calendar {
-        time::calendar(self.tick, &cfg.time)
+        self.clock.calendar(self.tick, &cfg.time)
+    }
+
+    /// Jump the clock forward to `tick` without simulating anything: the
+    /// world simply rests (time away beyond what is simulated). Returns
+    /// false, changing nothing, unless `tick` is later than now.
+    pub fn rest_until(&mut self, tick: u64) -> bool {
+        if tick <= self.tick {
+            return false;
+        }
+        self.tick = tick;
+        true
+    }
+
+    /// The player's time zone or daylight saving changed. An input, like a
+    /// command: the local clock moves, the world does not.
+    pub fn set_utc_offset(&mut self, utc_offset_s: i32) {
+        self.clock.utc_offset_s = utc_offset_s;
+    }
+
+    /// Move a world from an old save (12,000 ticks a day, every tick a slow
+    /// tick, one life day a day) onto `cfg`'s clock, and anchor it so its
+    /// current tick is `saved_at_unix`. Every stored tick stretches by the
+    /// tick-rate factor, so dates and history keep their day counts; ages
+    /// and birth spacing keep their life-day counts.
+    pub(crate) fn adopt_clock(&mut self, saved_at_unix: u64, cfg: &SimConfig) {
+        const OLD_TICKS_PER_DAY: u64 = 12_000;
+        let t = &cfg.time;
+        let factor = (u64::from(t.ticks_per_day) / OLD_TICKS_PER_DAY).max(1);
+        let life = u64::from(t.life_days_per_day.max(1));
+        let old_now = self.tick;
+        let now = old_now * factor;
+        // Life-day spans (ages, birth spacing) map at factor / life.
+        let life_span = |old: u64| (u128::from(old) * u128::from(factor) / u128::from(life)) as u64;
+        for v in &mut self.villagers {
+            v.spawn_tick = now - life_span(old_now.saturating_sub(v.spawn_tick));
+            v.birth_ready_tick = if v.birth_ready_tick > old_now {
+                now + life_span(v.birth_ready_tick - old_now)
+            } else {
+                v.birth_ready_tick * factor
+            };
+        }
+        self.chronicle.rescale_ticks(factor);
+        self.player.rescale_ticks(factor);
+        self.tick = now;
+        let from_zero = WorldClock {
+            epoch_unix: 0,
+            ..WorldClock::default()
+        };
+        self.clock = WorldClock {
+            epoch_unix: saved_at_unix as i64 - from_zero.unix_at(now, t),
+            ..WorldClock::default()
+        };
     }
 
     pub fn villager(&self, id: u32) -> Option<&Villager> {
@@ -403,20 +483,26 @@ impl SimState {
     pub fn step(&mut self, cfg: &SimConfig) {
         self.ensure_runtime(cfg);
         self.tick += 1;
-        let cal = time::calendar(self.tick, &cfg.time);
-        let prev = time::calendar(self.tick - 1, &cfg.time);
+        let t = &cfg.time;
+        let cal = self.clock.calendar(self.tick, t);
+        let prev = self.clock.calendar(self.tick - 1, t);
         if cal.season != prev.season {
             self.world.touch_all();
         }
-        if cal.year != prev.year {
-            let year = u32::try_from(cal.year).unwrap_or(u32::MAX);
+        if cal.date.year != prev.date.year {
+            let year = u32::try_from(cal.date.year).unwrap_or(0);
             self.chronicle.push(self.tick, Event::NewYear { year });
         }
-        if cal.day != prev.day {
+        let new_day = cal.day != prev.day;
+        if new_day {
             for v in &mut self.villagers {
                 v.failed_targets.clear();
             }
+        }
+        if self.clock.life_day(self.tick, t) != self.clock.life_day(self.tick - 1, t) {
             life::new_day(self, cfg);
+        }
+        if new_day {
             settlement::new_day(self, cfg, cal.season);
         }
 
@@ -441,15 +527,18 @@ impl SimState {
             .iter()
             .find(|d| d.kind == Resource::Berries)
             .map_or(0, |d| d.amount);
-        ecology_step(
-            &mut self.world,
-            &mut self.rng,
-            &cfg.ecology,
-            cal.season,
-            berry_max,
-            cfg.worldgen.forest_wood,
-            &self.player,
-        );
+        // The land changes on slow ticks only.
+        if self.tick.is_multiple_of(u64::from(t.pace.max(1))) {
+            ecology_step(
+                &mut self.world,
+                &mut self.rng,
+                &cfg.ecology,
+                cal.season,
+                berry_max,
+                cfg.worldgen.forest_wood,
+                &self.player,
+            );
+        }
 
         let w = self.world.width();
         let rt = &mut self.rt;
@@ -502,10 +591,13 @@ impl SimState {
             scratch: &mut rt.scratch,
         };
         for v in &mut self.villagers {
-            ctx.scratch.clear();
-            ctx.spatial.query(v.tile, nearby_radius, ctx.scratch);
-            let nearby_others = ctx.scratch.len() > 1;
-            ai::update_needs(v, &ctx, nearby_others);
+            // Needs advance on the villager's slow ticks only.
+            if t.is_slow_tick(self.tick, v.id) {
+                ctx.scratch.clear();
+                ctx.spatial.query(v.tile, nearby_radius, ctx.scratch);
+                let nearby_others = ctx.scratch.len() > 1;
+                ai::update_needs(v, &ctx, nearby_others);
+            }
             if (self.tick + u64::from(v.id)).is_multiple_of(decide_every) {
                 ai::decide(v, &mut ctx);
             }

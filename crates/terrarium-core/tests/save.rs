@@ -69,11 +69,17 @@ fn detects_truncation_and_bad_magic() {
     let (_, s) = sim(0);
     let bytes = save::encode(&s, 0).unwrap();
     assert!(matches!(
-        save::decode(&bytes[..bytes.len() - 10], &SimConfig::embedded().unwrap().with_fast_clock()),
+        save::decode(
+            &bytes[..bytes.len() - 10],
+            &SimConfig::embedded().unwrap().with_fast_clock()
+        ),
         Err(SaveError::Truncated)
     ));
     assert!(matches!(
-        save::decode(b"PNG\0not a save at all", &SimConfig::embedded().unwrap().with_fast_clock()),
+        save::decode(
+            b"PNG\0not a save at all",
+            &SimConfig::embedded().unwrap().with_fast_clock()
+        ),
         Err(SaveError::BadMagic)
     ));
 }
@@ -136,7 +142,11 @@ fn recovers_from_backup_and_sets_corrupt_file_aside() {
 fn missing_save_is_reported_as_no_save() {
     let dir = temp_dir("missing");
     assert!(matches!(
-        save::load_with_recovery(&dir.join("world.sav"), 0, &SimConfig::embedded().unwrap().with_fast_clock()),
+        save::load_with_recovery(
+            &dir.join("world.sav"),
+            0,
+            &SimConfig::embedded().unwrap().with_fast_clock()
+        ),
         LoadOutcome::NoSave
     ));
 }

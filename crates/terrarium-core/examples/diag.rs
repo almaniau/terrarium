@@ -5,7 +5,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let extra: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
     let days: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(6);
-    let cfg = SimConfig::embedded().unwrap();
+    // Real-time clock by default; a 4th argument "fast" runs 20-minute days.
+    let mut cfg = SimConfig::embedded().unwrap();
+    if args.get(4).is_some_and(|a| a == "fast") {
+        cfg = cfg.with_fast_clock();
+    }
     let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(42);
     let mut s = SimState::new(seed, &cfg).unwrap();
     println!(
@@ -39,8 +43,9 @@ fn main() {
                 .count();
             let homes = s.villagers.iter().filter(|v| v.home.is_some()).count();
             println!(
-                "day {:>2} {:02}:{:02} {:?}  pop {:>3} kids {:>2} pairs {:>2}  food {:>3} rest {:>3} shelter {:>3} social {:>3} weak {weak:>3} | stock f{} w{} s{} | huts {}/{} housed {homes} | queue {}",
-                c.day,
+                "{} {:>2} {:02}:{:02} {:?}  pop {:>3} kids {:>2} pairs {:>2}  food {:>3} rest {:>3} shelter {:>3} social {:>3} weak {weak:>3} | stock f{} w{} s{} | huts {}/{} housed {homes} | queue {}",
+                c.date.month_name(),
+                c.date.day,
                 c.minute_of_day / 60,
                 c.minute_of_day % 60,
                 c.season,

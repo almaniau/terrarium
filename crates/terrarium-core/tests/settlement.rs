@@ -1,10 +1,10 @@
 //! M4b: the settlement grows. Tiers, farms and crops, storehouses, wells,
-//! and the planner that decides what to build next.
+//! the planner that decides what to build next, and naming.
 
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::Event;
 use terrarium_core::save;
-use terrarium_core::settlement::{self, Tier};
+use terrarium_core::settlement::{self, NAME_MAX_CHARS, NameError, Tier};
 use terrarium_core::terrain::{Resource, Terrain};
 use terrarium_core::time::{self, Season};
 use terrarium_core::world::ResKind;
@@ -523,6 +523,80 @@ fn farms_and_tiers_survive_save_and_load() {
     steps(&mut s, &cfg, 2000);
     steps(&mut back, &cfg, 2000);
     assert_eq!(back.hash(), s.hash(), "diverged after load");
+}
+
+// ------------------------------------------------------------ naming
+
+fn last_event(s: &SimState) -> Option<&Event> {
+    s.chronicle.entries().next_back().map(|e| &e.event)
+}
+
+#[test]
+fn renaming_a_villager_is_free_and_chronicled() {
+    let (_, mut s) = new_sim(42);
+    let id = s.villagers[2].id;
+    let old = s.villagers[2].name.clone();
+    let influence = s.player.influence();
+    assert_eq!(s.rename_villager(id, "Ada"), Ok(()));
+    assert_eq!(s.villager(id).unwrap().name, "Ada");
+    assert_eq!(s.player.influence(), influence, "naming costs nothing");
+    assert_eq!(
+        last_event(&s),
+        Some(&Event::Renamed {
+            id,
+            old,
+            new: "Ada".into()
+        })
+    );
+}
+
+#[test]
+fn names_are_trimmed_and_checked() {
+    assert_eq!(settlement::clean_name("  Bo  "), Ok("Bo".to_string()));
+    assert_eq!(settlement::clean_name(""), Err(NameError::Empty));
+    assert_eq!(settlement::clean_name("   "), Err(NameError::Empty));
+    let longest = "é".repeat(NAME_MAX_CHARS);
+    assert_eq!(settlement::clean_name(&longest), Ok(longest.clone()));
+    let too_long = "a".repeat(NAME_MAX_CHARS + 1);
+    assert_eq!(settlement::clean_name(&too_long), Err(NameError::TooLong));
+    assert_eq!(settlement::clean_name("A\nB"), Err(NameError::BadChar));
+    assert_eq!(settlement::clean_name("A\tB"), Err(NameError::BadChar));
+    for e in [NameError::Empty, NameError::TooLong, NameError::BadChar] {
+        assert!(!e.message().is_empty());
+    }
+}
+
+#[test]
+fn bad_renames_change_nothing() {
+    let (_, mut s) = new_sim(42);
+    let id = s.villagers[0].id;
+    let before = s.hash();
+    assert_eq!(s.rename_villager(id, " "), Err(NameError::Empty));
+    assert_eq!(s.rename_villager(9_999, "Ada"), Err(NameError::NoSuchVillager));
+    assert_eq!(s.rename_settlement("\u{7}"), Err(NameError::BadChar));
+    let same = s.villagers[0].name.clone();
+    assert_eq!(s.rename_villager(id, &same), Ok(()), "same name is fine");
+    assert_eq!(s.hash(), before, "nothing changed, nothing chronicled");
+}
+
+#[test]
+fn renaming_the_settlement_is_chronicled_and_saved() {
+    let (cfg, mut s) = new_sim(42);
+    let old = s.settlement.name.clone();
+    assert_eq!(s.rename_settlement(" Brightwater "), Ok(()));
+    assert_eq!(s.settlement.name, "Brightwater");
+    assert_eq!(
+        last_event(&s),
+        Some(&Event::SettlementRenamed {
+            old,
+            new: "Brightwater".into()
+        })
+    );
+    let back = save::decode(&save::encode(&s, 0).unwrap(), &cfg)
+        .unwrap()
+        .sim;
+    assert_eq!(back.settlement.name, "Brightwater");
+    assert_eq!(back.hash(), s.hash());
 }
 
 // ------------------------------------------------------------ soak

@@ -5,7 +5,7 @@ use terrarium_core::hash::Fnv64;
 use terrarium_core::player::Command;
 use terrarium_core::save::{self, FORMAT_VERSION};
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
-use terrarium_core::{SimConfig, SimState};
+use terrarium_core::{SimConfig, SimState, Terrain};
 
 fn main() {
     let mut cfg = SimConfig::embedded().unwrap();
@@ -13,7 +13,8 @@ fn main() {
     // at the next day change (births forced on).
     cfg.life.birth_daily_ppm = 1_000_000;
     let mut s = SimState::new(42, &cfg).unwrap();
-    for t in 0..9_000 {
+    // Fields worth saving (v5+): run until the first farm has crops.
+    for t in 0..30_000 {
         // Player state worth saving (v3+): an active blessing, a cooldown,
         // spent influence, and a command still queued at save time.
         if t == 1_000 {
@@ -33,6 +34,9 @@ fn main() {
             s.camp.food = s.camp.food.max(100);
         }
         s.step(&cfg);
+        if t >= 9_000 && farmland(&s).is_some_and(|i| s.world.amount_at(i as usize) > 0) {
+            break;
+        }
     }
     s.command(Command::DropCache);
     let bytes = save::encode(&s, 1_765_000_000).unwrap();
@@ -77,4 +81,17 @@ fn main() {
         "camp {:?}",
         (s.camp.tile, s.camp.food, s.camp.wood, s.camp.stone)
     );
+    let kinds: Vec<&str> = s.buildings.iter().map(|b| b.kind.name()).collect();
+    println!("building kinds {kinds:?}");
+    println!(
+        "settlement {:?}  farmland {}",
+        s.settlement,
+        (0..s.world.len())
+            .filter(|&i| s.world.terrain_at(i) == Terrain::Farmland)
+            .count()
+    );
+}
+
+fn farmland(s: &SimState) -> Option<u32> {
+    (0..s.world.len() as u32).find(|&i| s.world.terrain_at(i as usize) == Terrain::Farmland)
 }

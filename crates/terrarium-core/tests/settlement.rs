@@ -11,6 +11,7 @@ use terrarium_core::world::ResKind;
 use terrarium_core::{SimConfig, SimState};
 
 const V4_FIXTURE: &[u8] = include_bytes!("fixtures/v4_seed42.sav");
+const V5_FIXTURE: &[u8] = include_bytes!("fixtures/v5_seed42.sav");
 
 fn new_sim(seed: u64) -> (SimConfig, SimState) {
     let cfg = SimConfig::embedded().unwrap();
@@ -476,6 +477,36 @@ fn v4_saves_migrate_with_a_settlement() {
     assert_eq!(
         s.settlement.tier,
         settlement::evaluate_tier(s.villagers.len() as u32, &s.buildings, &cfg.settlement)
+    );
+}
+
+#[test]
+fn v5_saves_keep_the_settlement_and_fields_exactly() {
+    let cfg = SimConfig::embedded().unwrap();
+    let loaded = save::decode(V5_FIXTURE, &cfg).expect("v5 fixture must load");
+    let s = &loaded.sim;
+    // Printed by examples/write_fixture.rs when the fixture was made.
+    assert_eq!(s.hash(), 0x08A4_9DFC_28EC_1171);
+    assert_eq!(s.world.hash(), 0xA124_2327_4DE7_C6B4);
+    assert_eq!(s.settlement.name, "Fernley");
+    assert_eq!(s.settlement.tier, Tier::Camp);
+    let farm = s
+        .buildings
+        .iter()
+        .find(|b| b.kind == BuildingKind::Farm && b.complete())
+        .expect("fixture has a finished farm");
+    let f = fields(s, farm.tile);
+    assert_eq!(f.len(), 8);
+    assert!(f.iter().all(|&i| s.world.resource_at(i) == Resource::Crop));
+    assert!(s.chronicle.entries().any(|e| e.event
+        == Event::Built {
+            kind: BuildingKind::Farm
+        }));
+    // Re-encoding reproduces the file byte for byte.
+    assert_eq!(
+        save::encode(s, loaded.saved_at_unix).unwrap(),
+        V5_FIXTURE,
+        "v5 encoding is not stable"
     );
 }
 

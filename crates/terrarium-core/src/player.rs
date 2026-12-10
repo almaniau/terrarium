@@ -491,6 +491,46 @@ mod tests {
         assert!(w.elevation_at(center as usize + 1) > before);
     }
 
+    /// A 32x32 world at elevation `e` (dry), with `r` at the center.
+    fn one_deposit(e: u8, r: Resource, c: &SimConfig) -> (World, usize) {
+        let n = 32 * 32;
+        let mut resource = vec![Resource::None; n];
+        let mut amount = vec![0; n];
+        let center = 16 * 32 + 16;
+        resource[center] = r;
+        amount[center] = 5;
+        let t = classify(e, 0, &c.worldgen);
+        let layers = crate::world::Layers {
+            elevation: vec![e; n],
+            moisture: vec![0; n],
+            terrain: vec![t; n],
+            resource,
+            amount,
+            wood: vec![0; n],
+        };
+        (World::new(32, 32, layers).unwrap(), center)
+    }
+
+    #[test]
+    fn resources_follow_worldgen_terrain_rules_when_land_moves() {
+        let c = cfg();
+        // Berries on grass just below the hills: raising makes hills, where
+        // berries never grow, so the bush goes.
+        let (mut w, i) = one_deposit(c.worldgen.hill_level - 1, Resource::Berries, &c);
+        assert_eq!(w.terrain_at(i), Terrain::Grass);
+        terraform(&mut w, i as u32, true, &[], &c);
+        assert_eq!(w.terrain_at(i), Terrain::Hills);
+        assert_eq!(w.resource_at(i), Resource::None);
+        assert!(w.availability_consistent());
+
+        // Stone on hills just below the mountains stays: it belongs there.
+        let (mut w, i) = one_deposit(c.worldgen.mountain_level - 1, Resource::Stone, &c);
+        assert_eq!(w.terrain_at(i), Terrain::Hills);
+        terraform(&mut w, i as u32, true, &[], &c);
+        assert_eq!(w.terrain_at(i), Terrain::Mountain);
+        assert_eq!(w.resource_at(i), Resource::Stone);
+    }
+
     #[test]
     fn landlocked_world_has_no_traveler_site() {
         let c = cfg();

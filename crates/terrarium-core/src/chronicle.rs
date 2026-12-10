@@ -58,6 +58,17 @@ pub enum Event {
     Built {
         kind: BuildingKind,
     },
+    /// The player renamed a villager.
+    Renamed {
+        id: u32,
+        old: String,
+        new: String,
+    },
+    /// The player renamed the settlement.
+    SettlementRenamed {
+        old: String,
+        new: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

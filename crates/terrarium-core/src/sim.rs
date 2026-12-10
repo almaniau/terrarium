@@ -13,7 +13,7 @@ use crate::hash::Fnv64;
 use crate::path::{Pathfinder, passable};
 use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
 use crate::rng::SplitMix64;
-use crate::settlement::{self, Settlement};
+use crate::settlement::{self, NameError, Settlement};
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season};
@@ -219,6 +219,35 @@ impl SimState {
             }
         }
         Some(v)
+    }
+
+    /// Give a villager a new name. Free and immediate (naming is a light
+    /// touch, not a power), and chronicled when the name changes.
+    pub fn rename_villager(&mut self, id: u32, name: &str) -> Result<(), NameError> {
+        let name = settlement::clean_name(name)?;
+        let i = self
+            .villagers
+            .binary_search_by_key(&id, |v| v.id)
+            .map_err(|_| NameError::NoSuchVillager)?;
+        if self.villagers[i].name == name {
+            return Ok(());
+        }
+        let old = std::mem::replace(&mut self.villagers[i].name, name.clone());
+        self.chronicle
+            .push(self.tick, Event::Renamed { id, old, new: name });
+        Ok(())
+    }
+
+    /// Give the settlement a new name. Free, immediate, and chronicled.
+    pub fn rename_settlement(&mut self, name: &str) -> Result<(), NameError> {
+        let name = settlement::clean_name(name)?;
+        if self.settlement.name == name {
+            return Ok(());
+        }
+        let old = std::mem::replace(&mut self.settlement.name, name.clone());
+        self.chronicle
+            .push(self.tick, Event::SettlementRenamed { old, new: name });
+        Ok(())
     }
 
     /// Queue a player command; it is applied at the start of the next tick.

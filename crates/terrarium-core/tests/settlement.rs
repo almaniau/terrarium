@@ -572,7 +572,10 @@ fn bad_renames_change_nothing() {
     let id = s.villagers[0].id;
     let before = s.hash();
     assert_eq!(s.rename_villager(id, " "), Err(NameError::Empty));
-    assert_eq!(s.rename_villager(9_999, "Ada"), Err(NameError::NoSuchVillager));
+    assert_eq!(
+        s.rename_villager(9_999, "Ada"),
+        Err(NameError::NoSuchVillager)
+    );
     assert_eq!(s.rename_settlement("\u{7}"), Err(NameError::BadChar));
     let same = s.villagers[0].name.clone();
     assert_eq!(s.rename_villager(id, &same), Ok(()), "same name is fine");

@@ -65,6 +65,45 @@ impl Settlement {
     }
 }
 
+/// Longest name the player may give, in characters.
+pub const NAME_MAX_CHARS: usize = 24;
+
+/// Why a name was refused. Refused names change nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameError {
+    Empty,
+    TooLong,
+    BadChar,
+    NoSuchVillager,
+}
+
+impl NameError {
+    pub fn message(self) -> &'static str {
+        match self {
+            NameError::Empty => "A name needs at least one letter",
+            NameError::TooLong => "That name is too long",
+            NameError::BadChar => "Names cannot hold tabs or line breaks",
+            NameError::NoSuchVillager => "That villager is gone",
+        }
+    }
+}
+
+/// A player-given name, trimmed. Up to `NAME_MAX_CHARS` characters, with no
+/// control characters.
+pub fn clean_name(raw: &str) -> Result<String, NameError> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(NameError::Empty);
+    }
+    if name.chars().any(char::is_control) {
+        return Err(NameError::BadChar);
+    }
+    if name.chars().count() > NAME_MAX_CHARS {
+        return Err(NameError::TooLong);
+    }
+    Ok(name.to_string())
+}
+
 pub fn make_name(cfg: &SettlementConfig, rng: &mut SplitMix64) -> String {
     let mut pick = |v: &[String]| v[rng.below(v.len() as u32) as usize].clone();
     let mut name = pick(&cfg.name_starts);

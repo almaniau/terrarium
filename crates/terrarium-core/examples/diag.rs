@@ -76,6 +76,8 @@ fn main() {
             terrarium_core::chronicle::Event::Arrived { .. } => "arrived",
             terrarium_core::chronicle::Event::TierReached { .. } => "tier",
             terrarium_core::chronicle::Event::Built { .. } => "built",
+            terrarium_core::chronicle::Event::Renamed { .. }
+            | terrarium_core::chronicle::Event::SettlementRenamed { .. } => "renamed",
         };
         *kinds.entry(k).or_default() += 1;
     }

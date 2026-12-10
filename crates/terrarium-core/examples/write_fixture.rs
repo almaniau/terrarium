@@ -4,16 +4,33 @@
 use terrarium_core::hash::Fnv64;
 use terrarium_core::player::Command;
 use terrarium_core::save::{self, FORMAT_VERSION};
+use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
 use terrarium_core::{SimConfig, SimState};
 
 fn main() {
-    let cfg = SimConfig::embedded().unwrap();
+    let mut cfg = SimConfig::embedded().unwrap();
+    // Lineage worth saving (v4+): one couple, made at tick 1000, has a child
+    // at the next day change (births forced on).
+    cfg.life.birth_daily_ppm = 1_000_000;
     let mut s = SimState::new(42, &cfg).unwrap();
-    for t in 0..2_000 {
+    for t in 0..9_000 {
         // Player state worth saving (v3+): an active blessing, a cooldown,
         // spent influence, and a command still queued at save time.
         if t == 1_000 {
             s.command(Command::BlessHarvest);
+            let housed: Vec<usize> = (0..s.villagers.len())
+                .filter(|&i| s.villagers[i].home.is_some())
+                .take(2)
+                .collect();
+            let (i, j) = (housed[0], housed[1]);
+            let (a, b) = (s.villagers[i].id, s.villagers[j].id);
+            for (k, mate) in [(i, b), (j, a)] {
+                let v = &mut s.villagers[k];
+                v.partner = Some(mate);
+                v.spawn_tick = s.tick;
+                v.age_days_at_spawn = 25 * DAYS_PER_YEAR_DEFAULT;
+            }
+            s.camp.food = s.camp.food.max(100);
         }
         s.step(&cfg);
     }
@@ -40,6 +57,14 @@ fn main() {
         s.buildings.len()
     );
     println!("sim_hash 0x{:016X}", s.hash());
+    println!(
+        "children {}  chronicle {}",
+        s.villagers
+            .iter()
+            .filter(|v| v.parents[0].is_some())
+            .count(),
+        s.chronicle.len()
+    );
     println!(
         "influence {}  effects {}  pending {}",
         s.player.influence(),

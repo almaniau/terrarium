@@ -12,6 +12,7 @@ use terrarium_core::villager::{DAYS_PER_YEAR_DEFAULT, NeedKind};
 use terrarium_core::{SimConfig, SimState};
 
 const V3_FIXTURE: &[u8] = include_bytes!("fixtures/v3_seed42.sav");
+const V4_FIXTURE: &[u8] = include_bytes!("fixtures/v4_seed42.sav");
 
 fn new_sim(seed: u64) -> (SimConfig, SimState) {
     let cfg = SimConfig::embedded().unwrap();
@@ -396,6 +397,36 @@ fn v3_save_migrates_with_empty_lineage() {
     let first = s.chronicle.entries().next().expect("empty chronicle");
     assert!(matches!(first.event, Event::RecordsBegin));
     assert_eq!(first.tick, s.tick);
+}
+
+#[test]
+fn v4_save_keeps_lineage_and_chronicle_exactly() {
+    let cfg = SimConfig::embedded().unwrap();
+    let loaded = save::decode(V4_FIXTURE, &cfg).expect("v4 fixture must load");
+    let s = &loaded.sim;
+    // Printed by examples/write_fixture.rs when the fixture was made.
+    assert_eq!(s.hash(), 0x7CD9_A88C_23F7_255B);
+    let kids: Vec<_> = s
+        .villagers
+        .iter()
+        .filter(|v| v.parents[0].is_some())
+        .collect();
+    assert_eq!(kids.len(), 1);
+    let [Some(a), Some(b)] = kids[0].parents else {
+        panic!("child without both parents");
+    };
+    assert_eq!(s.villager(a).unwrap().partner, Some(b));
+    let events: Vec<_> = s.chronicle.entries().map(|e| &e.event).collect();
+    assert!(matches!(
+        events[..],
+        [Event::Founded { .. }, Event::Born { .. }]
+    ));
+    // Re-encoding reproduces the file byte for byte.
+    assert_eq!(
+        save::encode(s, loaded.saved_at_unix).unwrap(),
+        V4_FIXTURE,
+        "v4 encoding is not stable"
+    );
 }
 
 // ---------------------------------------------------------------- long runs

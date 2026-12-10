@@ -409,3 +409,68 @@ fn v6_saves_keep_the_clock_exactly() {
         "v6 encoding is not stable"
     );
 }
+
+/// Two real weeks with no player help: a Hamlet within the first week, a
+/// farm, nobody starving, and still short of a Village (which should take
+/// about a month).
+fn soak_two_weeks(seed: u64) {
+    use terrarium_core::camp::BuildingKind;
+    use terrarium_core::settlement::Tier;
+    let cfg = real();
+    let mut s = SimState::new(seed, &cfg).unwrap();
+    let day = u64::from(cfg.time.ticks_per_day);
+    let mut hamlet_on = None;
+    for d in 1..=14 {
+        for _ in 0..day {
+            s.step(&cfg);
+        }
+        if hamlet_on.is_none() && s.settlement.tier >= Tier::Hamlet {
+            hamlet_on = Some(d);
+        }
+    }
+    let name = &s.settlement.name;
+    assert!(
+        hamlet_on.is_some_and(|d| d <= 7),
+        "seed {seed} ({name}): Hamlet on day {hamlet_on:?}"
+    );
+    // Growth paced for a Village in about a month: births are spaced 56
+    // life days (about 2.3 real days) apart.
+    assert!(
+        s.villagers.len() <= 20,
+        "seed {seed} ({name}): population {} by day 14 is too fast",
+        s.villagers.len()
+    );
+    assert!(
+        s.settlement.tier < Tier::Village,
+        "seed {seed} ({name}): {:?} by day 14 is too fast (pop {})",
+        s.settlement.tier,
+        s.villagers.len()
+    );
+    assert!(
+        s.buildings
+            .iter()
+            .any(|b| b.kind == BuildingKind::Farm && b.complete()),
+        "seed {seed}: no farm in two weeks"
+    );
+    let starving = s
+        .villagers
+        .iter()
+        .filter(|v| v.need(terrarium_core::villager::NeedKind::Food) == 0)
+        .count();
+    assert_eq!(starving, 0, "seed {seed}: {starving} starving");
+}
+
+#[test]
+fn soak_real_two_weeks_seed_42() {
+    soak_two_weeks(42);
+}
+
+#[test]
+fn soak_real_two_weeks_seed_7() {
+    soak_two_weeks(7);
+}
+
+#[test]
+fn soak_real_two_weeks_seed_1234() {
+    soak_two_weeks(1234);
+}

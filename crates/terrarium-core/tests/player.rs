@@ -9,6 +9,7 @@ use terrarium_core::terrain::{Resource, Terrain};
 use terrarium_core::{SimConfig, SimState};
 
 const V2_FIXTURE: &[u8] = include_bytes!("fixtures/v2_seed42.sav");
+const V3_FIXTURE: &[u8] = include_bytes!("fixtures/v3_seed42.sav");
 
 fn new_sim(seed: u64) -> (SimConfig, SimState) {
     let cfg = SimConfig::embedded().unwrap();
@@ -400,4 +401,25 @@ fn v2_save_loads_with_default_player_state() {
     );
     assert_eq!(s.player.influence(), cfg.powers.influence.start);
     assert!(s.player.effects().is_empty());
+}
+
+#[test]
+fn v3_save_keeps_player_state_exactly() {
+    let cfg = SimConfig::embedded().unwrap();
+    let loaded = save::decode(V3_FIXTURE, &cfg).expect("v3 fixture must load");
+    let mut s = loaded.sim;
+    // Printed by examples/write_fixture.rs when the fixture was made.
+    assert_eq!(s.hash(), 0x3E02_1736_8F4C_35A3);
+    assert_eq!(s.player.influence(), 36);
+    assert_eq!(s.player.effects().len(), 1, "blessing still active");
+    assert_eq!(
+        s.player.pending().collect::<Vec<_>>(),
+        vec![Command::DropCache]
+    );
+    let food = s.camp.food;
+    s.step(&cfg);
+    let out = s.take_outcomes();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].result, Ok(()));
+    assert!(s.camp.food >= food + cfg.powers.cache.food - 1);
 }

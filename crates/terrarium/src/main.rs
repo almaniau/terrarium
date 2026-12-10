@@ -423,6 +423,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
 
             controller.no_double_click = targeting.armed().is_some();
+            controller.typing = naming.is_some();
             let clicked =
                 controller.update(&mut camera, get_frame_time(), screen, world_size, |p| {
                     layout.contains(p)
@@ -449,7 +450,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     };
                 }
             }
-            if following && (controller.is_dragging() || CameraController::keys_panning()) {
+            if following && (controller.is_dragging() || controller.keys_panning()) {
                 following = false;
             }
             if following && let Some(v) = selected.and_then(|id| sim.villager(id)) {

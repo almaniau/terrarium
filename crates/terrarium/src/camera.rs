@@ -195,6 +195,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pan_keys_steer_the_view_unless_typing() {
+        let mut c = CameraController::default();
+        assert_eq!(c.pan_dir(|k| k == KeyCode::A), vec2(-1.0, 0.0));
+        assert_eq!(
+            c.pan_dir(|k| k == KeyCode::Down || k == KeyCode::D),
+            vec2(1.0, 1.0)
+        );
+        assert_eq!(c.pan_dir(|_| false), Vec2::ZERO);
+        // While the rename box is open, letters are typing, not panning.
+        c.typing = true;
+        assert_eq!(c.pan_dir(|k| k == KeyCode::A), Vec2::ZERO);
+        assert_eq!(c.pan_dir(|k| k == KeyCode::Up), Vec2::ZERO);
+    }
+
+    #[test]
     fn follow_eases_toward_target_without_overshoot() {
         let target = vec2(10.0, -4.0);
         let mut cam = Camera::new(Vec2::ZERO, 16.0);

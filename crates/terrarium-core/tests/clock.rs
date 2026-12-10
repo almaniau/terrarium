@@ -385,3 +385,27 @@ fn the_clock_survives_save_and_load() {
     assert_eq!(back.clock, s.clock);
     assert_eq!(back.hash(), s.hash());
 }
+
+#[test]
+fn v6_saves_keep_the_clock_exactly() {
+    const V6_FIXTURE: &[u8] = include_bytes!("fixtures/v6_seed42.sav");
+    let cfg = fast();
+    let loaded = save::decode(V6_FIXTURE, &cfg).expect("v6 fixture must load");
+    let s = &loaded.sim;
+    // Printed by examples/write_fixture.rs when the fixture was made.
+    assert_eq!(s.hash(), 0xFEE1_AD8F_A2D8_DC8D);
+    assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
+    assert_eq!(s.tick, 9_500);
+    assert_eq!(
+        s.clock,
+        WorldClock::starting_at(1_796_061_600, -8 * HOUR as i32, Hemisphere::South)
+    );
+    assert_eq!(loaded.saved_at_unix, 1_796_130_000);
+    assert_eq!(s.clock.unix_at(s.tick, &cfg.time), 1_796_130_000);
+    // Re-encoding reproduces the file byte for byte.
+    assert_eq!(
+        save::encode(s, loaded.saved_at_unix).unwrap(),
+        V6_FIXTURE,
+        "v6 encoding is not stable"
+    );
+}

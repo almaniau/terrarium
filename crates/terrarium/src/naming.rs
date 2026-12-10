@@ -1,6 +1,78 @@
 //! The rename box (N): a one-line text entry for a villager's or the
 //! settlement's name. Naming is free and applies as soon as it is saved.
 
+use terrarium_core::SimState;
+use terrarium_core::settlement::{NAME_MAX_CHARS, NameError};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameTarget {
+    Villager(u32),
+    Settlement,
+}
+
+#[derive(Clone, Debug)]
+pub struct NameEntry {
+    target: NameTarget,
+    old: String,
+    text: String,
+}
+
+impl NameEntry {
+    pub fn for_villager(sim: &SimState, id: u32) -> Option<Self> {
+        let name = sim.villager(id)?.name.clone();
+        Some(Self {
+            target: NameTarget::Villager(id),
+            text: name.clone(),
+            old: name,
+        })
+    }
+
+    pub fn for_settlement(sim: &SimState) -> Self {
+        let name = sim.settlement.name.clone();
+        Self {
+            target: NameTarget::Settlement,
+            text: name.clone(),
+            old: name,
+        }
+    }
+
+    pub fn target(&self) -> NameTarget {
+        self.target
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn prompt(&self) -> String {
+        format!("Rename {}", self.old)
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+    }
+
+    /// Add a character. Only printable ASCII (what the built-in font draws)
+    /// is taken, up to the name length limit.
+    pub fn type_char(&mut self, c: char) {
+        if (' '..='~').contains(&c) && self.text.chars().count() < NAME_MAX_CHARS {
+            self.text.push(c);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        self.text.pop();
+    }
+
+    /// Apply the name. On error nothing changes and the box can stay open.
+    pub fn commit(&self, sim: &mut SimState) -> Result<(), NameError> {
+        match self.target {
+            NameTarget::Villager(id) => sim.rename_villager(id, &self.text),
+            NameTarget::Settlement => sim.rename_settlement(&self.text),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

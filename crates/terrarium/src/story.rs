@@ -2,6 +2,169 @@
 //! the settlement's label. Pure functions, so the wording is unit-tested and
 //! the drawing code only lays text out.
 
+use terrarium_core::camp::{self, Building, BuildingKind};
+use terrarium_core::chronicle::{Entry, Event};
+use terrarium_core::settlement::Settlement;
+use terrarium_core::terrain::Terrain;
+use terrarium_core::time::{self, TimeConfig};
+use terrarium_core::villager::Villager;
+use terrarium_core::{SimConfig, SimState};
+
+/// One chronicle event as a sentence, without the date.
+pub fn event_text(e: &Event) -> String {
+    match e {
+        Event::Founded { .. } => "The band made camp".into(),
+        Event::RecordsBegin => "Records begin".into(),
+        Event::NewYear { year } => format!("Year {year} begins"),
+        Event::Born { name, parents, .. } => {
+            format!("{name} was born to {} and {}", parents[0], parents[1])
+        }
+        Event::Partnered { a, b } => format!("{a} and {b} became partners"),
+        Event::Died { name, age, .. } => format!("{name} died at {age}"),
+        Event::Left { name, .. } => format!("{name} left to find food"),
+        Event::Arrived { name, .. } => format!("{name} arrived as a traveler"),
+        Event::TierReached { tier } => format!("The settlement became a {}", tier.name()),
+        Event::Built { kind } => {
+            format!("Villagers finished a {}", kind.name().to_lowercase())
+        }
+        Event::Renamed { old, new, .. } => format!("{old} is now called {new}"),
+        Event::SettlementRenamed { old, new } => format!("{old} was renamed {new}"),
+    }
+}
+
+/// "Year 2, Summer 3" for a tick.
+pub fn date_label(tick: u64, t: &TimeConfig) -> String {
+    let c = time::calendar(tick, t);
+    format!("Year {}, {} {}", c.year, c.season.name(), c.day_of_season)
+}
+
+/// A dated chronicle line.
+pub fn chronicle_line(e: &Entry, t: &TimeConfig) -> String {
+    format!("{}: {}", date_label(e.tick, t), event_text(&e.event))
+}
+
+/// "Fernley (Hamlet)" for the top bar.
+pub fn settlement_text(s: &Settlement) -> String {
+    format!("{} ({})", s.name, s.tier.name())
+}
+
+/// `text` cut to at most `max` characters, ending in "..." when cut (if
+/// there is room for it).
+pub fn fit_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    if max <= 3 {
+        return text.chars().take(max).collect();
+    }
+    let mut out: String = text.chars().take(max - 3).collect();
+    out.push_str("...");
+    out
+}
+
+/// "A", "A and B", or "A, B, and C".
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+fn name_of(sim: &SimState, id: u32) -> Option<String> {
+    sim.villager(id).map(|v| v.name.clone())
+}
+
+/// Partner, parents, and children of `v`, one line each.
+pub fn lineage_lines(sim: &SimState, v: &Villager, cfg: &SimConfig) -> Vec<String> {
+    let partner = if v.is_child(sim.tick, cfg) {
+        "Partner: none (child)".to_string()
+    } else {
+        match v.partner {
+            Some(p) => format!(
+                "Partner: {}",
+                name_of(sim, p).unwrap_or_else(|| "one now gone".into())
+            ),
+            None => "Partner: none".to_string(),
+        }
+    };
+
+    let parents = match v.parents {
+        [None, None] => "Parents: first of the line".to_string(),
+        ids => {
+            let names: Vec<String> = ids
+                .iter()
+                .flatten()
+                .map(|&p| name_of(sim, p).unwrap_or_else(|| "one now gone".into()))
+                .collect();
+            if names.iter().all(|n| n == "one now gone") && names.len() == 2 {
+                "Parents: both now gone".to_string()
+            } else {
+                format!("Parents: {}", join_names(&names))
+            }
+        }
+    };
+
+    let living: Vec<String> = sim
+        .villagers
+        .iter()
+        .filter(|c| c.parents.contains(&Some(v.id)))
+        .map(|c| c.name.clone())
+        .collect();
+    let gone = (v.children as usize).saturating_sub(living.len());
+    let children = match (living.is_empty(), gone) {
+        (true, 0) => "Children: none".to_string(),
+        (true, g) => format!("Children: {g} gone"),
+        (false, 0) => format!("Children: {}", living.join(", ")),
+        (false, g) => format!("Children: {} and {g} gone", living.join(", ")),
+    };
+    vec![partner, parents, children]
+}
+
+/// What a building is and how it is doing, one line each.
+pub fn building_lines(sim: &SimState, b: &Building, cfg: &SimConfig) -> Vec<String> {
+    let name = b.kind.name();
+    if !b.complete() {
+        let pct = u64::from(b.progress) * 100 / u64::from(b.required.max(1));
+        return vec![
+            format!("{name} (building, {pct}%)"),
+            "Villagers are building it".to_string(),
+        ];
+    }
+    let detail = match b.kind {
+        BuildingKind::Hut => {
+            let names: Vec<String> = b
+                .residents
+                .iter()
+                .filter_map(|&id| name_of(sim, id))
+                .collect();
+            if names.is_empty() {
+                "Nobody lives here yet".to_string()
+            } else {
+                format!("Home to {}", join_names(&names))
+            }
+        }
+        BuildingKind::Farm => {
+            let fields: Vec<u32> = camp::neighbors8(&sim.world, b.tile)
+                .into_iter()
+                .filter(|&t| sim.world.terrain_at(t as usize) == Terrain::Farmland)
+                .collect();
+            let food: u32 = fields
+                .iter()
+                .map(|&t| u32::from(sim.world.amount_at(t as usize)))
+                .sum();
+            format!("Fields: {}, food ready: {food}", fields.len())
+        }
+        BuildingKind::Storehouse => "Villagers drop off and take goods here".to_string(),
+        BuildingKind::Well => format!(
+            "Waters farms within {} tiles",
+            cfg.buildings.crops.well_radius
+        ),
+    };
+    vec![name.to_string(), detail]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

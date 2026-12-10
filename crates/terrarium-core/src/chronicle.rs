@@ -1,0 +1,96 @@
+//! The chronicle: an automatic history of the settlement (SPEC 5.7).
+//!
+//! Entries are structured events, not text, so saves stay small and the
+//! wording can change without touching save files. Names are copied into
+//! each entry because the villager may be gone by the time it is read.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+/// Entries kept; older ones are dropped first.
+pub const CHRONICLE_CAP: u32 = 1_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// A new world's band made camp at this tile.
+    Founded {
+        camp: u32,
+    },
+    /// The record starts here (a save from before the chronicle existed).
+    RecordsBegin,
+    NewYear {
+        year: u32,
+    },
+    Born {
+        id: u32,
+        name: String,
+        parents: [String; 2],
+    },
+    Partnered {
+        a: String,
+        b: String,
+    },
+    Died {
+        id: u32,
+        name: String,
+        age: u32,
+    },
+    /// Left after going hungry too long.
+    Left {
+        id: u32,
+        name: String,
+    },
+    /// Arrived as a traveler.
+    Arrived {
+        id: u32,
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    pub tick: u64,
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chronicle {
+    cap: u32,
+    entries: VecDeque<Entry>,
+}
+
+impl Default for Chronicle {
+    fn default() -> Self {
+        Self::with_cap(CHRONICLE_CAP)
+    }
+}
+
+impl Chronicle {
+    pub fn with_cap(cap: u32) -> Self {
+        Self {
+            cap: cap.max(1),
+            entries: VecDeque::new(),
+        }
+    }
+
+    pub fn push(&mut self, tick: u64, event: Event) {
+        while self.entries.len() >= self.cap as usize {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(Entry { tick, event });
+    }
+
+    /// Oldest first.
+    pub fn entries(&self) -> impl DoubleEndedIterator<Item = &Entry> + ExactSizeIterator {
+        self.entries.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}

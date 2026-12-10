@@ -3,8 +3,10 @@
 
 pub mod ai;
 pub mod camp;
+pub mod chronicle;
 pub mod config;
 pub mod hash;
+pub mod life;
 pub mod path;
 pub mod player;
 pub mod rng;

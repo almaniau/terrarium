@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai::{self, Ctx, PathRequest, Seen};
 use crate::camp::{self, Building, Camp};
+use crate::chronicle::{Chronicle, Event};
 use crate::config::{EcologyConfig, SimConfig};
 use crate::hash::Fnv64;
 use crate::path::{Pathfinder, passable};
@@ -18,6 +19,7 @@ use crate::time::{self, Calendar, Season};
 use crate::villager::{Good, Villager};
 use crate::world::{World, WorldError};
 use crate::worldgen;
+use crate::{life, save};
 
 pub const TICKS_PER_SECOND: u32 = 10;
 const SIM_SALT: u64 = 0x5133_D00D_0000_0001;
@@ -29,7 +31,7 @@ pub struct SimState {
     pub seed: u64,
     pub tick: u64,
     pub world: World,
-    rng: SplitMix64,
+    pub(crate) rng: SplitMix64,
     /// Sorted by id (ids only increase).
     pub villagers: Vec<Villager>,
     pub next_villager_id: u32,
@@ -37,6 +39,8 @@ pub struct SimState {
     pub buildings: Vec<Building>,
     pub next_building_id: u32,
     path_queue: VecDeque<PathRequest>,
+    /// History of the settlement (save v4+).
+    pub chronicle: Chronicle,
     /// Influence, queued commands, cooldowns, and lasting effects. Real
     /// state, but saved as its own block after the rest (save format v3) so
     /// v2 saves still decode; `hash()` includes it.
@@ -97,9 +101,11 @@ impl SimState {
             buildings: Vec::new(),
             next_building_id: 0,
             path_queue: VecDeque::new(),
+            chronicle: Chronicle::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         };
+        s.chronicle.push(tick, Event::Founded { camp: s.camp.tile });
         s.spawn_villagers(
             cfg.villagers.band_size,
             cfg.villagers.spawn_radius,
@@ -140,6 +146,47 @@ impl SimState {
             let v = Villager::spawn(id, tile, self.tick, self.world.width(), rng, &cfg.villagers);
             self.villagers.push(v);
         }
+    }
+
+    /// Rebuild a v2/v3 body (before lineage and the chronicle) as current
+    /// state. The chronicle starts at the save's tick.
+    pub(crate) fn from_v2(old: save::v2::SimStateV2, cfg: &SimConfig) -> Self {
+        let mut chronicle = Chronicle::default();
+        chronicle.push(old.tick, Event::RecordsBegin);
+        Self {
+            seed: old.seed,
+            tick: old.tick,
+            world: old.world,
+            rng: old.rng,
+            villagers: old.villagers.into_iter().map(Into::into).collect(),
+            next_villager_id: old.next_villager_id,
+            camp: old.camp,
+            buildings: old.buildings,
+            next_building_id: old.next_building_id,
+            path_queue: old.path_queue,
+            chronicle,
+            player: PlayerState::new(&cfg.powers),
+            rt: Runtime::default(),
+        }
+    }
+
+    /// Take a villager out of the world (death or departure), releasing its
+    /// claim, its place in a home, and its partner.
+    pub(crate) fn remove_villager(&mut self, id: u32) -> Option<Villager> {
+        let i = self.villagers.binary_search_by_key(&id, |v| v.id).ok()?;
+        let mut v = self.villagers.remove(i);
+        if self.rt.claims.len() == self.world.len() {
+            ai::end_task(&mut v, &mut self.rt.claims);
+        }
+        for b in &mut self.buildings {
+            b.residents.retain(|&r| r != id);
+        }
+        for o in &mut self.villagers {
+            if o.partner == Some(id) {
+                o.partner = None;
+            }
+        }
+        Some(v)
     }
 
     /// Queue a player command; it is applied at the start of the next tick.
@@ -210,7 +257,12 @@ impl SimState {
                 let w = self.world.width();
                 let mut v = Villager::spawn(id, site, self.tick, w, &mut self.rng, &cfg.villagers);
                 v.prev_fp = v.fp(w);
+                let event = Event::Arrived {
+                    id,
+                    name: v.name.clone(),
+                };
                 self.villagers.push(v);
+                self.chronicle.push(self.tick, event);
             }
             Command::BlessHarvest => {
                 let b = &cfg.powers.bless;
@@ -295,10 +347,15 @@ impl SimState {
         if cal.season != prev.season {
             self.world.touch_all();
         }
+        if cal.year != prev.year {
+            let year = u32::try_from(cal.year).unwrap_or(u32::MAX);
+            self.chronicle.push(self.tick, Event::NewYear { year });
+        }
         if cal.day != prev.day {
             for v in &mut self.villagers {
                 v.failed_targets.clear();
             }
+            life::new_day(self, cfg);
         }
 
         for (serial, cmd) in self.player.take_pending() {
@@ -373,6 +430,7 @@ impl SimState {
             claims: &mut rt.claims,
             path_queue: &mut self.path_queue,
             cfg,
+            tick: self.tick,
             cal,
             night: time::is_night(cal.minute_of_day),
             population: self.villagers.len() as u32,
@@ -408,6 +466,7 @@ impl SimState {
             claims: &mut self.rt.claims,
             path_queue: &mut self.path_queue,
             cfg,
+            tick: self.tick,
             cal,
             night: time::is_night(cal.minute_of_day),
             population: self.villagers.len() as u32,

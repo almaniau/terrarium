@@ -301,7 +301,17 @@ fn reclassify(world: &mut World, idx: usize, cfg: &SimConfig) {
     if band(new) == band(old) {
         return;
     }
-    if new.is_water() {
+    // A deposit stays only where worldgen could have placed it (water
+    // allows none), so stone survives hills becoming mountain but berries
+    // do not survive grass becoming hills.
+    let r = world.resource_at(idx);
+    let allowed = !new.is_water()
+        && cfg
+            .worldgen
+            .resources
+            .iter()
+            .any(|d| d.kind == r && d.terrains.contains(&new));
+    if r != Resource::None && !allowed {
         world.clear_resource(idx);
     }
     if new == Terrain::Forest {

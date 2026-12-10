@@ -1,0 +1,72 @@
+use std::collections::BTreeMap;
+use terrarium_core::villager::NeedKind;
+use terrarium_core::{SimConfig, SimState};
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let extra: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let days: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(6);
+    let cfg = SimConfig::embedded().unwrap();
+    let seed: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(42);
+    let mut s = SimState::new(seed, &cfg).unwrap();
+    println!(
+        "camp {} terrain {:?}",
+        s.camp.tile,
+        s.world.terrain_at(s.camp.tile as usize)
+    );
+    if extra > 0 {
+        s.populate(extra, &cfg);
+    }
+    let tpd = u64::from(cfg.time.ticks_per_day);
+    let mut acts: BTreeMap<&str, u64> = BTreeMap::new();
+    let t0 = std::time::Instant::now();
+    for t in 1..=days * tpd {
+        s.step(&cfg);
+        if t % 50 == 0 {
+            for v in &s.villagers {
+                *acts.entry(v.task.action.name()).or_default() += 1;
+            }
+        }
+        if t % (tpd / 4) == 0 {
+            let c = s.calendar(&cfg);
+            let n = s.villagers.len() as u64;
+            let avg = |k: NeedKind| {
+                s.villagers.iter().map(|v| v.need(k) as u64).sum::<u64>() / n / 10_000
+            };
+            let weak = s
+                .villagers
+                .iter()
+                .filter(|v| v.need(NeedKind::Food) == 0)
+                .count();
+            let homes = s.villagers.iter().filter(|v| v.home.is_some()).count();
+            println!(
+                "day {:>2} {:02}:{:02} {:?}  food {:>3} rest {:>3} shelter {:>3} social {:>3} weak {weak:>3} | stock f{} w{} s{} | huts {}/{} housed {homes} | queue {}",
+                c.day,
+                c.minute_of_day / 60,
+                c.minute_of_day % 60,
+                c.season,
+                avg(NeedKind::Food),
+                avg(NeedKind::Rest),
+                avg(NeedKind::Shelter),
+                avg(NeedKind::Social),
+                s.camp.food,
+                s.camp.wood,
+                s.camp.stone,
+                s.buildings.iter().filter(|b| b.complete()).count(),
+                s.buildings.len(),
+                s.path_queue_len()
+            );
+        }
+    }
+    let el = t0.elapsed().as_secs_f64();
+    let total: u64 = acts.values().sum();
+    for (k, v) in &acts {
+        println!("  {k:<14} {:>5.1}%", *v as f64 * 100.0 / total as f64);
+    }
+    println!(
+        "ticks {} in {:.2}s = {:.1} us/tick; path {:?}",
+        days * tpd,
+        el,
+        el * 1e6 / (days * tpd) as f64,
+        s.path_stats()
+    );
+}

@@ -1,12 +1,18 @@
 //! Terrarium simulation core. No windowing or rendering dependencies, so it
 //! runs headless for tests, benchmarks, and offline catch-up.
 
+pub mod ai;
+pub mod camp;
 pub mod config;
 pub mod hash;
+pub mod path;
 pub mod rng;
 pub mod save;
 pub mod sim;
+pub mod spatial;
 pub mod terrain;
+pub mod time;
+pub mod villager;
 pub mod world;
 pub mod worldgen;
 

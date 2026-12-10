@@ -4,9 +4,11 @@ mod bench;
 mod camera;
 mod clock;
 mod debug;
+mod font;
 mod pacing;
 mod platform;
 mod render;
+mod ui;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,9 +23,12 @@ use terrarium_core::{SimConfig, SimState};
 use camera::{Camera, CameraController};
 use clock::SimClock;
 use debug::DebugOverlay;
+use font::Font;
 use pacing::FramePacer;
 use render::ChunkCache;
+use render::entities;
 use render::paint::{DEEP, icon_rgba};
+use ui::{Layout, SPEEDS, Ui, UiAction};
 
 #[global_allocator]
 static GLOBAL: debug::CountingAlloc = debug::CountingAlloc;
@@ -33,14 +38,22 @@ const MAX_TICKS_PER_FRAME: u32 = 20;
 const BAKES_PER_FRAME: u32 = 4;
 const NOTICE_SECONDS: f64 = 8.0;
 const DEFAULT_BENCH_TICKS: u64 = 36_000; // one real hour at 10 Hz
+const DEFAULT_BENCH_VILLAGERS: u32 = 500;
+/// Night tint strength at full darkness.
+const NIGHT_ALPHA: f32 = 0.55;
+/// Initial zoom in screen pixels per tile.
+const START_SCALE: f32 = 20.0;
 
 const USAGE: &str = "\
-usage: terrarium [--seed N] [--new] [--save PATH] [--bench [TICKS]]
+usage: terrarium [--seed N] [--new] [--save PATH] [--bench [TICKS]] [--villagers N]
   --seed N        world seed for a new world (ignored when a save is loaded)
   --new           start a new world; an existing save is kept as <save>.replaced-<unix time>
   --save PATH     save file location (default: <user data dir>/Terrarium/world.sav)
   --bench [TICKS] headless benchmark, default 36000 ticks; prints timings and exits
-controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center, F3 debug overlay";
+  --villagers N   population for --bench (default 500)
+controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
+          click a villager to inspect, Esc to close, Space to pause,
+          1/2/3 for 1x/4x/16x speed, F3 debug overlay";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -48,6 +61,7 @@ struct Args {
     new_world: bool,
     save: Option<PathBuf>,
     bench_ticks: Option<u64>,
+    bench_villagers: Option<u32>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -69,6 +83,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                         Err(_) => pending = Some(next),
                     }
                 }
+            }
+            "--villagers" => {
+                let v = it.next().ok_or("--villagers needs a value")?;
+                a.bench_villagers =
+                    Some(v.parse().map_err(|_| format!("bad villager count: {v}"))?);
             }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument: {other}")),
@@ -120,7 +139,7 @@ fn load_or_create(args: &Args, cfg: &SimConfig, path: &Path) -> (SimState, Optio
         }
         return new_world(None);
     }
-    match save::load_with_recovery(path, unix_now()) {
+    match save::load_with_recovery(path, unix_now(), cfg) {
         LoadOutcome::NoSave => new_world(None),
         LoadOutcome::Loaded(l) => (l.sim, None),
         LoadOutcome::RecoveredFromBackup {
@@ -161,10 +180,11 @@ fn write_save(path: &Path, sim: &SimState) -> Result<(), save::SaveError> {
 }
 
 fn window_conf() -> Conf {
+    let (window_width, window_height) = platform::initial_window_size(1280, 720);
     Conf {
         window_title: "Terrarium".into(),
-        window_width: 1280,
-        window_height: 720,
+        window_width,
+        window_height,
         // Render at native resolution; otherwise Windows bitmap-stretches the
         // window on scaled displays and the pixel art turns blurry.
         high_dpi: true,
@@ -177,17 +197,18 @@ fn window_conf() -> Conf {
     }
 }
 
-fn draw_notice(text: &str, screen: Vec2) {
-    let dims = measure_text(text, None, 22, 1.0);
-    let x = (screen.x - dims.width) * 0.5;
+fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2) {
+    let pad = 4.0 * s;
+    let (w, h) = (Font::width(text, s), 7.0 * s);
+    let (x, y) = ((screen.x - w) * 0.5, screen.y - h - 4.0 * pad);
     draw_rectangle(
-        x - 12.0,
-        screen.y - 56.0,
-        dims.width + 24.0,
-        36.0,
+        x - pad,
+        y - pad,
+        w + 2.0 * pad,
+        h + 2.0 * pad,
         Color::new(0.0, 0.0, 0.0, 0.6),
     );
-    draw_text(text, x, screen.y - 31.0, 22.0, WHITE);
+    font.draw(text, x, y, s, WHITE);
 }
 
 async fn game(args: Args, cfg: SimConfig, started: Instant) {
@@ -196,7 +217,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut notice = first_notice.map(|n| (n, get_time()));
 
     let world_size = vec2(sim.world.width() as f32, sim.world.height() as f32);
-    let mut camera = Camera::new(world_size * 0.5, 4.0);
+    // Open on the camp, close enough to see the villagers.
+    let w = sim.world.width();
+    let camp = vec2(
+        (sim.camp.tile % w) as f32 + 0.5,
+        (sim.camp.tile / w) as f32 + 0.5,
+    );
+    let mut camera = Camera::new(camp, START_SCALE);
     let mut controller = CameraController::default();
     let mut chunks = ChunkCache::new(&sim.world);
     let mut pacer = FramePacer::new();
@@ -205,6 +232,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut last_save = Instant::now();
     let mut first_frame = true;
     let sea = Color::from_rgba(DEEP[0], DEEP[1], DEEP[2], 255);
+    let font = Font::new();
+    let mut hud = Ui::new();
+    let mut speed = 0usize;
+    let mut selected: Option<u32> = None;
 
     prevent_quit();
     loop {
@@ -235,10 +266,51 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
 
         if window.renders() {
             let screen = vec2(screen_width(), screen_height());
+            let s = ui::ui_scale(screen_dpi_scale());
+            let alpha = clock.alpha();
+            if selected.is_some_and(|id| sim.villager(id).is_none()) {
+                selected = None;
+            }
+            let layout = Layout::new(screen, s, selected.is_some());
+
             if is_key_pressed(KeyCode::F3) {
                 overlay.visible = !overlay.visible;
             }
-            controller.update(&mut camera, get_frame_time(), screen, world_size);
+            if is_key_pressed(KeyCode::Escape) {
+                selected = None;
+            }
+            let mut ui_action = None;
+            if is_key_pressed(KeyCode::Space) {
+                ui_action = Some(UiAction::TogglePause);
+            }
+            for (key, i) in [(KeyCode::Key1, 0), (KeyCode::Key2, 1), (KeyCode::Key3, 2)] {
+                if is_key_pressed(key) {
+                    ui_action = Some(UiAction::SetSpeed(i));
+                }
+            }
+            if is_mouse_button_pressed(MouseButton::Left) {
+                ui_action = layout.click(Vec2::from(mouse_position())).or(ui_action);
+            }
+            match ui_action {
+                Some(UiAction::TogglePause) => clock.paused = !clock.paused,
+                Some(UiAction::SetSpeed(i)) => {
+                    speed = i;
+                    clock.set_speed(SPEEDS[i]);
+                    clock.paused = false;
+                }
+                Some(UiAction::CloseInspect) => selected = None,
+                Some(UiAction::Nothing) | None => {}
+            }
+
+            let clicked =
+                controller.update(&mut camera, get_frame_time(), screen, world_size, |p| {
+                    layout.contains(p)
+                });
+            if let Some(click) = clicked {
+                let world_pt = camera.screen_to_world(click, screen);
+                let radius = (8.0 / camera.scale).max(0.8);
+                selected = entities::pick_villager(&sim, world_pt, alpha, radius);
+            }
 
             clear_background(sea);
             let budget = if first_frame {
@@ -246,14 +318,34 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             } else {
                 BAKES_PER_FRAME
             };
-            chunks.update(&sim.world, &camera, screen, budget);
+            let cal = sim.calendar(&cfg);
+            chunks.update(&sim.world, cal.season, &camera, screen, budget);
             chunks.draw(&camera, screen);
+            let t = get_time();
+            entities::draw(&sim, &camera, screen, alpha, selected, t);
+
+            let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
+            if darkness > 0.0 {
+                draw_rectangle(
+                    0.0,
+                    0.0,
+                    screen.x,
+                    screen.y,
+                    Color::new(0.04, 0.06, 0.18, darkness * NIGHT_ALPHA),
+                );
+                entities::draw_lights(&sim, &camera, screen, darkness);
+            }
+
+            let layout = Layout::new(screen, s, selected.is_some());
+            let inspected = selected.and_then(|id| sim.villager(id));
+            let shown_speed = (!clock.paused).then_some(speed);
+            hud.draw(&layout, &font, &sim, &cfg, shown_speed, inspected);
             overlay.record_frame(get_frame_time() * 1e3);
-            overlay.draw(&sim, chunks.stats, window, &camera);
+            overlay.draw(&font, &layout, &sim, chunks.stats, window, &camera);
 
             if let Some((text, since)) = &notice {
-                if get_time() - since < NOTICE_SECONDS {
-                    draw_notice(text, screen);
+                if t - since < NOTICE_SECONDS {
+                    draw_notice(&font, s, text, screen);
                 } else {
                     notice = None;
                 }
@@ -296,7 +388,8 @@ fn main() -> ExitCode {
         }
     };
     if let Some(ticks) = args.bench_ticks {
-        bench::run(&cfg, args.seed.unwrap_or(42), ticks);
+        let villagers = args.bench_villagers.unwrap_or(DEFAULT_BENCH_VILLAGERS);
+        bench::run(&cfg, args.seed.unwrap_or(42), ticks, villagers);
         return ExitCode::SUCCESS;
     }
     macroquad::Window::from_config(window_conf(), game(args, cfg, started));
@@ -326,6 +419,10 @@ mod tests {
             Some(DEFAULT_BENCH_TICKS)
         );
         assert_eq!(parse("--bench 500").unwrap().bench_ticks, Some(500));
+        assert_eq!(
+            parse("--bench --villagers 50").unwrap().bench_villagers,
+            Some(50)
+        );
         let a = parse("--bench --seed 3").unwrap();
         assert_eq!(
             (a.bench_ticks, a.seed),
@@ -338,5 +435,6 @@ mod tests {
         assert!(parse("--wat").is_err());
         assert!(parse("--seed abc").is_err());
         assert!(parse("--seed").is_err());
+        assert!(parse("--villagers many").is_err());
     }
 }

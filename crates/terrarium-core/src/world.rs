@@ -17,33 +17,56 @@ pub struct World {
     moisture: Vec<u8>,
     terrain: Vec<Terrain>,
     resource: Vec<Resource>,
-    /// Bumped whenever a chunk's tiles change. Render-side invalidation only:
-    /// not saved and not part of the world hash.
+    /// Units left of `resource` on each tile.
+    amount: Vec<u8>,
+    /// Chops left on each forest tile; 0 elsewhere.
+    wood: Vec<u8>,
+    /// Bumped whenever a chunk's visuals change. Render-side invalidation
+    /// only: not saved and not part of the world hash.
     #[serde(skip)]
     chunk_rev: Vec<u32>,
+    /// Per chunk: count of tiles currently offering each `ResKind`. Derived
+    /// (rebuilt in `validate`), so not saved or hashed. Lets resource
+    /// searches skip empty chunks.
+    #[serde(skip)]
+    avail: Vec<[u16; 3]>,
+}
+
+/// Gatherable things a villager searches for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResKind {
+    Berries = 0,
+    Wood = 1,
+    Stone = 2,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("invalid world data: {0}")]
-pub struct WorldError(String);
+pub struct WorldError(pub String);
+
+/// The per-tile layers, in the order `World::new` takes them.
+pub struct Layers {
+    pub elevation: Vec<u8>,
+    pub moisture: Vec<u8>,
+    pub terrain: Vec<Terrain>,
+    pub resource: Vec<Resource>,
+    pub amount: Vec<u8>,
+    pub wood: Vec<u8>,
+}
 
 impl World {
-    pub fn new(
-        width: u32,
-        height: u32,
-        elevation: Vec<u8>,
-        moisture: Vec<u8>,
-        terrain: Vec<Terrain>,
-        resource: Vec<Resource>,
-    ) -> Result<Self, WorldError> {
+    pub fn new(width: u32, height: u32, l: Layers) -> Result<Self, WorldError> {
         let mut w = Self {
             width,
             height,
-            elevation,
-            moisture,
-            terrain,
-            resource,
+            elevation: l.elevation,
+            moisture: l.moisture,
+            terrain: l.terrain,
+            resource: l.resource,
+            amount: l.amount,
+            wood: l.wood,
             chunk_rev: Vec::new(),
+            avail: Vec::new(),
         };
         w.validate()?;
         Ok(w)
@@ -66,12 +89,115 @@ impl World {
             self.moisture.len(),
             self.terrain.len(),
             self.resource.len(),
+            self.amount.len(),
+            self.wood.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             return Err(WorldError(format!("layer lengths {lens:?}, expected {n}")));
         }
         self.chunk_rev = vec![0; (self.chunks_x() * self.chunks_y()) as usize];
+        self.avail = vec![[0; 3]; self.chunk_rev.len()];
+        for i in 0..n {
+            let f = self.flags(i);
+            let c = self.chunk_of(i);
+            for (k, count) in self.avail[c].iter_mut().enumerate() {
+                if f & (1 << k) != 0 {
+                    *count += 1;
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// Bit k set if the tile currently offers `ResKind` k.
+    fn flags(&self, i: usize) -> u8 {
+        let r = self.resource[i];
+        let a = self.amount[i] > 0;
+        u8::from(r == Resource::Berries && a)
+            | u8::from(self.terrain[i] == Terrain::Forest && self.wood[i] > 0) << 1
+            | u8::from(r == Resource::Stone && a) << 2
+    }
+
+    fn chunk_of(&self, i: usize) -> usize {
+        let (x, y) = self.xy(i);
+        ((y / CHUNK_SIZE) * self.chunks_x() + x / CHUNK_SIZE) as usize
+    }
+
+    /// Apply `f` to tile `i`, keeping availability counts in sync.
+    fn edit(&mut self, i: usize, f: impl FnOnce(&mut Self)) {
+        let before = self.flags(i);
+        f(self);
+        let after = self.flags(i);
+        if before != after {
+            let c = self.chunk_of(i);
+            for (k, count) in self.avail[c].iter_mut().enumerate() {
+                let (b, a) = (before & (1 << k) != 0, after & (1 << k) != 0);
+                if b && !a {
+                    *count -= 1;
+                } else if a && !b {
+                    *count += 1;
+                }
+            }
+        }
+    }
+
+    pub fn offers(&self, i: usize, kind: ResKind) -> bool {
+        self.flags(i) & (1 << kind as u8) != 0
+    }
+
+    /// Nearest tile (Chebyshev distance, ties by lowest index) within
+    /// `radius` of `from` that offers `kind` and passes `pred`. Visits chunks
+    /// nearest-first and skips chunks with nothing available.
+    pub fn nearest_offering(
+        &self,
+        kind: ResKind,
+        from: u32,
+        radius: u32,
+        mut pred: impl FnMut(u32) -> bool,
+    ) -> Option<u32> {
+        let (fx, fy) = self.xy(from as usize);
+        let cs = CHUNK_SIZE;
+        let gap = |lo: u32, v: u32| {
+            if v < lo {
+                lo - v
+            } else if v >= lo + cs {
+                v - (lo + cs - 1)
+            } else {
+                0
+            }
+        };
+        let mut chunks: Vec<(u32, u32, u32)> = Vec::new();
+        for cy in 0..self.chunks_y() {
+            for cx in 0..self.chunks_x() {
+                let d = gap(cx * cs, fx).max(gap(cy * cs, fy));
+                if d <= radius
+                    && self.avail[(cy * self.chunks_x() + cx) as usize][kind as usize] > 0
+                {
+                    chunks.push((d, cy, cx));
+                }
+            }
+        }
+        chunks.sort_unstable();
+        let mut best: Option<(u32, u32)> = None;
+        for (d, cy, cx) in chunks {
+            if best.is_some_and(|(bd, _)| d > bd) {
+                break;
+            }
+            for y in cy * cs..(cy + 1) * cs {
+                for x in cx * cs..(cx + 1) * cs {
+                    let dist = x.abs_diff(fx).max(y.abs_diff(fy));
+                    if dist > radius {
+                        continue;
+                    }
+                    let t = y * self.width + x;
+                    let cand = (dist, t);
+                    if best.is_none_or(|b| cand < b) && self.offers(t as usize, kind) && pred(t) {
+                        best = Some(cand);
+                    }
+                }
+            }
+        }
+        best.map(|(_, t)| t)
     }
 
     pub fn width(&self) -> u32 {
@@ -126,28 +252,84 @@ impl World {
         self.resource[idx]
     }
 
+    pub fn amount_at(&self, idx: usize) -> u8 {
+        self.amount[idx]
+    }
+
+    pub fn wood_at(&self, idx: usize) -> u8 {
+        self.wood[idx]
+    }
+
     pub fn terrain(&self, x: u32, y: u32) -> Terrain {
         self.terrain[self.idx(x, y)]
     }
 
     pub fn set_terrain(&mut self, idx: usize, t: Terrain) {
         if self.terrain[idx] != t {
-            self.terrain[idx] = t;
+            self.edit(idx, |w| w.terrain[idx] = t);
             self.touch(idx);
         }
     }
 
-    pub fn set_resource(&mut self, idx: usize, r: Resource) {
-        if self.resource[idx] != r {
-            self.resource[idx] = r;
+    /// Turn a tile into forest with `wood` chops available.
+    pub fn plant_forest(&mut self, idx: usize, wood: u8) {
+        self.edit(idx, |w| w.wood[idx] = wood);
+        self.set_terrain(idx, Terrain::Forest);
+    }
+
+    /// Take one unit of the tile's resource. Depleted berry bushes stay (and
+    /// regrow); depleted mineral deposits disappear.
+    pub fn take_resource(&mut self, idx: usize) -> Option<Resource> {
+        let r = self.resource[idx];
+        if r == Resource::None || self.amount[idx] == 0 {
+            return None;
+        }
+        self.edit(idx, |w| {
+            w.amount[idx] -= 1;
+            if w.amount[idx] == 0 && r != Resource::Berries {
+                w.resource[idx] = Resource::None;
+            }
+        });
+        if self.amount[idx] == 0 {
             self.touch(idx);
         }
+        Some(r)
+    }
+
+    /// Add one berry to a bush, up to `max`. Returns true if it grew.
+    pub fn regrow_berries(&mut self, idx: usize, max: u8) -> bool {
+        if self.resource[idx] != Resource::Berries || self.amount[idx] >= max {
+            return false;
+        }
+        self.edit(idx, |w| w.amount[idx] += 1);
+        if self.amount[idx] == 1 {
+            self.touch(idx);
+        }
+        true
+    }
+
+    /// One chop of a forest tile. The last chop clears it to grass.
+    pub fn chop(&mut self, idx: usize) -> bool {
+        if self.terrain[idx] != Terrain::Forest || self.wood[idx] == 0 {
+            return false;
+        }
+        self.edit(idx, |w| w.wood[idx] -= 1);
+        if self.wood[idx] == 0 {
+            self.set_terrain(idx, Terrain::Grass);
+        }
+        true
     }
 
     fn touch(&mut self, idx: usize) {
-        let (x, y) = self.xy(idx);
-        let c = ((y / CHUNK_SIZE) * self.chunks_x() + x / CHUNK_SIZE) as usize;
+        let c = self.chunk_of(idx);
         self.chunk_rev[c] = self.chunk_rev[c].wrapping_add(1);
+    }
+
+    /// Force every chunk to re-bake (e.g. on a season change).
+    pub fn touch_all(&mut self) {
+        for r in &mut self.chunk_rev {
+            *r = r.wrapping_add(1);
+        }
     }
 
     pub fn chunk_revision(&self, cx: u32, cy: u32) -> u32 {
@@ -181,6 +363,8 @@ impl World {
         for &r in &self.resource {
             h.bytes(&[r as u8]);
         }
+        h.bytes(&self.amount);
+        h.bytes(&self.wood);
     }
 
     pub fn hash(&self) -> u64 {
@@ -191,25 +375,40 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn flat(w: u32, h: u32) -> World {
+    pub(crate) fn flat(w: u32, h: u32) -> World {
         let n = (w * h) as usize;
         World::new(
             w,
             h,
-            vec![0; n],
-            vec![0; n],
-            vec![Terrain::Grass; n],
-            vec![Resource::None; n],
+            Layers {
+                elevation: vec![128; n],
+                moisture: vec![128; n],
+                terrain: vec![Terrain::Grass; n],
+                resource: vec![Resource::None; n],
+                amount: vec![0; n],
+                wood: vec![0; n],
+            },
         )
         .unwrap()
     }
 
     #[test]
     fn rejects_mismatched_layers() {
-        let r = World::new(32, 32, vec![0; 10], vec![], vec![], vec![]);
+        let r = World::new(
+            32,
+            32,
+            Layers {
+                elevation: vec![0; 10],
+                moisture: vec![],
+                terrain: vec![],
+                resource: vec![],
+                amount: vec![],
+                wood: vec![],
+            },
+        );
         assert!(r.is_err());
     }
 
@@ -231,5 +430,81 @@ mod tests {
         assert_eq!(w.neighbors4(w.idx(0, 0)).count(), 2);
         assert_eq!(w.neighbors4(w.idx(5, 0)).count(), 3);
         assert_eq!(w.neighbors4(w.idx(5, 5)).count(), 4);
+    }
+
+    #[test]
+    fn stone_deposit_depletes_and_disappears() {
+        let mut w = flat(32, 32);
+        w.resource[3] = Resource::Stone;
+        w.amount[3] = 2;
+        w.validate().unwrap();
+        assert_eq!(w.take_resource(3), Some(Resource::Stone));
+        assert_eq!(w.take_resource(3), Some(Resource::Stone));
+        assert_eq!(w.resource_at(3), Resource::None);
+        assert_eq!(w.take_resource(3), None);
+    }
+
+    #[test]
+    fn berries_deplete_then_regrow() {
+        let mut w = flat(32, 32);
+        w.resource[5] = Resource::Berries;
+        w.amount[5] = 1;
+        w.validate().unwrap();
+        assert!(w.take_resource(5).is_some());
+        assert_eq!(w.resource_at(5), Resource::Berries);
+        assert_eq!(w.take_resource(5), None);
+        assert!(w.regrow_berries(5, 3));
+        assert_eq!(w.amount_at(5), 1);
+    }
+
+    #[test]
+    fn availability_counts_track_edits_and_nearest_matches_brute_force() {
+        let mut w = flat(64, 64);
+        let mut rng = crate::rng::SplitMix64::new(4);
+        for _ in 0..300 {
+            let i = rng.below(64 * 64) as usize;
+            match rng.below(4) {
+                0 => w.plant_forest(i, 2),
+                1 => {
+                    let _ = w.chop(i);
+                }
+                2 => {
+                    w.edit(i, |w| {
+                        w.resource[i] = Resource::Berries;
+                        w.amount[i] = 1;
+                    });
+                }
+                _ => {
+                    let _ = w.take_resource(i);
+                }
+            }
+        }
+        let live = w.avail.clone();
+        w.validate().unwrap();
+        assert_eq!(live, w.avail, "incremental counts drifted from a rebuild");
+        for kind in [ResKind::Berries, ResKind::Wood] {
+            for from in [0u32, 1000, 2080, 4095] {
+                let got = w.nearest_offering(kind, from, 40, |_| true);
+                let (fx, fy) = (from % 64, from / 64);
+                let want = (0..64 * 64u32)
+                    .filter(|&t| w.offers(t as usize, kind))
+                    .map(|t| ((t % 64).abs_diff(fx).max((t / 64).abs_diff(fy)), t))
+                    .filter(|&(d, _)| d <= 40)
+                    .min()
+                    .map(|(_, t)| t);
+                assert_eq!(got, want, "{kind:?} from {from}");
+            }
+        }
+    }
+
+    #[test]
+    fn chopping_clears_forest() {
+        let mut w = flat(32, 32);
+        w.plant_forest(7, 2);
+        assert!(w.chop(7));
+        assert_eq!(w.terrain_at(7), Terrain::Forest);
+        assert!(w.chop(7));
+        assert_eq!(w.terrain_at(7), Terrain::Grass);
+        assert!(!w.chop(7));
     }
 }

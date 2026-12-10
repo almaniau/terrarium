@@ -2,3 +2,4 @@
 *.sav
 *.sav.bak
 *.sav.tmp
+!crates/terrarium-core/tests/fixtures/*.sav

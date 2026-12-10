@@ -1,0 +1,8 @@
+// Calendar. Embedded into the binary at build time.
+(
+    // 20 real minutes per in-game day at 10 ticks per second.
+    ticks_per_day: 12000,
+    days_per_season: 7,
+    // Clock time at tick 0, minutes after midnight (480 = 08:00).
+    start_minute: 480,
+)

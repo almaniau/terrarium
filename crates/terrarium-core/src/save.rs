@@ -8,8 +8,11 @@
 //!
 //! Migration: postcard is not self-describing, so every past format needs its
 //! own frozen type. Before changing the shape of anything reachable from
-//! `SimState`, copy the current types into a `v1` module, bump
-//! `FORMAT_VERSION`, and add a `1 => migrate_v1(..)` arm to `decode_body`.
+//! `SimState`, copy the current types into a `vN` module, bump
+//! `FORMAT_VERSION`, and add an `N => migrate_vN(..)` arm to `decode_body`.
+//!
+//! History: v1 (M1) terrain only. v2 (M2) adds resource amounts, wood,
+//! villagers, the camp, and buildings.
 
 use std::fs;
 use std::io::{self, Write};
@@ -17,21 +20,26 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::SimConfig;
+use crate::rng::SplitMix64;
 use crate::sim::SimState;
-use crate::world::WorldError;
+use crate::terrain::{Resource, Terrain};
+use crate::world::{Layers, World, WorldError};
+
+mod v1;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
-struct SaveV1Ref<'a> {
+struct SaveRef<'a> {
     saved_at_unix: u64,
     sim: &'a SimState,
 }
 
 #[derive(Deserialize)]
-struct SaveV1 {
+struct SaveV2 {
     saved_at_unix: u64,
     sim: SimState,
 }
@@ -63,7 +71,7 @@ pub enum SaveError {
 }
 
 pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> {
-    let body = postcard::to_stdvec(&SaveV1Ref { saved_at_unix, sim })?;
+    let body = postcard::to_stdvec(&SaveRef { saved_at_unix, sim })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -73,7 +81,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
     Ok(out)
 }
 
-pub fn decode(bytes: &[u8]) -> Result<Loaded, SaveError> {
+pub fn decode(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
     if bytes.len() < HEADER_LEN {
         return Err(if bytes.starts_with(&MAGIC) || bytes.len() < 4 {
             SaveError::Truncated
@@ -96,13 +104,14 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, SaveError> {
     if actual != expected {
         return Err(SaveError::Checksum { expected, actual });
     }
-    decode_body(version, body)
+    decode_body(version, body, cfg)
 }
 
-fn decode_body(version: u32, body: &[u8]) -> Result<Loaded, SaveError> {
+fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
     let mut loaded = match version {
-        1 => {
-            let s: SaveV1 = postcard::from_bytes(body)?;
+        1 => migrate_v1(postcard::from_bytes(body)?, cfg)?,
+        2 => {
+            let s: SaveV2 = postcard::from_bytes(body)?;
             Loaded {
                 sim: s.sim,
                 saved_at_unix: s.saved_at_unix,
@@ -113,6 +122,57 @@ fn decode_body(version: u32, body: &[u8]) -> Result<Loaded, SaveError> {
     };
     loaded.sim.validate()?;
     Ok(loaded)
+}
+
+/// v1 had terrain only. Fill resource amounts and wood from today's worldgen
+/// settings, then place the camp and band from the seed, deterministically.
+fn migrate_v1(s: v1::SaveV1, cfg: &SimConfig) -> Result<Loaded, SaveError> {
+    let old = s.sim.world;
+    let terrain: Vec<Terrain> = old.terrain.into_iter().map(Terrain::from).collect();
+    let resource: Vec<Resource> = old.resource.into_iter().map(Resource::from).collect();
+    let amount = resource
+        .iter()
+        .map(|&r| {
+            cfg.worldgen
+                .resources
+                .iter()
+                .find(|d| d.kind == r)
+                .map_or(0, |d| d.amount)
+        })
+        .collect();
+    let wood = terrain
+        .iter()
+        .map(|&t| {
+            if t == Terrain::Forest {
+                cfg.worldgen.forest_wood
+            } else {
+                0
+            }
+        })
+        .collect();
+    let world = World::new(
+        old.width,
+        old.height,
+        Layers {
+            elevation: old.elevation,
+            moisture: old.moisture,
+            terrain,
+            resource,
+            amount,
+            wood,
+        },
+    )?;
+    let sim = SimState::with_band(
+        s.sim.seed,
+        s.sim.tick,
+        world,
+        SplitMix64::new(s.sim.rng.state),
+        cfg,
+    );
+    Ok(Loaded {
+        sim,
+        saved_at_unix: s.saved_at_unix,
+    })
 }
 
 pub fn backup_path(main: &Path) -> PathBuf {
@@ -150,8 +210,8 @@ pub fn write(path: &Path, sim: &SimState, saved_at_unix: u64) -> Result<(), Save
     Ok(())
 }
 
-fn read(path: &Path) -> Result<Loaded, SaveError> {
-    decode(&fs::read(path)?)
+fn read(path: &Path, cfg: &SimConfig) -> Result<Loaded, SaveError> {
+    decode(&fs::read(path)?, cfg)
 }
 
 #[derive(Debug)]
@@ -180,9 +240,9 @@ pub enum LoadOutcome {
 /// `<path>.unreadable-<unix>`. Otherwise the next autosave would rotate it over
 /// the good backup. A save from a newer game version is set aside the same way,
 /// so this build never overwrites it.
-pub fn load_with_recovery(path: &Path, now_unix: u64) -> LoadOutcome {
+pub fn load_with_recovery(path: &Path, now_unix: u64, cfg: &SimConfig) -> LoadOutcome {
     let backup = backup_path(path);
-    let main_error = match read(path) {
+    let main_error = match read(path, cfg) {
         Ok(loaded) => return LoadOutcome::Loaded(loaded),
         Err(SaveError::Io(e)) if e.kind() == io::ErrorKind::NotFound && !backup.exists() => {
             return LoadOutcome::NoSave;
@@ -196,7 +256,7 @@ pub fn load_with_recovery(path: &Path, now_unix: u64) -> LoadOutcome {
     });
     let set_aside = set_aside.flatten();
 
-    match read(&backup) {
+    match read(&backup, cfg) {
         Ok(loaded) => LoadOutcome::RecoveredFromBackup {
             loaded,
             main_error,

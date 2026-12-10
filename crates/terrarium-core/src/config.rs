@@ -1,9 +1,13 @@
 //! Tunable game data, loaded from the RON files in `data/` (embedded at
 //! build time so the release stays a single executable).
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::ai::Action;
 use crate::terrain::{Resource, Terrain};
+use crate::time::TimeConfig;
+use crate::villager::{NeedKind, Trait};
 use crate::world::CHUNK_SIZE;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +33,8 @@ pub struct DepositConfig {
     pub deposits: u32,
     pub radius: u32,
     pub density_pct: u32,
+    /// Units per tile (berries regrow up to this).
+    pub amount: u8,
     pub terrains: Vec<Terrain>,
 }
 
@@ -45,6 +51,8 @@ pub struct WorldGenConfig {
     pub hill_level: u8,
     pub mountain_level: u8,
     pub forest_moisture: u8,
+    /// Chops per forest tile before it clears to grass.
+    pub forest_wood: u8,
     pub rivers: RiverConfig,
     pub resources: Vec<DepositConfig>,
 }
@@ -54,6 +62,116 @@ pub struct EcologyConfig {
     pub samples_per_tick: u32,
     pub forest_spread_ppm: u32,
     pub regrow_min_moisture: u8,
+    pub berry_regrow_ppm: u32,
+    /// Spring, summer, autumn, winter.
+    pub berry_season_pct: [u32; 4],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NeedRates {
+    pub food: u32,
+    pub rest: u32,
+    pub shelter: u32,
+    pub social: u32,
+}
+
+impl NeedRates {
+    pub fn get(&self, n: NeedKind) -> u32 {
+        match n {
+            NeedKind::Food => self.food,
+            NeedKind::Rest => self.rest,
+            NeedKind::Shelter => self.shelter,
+            NeedKind::Social => self.social,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StockTargets {
+    pub food_per_villager: u32,
+    pub wood_reserve: u32,
+    pub stone_reserve: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TraitDef {
+    pub kind: Trait,
+    pub action_pct: Vec<(Action, u32)>,
+    pub decay_pct: Vec<(NeedKind, u32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NameParts {
+    pub starts: Vec<String>,
+    pub middles: Vec<String>,
+    pub ends: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VillagerConfig {
+    pub band_size: u32,
+    pub spawn_radius: u32,
+    pub decide_every_ticks: u32,
+    pub decay: NeedRates,
+    pub winter_food_decay_pct: u32,
+    pub winter_shelter_decay_pct: u32,
+    pub sleep_restore_hut: u32,
+    pub sleep_restore_ground: u32,
+    pub home_shelter_restore: u32,
+    pub sleeping_shelter_restore: u32,
+    pub chat_restore: u32,
+    pub nearby_social_restore: u32,
+    pub nearby_radius: u32,
+    pub food_per_item: u32,
+    pub carry_capacity: u8,
+    pub work_ticks_per_unit: u32,
+    pub chat_ticks: u32,
+    pub build_work_per_tick: u32,
+    pub walk_speed: u32,
+    pub weak_speed_pct: u32,
+    pub search_radius: u32,
+    pub path_requests_per_tick: u32,
+    pub path_max_nodes: u32,
+    pub path_cache_entries: u32,
+    pub stock: StockTargets,
+    pub action_pct: Vec<(Action, u32)>,
+    pub traits: Vec<TraitDef>,
+    pub names: NameParts,
+}
+
+impl VillagerConfig {
+    /// Global percentage for `action` (100 if unlisted).
+    pub fn action_pct(&self, action: Action) -> u32 {
+        lookup_pct(&self.action_pct, action)
+    }
+
+    pub fn trait_def(&self, t: Trait) -> Option<&TraitDef> {
+        self.traits.iter().find(|d| d.kind == t)
+    }
+}
+
+/// Percentage for `key` in a small (key, pct) table; 100 if absent.
+pub fn lookup_pct<K: PartialEq>(table: &[(K, u32)], key: K) -> u32 {
+    table
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(100, |&(_, p)| p)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HutConfig {
+    pub wood: u32,
+    pub stone: u32,
+    pub work_ticks: u32,
+    pub capacity: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuildingConfig {
+    pub hut: HutConfig,
+    pub plan_every_ticks: u32,
+    pub max_radius: u32,
+    pub min_spacing: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +187,9 @@ pub enum ConfigError {
 
 const WORLDGEN_RON: &str = include_str!("../../../data/worldgen.ron");
 const ECOLOGY_RON: &str = include_str!("../../../data/ecology.ron");
+const TIME_RON: &str = include_str!("../../../data/time.ron");
+const VILLAGERS_RON: &str = include_str!("../../../data/villagers.ron");
+const BUILDINGS_RON: &str = include_str!("../../../data/buildings.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -116,16 +237,20 @@ impl WorldGenConfig {
     }
 }
 
-impl EcologyConfig {
-    pub fn parse(src: &str) -> Result<Self, ConfigError> {
-        ron::from_str(src).map_err(|source| ConfigError::Parse {
-            file: "ecology.ron",
-            source,
-        })
-    }
+fn parse_ron<T: DeserializeOwned>(src: &str, file: &'static str) -> Result<T, ConfigError> {
+    ron::from_str(src).map_err(|source| ConfigError::Parse { file, source })
+}
 
+fn invalid(file: &'static str, reason: &str) -> ConfigError {
+    ConfigError::Invalid {
+        file,
+        reason: reason.into(),
+    }
+}
+
+impl EcologyConfig {
     pub fn embedded() -> Result<Self, ConfigError> {
-        Self::parse(ECOLOGY_RON)
+        parse_ron(ECOLOGY_RON, "ecology.ron")
     }
 }
 
@@ -134,14 +259,63 @@ impl EcologyConfig {
 pub struct SimConfig {
     pub worldgen: WorldGenConfig,
     pub ecology: EcologyConfig,
+    pub time: TimeConfig,
+    pub villagers: VillagerConfig,
+    pub buildings: BuildingConfig,
 }
 
 impl SimConfig {
     pub fn embedded() -> Result<Self, ConfigError> {
-        Ok(Self {
+        let cfg = Self {
             worldgen: WorldGenConfig::embedded()?,
             ecology: EcologyConfig::embedded()?,
-        })
+            time: parse_ron(TIME_RON, "time.ron")?,
+            villagers: parse_ron(VILLAGERS_RON, "villagers.ron")?,
+            buildings: parse_ron(BUILDINGS_RON, "buildings.ron")?,
+        };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let t = &self.time;
+        if t.ticks_per_day < 24 || t.days_per_season == 0 || t.start_minute >= 1440 {
+            return Err(invalid(
+                "time.ron",
+                "need ticks_per_day >= 24, days_per_season >= 1, start_minute < 1440",
+            ));
+        }
+        let v = &self.villagers;
+        if v.band_size == 0
+            || v.decide_every_ticks == 0
+            || v.carry_capacity == 0
+            || v.walk_speed == 0
+            || v.work_ticks_per_unit == 0
+            || v.path_requests_per_tick == 0
+        {
+            return Err(invalid(
+                "villagers.ron",
+                "band_size, decide_every_ticks, carry_capacity, walk_speed, \
+                 work_ticks_per_unit, and path_requests_per_tick must be > 0",
+            ));
+        }
+        if v.names.starts.is_empty() || v.names.middles.is_empty() || v.names.ends.is_empty() {
+            return Err(invalid(
+                "villagers.ron",
+                "every name part list needs an entry",
+            ));
+        }
+        if v.traits.len() < 3 {
+            return Err(invalid("villagers.ron", "need at least 3 traits"));
+        }
+        let b = &self.buildings;
+        if b.hut.capacity == 0 || b.hut.work_ticks == 0 || b.plan_every_ticks == 0 {
+            return Err(invalid(
+                "buildings.ron",
+                "hut capacity, work_ticks, and plan_every_ticks must be > 0",
+            ));
+        }
+        Ok(())
     }
 }
 

@@ -1,6 +1,7 @@
 //! Procedural tile art. Pure CPU code (no GPU), so it is unit-testable.
 //! Every pixel is drawn in code: no external or third-party assets.
 
+use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
 
 /// Texels per tile in the baked chunk texture.
@@ -25,15 +26,70 @@ const SNOW: Rgb = [238, 240, 244];
 const FOAM: Rgb = [206, 230, 236];
 const FLOWER: Rgb = [244, 226, 150];
 
-fn base_color(t: Terrain) -> Rgb {
+/// Seasonal colors for vegetation. Summer is the base palette.
+#[derive(Clone, Copy)]
+struct Palette {
+    grass: Rgb,
+    forest_ground: Rgb,
+    hills: Rgb,
+    /// Canopy colors; autumn picks one per tree for a mixed look.
+    trees: [Rgb; 3],
+    highlight: Rgb,
+    flower: Rgb,
+    /// One grass texel in `flower_every` is a flower (0 = none).
+    flower_every: u32,
+}
+
+fn palette(season: Season) -> Palette {
+    match season {
+        Season::Spring => Palette {
+            grass: [132, 194, 100],
+            forest_ground: [108, 168, 86],
+            hills: [160, 178, 112],
+            trees: [[62, 128, 70], [70, 136, 74], [62, 128, 70]],
+            highlight: [112, 172, 96],
+            flower: [238, 176, 208],
+            flower_every: 97,
+        },
+        Season::Summer => Palette {
+            grass: GRASS,
+            forest_ground: FOREST_GROUND,
+            hills: HILLS,
+            trees: [TREE; 3],
+            highlight: TREE_HIGHLIGHT,
+            flower: FLOWER,
+            flower_every: 211,
+        },
+        Season::Autumn => Palette {
+            grass: [170, 178, 98],
+            forest_ground: [150, 150, 84],
+            hills: [172, 162, 108],
+            trees: [[190, 108, 52], [206, 152, 60], [132, 118, 56]],
+            highlight: [226, 182, 96],
+            flower: [204, 120, 64],
+            flower_every: 173,
+        },
+        Season::Winter => Palette {
+            grass: [218, 224, 230],
+            forest_ground: [206, 214, 220],
+            hills: [198, 202, 204],
+            trees: [[46, 90, 70], [46, 90, 70], [52, 96, 74]],
+            highlight: [236, 240, 244],
+            flower: [240, 244, 248],
+            flower_every: 0,
+        },
+    }
+}
+
+fn base_color(t: Terrain, pal: &Palette) -> Rgb {
     match t {
         Terrain::DeepWater => DEEP,
         Terrain::ShallowWater => SHALLOW,
         Terrain::River => RIVER,
         Terrain::Sand => SAND,
-        Terrain::Grass => GRASS,
-        Terrain::Forest => FOREST_GROUND,
-        Terrain::Hills => HILLS,
+        Terrain::Grass => pal.grass,
+        Terrain::Forest => pal.forest_ground,
+        Terrain::Hills => pal.hills,
         Terrain::Mountain => MOUNTAIN,
     }
 }
@@ -51,7 +107,7 @@ fn shade(c: Rgb, delta: i32) -> Rgb {
     c.map(|v| (i32::from(v) + delta).clamp(0, 255) as u8)
 }
 
-fn resource_pixel(r: Resource, px: u32, py: u32, th: u32) -> Option<Rgb> {
+fn resource_pixel(r: Resource, amount: u8, px: u32, py: u32, th: u32) -> Option<Rgb> {
     // Small pixel motifs, nudged per tile so deposits do not look stamped.
     let (ox, oy) = (th % 3, (th >> 3) % 3);
     let (x, y) = (px.wrapping_sub(ox), py.wrapping_sub(oy));
@@ -62,13 +118,19 @@ fn resource_pixel(r: Resource, px: u32, py: u32, th: u32) -> Option<Rgb> {
         Resource::CopperOre => hit(&[(3, 3), (4, 3), (3, 4)]).then_some([214, 128, 66]),
         Resource::IronOre => hit(&[(3, 3), (4, 4), (4, 3)]).then_some([120, 72, 62]),
         Resource::Clay => hit(&[(2, 4), (3, 4), (4, 4)]).then_some([176, 104, 80]),
-        Resource::Berries => hit(&[(2, 2), (4, 3), (3, 5)]).then_some([206, 64, 92]),
+        // A picked-clean bush keeps its leaves until it regrows.
+        Resource::Berries => hit(&[(2, 2), (4, 3), (3, 5)]).then_some(if amount > 0 {
+            [206, 64, 92]
+        } else {
+            [78, 124, 66]
+        }),
     }
 }
 
 /// Paint chunk (`cx`, `cy`) into `out` as RGBA8, `CHUNK_PX` square.
-pub fn paint_chunk(world: &World, cx: u32, cy: u32, out: &mut [u8]) {
+pub fn paint_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
     assert_eq!(out.len(), CHUNK_BYTES);
+    let pal = palette(season);
     let (ww, wh) = (world.width(), world.height());
     let row_bytes = (CHUNK_PX * 4) as usize;
 
@@ -91,7 +153,7 @@ pub fn paint_chunk(world: &World, cx: u32, cy: u32, out: &mut [u8]) {
                 ((e - nw) * 4).clamp(-28, 28)
             };
 
-            let mut base = base_color(t);
+            let mut base = base_color(t, &pal);
             // Elevation is rank-equalized, so 255 is the top ~0.4% of tiles.
             if t == Terrain::Mountain && e == 255 {
                 base = SNOW;
@@ -119,6 +181,8 @@ pub fn paint_chunk(world: &World, cx: u32, cy: u32, out: &mut [u8]) {
                 [false; 4]
             };
             let resource = world.resource_at(idx);
+            let amount = world.amount_at(idx);
+            let tree = pal.trees[(th >> 5) as usize % 3];
             let (canopy_x, canopy_y) = (3 + (th & 1) as i32, 3 + ((th >> 1) & 1) as i32);
 
             for py in 0..TILE_PX {
@@ -136,15 +200,19 @@ pub fn paint_chunk(world: &World, cx: u32, cy: u32, out: &mut [u8]) {
                             let d2 = dx * dx + dy * dy;
                             let (sx, sy) = (dx - 1, dy - 1);
                             if d2 <= 2 && dx <= 0 && dy <= 0 && d2 > 0 {
-                                c = shade(TREE_HIGHLIGHT, light + dither);
+                                c = shade(pal.highlight, light + dither);
                             } else if d2 <= 6 {
-                                c = shade(TREE, light + dither);
+                                c = shade(tree, light + dither);
                             } else if sx * sx + sy * sy <= 6 {
                                 c = shade(c, -24);
                             }
                         }
-                        Terrain::Grass if n.is_multiple_of(29) => c = shade(GRASS, -22),
-                        Terrain::Grass if n.is_multiple_of(211) => c = FLOWER,
+                        Terrain::Grass if n.is_multiple_of(29) => c = shade(pal.grass, -22),
+                        Terrain::Grass
+                            if pal.flower_every > 0 && n.is_multiple_of(pal.flower_every) =>
+                        {
+                            c = pal.flower
+                        }
                         Terrain::Sand if n.is_multiple_of(23) => c = shade(SAND, -18),
                         Terrain::DeepWater | Terrain::ShallowWater | Terrain::River
                             if n.is_multiple_of(53) =>
@@ -161,7 +229,7 @@ pub fn paint_chunk(world: &World, cx: u32, cy: u32, out: &mut [u8]) {
                     if edge {
                         c = FOAM;
                     }
-                    if let Some(rc) = resource_pixel(resource, px, py, th) {
+                    if let Some(rc) = resource_pixel(resource, amount, px, py, th) {
                         c = rc;
                     }
 
@@ -216,7 +284,7 @@ mod tests {
     fn paints_every_texel_opaque() {
         let w = world();
         let mut buf = vec![0u8; CHUNK_BYTES];
-        paint_chunk(&w, 2, 3, &mut buf);
+        paint_chunk(&w, Season::Summer, 2, 3, &mut buf);
         assert!(buf.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     }
 
@@ -224,8 +292,8 @@ mod tests {
     fn painting_is_deterministic() {
         let w = world();
         let (mut a, mut b) = (vec![0u8; CHUNK_BYTES], vec![0u8; CHUNK_BYTES]);
-        paint_chunk(&w, 4, 4, &mut a);
-        paint_chunk(&w, 4, 4, &mut b);
+        paint_chunk(&w, Season::Autumn, 4, 4, &mut a);
+        paint_chunk(&w, Season::Autumn, 4, 4, &mut b);
         assert_eq!(a, b);
     }
 
@@ -234,7 +302,7 @@ mod tests {
         // Island falloff puts the map corners in the sea.
         let w = world();
         let mut buf = vec![0u8; CHUNK_BYTES];
-        paint_chunk(&w, 0, 0, &mut buf);
+        paint_chunk(&w, Season::Winter, 0, 0, &mut buf);
         let bluish = buf
             .as_chunks::<4>()
             .0
@@ -242,6 +310,24 @@ mod tests {
             .filter(|p| p[2] > p[0])
             .count();
         assert!(bluish * 10 > (CHUNK_PX * CHUNK_PX) as usize * 8);
+    }
+
+    #[test]
+    fn winter_land_is_paler_than_summer() {
+        let w = world();
+        let (mut s, mut wi) = (vec![0u8; CHUNK_BYTES], vec![0u8; CHUNK_BYTES]);
+        // A central chunk: mostly land on an island map.
+        let (cx, cy) = (w.chunks_x() / 2, w.chunks_y() / 2);
+        paint_chunk(&w, Season::Summer, cx, cy, &mut s);
+        paint_chunk(&w, Season::Winter, cx, cy, &mut wi);
+        let lum = |b: &[u8]| {
+            b.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+                .sum::<u64>()
+        };
+        assert!(lum(&wi) > lum(&s));
     }
 
     #[test]

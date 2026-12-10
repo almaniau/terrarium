@@ -70,7 +70,18 @@ pub struct CameraController {
 }
 
 impl CameraController {
-    pub fn update(&mut self, cam: &mut Camera, dt: f32, screen: Vec2, world_size: Vec2) {
+    /// Pan, zoom, and click handling. Presses and wheel events where
+    /// `over_ui` is true belong to the UI and are ignored. Returns the screen
+    /// position of a completed single click (no drag) on the world.
+    pub fn update(
+        &mut self,
+        cam: &mut Camera,
+        dt: f32,
+        screen: Vec2,
+        world_size: Vec2,
+        over_ui: impl Fn(Vec2) -> bool,
+    ) -> Option<Vec2> {
+        let mut clicked = None;
         let mut dir = Vec2::ZERO;
         if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
             dir.y -= 1.0;
@@ -89,7 +100,7 @@ impl CameraController {
         }
 
         let mouse = Vec2::from(mouse_position());
-        if is_mouse_button_pressed(MouseButton::Left) {
+        if is_mouse_button_pressed(MouseButton::Left) && !over_ui(mouse) {
             self.press_pos = Some(mouse);
             self.dragging = false;
             self.last_mouse = mouse;
@@ -107,6 +118,7 @@ impl CameraController {
             if is_mouse_button_released(MouseButton::Left) {
                 if !self.dragging {
                     self.on_click(cam, mouse, screen);
+                    clicked = Some(mouse);
                 }
                 self.press_pos = None;
                 self.dragging = false;
@@ -114,7 +126,7 @@ impl CameraController {
         }
 
         let wheel = mouse_wheel().1;
-        if wheel != 0.0 {
+        if wheel != 0.0 && !over_ui(mouse) {
             let factor = if wheel > 0.0 {
                 ZOOM_STEP
             } else {
@@ -124,6 +136,7 @@ impl CameraController {
         }
 
         cam.clamp_to(world_size);
+        clicked
     }
 
     fn on_click(&mut self, cam: &mut Camera, mouse: Vec2, screen: Vec2) {

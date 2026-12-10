@@ -2,6 +2,7 @@
 //! world bumps that chunk's revision, draw only chunks on screen.
 
 use macroquad::prelude::*;
+use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, World};
 
 use super::paint::{CHUNK_BYTES, CHUNK_PX, TILE_PX, paint_chunk};
@@ -60,7 +61,14 @@ impl ChunkCache {
 
     /// Bake missing or stale chunks that are on screen, at most `budget` per
     /// call so a burst of terrain changes cannot cause a frame hitch.
-    pub fn update(&mut self, world: &World, cam: &Camera, screen: Vec2, budget: u32) {
+    pub fn update(
+        &mut self,
+        world: &World,
+        season: Season,
+        cam: &Camera,
+        screen: Vec2,
+        budget: u32,
+    ) {
         // Minified nearest sampling shimmers; switch to linear below 1:1.
         let want = if cam.scale < TILE_PX as f32 {
             FilterMode::Linear
@@ -86,7 +94,7 @@ impl ChunkCache {
                 if self.textures[i].is_some() && self.baked_rev[i] == rev {
                     continue;
                 }
-                paint_chunk(world, cx, cy, &mut self.scratch);
+                paint_chunk(world, season, cx, cy, &mut self.scratch);
                 match &self.textures[i] {
                     Some(t) => t.update_from_bytes(CHUNK_PX, CHUNK_PX, &self.scratch),
                     None => {

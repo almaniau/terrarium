@@ -1,0 +1,309 @@
+//! Villagers, huts, construction sites, and the camp, drawn as procedural
+//! pixel sprites on top of the baked terrain. Positions are interpolated
+//! between sim ticks so walking is smooth at any frame rate.
+
+use macroquad::prelude::*;
+use terrarium_core::SimState;
+use terrarium_core::camp::Building;
+use terrarium_core::villager::{Good, STEP, Villager};
+
+use crate::camera::Camera;
+
+/// Sprite units per tile (sprites are designed on an 8x8 grid).
+const UNITS: f32 = 8.0;
+/// Below this zoom (screen px per tile) villagers draw as dots.
+const DETAIL_SCALE: f32 = 5.0;
+
+const SHIRTS: [Color; 8] = [
+    Color::new(0.80, 0.26, 0.24, 1.0),
+    Color::new(0.22, 0.44, 0.78, 1.0),
+    Color::new(0.90, 0.70, 0.20, 1.0),
+    Color::new(0.36, 0.62, 0.30, 1.0),
+    Color::new(0.58, 0.32, 0.66, 1.0),
+    Color::new(0.92, 0.52, 0.22, 1.0),
+    Color::new(0.24, 0.62, 0.64, 1.0),
+    Color::new(0.86, 0.86, 0.82, 1.0),
+];
+const SKINS: [Color; 4] = [
+    Color::new(0.96, 0.80, 0.66, 1.0),
+    Color::new(0.84, 0.64, 0.48, 1.0),
+    Color::new(0.62, 0.44, 0.30, 1.0),
+    Color::new(0.42, 0.28, 0.20, 1.0),
+];
+const PANTS: Color = Color::new(0.26, 0.22, 0.20, 1.0);
+const ROOF: Color = Color::new(0.60, 0.32, 0.20, 1.0);
+const ROOF_DARK: Color = Color::new(0.48, 0.24, 0.16, 1.0);
+const WALL: Color = Color::new(0.88, 0.78, 0.60, 1.0);
+const DOOR: Color = Color::new(0.38, 0.24, 0.16, 1.0);
+const WOOD: Color = Color::new(0.52, 0.34, 0.20, 1.0);
+const STONE: Color = Color::new(0.66, 0.66, 0.64, 1.0);
+const BERRY: Color = Color::new(0.80, 0.22, 0.34, 1.0);
+const SELECT: Color = Color::new(1.0, 0.92, 0.30, 1.0);
+
+pub fn shirt(id: u32) -> Color {
+    SHIRTS[(id % 8) as usize]
+}
+
+fn skin(id: u32) -> Color {
+    SKINS[(id.wrapping_mul(2_654_435_761) >> 30) as usize]
+}
+
+pub fn good_color(g: Good) -> Color {
+    match g {
+        Good::Food => BERRY,
+        Good::Wood => WOOD,
+        Good::Stone => STONE,
+    }
+}
+
+/// Villager center in tile coordinates, interpolated by `alpha` (0..1)
+/// between the previous and current tick.
+pub fn villager_pos(v: &Villager, world_w: u32, alpha: f32) -> Vec2 {
+    let cur = v.fp(world_w);
+    let mut prev = v.prev_fp;
+    // A jump of more than two tiles is a load or spawn, not a step.
+    let far = 2 * STEP as i32;
+    if (cur.0 - prev.0).abs() > far || (cur.1 - prev.1).abs() > far {
+        prev = cur;
+    }
+    let a = alpha.clamp(0.0, 1.0);
+    let lerp = |p: i32, c: i32| (p as f32 + (c - p) as f32 * a) / STEP as f32 + 0.5;
+    vec2(lerp(prev.0, cur.0), lerp(prev.1, cur.1))
+}
+
+fn tile_center(tile: u32, world_w: u32) -> Vec2 {
+    vec2((tile % world_w) as f32 + 0.5, (tile / world_w) as f32 + 0.5)
+}
+
+/// The villager closest to `world_pt` within `radius` tiles.
+pub fn pick_villager(sim: &SimState, world_pt: Vec2, alpha: f32, radius: f32) -> Option<u32> {
+    let w = sim.world.width();
+    sim.villagers
+        .iter()
+        .map(|v| (villager_pos(v, w, alpha).distance_squared(world_pt), v.id))
+        .filter(|&(d, _)| d <= radius * radius)
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, id)| id)
+}
+
+/// Maps the 8x8 sprite grid of one tile-sized sprite onto the screen.
+struct Sprite {
+    origin: Vec2,
+    unit: f32,
+}
+
+impl Sprite {
+    /// Sprite whose grid's top-left is at world point `top_left`.
+    fn at(top_left: Vec2, cam: &Camera, screen: Vec2) -> Self {
+        Self {
+            origin: cam.world_to_screen(top_left, screen),
+            unit: cam.scale / UNITS,
+        }
+    }
+
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32, c: Color) {
+        draw_rectangle(
+            self.origin.x + x * self.unit,
+            self.origin.y + y * self.unit,
+            w * self.unit,
+            h * self.unit,
+            c,
+        );
+    }
+}
+
+fn visible(p: Vec2, min: Vec2, max: Vec2) -> bool {
+    p.x >= min.x - 2.0 && p.y >= min.y - 2.0 && p.x <= max.x + 2.0 && p.y <= max.y + 2.0
+}
+
+pub fn draw(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Option<u32>, t: f64) {
+    let w = sim.world.width();
+    let (min, max) = cam.visible_world(screen);
+
+    let camp = tile_center(sim.camp.tile, w);
+    if visible(camp, min, max) {
+        draw_camp(sim, &Sprite::at(camp - 0.5, cam, screen), t);
+    }
+    for b in &sim.buildings {
+        let c = tile_center(b.tile, w);
+        if visible(c, min, max) {
+            draw_building(b, &Sprite::at(c - 0.5, cam, screen));
+        }
+    }
+
+    let detail = cam.scale >= DETAIL_SCALE;
+    for v in &sim.villagers {
+        let p = villager_pos(v, w, alpha);
+        if !visible(p, min, max) {
+            continue;
+        }
+        if detail {
+            draw_villager(v, &Sprite::at(p - 0.5, cam, screen), t);
+        } else {
+            let s = cam.world_to_screen(p, screen);
+            draw_rectangle(s.x - 1.5, s.y - 1.5, 3.0, 3.0, shirt(v.id));
+        }
+        if selected == Some(v.id) {
+            let s = cam.world_to_screen(p, screen);
+            let r = (cam.scale * 0.6).max(5.0);
+            draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
+        }
+    }
+}
+
+fn draw_camp(sim: &SimState, s: &Sprite, t: f64) {
+    // Stone ring and logs.
+    s.rect(1.5, 5.5, 5.0, 1.5, STONE);
+    s.rect(2.0, 5.0, 4.0, 1.0, WOOD);
+    // Flickering flame.
+    let f = ((t * 9.0).sin() * 0.5) as f32;
+    s.rect(
+        2.5,
+        3.0 + f * 0.5,
+        3.0,
+        2.0 - f * 0.5,
+        Color::new(0.94, 0.48, 0.16, 1.0),
+    );
+    s.rect(
+        3.25,
+        3.5 + f,
+        1.5,
+        1.5 - f * 0.5,
+        Color::new(1.0, 0.84, 0.40, 1.0),
+    );
+
+    // Stockpiles to the right of the fire, one column per good, height by
+    // amount (capped).
+    let pile = |x: f32, n: u32, c: Color| {
+        let h = (n as f32 / 10.0).clamp(0.0, 3.0).ceil() as u32;
+        for i in 0..h {
+            s.rect(x, 7.0 - (i as f32 + 1.0) * 1.2, 1.5, 1.0, c);
+        }
+    };
+    pile(9.0, sim.camp.food, BERRY);
+    pile(11.0, sim.camp.wood, WOOD);
+    pile(13.0, sim.camp.stone, STONE);
+}
+
+fn draw_building(b: &Building, s: &Sprite) {
+    if b.complete() {
+        s.rect(1.0, 4.0, 6.0, 4.0, WALL);
+        s.rect(3.0, 5.5, 2.0, 2.5, DOOR);
+        s.rect(3.0, 1.0, 2.0, 1.0, ROOF);
+        s.rect(2.0, 2.0, 4.0, 1.0, ROOF);
+        s.rect(1.0, 3.0, 6.0, 1.0, ROOF);
+        s.rect(0.0, 4.0, 8.0, 0.75, ROOF_DARK);
+    } else {
+        // Marked-out plot, corner posts, and a progress bar.
+        s.rect(1.0, 4.0, 6.0, 4.0, Color::new(0.62, 0.50, 0.34, 0.75));
+        for x in [1.0, 6.0] {
+            s.rect(x, 3.0, 1.0, 5.0, WOOD);
+        }
+        let frac = b.progress as f32 / b.required.max(1) as f32;
+        s.rect(0.0, -1.5, 8.0, 1.0, Color::new(0.0, 0.0, 0.0, 0.5));
+        s.rect(
+            0.0,
+            -1.5,
+            8.0 * frac,
+            1.0,
+            Color::new(0.50, 0.86, 0.40, 1.0),
+        );
+    }
+}
+
+fn draw_villager(v: &Villager, s: &Sprite, t: f64) {
+    let (sh, sk) = (shirt(v.id), skin(v.id));
+    if v.sleeping {
+        s.rect(1.0, 5.0, 2.0, 2.0, sk);
+        s.rect(3.0, 5.0, 4.0, 2.0, sh);
+        // A small "z" floating up.
+        let rise = ((t * 0.8 + f64::from(v.id) * 0.37).fract() * 3.0) as f32;
+        let zc = Color::new(1.0, 1.0, 1.0, 0.85);
+        s.rect(4.0, 2.0 - rise, 2.0, 0.5, zc);
+        s.rect(4.75, 2.5 - rise, 0.5, 0.5, zc);
+        s.rect(4.0, 3.0 - rise, 2.0, 0.5, zc);
+        return;
+    }
+    // Legs alternate while walking.
+    let step = ((t * 6.0) as u64).wrapping_add(u64::from(v.id));
+    let stride = if v.is_moving() && step.is_multiple_of(2) {
+        1.0
+    } else {
+        0.0
+    };
+    s.rect(3.0, 6.0, 1.0, 2.0 - stride, PANTS);
+    s.rect(4.0, 6.0, 1.0, 1.0 + stride, PANTS);
+    s.rect(2.75, 3.0, 2.5, 3.0, sh);
+    s.rect(3.0, 1.0, 2.0, 2.0, sk);
+    if let Some((g, _)) = v.carrying {
+        s.rect(5.0, 3.0, 1.5, 1.5, good_color(g));
+    }
+}
+
+/// Warm light from the campfire and huts, drawn after the night tint so it
+/// reads as glowing. `darkness` runs from 0 (day) to 1 (deep night).
+pub fn draw_lights(sim: &SimState, cam: &Camera, screen: Vec2, darkness: f32) {
+    if darkness <= 0.01 {
+        return;
+    }
+    let w = sim.world.width();
+    let (min, max) = cam.visible_world(screen);
+    let glow = |p: Vec2, radius_tiles: f32, strength: f32| {
+        if !visible(p, min - radius_tiles, max + radius_tiles) {
+            return;
+        }
+        let s = cam.world_to_screen(p, screen);
+        // Stacked translucent disks approximate a soft radial falloff.
+        const RINGS: u32 = 8;
+        for i in 0..RINGS {
+            let r = 1.0 - i as f32 / RINGS as f32;
+            draw_circle(
+                s.x,
+                s.y,
+                radius_tiles * r * cam.scale,
+                Color::new(1.0, 0.62, 0.24, 0.05 * strength * darkness),
+            );
+        }
+    };
+    glow(tile_center(sim.camp.tile, w), 5.0, 1.0);
+    for b in sim.buildings.iter().filter(|b| b.complete()) {
+        glow(tile_center(b.tile, w) + vec2(0.0, 0.2), 1.2, 0.8);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terrarium_core::SimConfig;
+
+    #[test]
+    fn interpolation_moves_between_ticks() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let w = sim.world.width();
+        for _ in 0..2_000 {
+            sim.step(&cfg);
+            if let Some(v) = sim.villagers.iter().find(|v| v.prev_fp != v.fp(w)) {
+                let a = villager_pos(v, w, 0.0);
+                let b = villager_pos(v, w, 1.0);
+                let mid = villager_pos(v, w, 0.5);
+                assert!((mid - (a + b) * 0.5).length() < 1e-4);
+                assert_ne!(a, b);
+                return;
+            }
+        }
+        panic!("no villager moved in 2000 ticks");
+    }
+
+    #[test]
+    fn picks_nearest_villager_within_radius() {
+        let cfg = SimConfig::embedded().unwrap();
+        let sim = SimState::new(42, &cfg).unwrap();
+        let w = sim.world.width();
+        let target = villager_pos(&sim.villagers[3], w, 0.0) + vec2(0.1, 0.0);
+        let picked = pick_villager(&sim, target, 0.0, 0.8).unwrap();
+        let d = villager_pos(sim.villager(picked).unwrap(), w, 0.0).distance(target);
+        assert!(d <= 0.1 + 1e-4);
+        assert!(pick_villager(&sim, vec2(-50.0, -50.0), 0.0, 0.8).is_none());
+    }
+}

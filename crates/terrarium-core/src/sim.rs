@@ -1,16 +1,27 @@
 //! Fixed-step simulation state. One `step` = one sim tick (10 Hz by default).
 //! Must stay deterministic: same seed + same inputs = same `hash()`.
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
+use crate::ai::{self, Ctx, PathRequest, Seen};
+use crate::camp::{self, Building, Camp};
 use crate::config::{EcologyConfig, SimConfig};
 use crate::hash::Fnv64;
+use crate::path::{Pathfinder, passable};
 use crate::rng::SplitMix64;
-use crate::terrain::Terrain;
+use crate::spatial::SpatialHash;
+use crate::terrain::{Resource, Terrain};
+use crate::time::{self, Calendar, Season};
+use crate::villager::Villager;
 use crate::world::{World, WorldError};
 use crate::worldgen;
 
 pub const TICKS_PER_SECOND: u32 = 10;
+const SIM_SALT: u64 = 0x5133_D00D_0000_0001;
+const BAND_SALT: u64 = 0xBA4D_0000_0000_0002;
+const SPATIAL_CELL: u32 = 16;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimState {
@@ -18,47 +29,324 @@ pub struct SimState {
     pub tick: u64,
     pub world: World,
     rng: SplitMix64,
+    /// Sorted by id (ids only increase).
+    pub villagers: Vec<Villager>,
+    pub next_villager_id: u32,
+    pub camp: Camp,
+    pub buildings: Vec<Building>,
+    pub next_building_id: u32,
+    path_queue: VecDeque<PathRequest>,
+    #[serde(skip)]
+    rt: Runtime,
+}
+
+/// Derived, rebuildable state: never saved or hashed. Cloning yields an empty
+/// runtime that is rebuilt on the next step, exactly like loading a save.
+#[derive(Default)]
+struct Runtime {
+    pf: Option<Pathfinder>,
+    spatial: Option<SpatialHash>,
+    /// Per tile: 0 = free, else (villager id + 1) gathering there.
+    claims: Vec<u32>,
+    seen: Vec<Seen>,
+    scratch: Vec<(u32, u32)>,
+}
+
+impl Clone for Runtime {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Runtime")
+    }
 }
 
 impl SimState {
     pub fn new(seed: u64, cfg: &SimConfig) -> Result<Self, WorldError> {
         let world = worldgen::generate(seed, &cfg.worldgen)?;
         // Separate stream from worldgen so tuning worldgen does not shift
-        // every later sim random draw for existing saves.
-        let rng = SplitMix64::new(seed ^ 0x5133_D00D_0000_0001);
-        Ok(Self {
-            seed,
-            tick: 0,
-            world,
-            rng,
-        })
+        // every later sim random draw.
+        let rng = SplitMix64::new(seed ^ SIM_SALT);
+        Ok(Self::with_band(seed, 0, world, rng, cfg))
     }
 
-    /// Re-check invariants and rebuild derived state after deserializing.
+    /// Place the camp and spawn the starting band. Used for new worlds and
+    /// when migrating a pre-villager (v1) save.
+    pub fn with_band(seed: u64, tick: u64, world: World, rng: SplitMix64, cfg: &SimConfig) -> Self {
+        let mut band_rng = SplitMix64::new(seed ^ BAND_SALT);
+        let camp = Camp::new(camp::choose_camp_site(&world, &mut band_rng));
+        let mut s = Self {
+            seed,
+            tick,
+            world,
+            rng,
+            villagers: Vec::new(),
+            next_villager_id: 0,
+            camp,
+            buildings: Vec::new(),
+            next_building_id: 0,
+            path_queue: VecDeque::new(),
+            rt: Runtime::default(),
+        };
+        s.spawn_villagers(
+            cfg.villagers.band_size,
+            cfg.villagers.spawn_radius,
+            &mut band_rng,
+            cfg,
+        );
+        s
+    }
+
+    /// Spawn `n` more villagers near the camp (benchmarks, and later events).
+    pub fn populate(&mut self, n: u32, cfg: &SimConfig) {
+        let mut rng = SplitMix64::new(self.seed ^ BAND_SALT ^ u64::from(self.next_villager_id));
+        let radius = cfg.villagers.spawn_radius.max(n.isqrt() / 2);
+        self.spawn_villagers(n, radius, &mut rng, cfg);
+    }
+
+    fn spawn_villagers(&mut self, n: u32, radius: u32, rng: &mut SplitMix64, cfg: &SimConfig) {
+        let (w, h) = (self.world.width() as i64, self.world.height() as i64);
+        let (cx, cy) = ((self.camp.tile as i64) % w, (self.camp.tile as i64) / w);
+        for _ in 0..n {
+            let mut tile = self.camp.tile;
+            for _ in 0..64 {
+                let r = i64::from(radius);
+                let x = cx + i64::from(rng.below(2 * radius + 1)) - r;
+                let y = cy + i64::from(rng.below(2 * radius + 1)) - r;
+                if x >= 0 && y >= 0 && x < w && y < h {
+                    let t = (y * w + x) as u32;
+                    if passable(&self.world, t)
+                        && self.world.terrain_at(t as usize) != Terrain::River
+                    {
+                        tile = t;
+                        break;
+                    }
+                }
+            }
+            let id = self.next_villager_id;
+            self.next_villager_id += 1;
+            let v = Villager::spawn(id, tile, self.tick, self.world.width(), rng, &cfg.villagers);
+            self.villagers.push(v);
+        }
+    }
+
+    /// Re-check invariants after deserializing. Derived state is rebuilt
+    /// lazily on the next step.
     pub fn validate(&mut self) -> Result<(), WorldError> {
-        self.world.validate()
+        self.world.validate()?;
+        if !self.villagers.windows(2).all(|p| p[0].id < p[1].id) {
+            return Err(WorldError("villagers not sorted by id".into()));
+        }
+        let n = self.world.len() as u32;
+        let bad_tile = |t: u32| t >= n;
+        if bad_tile(self.camp.tile)
+            || self.villagers.iter().any(|v| bad_tile(v.tile))
+            || self.buildings.iter().any(|b| bad_tile(b.tile))
+        {
+            return Err(WorldError("entity outside the world".into()));
+        }
+        let w = self.world.width();
+        for v in &mut self.villagers {
+            v.prev_fp = v.fp(w);
+        }
+        self.rt = Runtime::default();
+        Ok(())
+    }
+
+    pub fn calendar(&self, cfg: &SimConfig) -> Calendar {
+        time::calendar(self.tick, &cfg.time)
+    }
+
+    pub fn villager(&self, id: u32) -> Option<&Villager> {
+        self.villagers
+            .binary_search_by_key(&id, |v| v.id)
+            .ok()
+            .map(|i| &self.villagers[i])
+    }
+
+    fn ensure_runtime(&mut self, cfg: &SimConfig) {
+        let n = self.world.len();
+        if self.rt.pf.is_none() {
+            self.rt.pf = Some(Pathfinder::new(
+                n,
+                cfg.villagers.path_cache_entries as usize,
+            ));
+        }
+        if self.rt.spatial.is_none() {
+            self.rt.spatial = Some(SpatialHash::new(
+                self.world.width(),
+                self.world.height(),
+                SPATIAL_CELL,
+            ));
+        }
+        if self.rt.claims.len() != n {
+            self.rt.claims = vec![0; n];
+            for v in &self.villagers {
+                if let Some(t) = ai::claimed_tile(v) {
+                    self.rt.claims[t as usize] = v.id + 1;
+                }
+            }
+        }
     }
 
     pub fn step(&mut self, cfg: &SimConfig) {
+        self.ensure_runtime(cfg);
         self.tick += 1;
-        ecology_step(&mut self.world, &mut self.rng, &cfg.ecology);
+        let cal = time::calendar(self.tick, &cfg.time);
+        let prev = time::calendar(self.tick - 1, &cfg.time);
+        if cal.season != prev.season {
+            self.world.touch_all();
+        }
+        if cal.day != prev.day {
+            for v in &mut self.villagers {
+                v.failed_targets.clear();
+            }
+        }
+
+        let berry_max = cfg
+            .worldgen
+            .resources
+            .iter()
+            .find(|d| d.kind == Resource::Berries)
+            .map_or(0, |d| d.amount);
+        ecology_step(
+            &mut self.world,
+            &mut self.rng,
+            &cfg.ecology,
+            cal.season,
+            berry_max,
+            cfg.worldgen.forest_wood,
+        );
+
+        let w = self.world.width();
+        let rt = &mut self.rt;
+        rt.seen.clear();
+        rt.seen.extend(self.villagers.iter().map(|v| Seen {
+            id: v.id,
+            tile: v.tile,
+            sleeping: v.sleeping,
+        }));
+        let spatial = rt.spatial.as_mut().expect("runtime initialized");
+        spatial.rebuild(rt.seen.iter().enumerate().map(|(i, s)| (i as u32, s.tile)));
+        for v in &mut self.villagers {
+            v.prev_fp = v.fp(w);
+        }
+
+        let pf = rt.pf.as_mut().expect("runtime initialized");
+        if self
+            .tick
+            .is_multiple_of(u64::from(cfg.buildings.plan_every_ticks))
+        {
+            camp::plan_step(
+                &self.world,
+                &mut self.camp,
+                &mut self.buildings,
+                &mut self.villagers,
+                &mut self.next_building_id,
+                &cfg.buildings,
+                pf,
+            );
+        }
+        let hut_need = camp::hut_material_need(&self.buildings, &self.villagers, &cfg.buildings);
+
+        let decide_every = u64::from(cfg.villagers.decide_every_ticks);
+        let nearby_radius = cfg.villagers.nearby_radius;
+        let mut ctx = Ctx {
+            world: &mut self.world,
+            camp: &mut self.camp,
+            buildings: &mut self.buildings,
+            rng: &mut self.rng,
+            claims: &mut rt.claims,
+            path_queue: &mut self.path_queue,
+            cfg,
+            cal,
+            night: time::is_night(cal.minute_of_day),
+            population: self.villagers.len() as u32,
+            hut_need,
+            seen: &rt.seen,
+            spatial: rt.spatial.as_ref().expect("runtime initialized"),
+            scratch: &mut rt.scratch,
+        };
+        for v in &mut self.villagers {
+            ctx.scratch.clear();
+            ctx.spatial.query(v.tile, nearby_radius, ctx.scratch);
+            let nearby_others = ctx.scratch.len() > 1;
+            ai::update_needs(v, &ctx, nearby_others);
+            if (self.tick + u64::from(v.id)).is_multiple_of(decide_every) {
+                ai::decide(v, &mut ctx);
+            }
+        }
+
+        ai::process_paths(
+            &mut self.villagers,
+            &mut self.path_queue,
+            self.rt.pf.as_mut().expect("runtime initialized"),
+            &self.world,
+            &mut self.rt.claims,
+            cfg,
+        );
+
+        let mut ctx = Ctx {
+            world: &mut self.world,
+            camp: &mut self.camp,
+            buildings: &mut self.buildings,
+            rng: &mut self.rng,
+            claims: &mut self.rt.claims,
+            path_queue: &mut self.path_queue,
+            cfg,
+            cal,
+            night: time::is_night(cal.minute_of_day),
+            population: self.villagers.len() as u32,
+            hut_need,
+            seen: &self.rt.seen,
+            spatial: self.rt.spatial.as_ref().expect("runtime initialized"),
+            scratch: &mut self.rt.scratch,
+        };
+        for v in &mut self.villagers {
+            ai::act(v, &mut ctx);
+        }
     }
 
+    pub fn path_stats(&self) -> Option<crate::path::PathStats> {
+        self.rt.pf.as_ref().map(|p| p.stats)
+    }
+
+    pub fn path_queue_len(&self) -> usize {
+        self.path_queue.len()
+    }
+
+    /// Hash of every saved field, via the canonical save encoding, so no
+    /// field can be forgotten. Runtime state is excluded by construction.
     pub fn hash(&self) -> u64 {
+        let bytes = postcard::to_stdvec(self).expect("sim state always serializes");
         let mut h = Fnv64::new();
-        h.u64(self.seed);
-        h.u64(self.tick);
-        h.u64(self.rng.state());
-        self.world.hash_into(&mut h);
+        h.bytes(&bytes);
         h.finish()
     }
 }
 
-/// Forests slowly creep into adjacent moist grassland.
-fn ecology_step(world: &mut World, rng: &mut SplitMix64, cfg: &EcologyConfig) {
+/// Forests creep into moist grassland; berry bushes regrow by season.
+fn ecology_step(
+    world: &mut World,
+    rng: &mut SplitMix64,
+    cfg: &EcologyConfig,
+    season: Season,
+    berry_max: u8,
+    forest_wood: u8,
+) {
     let n = world.len() as u32;
+    let season_pct = cfg.berry_season_pct[season as usize];
     for _ in 0..cfg.samples_per_tick {
         let i = rng.below(n) as usize;
+        if world.resource_at(i) == Resource::Berries {
+            if season_pct > 0 && rng.chance_ppm(cfg.berry_regrow_ppm * season_pct / 100) {
+                world.regrow_berries(i, berry_max);
+            }
+            continue;
+        }
         if world.terrain_at(i) != Terrain::Grass || world.moisture_at(i) < cfg.regrow_min_moisture {
             continue;
         }
@@ -66,7 +354,7 @@ fn ecology_step(world: &mut World, rng: &mut SplitMix64, cfg: &EcologyConfig) {
             .neighbors4(i)
             .any(|nb| world.terrain_at(nb) == Terrain::Forest);
         if near_forest && rng.chance_ppm(cfg.forest_spread_ppm) {
-            world.set_terrain(i, Terrain::Forest);
+            world.plant_forest(i, forest_wood);
         }
     }
 }

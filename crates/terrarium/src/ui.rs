@@ -1,0 +1,342 @@
+//! Top bar (date, time, population, stockpile, speed buttons) and the
+//! villager inspect panel. Layout is computed from the screen size alone, so
+//! the same rectangles serve hit-testing (before the camera sees the mouse)
+//! and drawing.
+
+use std::fmt::Write as _;
+
+use macroquad::prelude::*;
+use terrarium_core::villager::{NEED_MAX, NEEDS, NeedKind, Villager};
+use terrarium_core::{SimConfig, SimState};
+
+use crate::font::{ADVANCE, Font, LINE};
+use crate::render::entities::{good_color, shirt};
+
+/// Speed multipliers for the 1, 2, 3 keys and the speed buttons.
+pub const SPEEDS: [u32; 3] = [1, 4, 16];
+const BUTTON_LABELS: [&str; 4] = ["||", "1x", "4x", "16x"];
+const PANEL_CHARS: f32 = 34.0;
+const PANEL_TEXT_LINES: f32 = 6.0;
+
+const BAR_BG: Color = Color::new(0.08, 0.09, 0.11, 0.82);
+const PANEL_BG: Color = Color::new(0.08, 0.09, 0.11, 0.88);
+const BUTTON_BG: Color = Color::new(0.22, 0.24, 0.28, 1.0);
+const BUTTON_ON: Color = Color::new(0.86, 0.72, 0.32, 1.0);
+const TEXT: Color = Color::new(0.94, 0.94, 0.92, 1.0);
+const DIM: Color = Color::new(0.66, 0.68, 0.70, 1.0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiAction {
+    TogglePause,
+    SetSpeed(usize),
+    CloseInspect,
+    /// Swallowed click on a panel background.
+    Nothing,
+}
+
+/// UI scale in screen pixels per font pixel: 2 at 100% display scaling.
+pub fn ui_scale(dpi: f32) -> f32 {
+    (2.0 * dpi).round().max(2.0)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub s: f32,
+    pad: f32,
+    /// Smaller scale for the inspect panel, so it does not bury the map.
+    ps: f32,
+    pub bar: Rect,
+    buttons: [Rect; 4],
+    panel: Option<Rect>,
+    close: Option<Rect>,
+}
+
+impl Layout {
+    pub fn new(screen: Vec2, s: f32, inspecting: bool) -> Self {
+        let pad = 3.0 * s;
+        let bar_h = (LINE * s + 2.0 * pad).round();
+        let bar = Rect::new(0.0, 0.0, screen.x, bar_h);
+
+        let mut buttons = [Rect::default(); 4];
+        let mut x = screen.x - pad;
+        for (i, label) in BUTTON_LABELS.iter().enumerate().rev() {
+            let w = Font::width(label, s) + 2.0 * pad;
+            x -= w;
+            buttons[i] = Rect::new(x, pad * 0.5, w, bar_h - pad);
+            x -= pad * 0.5;
+        }
+
+        let ps = (s * 2.0 / 3.0).round().max(2.0);
+        let (panel, close) = if inspecting {
+            let pp = 3.0 * ps;
+            let w = PANEL_CHARS * ADVANCE * ps + 2.0 * pp;
+            let h = (PANEL_TEXT_LINES + NEEDS.len() as f32) * LINE * ps + 3.0 * pp;
+            // Bottom-left, clear of the top bar and the screen center.
+            let y = (screen.y - h - pad).max(bar_h + pad);
+            let p = Rect::new(pad, y, w, h);
+            let cw = Font::width("x", ps) + 2.0 * pp;
+            let c = Rect::new(p.x + p.w - cw, p.y, cw, LINE * ps + pp);
+            (Some(p), Some(c))
+        } else {
+            (None, None)
+        };
+        Self {
+            s,
+            pad,
+            ps,
+            bar,
+            buttons,
+            panel,
+            close,
+        }
+    }
+
+    /// True if `p` is over any UI element (the camera must ignore it).
+    pub fn contains(&self, p: Vec2) -> bool {
+        self.bar.contains(p) || self.panel.is_some_and(|r| r.contains(p))
+    }
+
+    pub fn click(&self, p: Vec2) -> Option<UiAction> {
+        if let Some(i) = self.buttons.iter().position(|b| b.contains(p)) {
+            return Some(if i == 0 {
+                UiAction::TogglePause
+            } else {
+                UiAction::SetSpeed(i - 1)
+            });
+        }
+        if self.close.is_some_and(|c| c.contains(p)) {
+            return Some(UiAction::CloseInspect);
+        }
+        self.contains(p).then_some(UiAction::Nothing)
+    }
+}
+
+pub struct Ui {
+    text: String,
+}
+
+impl Ui {
+    pub fn new() -> Self {
+        Self {
+            text: String::with_capacity(256),
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        l: &Layout,
+        font: &Font,
+        sim: &SimState,
+        cfg: &SimConfig,
+        // Index into `SPEEDS`, or None while paused.
+        speed: Option<usize>,
+        selected: Option<&Villager>,
+    ) {
+        let (s, pad) = (l.s, l.pad);
+        draw_rectangle(l.bar.x, l.bar.y, l.bar.w, l.bar.h, BAR_BG);
+
+        // Segments in priority order; those that do not fit before the
+        // buttons are dropped rather than drawn underneath them.
+        let cal = sim.calendar(cfg);
+        let housed = sim.villagers.iter().filter(|v| v.home.is_some()).count();
+        let limit = l.buttons[0].x - pad;
+        let gap = 3.0 * ADVANCE * s;
+        let mut x = pad;
+        for seg in 0..3 {
+            self.text.clear();
+            let _ = match seg {
+                0 => write!(
+                    self.text,
+                    "Year {}  {} {}  {:02}:{:02}",
+                    cal.year,
+                    cal.season.name(),
+                    cal.day_of_season,
+                    cal.minute_of_day / 60,
+                    cal.minute_of_day % 60
+                ),
+                1 => write!(
+                    self.text,
+                    "Food {}  Wood {}  Stone {}",
+                    sim.camp.food, sim.camp.wood, sim.camp.stone
+                ),
+                _ => write!(
+                    self.text,
+                    "Villagers {}  Housed {housed}",
+                    sim.villagers.len()
+                ),
+            };
+            let w = Font::width(&self.text, s);
+            if x + w > limit {
+                break;
+            }
+            font.draw(&self.text, x, pad, s, TEXT);
+            x += w + gap;
+        }
+
+        for (i, (b, label)) in l.buttons.iter().zip(BUTTON_LABELS).enumerate() {
+            let on = if i == 0 {
+                speed.is_none()
+            } else {
+                speed == Some(i - 1)
+            };
+            draw_rectangle(b.x, b.y, b.w, b.h, if on { BUTTON_ON } else { BUTTON_BG });
+            let tc = if on { BLACK } else { TEXT };
+            let ty = b.y + (b.h - 7.0 * s) * 0.5;
+            font.draw(label, b.x + pad, ty, s, tc);
+        }
+
+        if let (Some(p), Some(v)) = (l.panel, selected) {
+            self.draw_panel(p, l, font, sim, cfg, v);
+        }
+    }
+
+    fn draw_panel(
+        &mut self,
+        p: Rect,
+        l: &Layout,
+        font: &Font,
+        sim: &SimState,
+        cfg: &SimConfig,
+        v: &Villager,
+    ) {
+        let (s, pad) = (l.ps, 3.0 * l.ps);
+        draw_rectangle(p.x, p.y, p.w, p.h, PANEL_BG);
+        draw_rectangle(p.x, p.y, 2.0 * s, p.h, shirt(v.id));
+        if let Some(c) = l.close {
+            font.draw("x", c.x + pad, c.y + pad, s, DIM);
+        }
+
+        let line = LINE * s;
+        let (x, mut y) = (p.x + pad + 2.0 * s, p.y + pad);
+        let age = v.age_years(sim.tick, cfg.time.ticks_per_day);
+        self.text.clear();
+        let _ = write!(self.text, "{}, age {age}", v.name);
+        font.draw(&self.text, x, y, s, TEXT);
+        y += line;
+
+        self.text.clear();
+        for (i, t) in v.traits.iter().enumerate() {
+            if i > 0 {
+                self.text.push_str(", ");
+            }
+            self.text.push_str(t.name());
+        }
+        font.draw(&self.text, x, y, s, DIM);
+        y += line * 1.5;
+
+        let doing = if v.sleeping {
+            "Sleeping"
+        } else {
+            v.task.action.name()
+        };
+        self.text.clear();
+        let _ = write!(self.text, "Doing:  {doing}");
+        font.draw(&self.text, x, y, s, TEXT);
+        y += line;
+
+        self.text.clear();
+        match v.carrying {
+            Some((g, n)) => {
+                let _ = write!(self.text, "Holds:  {n} {}", g.name());
+                draw_rectangle(
+                    x + Font::width(&self.text, s) + 2.0 * s,
+                    y + s,
+                    5.0 * s,
+                    5.0 * s,
+                    good_color(g),
+                );
+            }
+            None => self.text.push_str("Holds:  nothing"),
+        }
+        font.draw(&self.text, x, y, s, TEXT);
+        y += line;
+
+        self.text.clear();
+        match v.home {
+            Some(id) => {
+                let _ = write!(self.text, "Home:   hut {}", id + 1);
+            }
+            None => self.text.push_str("Home:   none yet"),
+        }
+        font.draw(&self.text, x, y, s, TEXT);
+        y += line * 1.5;
+
+        let label_w = 8.0 * ADVANCE * s;
+        let bar_w = p.w - (x - p.x) - label_w - pad;
+        for n in NEEDS {
+            font.draw(need_name(n), x, y, s, DIM);
+            let frac = v.need(n) as f32 / NEED_MAX as f32;
+            let (bx, by, bh) = (x + label_w, y + s, 5.0 * s);
+            draw_rectangle(bx, by, bar_w, bh, Color::new(1.0, 1.0, 1.0, 0.12));
+            draw_rectangle(bx, by, bar_w * frac, bh, need_color(frac));
+            y += line;
+        }
+    }
+}
+
+fn need_name(n: NeedKind) -> &'static str {
+    match n {
+        NeedKind::Food => "Food",
+        NeedKind::Rest => "Rest",
+        NeedKind::Shelter => "Shelter",
+        NeedKind::Social => "Company",
+    }
+}
+
+/// Red when low, amber in the middle, green when satisfied.
+fn need_color(frac: f32) -> Color {
+    if frac < 0.25 {
+        Color::new(0.86, 0.30, 0.26, 1.0)
+    } else if frac < 0.55 {
+        Color::new(0.90, 0.70, 0.26, 1.0)
+    } else {
+        Color::new(0.46, 0.80, 0.38, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Vec2 = Vec2::new(1280.0, 720.0);
+
+    #[test]
+    fn buttons_sit_inside_the_bar_without_overlap() {
+        let l = Layout::new(SCREEN, 2.0, false);
+        for w in l.buttons.windows(2) {
+            assert!(w[0].x + w[0].w <= w[1].x);
+        }
+        for b in l.buttons {
+            assert!(l.bar.contains(b.point()));
+            assert!(b.x + b.w <= SCREEN.x);
+        }
+    }
+
+    #[test]
+    fn clicks_map_to_actions() {
+        let l = Layout::new(SCREEN, 2.0, true);
+        let center = |r: Rect| r.point() + r.size() * 0.5;
+        assert_eq!(l.click(center(l.buttons[0])), Some(UiAction::TogglePause));
+        assert_eq!(l.click(center(l.buttons[3])), Some(UiAction::SetSpeed(2)));
+        assert_eq!(
+            l.click(center(l.close.unwrap())),
+            Some(UiAction::CloseInspect)
+        );
+        assert_eq!(l.click(center(l.panel.unwrap())), Some(UiAction::Nothing));
+        assert_eq!(l.click(vec2(640.0, 500.0)), None);
+    }
+
+    #[test]
+    fn world_is_reachable_when_not_inspecting() {
+        let l = Layout::new(SCREEN, 2.0, false);
+        assert!(!l.contains(vec2(20.0, l.bar.h + 40.0)));
+        assert!(l.contains(vec2(20.0, 4.0)));
+    }
+
+    #[test]
+    fn ui_scale_tracks_display_scaling() {
+        assert_eq!(ui_scale(1.0), 2.0);
+        assert_eq!(ui_scale(1.5), 3.0);
+        assert_eq!(ui_scale(0.5), 2.0);
+    }
+}

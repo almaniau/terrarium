@@ -1,24 +1,40 @@
-//! Headless benchmark (`--bench [TICKS]`): no window, no GPU.
-//! M1 has no villagers yet, so this measures worldgen, the base sim tick, and
-//! save/load. The 500-villager run in Section 7 starts with M2.
+//! Headless benchmark (`--bench [TICKS] [--villagers N]`): no window, no
+//! GPU. Measures worldgen, the sim tick with a full population, and
+//! save/load. Section 7 targets: tick mean under 2 ms and p99 under 10 ms
+//! with 500 villagers.
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
+use terrarium_core::villager::NeedKind;
 use terrarium_core::{SimConfig, SimState, save};
 
 use crate::debug::{heap_bytes, process_rss_bytes};
 
-pub fn run(cfg: &SimConfig, seed: u64, ticks: u64) {
+const TARGET_MEAN_US: f64 = 2_000.0;
+const TARGET_P99_US: f64 = 10_000.0;
+
+pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
     let t = Instant::now();
     let mut sim = SimState::new(seed, cfg).expect("embedded config produces a valid world");
     let gen_ms = t.elapsed().as_secs_f64() * 1e3;
+    let extra = villagers.saturating_sub(sim.villagers.len() as u32);
+    if extra > 0 {
+        sim.populate(extra, cfg);
+    }
 
     let mut samples: Vec<u32> = Vec::with_capacity(ticks as usize);
+    let mut activity: BTreeMap<&'static str, u64> = BTreeMap::new();
     let run_start = Instant::now();
-    for _ in 0..ticks {
+    for i in 0..ticks {
         let t = Instant::now();
         sim.step(cfg);
         samples.push(t.elapsed().as_nanos().min(u128::from(u32::MAX)) as u32);
+        if i % 100 == 0 {
+            for v in &sim.villagers {
+                *activity.entry(v.task.action.name()).or_default() += 1;
+            }
+        }
     }
     let run_s = run_start.elapsed().as_secs_f64();
     samples.sort_unstable();
@@ -33,7 +49,7 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64) {
     let bytes = save::encode(&sim, 0).expect("encode");
     let encode_ms = t.elapsed().as_secs_f64() * 1e3;
     let t = Instant::now();
-    let loaded = save::decode(&bytes).expect("decode");
+    let loaded = save::decode(&bytes, cfg).expect("decode");
     let decode_ms = t.elapsed().as_secs_f64() * 1e3;
     assert_eq!(
         loaded.sim.hash(),
@@ -41,9 +57,23 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64) {
         "save round-trip changed the world"
     );
 
-    let in_game_days =
-        ticks as f64 / f64::from(terrarium_core::sim::TICKS_PER_SECOND) / (20.0 * 60.0);
-    println!("terrarium bench (M1: terrain + ecology, 0 villagers)");
+    let tpd = f64::from(cfg.time.ticks_per_day);
+    let n = sim.villagers.len().max(1);
+    let avg = |k: NeedKind| {
+        sim.villagers
+            .iter()
+            .map(|v| f64::from(v.need(k)))
+            .sum::<f64>()
+            / n as f64
+            / 10_000.0
+    };
+    let weak = sim
+        .villagers
+        .iter()
+        .filter(|v| v.need(NeedKind::Food) == 0)
+        .count();
+    let huts = sim.buildings.iter().filter(|b| b.complete()).count();
+    println!("terrarium bench (M2: villagers, camp, huts)");
     println!("  seed               {seed}");
     println!(
         "  world              {}x{}",
@@ -51,9 +81,13 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64) {
         sim.world.height()
     );
     println!("  worldgen           {gen_ms:.1} ms");
-    println!("  ticks              {ticks} ({in_game_days:.2} in-game days at 20 min/day)");
+    println!("  villagers          {}", sim.villagers.len());
     println!(
-        "  tick us            mean {mean_us:.2}  p50 {:.2}  p99 {:.2}  max {:.2}",
+        "  ticks              {ticks} ({:.2} in-game days)",
+        ticks as f64 / tpd
+    );
+    println!(
+        "  tick us            mean {mean_us:.1}  p50 {:.1}  p99 {:.1}  max {:.1}",
         pct(0.5),
         pct(0.99),
         pct(1.0)
@@ -62,6 +96,31 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64) {
         "  throughput         {:.0} ticks/s",
         ticks as f64 / run_s.max(1e-9)
     );
+    if let Some(p) = sim.path_stats() {
+        println!(
+            "  paths              {} searches  {} cache hits  {} failures  {} nodes",
+            p.searches, p.cache_hits, p.failures, p.nodes_expanded
+        );
+    }
+    println!(
+        "  needs avg %        food {:.0}  rest {:.0}  shelter {:.0}  social {:.0}  starving {weak}",
+        avg(NeedKind::Food),
+        avg(NeedKind::Rest),
+        avg(NeedKind::Shelter),
+        avg(NeedKind::Social)
+    );
+    println!(
+        "  camp               food {}  wood {}  stone {}  huts {huts}",
+        sim.camp.food, sim.camp.wood, sim.camp.stone
+    );
+    let total: u64 = activity.values().sum::<u64>().max(1);
+    let mut acts: Vec<_> = activity.into_iter().collect();
+    acts.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let line: Vec<String> = acts
+        .iter()
+        .map(|(k, v)| format!("{k} {:.0}%", *v as f64 * 100.0 / total as f64))
+        .collect();
+    println!("  activity           {}", line.join(", "));
     println!(
         "  save               {:.1} KiB  encode {encode_ms:.2} ms  decode+validate {decode_ms:.2} ms",
         bytes.len() as f64 / 1024.0
@@ -72,4 +131,9 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64) {
         process_rss_bytes().unwrap_or(0) as f64 / 1_048_576.0
     );
     println!("  world hash         0x{:016X}", sim.hash());
+    let ok = mean_us <= TARGET_MEAN_US && pct(0.99) <= TARGET_P99_US;
+    println!(
+        "  targets            mean <= {TARGET_MEAN_US:.0} us, p99 <= {TARGET_P99_US:.0} us: {}",
+        if ok { "PASS" } else { "FAIL" }
+    );
 }

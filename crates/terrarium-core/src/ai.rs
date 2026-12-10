@@ -1,0 +1,797 @@
+//! Utility AI: each villager scores the actions available to it, picks the
+//! best, and runs it as a small state machine (path, walk, work, done).
+//!
+//! Integer-only and processed in villager-id order, so it is deterministic.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::camp::{Building, Camp};
+use crate::config::{SimConfig, lookup_pct};
+use crate::path::{Pathfinder, passable, step_cost};
+use crate::rng::SplitMix64;
+use crate::spatial::SpatialHash;
+use crate::terrain::{Resource, Terrain};
+use crate::time::{Calendar, Season};
+use crate::villager::{Good, NEED_MAX, NeedKind, STEP, Villager};
+use crate::world::{ResKind, World};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Action {
+    Idle,
+    Eat,
+    Forage,
+    Chop,
+    Quarry,
+    Deliver,
+    Sleep,
+    Socialize,
+    Build,
+    Wander,
+}
+
+pub const ACTIONS: [Action; 9] = [
+    Action::Eat,
+    Action::Forage,
+    Action::Chop,
+    Action::Quarry,
+    Action::Deliver,
+    Action::Sleep,
+    Action::Socialize,
+    Action::Build,
+    Action::Wander,
+];
+
+impl Action {
+    pub fn name(self) -> &'static str {
+        match self {
+            Action::Idle => "Idle",
+            Action::Eat => "Eating",
+            Action::Forage => "Foraging",
+            Action::Chop => "Chopping wood",
+            Action::Quarry => "Quarrying",
+            Action::Deliver => "Delivering",
+            Action::Sleep => "Sleeping",
+            Action::Socialize => "Chatting",
+            Action::Build => "Building",
+            Action::Wander => "Wandering",
+        }
+    }
+
+    fn gathers(self) -> Option<Good> {
+        match self {
+            Action::Forage => Some(Good::Food),
+            Action::Chop => Some(Good::Wood),
+            Action::Quarry => Some(Good::Stone),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Leg {
+    Target,
+    Camp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stage {
+    Idle,
+    AwaitPath(Leg),
+    Walk(Leg),
+    Work,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub action: Action,
+    pub stage: Stage,
+    pub target: Option<u32>,
+    pub partner: Option<u32>,
+    pub timer: u32,
+    pub score: u32,
+    /// Bumped per new task so stale path results are ignored.
+    pub serial: u32,
+}
+
+impl Task {
+    pub fn idle() -> Self {
+        Self {
+            action: Action::Idle,
+            stage: Stage::Idle,
+            target: None,
+            partner: None,
+            timer: 0,
+            score: 0,
+            serial: 0,
+        }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.stage == Stage::Idle
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathRequest {
+    pub villager: u32,
+    pub serial: u32,
+    pub from: u32,
+    pub to: u32,
+}
+
+/// Read-only snapshot of a villager's position this tick.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    pub id: u32,
+    pub tile: u32,
+    pub sleeping: bool,
+}
+
+pub struct Ctx<'a> {
+    pub world: &'a mut World,
+    pub camp: &'a mut Camp,
+    pub buildings: &'a mut [Building],
+    pub rng: &'a mut SplitMix64,
+    pub claims: &'a mut [u32],
+    pub path_queue: &'a mut VecDeque<PathRequest>,
+    pub cfg: &'a SimConfig,
+    pub cal: Calendar,
+    pub night: bool,
+    pub population: u32,
+    pub hut_need: (u32, u32),
+    pub seen: &'a [Seen],
+    pub spatial: &'a SpatialHash,
+    pub scratch: &'a mut Vec<(u32, u32)>,
+}
+
+/// Utility at which an active task is interrupted by a better option.
+const SWITCH_MARGIN: u32 = 300;
+const EAT_TICKS: u32 = 10;
+const SOCIAL_RADIUS: u32 = 24;
+const WANDER_RADIUS: u32 = 8;
+const MAX_FAILED: usize = 8;
+
+fn sq(x: u32) -> u32 {
+    x * x / 1000
+}
+
+/// 0..=1000: how far `stock` is below `target`.
+fn pressure(stock: u32, target: u32) -> u32 {
+    if target == 0 || stock >= target {
+        0
+    } else {
+        (target - stock) * 1000 / target
+    }
+}
+
+fn add_need(v: &mut Villager, n: NeedKind, amount: u32) {
+    let x = &mut v.needs[n as usize];
+    *x = (*x + amount).min(NEED_MAX);
+}
+
+fn sub_need(v: &mut Villager, n: NeedKind, amount: u32) {
+    let x = &mut v.needs[n as usize];
+    *x = x.saturating_sub(amount);
+}
+
+fn trait_action_pct(v: &Villager, cfg: &SimConfig, a: Action) -> u32 {
+    v.traits.iter().fold(100, |acc, &t| {
+        let pct = cfg
+            .villagers
+            .trait_def(t)
+            .map_or(100, |d| lookup_pct(&d.action_pct, a));
+        acc * pct / 100
+    })
+}
+
+fn trait_decay_pct(v: &Villager, cfg: &SimConfig, n: NeedKind) -> u32 {
+    v.traits.iter().fold(100, |acc, &t| {
+        let pct = cfg
+            .villagers
+            .trait_def(t)
+            .map_or(100, |d| lookup_pct(&d.decay_pct, n));
+        acc * pct / 100
+    })
+}
+
+fn home_building<'b>(v: &Villager, buildings: &'b [Building]) -> Option<&'b Building> {
+    let id = v.home?;
+    buildings.iter().find(|b| b.id == id && b.complete())
+}
+
+fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
+    (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
+}
+
+// ---------------------------------------------------------------- needs
+
+pub fn update_needs(v: &mut Villager, ctx: &Ctx, nearby_others: bool) {
+    let cfg = ctx.cfg;
+    let vc = &cfg.villagers;
+    let winter = ctx.cal.season == Season::Winter;
+
+    let mut food = vc.decay.food * trait_decay_pct(v, ctx.cfg, NeedKind::Food) / 100;
+    if winter {
+        food = food * vc.winter_food_decay_pct / 100;
+    }
+    sub_need(v, NeedKind::Food, food);
+
+    let in_hut = home_building(v, ctx.buildings).is_some_and(|b| b.tile == v.tile);
+    if v.sleeping {
+        let r = if in_hut {
+            vc.sleep_restore_hut
+        } else {
+            vc.sleep_restore_ground
+        };
+        add_need(v, NeedKind::Rest, r);
+    } else {
+        sub_need(
+            v,
+            NeedKind::Rest,
+            vc.decay.rest * trait_decay_pct(v, ctx.cfg, NeedKind::Rest) / 100,
+        );
+    }
+
+    if v.sleeping && in_hut {
+        add_need(v, NeedKind::Shelter, vc.sleeping_shelter_restore);
+    } else {
+        let mut d = vc.decay.shelter * trait_decay_pct(v, ctx.cfg, NeedKind::Shelter) / 100;
+        if winter {
+            d = d * vc.winter_shelter_decay_pct / 100;
+        }
+        if v.home.is_some() {
+            d /= 4;
+        }
+        sub_need(v, NeedKind::Shelter, d);
+    }
+
+    sub_need(
+        v,
+        NeedKind::Social,
+        vc.decay.social * trait_decay_pct(v, ctx.cfg, NeedKind::Social) / 100,
+    );
+    if nearby_others {
+        add_need(v, NeedKind::Social, vc.nearby_social_restore);
+    }
+}
+
+// ---------------------------------------------------------------- scoring
+
+fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
+    let cfg = ctx.cfg;
+    let vc = &cfg.villagers;
+    let food_def = v.deficit(NeedKind::Food);
+    let carrying_food = matches!(v.carrying, Some((Good::Food, n)) if n > 0);
+    let carrying_other = matches!(v.carrying, Some((g, _)) if g != Good::Food);
+    let base = match a {
+        Action::Idle => return None,
+        Action::Eat => {
+            if food_def < 150 || !(carrying_food || ctx.camp.food > 0) {
+                return None;
+            }
+            sq(food_def) + if food_def > 500 { 150 } else { 0 }
+        }
+        Action::Forage => {
+            if carrying_other {
+                return None;
+            }
+            let target = vc.stock.food_per_villager * ctx.population;
+            let stock = pressure(ctx.camp.food, target) * 6 / 10;
+            let starving = if ctx.camp.food == 0 && !carrying_food {
+                sq(food_def)
+            } else {
+                0
+            };
+            stock.max(starving)
+        }
+        Action::Chop => {
+            if v.carrying.is_some_and(|(g, _)| g != Good::Wood) {
+                return None;
+            }
+            pressure(ctx.camp.wood, vc.stock.wood_reserve + ctx.hut_need.0) * 6 / 10
+        }
+        Action::Quarry => {
+            if v.carrying.is_some_and(|(g, _)| g != Good::Stone) {
+                return None;
+            }
+            pressure(ctx.camp.stone, vc.stock.stone_reserve + ctx.hut_need.1) * 5 / 10
+        }
+        Action::Deliver => match v.carrying {
+            None => return None,
+            Some((_, n)) if n >= vc.carry_capacity => 900,
+            Some(_) => 350,
+        },
+        Action::Sleep => {
+            let d = v.deficit(NeedKind::Rest);
+            if d < 100 {
+                return None;
+            }
+            sq(d) + if ctx.night { 450 } else { 0 }
+        }
+        Action::Socialize => {
+            let d = v.deficit(NeedKind::Social);
+            if d < 200 || ctx.population < 2 {
+                return None;
+            }
+            sq(d) * 9 / 10 + 50
+        }
+        Action::Build => {
+            if !ctx.buildings.iter().any(|b| !b.complete()) {
+                return None;
+            }
+            let homeless_bonus = if v.home.is_none() {
+                v.deficit(NeedKind::Shelter) / 3
+            } else {
+                0
+            };
+            420 + homeless_bonus
+        }
+        Action::Wander => 40,
+    };
+    if base == 0 {
+        return None;
+    }
+    let scaled = base * vc.action_pct(a) / 100 * trait_action_pct(v, ctx.cfg, a) / 100;
+    Some(scaled)
+}
+
+// ---------------------------------------------------------------- decisions
+
+/// Re-plan: start the best action if idle, or switch if something is much
+/// better than the current task.
+pub fn decide(v: &mut Villager, ctx: &mut Ctx) {
+    let mut options: [(u32, Action); ACTIONS.len()] = [(0, Action::Idle); ACTIONS.len()];
+    let mut n = 0;
+    for &a in &ACTIONS {
+        if let Some(s) = score(a, v, ctx) {
+            // Small deterministic jitter so the band does not act in lockstep.
+            options[n] = (s + ctx.rng.below(30), a);
+            n += 1;
+        }
+    }
+    let options = &mut options[..n];
+    options.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+
+    if !v.task.is_idle() {
+        match options.first() {
+            Some(&(best, a)) if a != v.task.action && best > v.task.score + SWITCH_MARGIN => {
+                end_task(v, ctx.claims);
+            }
+            _ => return,
+        }
+    }
+    for &(s, a) in options.iter() {
+        if try_start(v, a, s, ctx) {
+            return;
+        }
+    }
+}
+
+fn begin(v: &mut Villager, action: Action, score: u32, target: Option<u32>) {
+    v.task = Task {
+        action,
+        stage: Stage::Idle,
+        target,
+        partner: None,
+        timer: 0,
+        score,
+        serial: v.task.serial.wrapping_add(1),
+    };
+    v.path.clear();
+}
+
+fn request_path(v: &mut Villager, to: u32, leg: Leg, ctx: &mut Ctx) {
+    let from = v.path_origin();
+    if from == to {
+        v.task.stage = Stage::Walk(leg);
+        return;
+    }
+    v.task.stage = Stage::AwaitPath(leg);
+    ctx.path_queue.push_back(PathRequest {
+        villager: v.id,
+        serial: v.task.serial,
+        from,
+        to,
+    });
+}
+
+fn claim(ctx: &mut Ctx, tile: u32, id: u32) {
+    ctx.claims[tile as usize] = id + 1;
+}
+
+fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
+    let cfg = ctx.cfg;
+    let vc = &cfg.villagers;
+    match a {
+        Action::Idle => false,
+        Action::Eat => {
+            if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
+                begin(v, a, s, None);
+                v.task.stage = Stage::Work;
+                v.task.timer = EAT_TICKS;
+                true
+            } else if ctx.camp.food > 0 {
+                begin(v, a, s, Some(ctx.camp.tile));
+                request_path(v, ctx.camp.tile, Leg::Target, ctx);
+                true
+            } else {
+                false
+            }
+        }
+        Action::Forage | Action::Chop | Action::Quarry => {
+            let kind = match a {
+                Action::Forage => ResKind::Berries,
+                Action::Chop => ResKind::Wood,
+                _ => ResKind::Stone,
+            };
+            let claims = &*ctx.claims;
+            let failed = &v.failed_targets;
+            let found = ctx
+                .world
+                .nearest_offering(kind, v.tile, vc.search_radius, |t| {
+                    claims[t as usize] == 0 && !failed.contains(&t)
+                });
+            let Some(t) = found else { return false };
+            begin(v, a, s, Some(t));
+            claim(ctx, t, v.id);
+            request_path(v, t, Leg::Target, ctx);
+            true
+        }
+        Action::Deliver => {
+            if v.carrying.is_none() {
+                return false;
+            }
+            begin(v, a, s, Some(ctx.camp.tile));
+            request_path(v, ctx.camp.tile, Leg::Camp, ctx);
+            true
+        }
+        Action::Sleep => {
+            let hut = home_building(v, ctx.buildings).map(|b| b.tile);
+            begin(v, a, s, hut);
+            match hut {
+                Some(t) => request_path(v, t, Leg::Target, ctx),
+                None => {
+                    v.sleeping = true;
+                    v.task.stage = Stage::Work;
+                }
+            }
+            true
+        }
+        Action::Socialize => {
+            ctx.scratch.clear();
+            ctx.spatial.query(v.tile, SOCIAL_RADIUS, ctx.scratch);
+            let w = ctx.world.width();
+            let partner = ctx
+                .scratch
+                .iter()
+                .map(|&(i, t)| (ctx.seen[i as usize], t))
+                .filter(|(s, _)| s.id != v.id && !s.sleeping)
+                .min_by_key(|(s, t)| (chebyshev(w, v.tile, *t), s.id));
+            let Some((p, t)) = partner else { return false };
+            begin(v, a, s, Some(t));
+            v.task.partner = Some(p.id);
+            request_path(v, t, Leg::Target, ctx);
+            true
+        }
+        Action::Build => {
+            let Some(site) = ctx.buildings.iter().find(|b| !b.complete()).map(|b| b.tile) else {
+                return false;
+            };
+            begin(v, a, s, Some(site));
+            request_path(v, site, Leg::Target, ctx);
+            true
+        }
+        Action::Wander => {
+            let (w, h) = (ctx.world.width() as i64, ctx.world.height() as i64);
+            let (x, y) = ((v.tile as i64) % w, (v.tile as i64) / w);
+            for _ in 0..8 {
+                let dx = i64::from(ctx.rng.below(2 * WANDER_RADIUS + 1)) - i64::from(WANDER_RADIUS);
+                let dy = i64::from(ctx.rng.below(2 * WANDER_RADIUS + 1)) - i64::from(WANDER_RADIUS);
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w || ny >= h {
+                    continue;
+                }
+                let t = (ny * w + nx) as u32;
+                if passable(ctx.world, t) {
+                    begin(v, a, s, Some(t));
+                    request_path(v, t, Leg::Target, ctx);
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+/// The tile `v` holds a gather claim on, if any. A claim is taken when a
+/// gather task starts and released once gathering stops (before the walk
+/// back to camp), so it is fully determined by the task stage. That lets the
+/// claims layer be rebuilt exactly after a load.
+pub fn claimed_tile(v: &Villager) -> Option<u32> {
+    let holding = v.task.action.gathers().is_some()
+        && matches!(
+            v.task.stage,
+            Stage::AwaitPath(Leg::Target) | Stage::Walk(Leg::Target) | Stage::Work
+        );
+    if holding { v.task.target } else { None }
+}
+
+/// Finish or abandon the current task, releasing any claim.
+pub fn end_task(v: &mut Villager, claims: &mut [u32]) {
+    if let Some(t) = claimed_tile(v)
+        && claims[t as usize] == v.id + 1
+    {
+        claims[t as usize] = 0;
+    }
+    v.sleeping = false;
+    v.task.stage = Stage::Idle;
+    v.task.action = Action::Idle;
+    v.task.target = None;
+    v.task.partner = None;
+    v.task.score = 0;
+}
+
+// ---------------------------------------------------------------- execution
+
+fn eat_one(v: &mut Villager, ctx: &Ctx) {
+    add_need(v, NeedKind::Food, ctx.cfg.villagers.food_per_item);
+}
+
+fn take_carried(v: &mut Villager, g: Good) -> bool {
+    match &mut v.carrying {
+        Some((cg, n)) if *cg == g && *n > 0 => {
+            *n -= 1;
+            if *n == 0 {
+                v.carrying = None;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn deposit(v: &mut Villager, camp: &mut Camp) {
+    if let Some((g, n)) = v.carrying.take() {
+        camp.add(g, u32::from(n));
+    }
+}
+
+/// Per-tick movement plus the current task's stage logic.
+pub fn act(v: &mut Villager, ctx: &mut Ctx) {
+    let cfg = ctx.cfg;
+    let vc = &cfg.villagers;
+    if v.next.is_none()
+        && let Some(n) = v.path.pop()
+    {
+        v.next = Some(n);
+    }
+    if let Some(n) = v.next {
+        let cost = step_cost(ctx.world, v.tile, n).unwrap_or(10).max(1);
+        let mut speed = vc.walk_speed * 10 / cost;
+        if v.need(NeedKind::Food) == 0 {
+            speed = speed * vc.weak_speed_pct / 100;
+        }
+        v.progress += speed.max(1);
+        if v.progress >= STEP {
+            v.tile = n;
+            v.next = None;
+            v.progress = if v.path.is_empty() {
+                0
+            } else {
+                v.progress - STEP
+            };
+        }
+    }
+
+    match v.task.stage {
+        Stage::Walk(leg) if v.next.is_none() && v.path.is_empty() => arrive(v, leg, ctx),
+        Stage::Work => work(v, ctx),
+        _ => {}
+    }
+}
+
+fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
+    let cfg = ctx.cfg;
+    let vc = &cfg.villagers;
+    if leg == Leg::Camp {
+        deposit(v, ctx.camp);
+        end_task(v, ctx.claims);
+        return;
+    }
+    match v.task.action {
+        Action::Eat => {
+            v.task.stage = Stage::Work;
+            v.task.timer = EAT_TICKS;
+        }
+        Action::Forage | Action::Chop | Action::Quarry => {
+            v.task.stage = Stage::Work;
+            v.task.timer = vc.work_ticks_per_unit;
+        }
+        Action::Sleep => {
+            v.sleeping = true;
+            v.task.stage = Stage::Work;
+        }
+        Action::Socialize => {
+            let w = ctx.world.width();
+            let near = v.task.partner.and_then(|p| {
+                ctx.seen
+                    .binary_search_by_key(&p, |s| s.id)
+                    .ok()
+                    .map(|i| ctx.seen[i])
+            });
+            match near {
+                Some(s) if chebyshev(w, s.tile, v.tile) <= 2 && !s.sleeping => {
+                    v.task.stage = Stage::Work;
+                    v.task.timer = vc.chat_ticks;
+                }
+                _ => end_task(v, ctx.claims),
+            }
+        }
+        Action::Build => v.task.stage = Stage::Work,
+        Action::Deliver => {
+            deposit(v, ctx.camp);
+            end_task(v, ctx.claims);
+        }
+        Action::Wander | Action::Idle => end_task(v, ctx.claims),
+    }
+}
+
+fn work(v: &mut Villager, ctx: &mut Ctx) {
+    let cfg = ctx.cfg;
+    let vc = &cfg.villagers;
+    match v.task.action {
+        Action::Eat => {
+            v.task.timer = v.task.timer.saturating_sub(1);
+            if v.task.timer == 0 {
+                if take_carried(v, Good::Food) || ctx.camp.take(Good::Food, 1) {
+                    eat_one(v, ctx);
+                }
+                end_task(v, ctx.claims);
+            }
+        }
+        Action::Forage | Action::Chop | Action::Quarry => {
+            v.task.timer = v.task.timer.saturating_sub(1);
+            if v.task.timer > 0 {
+                return;
+            }
+            let Some(t) = v.task.target else {
+                end_task(v, ctx.claims);
+                return;
+            };
+            let i = t as usize;
+            let good = v.task.action.gathers().expect("gather action");
+            let got = match v.task.action {
+                Action::Forage => ctx.world.take_resource(i) == Some(Resource::Berries),
+                Action::Chop => ctx.world.chop(i),
+                _ => ctx.world.take_resource(i) == Some(Resource::Stone),
+            };
+            if got {
+                let n = v.carrying.map_or(0, |(_, n)| n);
+                v.carrying = Some((good, n + 1));
+            }
+            let full = v.carrying.is_some_and(|(_, n)| n >= vc.carry_capacity);
+            let exhausted = !got
+                || match v.task.action {
+                    Action::Chop => ctx.world.terrain_at(i) != Terrain::Forest,
+                    _ => ctx.world.amount_at(i) == 0,
+                };
+            if full || exhausted {
+                if v.task.action == Action::Forage
+                    && v.deficit(NeedKind::Food) > 500
+                    && take_carried(v, Good::Food)
+                {
+                    eat_one(v, ctx);
+                }
+                if ctx.claims[i] == v.id + 1 {
+                    ctx.claims[i] = 0;
+                }
+                if v.carrying.is_some() {
+                    let camp = ctx.camp.tile;
+                    request_path(v, camp, Leg::Camp, ctx);
+                } else {
+                    end_task(v, ctx.claims);
+                }
+            } else {
+                v.task.timer = vc.work_ticks_per_unit;
+            }
+        }
+        Action::Sleep => {
+            let rest = v.need(NeedKind::Rest);
+            let food_available = ctx.camp.food > 0 || matches!(v.carrying, Some((Good::Food, _)));
+            let wake = rest >= 950_000
+                || (!ctx.night && rest >= 700_000)
+                || (v.deficit(NeedKind::Food) > 850 && food_available);
+            if wake {
+                end_task(v, ctx.claims);
+            }
+        }
+        Action::Socialize => {
+            add_need(v, NeedKind::Social, vc.chat_restore);
+            v.task.timer = v.task.timer.saturating_sub(1);
+            if v.task.timer == 0 {
+                end_task(v, ctx.claims);
+            }
+        }
+        Action::Build => {
+            let site = v.task.target;
+            let b = ctx
+                .buildings
+                .iter_mut()
+                .find(|b| Some(b.tile) == site && !b.complete());
+            match b {
+                Some(b) => {
+                    b.progress = (b.progress + vc.build_work_per_tick).min(b.required);
+                    if b.complete() {
+                        end_task(v, ctx.claims);
+                    }
+                }
+                None => end_task(v, ctx.claims),
+            }
+        }
+        Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
+    }
+}
+
+/// Resolve queued path requests, at most `path_requests_per_tick`. Stale
+/// requests (the villager has moved on to another task) are skipped without
+/// using budget.
+pub fn process_paths(
+    villagers: &mut [Villager],
+    queue: &mut VecDeque<PathRequest>,
+    pf: &mut Pathfinder,
+    world: &World,
+    claims: &mut [u32],
+    cfg: &SimConfig,
+) {
+    let vc = &cfg.villagers;
+    let mut done = 0;
+    while done < vc.path_requests_per_tick {
+        let Some(req) = queue.pop_front() else { break };
+        let Ok(i) = villagers.binary_search_by_key(&req.villager, |v| v.id) else {
+            continue;
+        };
+        let v = &mut villagers[i];
+        let Stage::AwaitPath(leg) = v.task.stage else {
+            continue;
+        };
+        if v.task.serial != req.serial {
+            continue;
+        }
+        done += 1;
+        match pf.find(world, req.from, req.to, vc.path_max_nodes) {
+            Some(p) => {
+                v.path = p;
+                v.task.stage = Stage::Walk(leg);
+            }
+            None => {
+                if v.failed_targets.len() >= MAX_FAILED {
+                    v.failed_targets.remove(0);
+                }
+                v.failed_targets.push(req.to);
+                end_task(v, claims);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pressure_scales() {
+        assert_eq!(pressure(0, 10), 1000);
+        assert_eq!(pressure(5, 10), 500);
+        assert_eq!(pressure(10, 10), 0);
+        assert_eq!(pressure(3, 0), 0);
+    }
+
+    #[test]
+    fn sq_curve_is_convex() {
+        assert_eq!(sq(0), 0);
+        assert_eq!(sq(500), 250);
+        assert_eq!(sq(1000), 1000);
+    }
+}

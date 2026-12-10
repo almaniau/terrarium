@@ -1,0 +1,62 @@
+// Villager needs, behavior, and traits. Embedded at build time.
+// Needs run 0..=1_000_000 (full). Decay values are per tick (10 per second).
+(
+    band_size: 8,
+    spawn_radius: 3,
+    // Each villager re-plans every N ticks, staggered by id.
+    decide_every_ticks: 5,
+
+    decay: (food: 100, rest: 70, shelter: 40, social: 50),
+    winter_food_decay_pct: 125,
+    winter_shelter_decay_pct: 200,
+
+    sleep_restore_hut: 400,
+    sleep_restore_ground: 250,
+    home_shelter_restore: 60,
+    sleeping_shelter_restore: 300,
+    chat_restore: 2000,
+    nearby_social_restore: 15,
+    nearby_radius: 3,
+
+    // Need restored per food item eaten.
+    food_per_item: 300000,
+    carry_capacity: 4,
+    work_ticks_per_unit: 20,
+    chat_ticks: 60,
+    build_work_per_tick: 1,
+    // Movement progress per tick on cost-10 terrain (1000 = one tile).
+    walk_speed: 250,
+    weak_speed_pct: 50,
+
+    search_radius: 48,
+    path_requests_per_tick: 16,
+    path_max_nodes: 20000,
+    path_cache_entries: 256,
+
+    stock: (food_per_villager: 6, wood_reserve: 10, stone_reserve: 5),
+
+    // Global scaling per action, percent.
+    action_pct: [
+        (Eat, 100), (Forage, 100), (Chop, 100), (Quarry, 100), (Deliver, 100),
+        (Sleep, 100), (Socialize, 100), (Build, 100), (Wander, 100),
+    ],
+
+    traits: [
+        (kind: Industrious, action_pct: [(Forage, 120), (Chop, 130), (Quarry, 130), (Build, 140), (Wander, 50)], decay_pct: []),
+        (kind: Lazy, action_pct: [(Chop, 70), (Quarry, 70), (Build, 70), (Sleep, 120), (Wander, 130)], decay_pct: []),
+        (kind: Sociable, action_pct: [(Socialize, 140)], decay_pct: [(Social, 130)]),
+        (kind: Loner, action_pct: [(Socialize, 60)], decay_pct: [(Social, 50)]),
+        (kind: Hardy, action_pct: [], decay_pct: [(Shelter, 60), (Food, 90)]),
+        (kind: Glutton, action_pct: [(Eat, 120)], decay_pct: [(Food, 125)]),
+        (kind: Curious, action_pct: [(Wander, 250)], decay_pct: []),
+        (kind: Homebody, action_pct: [(Build, 120), (Sleep, 110)], decay_pct: [(Shelter, 130)]),
+    ],
+
+    // Original syllables; names are start + middle + end.
+    names: (
+        starts: ["Al", "Bri", "Cor", "Da", "El", "Fen", "Gar", "Hal", "Isa", "Jor", "Ka", "Lio", "Mar",
+                 "Nel", "Or", "Pim", "Quin", "Ro", "Sa", "Tam", "Ul", "Vel", "Wyn", "Yra", "Zo"],
+        middles: ["", "", "", "an", "el", "ri", "o", "is", "a", "un"],
+        ends: ["", "n", "ra", "th", "wyn", "ric", "la", "s", "dor", "mi", "ka", "ell"],
+    ),
+)

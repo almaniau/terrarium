@@ -8,4 +8,8 @@
     // Grass must be at least this moist to regrow forest. Kept a little below
     // worldgen's forest_moisture so forests creep into their margins and stop.
     regrow_min_moisture: 138,
+    // Chance a sampled berry bush grows one berry, before the season factor.
+    berry_regrow_ppm: 300000,
+    // Season factors, percent: spring, summer, autumn, winter.
+    berry_season_pct: (100, 120, 80, 0),
 )

@@ -10,7 +10,7 @@ use noise::{NoiseFn, Perlin};
 use crate::config::{NoiseLayer, WorldGenConfig};
 use crate::rng::SplitMix64;
 use crate::terrain::{Resource, Terrain};
-use crate::world::{World, WorldError};
+use crate::world::{Layers, World, WorldError};
 
 pub fn generate(seed: u64, cfg: &WorldGenConfig) -> Result<World, WorldError> {
     let mut rng = SplitMix64::new(seed);
@@ -47,9 +47,30 @@ pub fn generate(seed: u64, cfg: &WorldGenConfig) -> Result<World, WorldError> {
         .collect();
 
     carve_rivers(&mut terrain, &elevation, w, h, cfg, &mut river_rng);
-    let resource = place_resources(&terrain, w, h, cfg, &mut resource_rng);
+    let (resource, amount) = place_resources(&terrain, w, h, cfg, &mut resource_rng);
+    let wood = terrain
+        .iter()
+        .map(|&t| {
+            if t == Terrain::Forest {
+                cfg.forest_wood
+            } else {
+                0
+            }
+        })
+        .collect();
 
-    World::new(w, h, elevation, moisture, terrain, resource)
+    World::new(
+        w,
+        h,
+        Layers {
+            elevation,
+            moisture,
+            terrain,
+            resource,
+            amount,
+            wood,
+        },
+    )
 }
 
 /// Fractal Brownian motion normalized to 0.0..=1.0.
@@ -189,9 +210,10 @@ fn place_resources(
     h: u32,
     cfg: &WorldGenConfig,
     rng: &mut SplitMix64,
-) -> Vec<Resource> {
+) -> (Vec<Resource>, Vec<u8>) {
     let n = terrain.len();
     let mut resource = vec![Resource::None; n];
+    let mut amount = vec![0u8; n];
     for dep in &cfg.resources {
         if dep.terrains.is_empty() {
             continue;
@@ -220,12 +242,13 @@ fn place_resources(
                         && rng.below(100) < dep.density_pct
                     {
                         resource[i] = dep.kind;
+                        amount[i] = dep.amount;
                     }
                 }
             }
         }
     }
-    resource
+    (resource, amount)
 }
 
 #[cfg(test)]

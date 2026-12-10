@@ -18,6 +18,7 @@
     hill_level: 212,
     mountain_level: 240,
     forest_moisture: 150,
+    forest_wood: 4,
 
     rivers: (
         count: 10,
@@ -27,10 +28,10 @@
     ),
 
     resources: [
-        (kind: Stone, deposits: 40, radius: 3, density_pct: 70, terrains: [Hills, Mountain]),
-        (kind: CopperOre, deposits: 14, radius: 2, density_pct: 60, terrains: [Hills, Mountain]),
-        (kind: IronOre, deposits: 8, radius: 2, density_pct: 55, terrains: [Mountain]),
-        (kind: Clay, deposits: 18, radius: 2, density_pct: 65, terrains: [Sand, Grass]),
-        (kind: Berries, deposits: 50, radius: 2, density_pct: 50, terrains: [Grass, Forest]),
+        (kind: Stone, deposits: 40, radius: 3, density_pct: 70, amount: 40, terrains: [Hills, Mountain]),
+        (kind: CopperOre, deposits: 14, radius: 2, density_pct: 60, amount: 30, terrains: [Hills, Mountain]),
+        (kind: IronOre, deposits: 8, radius: 2, density_pct: 55, amount: 30, terrains: [Mountain]),
+        (kind: Clay, deposits: 18, radius: 2, density_pct: 65, amount: 30, terrains: [Sand, Grass]),
+        (kind: Berries, deposits: 50, radius: 2, density_pct: 50, amount: 6, terrains: [Grass, Forest]),
     ],
 )

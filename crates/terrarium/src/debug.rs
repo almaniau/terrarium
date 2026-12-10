@@ -8,8 +8,10 @@ use macroquad::prelude::*;
 use terrarium_core::SimState;
 
 use crate::camera::Camera;
+use crate::font::{Font, LINE};
 use crate::pacing::WindowState;
 use crate::render::chunks::ChunkStats;
+use crate::ui::Layout as UiLayout;
 
 static HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
@@ -127,7 +129,15 @@ impl DebugOverlay {
         self.tick_ms.push(ms);
     }
 
-    pub fn draw(&mut self, sim: &SimState, chunks: ChunkStats, window: WindowState, cam: &Camera) {
+    pub fn draw(
+        &mut self,
+        font: &Font,
+        layout: &UiLayout,
+        sim: &SimState,
+        chunks: ChunkStats,
+        window: WindowState,
+        cam: &Camera,
+    ) {
         if !self.visible {
             return;
         }
@@ -146,6 +156,7 @@ impl DebugOverlay {
              chunks drawn {}  resident {}  baked {}\n\
              mem process {:.1} MB  heap {:.1} MB\n\
              camera ({:.1}, {:.1}) x{:.1}  {:?}\n\
+             villagers {}  path queue {}  {}\n\
              seed {}  startup {:.0} ms",
             get_fps(),
             self.frame_ms.avg(),
@@ -162,22 +173,29 @@ impl DebugOverlay {
             cam.center.y,
             cam.scale,
             window,
+            sim.villagers.len(),
+            sim.path_queue_len(),
+            sim.path_stats().map_or(String::new(), |p| format!(
+                "searches {} cached {} failed {}",
+                p.searches, p.cache_hits, p.failures
+            )),
             sim.seed,
             self.startup_ms,
         );
 
-        const LINE: f32 = 18.0;
+        let (s, top) = (layout.s, layout.bar.h);
         let lines = self.text.lines().count() as f32;
+        let pad = 3.0 * s;
+        let (w, h) = (Font::width(&self.text, s), lines * LINE * s);
+        let x = screen_width() - w - 3.0 * pad;
         draw_rectangle(
-            8.0,
-            8.0,
-            380.0,
-            lines * LINE + 12.0,
+            x - pad,
+            top + pad,
+            w + 2.0 * pad,
+            h + 2.0 * pad,
             Color::new(0.0, 0.0, 0.0, 0.6),
         );
-        for (i, line) in self.text.lines().enumerate() {
-            draw_text(line, 16.0, 26.0 + i as f32 * LINE, 18.0, WHITE);
-        }
+        font.draw(&self.text, x, top + 2.0 * pad, s, WHITE);
     }
 }
 

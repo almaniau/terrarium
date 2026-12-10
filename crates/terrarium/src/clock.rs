@@ -10,6 +10,8 @@ pub struct SimClock {
     acc: Duration,
     last: Instant,
     max_ticks_per_frame: u32,
+    speed: u32,
+    pub paused: bool,
 }
 
 impl SimClock {
@@ -18,28 +20,39 @@ impl SimClock {
             acc: Duration::ZERO,
             last: now,
             max_ticks_per_frame,
+            speed: 1,
+            paused: false,
         }
+    }
+
+    /// Sim ticks per real tick (1 = real time).
+    pub fn set_speed(&mut self, speed: u32) {
+        self.speed = speed.max(1);
     }
 
     /// Ticks to run this frame. If the backlog exceeds `max_ticks_per_frame`
     /// (a stall, or the OS suspended us), the excess is dropped instead of
     /// spiraling. Long absences are handled by offline catch-up (M5), not here.
     pub fn advance(&mut self, now: Instant) -> u32 {
-        self.acc += now.saturating_duration_since(self.last);
+        let elapsed = now.saturating_duration_since(self.last);
         self.last = now;
+        if self.paused {
+            return 0;
+        }
+        self.acc += elapsed * self.speed;
+        let max = self.max_ticks_per_frame * self.speed;
         let mut n = 0;
-        while self.acc >= TICK && n < self.max_ticks_per_frame {
+        while self.acc >= TICK && n < max {
             self.acc -= TICK;
             n += 1;
         }
-        if n == self.max_ticks_per_frame {
+        if n == max {
             self.acc = self.acc.min(TICK);
         }
         n
     }
 
     /// Fraction of the way to the next tick, for render interpolation.
-    #[allow(dead_code, reason = "consumed by entity interpolation in M2")]
     pub fn alpha(&self) -> f32 {
         self.acc.as_secs_f32() / TICK.as_secs_f32()
     }
@@ -75,6 +88,19 @@ mod tests {
         assert_eq!(c.advance(t0 + Duration::from_secs(60)), 5);
         assert!(c.alpha() <= 1.0);
         assert_eq!(c.advance(t0 + Duration::from_secs(60)), 1);
+    }
+
+    #[test]
+    fn speed_multiplies_and_pause_stops_time() {
+        let t0 = Instant::now();
+        let mut c = SimClock::new(t0, 100);
+        c.set_speed(4);
+        assert_eq!(c.advance(t0 + Duration::from_secs(1)), 4 * TICKS_PER_SECOND);
+        c.paused = true;
+        assert_eq!(c.advance(t0 + Duration::from_secs(5)), 0);
+        c.paused = false;
+        // Time spent paused is not owed afterwards.
+        assert_eq!(c.advance(t0 + Duration::from_secs(5) + TICK / 4), 1);
     }
 
     #[test]

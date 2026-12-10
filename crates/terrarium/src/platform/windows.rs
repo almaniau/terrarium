@@ -2,8 +2,12 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetForegroundWindow, IsIconic, IsWindowVisible,
+    EnumThreadWindows, GetForegroundWindow, GetSystemMetrics, IsIconic, IsWindowVisible,
+    SM_CXSCREEN, SM_CYSCREEN,
 };
 
 /// Cached handle of the game window. miniquad creates it on the main thread
@@ -53,4 +57,20 @@ pub fn is_minimized() -> bool {
 pub fn is_focused() -> Option<bool> {
     // SAFETY: GetForegroundWindow has no preconditions.
     game_hwnd().map(|h| unsafe { GetForegroundWindow() } == h)
+}
+
+pub fn initial_window_size(logical_w: i32, logical_h: i32) -> (i32, i32) {
+    // SAFETY: plain Win32 calls with no pointer arguments. Declaring DPI
+    // awareness first makes GetDpiForSystem and GetSystemMetrics report real
+    // pixels; miniquad declares the same awareness later (high_dpi), and a
+    // repeated call just fails harmlessly.
+    let (dpi, screen) = unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        (
+            GetDpiForSystem(),
+            (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)),
+        )
+    };
+    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    super::fit_window(logical_w, logical_h, scale, screen)
 }

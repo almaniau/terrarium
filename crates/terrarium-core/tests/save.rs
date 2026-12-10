@@ -27,7 +27,7 @@ fn temp_dir(name: &str) -> PathBuf {
 fn encode_decode_round_trip_preserves_hash() {
     let (_, s) = sim(50);
     let bytes = save::encode(&s, 1_700_000_000).unwrap();
-    let loaded = save::decode(&bytes).unwrap();
+    let loaded = save::decode(&bytes, &SimConfig::embedded().unwrap()).unwrap();
     assert_eq!(loaded.sim.hash(), s.hash());
     assert_eq!(loaded.saved_at_unix, 1_700_000_000);
 }
@@ -35,7 +35,9 @@ fn encode_decode_round_trip_preserves_hash() {
 #[test]
 fn loaded_sim_continues_identically() {
     let (cfg, mut a) = sim(50);
-    let mut b = save::decode(&save::encode(&a, 0).unwrap()).unwrap().sim;
+    let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg)
+        .unwrap()
+        .sim;
     for _ in 0..500 {
         a.step(&cfg);
         b.step(&cfg);
@@ -57,7 +59,7 @@ fn detects_corruption() {
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0xFF;
     assert!(matches!(
-        save::decode(&bytes),
+        save::decode(&bytes, &SimConfig::embedded().unwrap()),
         Err(SaveError::Checksum { .. })
     ));
 }
@@ -67,11 +69,11 @@ fn detects_truncation_and_bad_magic() {
     let (_, s) = sim(0);
     let bytes = save::encode(&s, 0).unwrap();
     assert!(matches!(
-        save::decode(&bytes[..bytes.len() - 10]),
+        save::decode(&bytes[..bytes.len() - 10], &SimConfig::embedded().unwrap()),
         Err(SaveError::Truncated)
     ));
     assert!(matches!(
-        save::decode(b"PNG\0not a save at all"),
+        save::decode(b"PNG\0not a save at all", &SimConfig::embedded().unwrap()),
         Err(SaveError::BadMagic)
     ));
 }
@@ -81,7 +83,10 @@ fn rejects_newer_format_version() {
     let (_, s) = sim(0);
     let mut bytes = save::encode(&s, 0).unwrap();
     bytes[4..8].copy_from_slice(&(save::FORMAT_VERSION + 1).to_le_bytes());
-    assert!(matches!(save::decode(&bytes), Err(SaveError::TooNew(_))));
+    assert!(matches!(
+        save::decode(&bytes, &SimConfig::embedded().unwrap()),
+        Err(SaveError::TooNew(_))
+    ));
 }
 
 #[test]
@@ -94,8 +99,8 @@ fn write_rotates_backup() {
     s.step(&cfg);
     save::write(&path, &s, 2).unwrap();
 
-    let main = save::decode(&fs::read(&path).unwrap()).unwrap();
-    let bak = save::decode(&fs::read(save::backup_path(&path)).unwrap()).unwrap();
+    let main = save::decode(&fs::read(&path).unwrap(), &cfg).unwrap();
+    let bak = save::decode(&fs::read(save::backup_path(&path)).unwrap(), &cfg).unwrap();
     assert_eq!(main.sim.hash(), s.hash());
     assert_eq!(bak.sim.hash(), first);
 }
@@ -111,7 +116,7 @@ fn recovers_from_backup_and_sets_corrupt_file_aside() {
     save::write(&path, &s, 2).unwrap();
     fs::write(&path, b"TRRM garbage").unwrap();
 
-    match save::load_with_recovery(&path, 99) {
+    match save::load_with_recovery(&path, 99, &cfg) {
         LoadOutcome::RecoveredFromBackup {
             loaded, set_aside, ..
         } => {
@@ -123,7 +128,7 @@ fn recovers_from_backup_and_sets_corrupt_file_aside() {
     }
     // The next write must not rotate garbage over the good backup.
     save::write(&path, &s, 3).unwrap();
-    let bak = save::decode(&fs::read(save::backup_path(&path)).unwrap()).unwrap();
+    let bak = save::decode(&fs::read(save::backup_path(&path)).unwrap(), &cfg).unwrap();
     assert_eq!(bak.sim.hash(), good);
 }
 
@@ -131,7 +136,7 @@ fn recovers_from_backup_and_sets_corrupt_file_aside() {
 fn missing_save_is_reported_as_no_save() {
     let dir = temp_dir("missing");
     assert!(matches!(
-        save::load_with_recovery(&dir.join("world.sav"), 0),
+        save::load_with_recovery(&dir.join("world.sav"), 0, &SimConfig::embedded().unwrap()),
         LoadOutcome::NoSave
     ));
 }
@@ -143,7 +148,7 @@ fn both_files_bad_is_unrecoverable_and_nothing_is_deleted() {
     fs::write(&path, b"junk").unwrap();
     fs::write(save::backup_path(&path), b"junk").unwrap();
     assert!(matches!(
-        save::load_with_recovery(&path, 7),
+        save::load_with_recovery(&path, 7, &SimConfig::embedded().unwrap()),
         LoadOutcome::Unrecoverable { .. }
     ));
     let kept = fs::read_dir(&dir).unwrap().count();

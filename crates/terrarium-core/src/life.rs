@@ -34,8 +34,28 @@ pub(crate) fn new_day(s: &mut SimState, cfg: &SimConfig) {
         return;
     }
     departures(s, cfg);
+    coming_of_age(s, cfg);
     partnering(s, cfg);
     births(s, cfg);
+}
+
+/// Adults lodging in a home without a resident's place (grown children)
+/// move out. Homeless, they count toward the next hut the camp plans.
+fn coming_of_age(s: &mut SimState, cfg: &SimConfig) {
+    let tick = s.tick;
+    let buildings = &s.buildings;
+    for v in &mut s.villagers {
+        let Some(h) = v.home else { continue };
+        if v.is_child(tick, cfg) {
+            continue;
+        }
+        let resident = buildings
+            .iter()
+            .any(|b| b.id == h && b.residents.contains(&v.id));
+        if !resident {
+            v.home = None;
+        }
+    }
 }
 
 fn departures(s: &mut SimState, cfg: &SimConfig) {

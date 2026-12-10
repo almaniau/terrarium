@@ -272,6 +272,7 @@ const BUILDINGS_RON: &str = include_str!("../../../data/buildings.ron");
 const POWERS_RON: &str = include_str!("../../../data/powers.ron");
 const LIFE_RON: &str = include_str!("../../../data/life.ron");
 const SETTLEMENT_RON: &str = include_str!("../../../data/settlement.ron");
+const AWAY_RON: &str = include_str!("../../../data/away.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -491,6 +492,23 @@ impl LifeConfig {
     }
 }
 
+/// Time away (M5b): how the world catches up when the player returns.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct AwayConfig {
+    /// The most recent hours simulated in full (1 to 24).
+    pub max_simulated_hours: u32,
+    /// Cap on villagers x ticks simulated, so big towns simulate less.
+    pub catch_up_villager_ticks: u64,
+    /// Earlier days that pass as quiet days before the world rests.
+    pub max_quiet_days: u32,
+    /// Shortest absence that brings a letter.
+    pub letter_after_minutes: u32,
+    /// Letters kept in the mailbox.
+    pub mailbox_cap: u32,
+    /// Influence in each day's gift.
+    pub gift_influence: u32,
+}
+
 /// Everything the sim needs besides its own state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimConfig {
@@ -502,6 +520,7 @@ pub struct SimConfig {
     pub powers: PowersConfig,
     pub life: LifeConfig,
     pub settlement: SettlementConfig,
+    pub away: AwayConfig,
 }
 
 impl SimConfig {
@@ -515,6 +534,7 @@ impl SimConfig {
             powers: parse_ron(POWERS_RON, "powers.ron")?,
             life: parse_ron(LIFE_RON, "life.ron")?,
             settlement: parse_ron(SETTLEMENT_RON, "settlement.ron")?,
+            away: parse_ron(AWAY_RON, "away.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -577,6 +597,17 @@ impl SimConfig {
                 "buildings.ron",
                 "villagers_per_*, farms_per_well, and crops.max must be > 0; \
                  farm_min_fields must be <= 8",
+            ));
+        }
+        let a = &self.away;
+        if !(1..=24).contains(&a.max_simulated_hours)
+            || a.catch_up_villager_ticks == 0
+            || a.mailbox_cap == 0
+        {
+            return Err(invalid(
+                "away.ron",
+                "max_simulated_hours must be 1 to 24; catch_up_villager_ticks and \
+                 mailbox_cap must be > 0",
             ));
         }
         self.powers.validate()?;

@@ -24,7 +24,7 @@ fn fast() -> SimConfig {
 }
 
 fn hours(cfg: &SimConfig, h: u64) -> u64 {
-    u64::from(cfg.time.ticks_per_hour()) * h
+    cfg.time.ticks_per_hour() * h
 }
 
 fn days(cfg: &SimConfig, d: u64) -> u64 {
@@ -70,7 +70,10 @@ fn away_settings_are_validated() {
     assert!(bad.validate().is_err(), "nothing would ever be simulated");
     let mut bad = real();
     bad.away.max_simulated_hours = 25;
-    assert!(bad.validate().is_err(), "more than a day is a quiet day's job");
+    assert!(
+        bad.validate().is_err(),
+        "more than a day is a quiet day's job"
+    );
     let mut bad = real();
     bad.away.mailbox_cap = 0;
     assert!(bad.validate().is_err());
@@ -260,7 +263,10 @@ fn quiet_days_on_the_real_clock_run_life_hourly() {
     for (id, age) in ages {
         if let Some(v) = s.villager(id) {
             let now = v.age_years(s.tick, &cfg.time);
-            assert!((age + 5..=age + 6).contains(&now), "villager {id}: {age} -> {now}");
+            assert!(
+                (age + 5..=age + 6).contains(&now),
+                "villager {id}: {age} -> {now}"
+            );
         }
     }
 }
@@ -300,11 +306,16 @@ fn coming_of_age_and_becoming_an_elder_are_remembered_once() {
     run(&mut s, &cfg, days(&cfg, 6));
     assert_eq!(milestones(&s, a), (1, 0), "villager {a} came of age once");
     if s.villager(b).is_some() {
-        assert_eq!(milestones(&s, b), (0, 1), "villager {b} became an elder once");
+        assert_eq!(
+            milestones(&s, b),
+            (0, 1),
+            "villager {b} became an elder once"
+        );
     }
-    let named = s.chronicle.entries().any(|e| {
-        matches!(&e.event, Event::CameOfAge { id, name } if *id == a && !name.is_empty())
-    });
+    let named = s
+        .chronicle
+        .entries()
+        .any(|e| matches!(&e.event, Event::CameOfAge { id, name } if *id == a && !name.is_empty()));
     assert!(named, "the entry carries the villager's name");
 }
 
@@ -313,11 +324,20 @@ fn milestones_are_remembered_on_quiet_days_too() {
     for cfg in [fast(), real()] {
         let (mut s, a, b) = near_milestones(&cfg);
         // Real clock: 3 life days is 3 hours; a quiet day covers 24.
-        let n = if cfg.time.life_days_per_day == 1 { 6 } else { 1 };
+        let n = if cfg.time.life_days_per_day == 1 {
+            6
+        } else {
+            1
+        };
         for _ in 0..n {
             s.quiet_day(&cfg);
         }
-        assert_eq!(milestones(&s, a).0, 1, "life days/day {}", cfg.time.life_days_per_day);
+        assert_eq!(
+            milestones(&s, a).0,
+            1,
+            "life days/day {}",
+            cfg.time.life_days_per_day
+        );
         if s.villager(b).is_some() {
             assert_eq!(milestones(&s, b).1, 1);
         }
@@ -377,7 +397,11 @@ fn catching_up_rests_the_oldest_time_first() {
     let c = CatchUp::begin(&mut s, real_tick, &cfg).unwrap();
     let p = c.plan();
     assert_eq!(p.quiet_days, 1);
-    assert_eq!(s.tick, start + p.rest, "the rest is taken at once, up front");
+    assert_eq!(
+        s.tick,
+        start + p.rest,
+        "the rest is taken at once, up front"
+    );
 }
 
 #[test]
@@ -430,7 +454,10 @@ fn coming_back_brings_a_letter_about_the_time_away() {
     assert_eq!(r.quiet_days, 3);
     assert_eq!(r.simulated_ticks, hours(&cfg, 3));
     assert_eq!(r.rested_ticks, 0);
-    assert_eq!((r.population_before, r.population_after), (pop, s.villagers.len() as u32));
+    assert_eq!(
+        (r.population_before, r.population_after),
+        (pop, s.villagers.len() as u32)
+    );
     assert_eq!((r.food_before, r.food_after), (food, s.camp.food));
     let born = count(&s, from, |e| matches!(e, Event::Born { .. }));
     let died = count(&s, from, |e| matches!(e, Event::Died { .. }));
@@ -484,7 +511,7 @@ fn a_gift_waits_each_game_day() {
     assert!(!s.gift_ready(&cfg));
     assert_eq!(s.claim_gift(&cfg), None, "one a day");
     // The default world starts at 08:00 UTC; the next gift comes at 05:00.
-    let tph = u64::from(cfg.time.ticks_per_hour());
+    let tph = cfg.time.ticks_per_hour();
     s.rest_until(s.tick + 21 * tph - 1);
     assert!(!s.gift_ready(&cfg), "04:59:59.9");
     s.rest_until(s.tick + 1);
@@ -513,7 +540,11 @@ fn v6_saves_load_with_an_empty_mailbox() {
     let loaded = save::decode(V6_FIXTURE, &cfg).unwrap();
     let s = loaded.sim;
     assert_eq!(s.tick, 9500);
-    assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E, "the land is untouched");
+    assert_eq!(
+        s.world.hash(),
+        0x6EAC_4522_AB5E_F60E,
+        "the land is untouched"
+    );
     assert_eq!(s.mailbox.len(), 0);
     assert!(s.gift_ready(&cfg));
     assert_eq!(

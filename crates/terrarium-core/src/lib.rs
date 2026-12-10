@@ -2,6 +2,7 @@
 //! runs headless for tests, benchmarks, and offline catch-up.
 
 pub mod ai;
+pub mod away;
 pub mod camp;
 pub mod chronicle;
 pub mod config;

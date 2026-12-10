@@ -34,10 +34,41 @@ pub(crate) fn new_day(s: &mut SimState, cfg: &SimConfig) {
     if !cfg.life.enabled {
         return;
     }
+    milestones(s, cfg);
     departures(s, cfg);
     coming_of_age(s, cfg);
     partnering(s, cfg);
     births(s, cfg);
+}
+
+/// Milestone birthdays: coming of age and becoming an elder are remembered
+/// on the life day they happen. `new_day` runs once per life day, at most a
+/// life day apart, so each crossing lands in exactly one call.
+fn milestones(s: &mut SimState, cfg: &SimConfig) {
+    let t = &cfg.time;
+    let life_day = u64::from(t.ticks_per_day / t.life_days_per_day.max(1));
+    let (now, prev) = (s.tick, s.tick.saturating_sub(life_day));
+    let l = &cfg.life;
+    let mut events = Vec::new();
+    for v in &s.villagers {
+        let (was, is) = (v.age_years(prev, t), v.age_years(now, t));
+        let crossed = |age: u32| was < age && age <= is;
+        if crossed(l.adult_age) {
+            events.push(Event::CameOfAge {
+                id: v.id,
+                name: v.name.clone(),
+            });
+        }
+        if crossed(l.elder_age) {
+            events.push(Event::BecameElder {
+                id: v.id,
+                name: v.name.clone(),
+            });
+        }
+    }
+    for e in events {
+        s.chronicle.push(now, e);
+    }
 }
 
 /// Adults lodging in a home without a resident's place (grown children)

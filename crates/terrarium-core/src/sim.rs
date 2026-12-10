@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::ai::{self, Ctx, PathRequest, Seen};
+use crate::away::Mailbox;
 use crate::camp::{self, Building, Camp};
 use crate::chronicle::{Chronicle, Event};
 use crate::config::{EcologyConfig, SimConfig};
@@ -17,7 +18,7 @@ use crate::settlement::{self, NameError, Settlement};
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season, WorldClock};
-use crate::villager::{Good, Villager};
+use crate::villager::{Good, NEED_MAX, NeedKind, Villager};
 use crate::world::{World, WorldError};
 use crate::worldgen;
 use crate::{life, save};
@@ -47,6 +48,9 @@ pub struct SimState {
     /// Where tick 0 sits in real time, the player's UTC offset, and their
     /// hemisphere (save v6+).
     pub clock: WorldClock,
+    /// Letters from time away and the day the last gift was claimed (save
+    /// v7+).
+    pub mailbox: Mailbox,
     /// Influence, queued commands, cooldowns, and lasting effects. Real
     /// state, but saved as its own block after the rest (save format v3) so
     /// v2 saves still decode; `hash()` includes it.
@@ -113,6 +117,7 @@ impl SimState {
             chronicle: Chronicle::default(),
             settlement: Settlement::founded(seed, &cfg.settlement),
             clock: WorldClock::default(),
+            mailbox: Mailbox::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         };
@@ -199,6 +204,29 @@ impl SimState {
             chronicle: old.chronicle,
             settlement: old.settlement,
             clock: WorldClock::default(),
+            mailbox: Mailbox::default(),
+            player: PlayerState::new(&cfg.powers),
+            rt: Runtime::default(),
+        }
+    }
+
+    /// Rebuild a v6 body (before the mailbox): no letters, a gift waiting.
+    pub(crate) fn from_v6(old: save::v6::SimStateV6, cfg: &SimConfig) -> Self {
+        Self {
+            seed: old.seed,
+            tick: old.tick,
+            world: old.world,
+            rng: old.rng,
+            villagers: old.villagers,
+            next_villager_id: old.next_villager_id,
+            camp: old.camp,
+            buildings: old.buildings,
+            next_building_id: old.next_building_id,
+            path_queue: old.path_queue,
+            chronicle: old.chronicle,
+            settlement: old.settlement,
+            clock: old.clock,
+            mailbox: Mailbox::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -224,6 +252,7 @@ impl SimState {
             chronicle: old.chronicle,
             settlement,
             clock: WorldClock::default(),
+            mailbox: Mailbox::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -480,12 +509,13 @@ impl SimState {
         }
     }
 
-    pub fn step(&mut self, cfg: &SimConfig) {
-        self.ensure_runtime(cfg);
-        self.tick += 1;
+    /// Calendar-driven events between `prev_tick` and now: a new season, a
+    /// new year, a new game day, and each new life day. Shared by `step` and
+    /// `quiet_day`; on quiet days the camp also eats its daily meals.
+    fn on_time_passed(&mut self, prev_tick: u64, cfg: &SimConfig, quiet: bool) -> Calendar {
         let t = &cfg.time;
         let cal = self.clock.calendar(self.tick, t);
-        let prev = self.clock.calendar(self.tick - 1, t);
+        let prev = self.clock.calendar(prev_tick, t);
         if cal.season != prev.season {
             self.world.touch_all();
         }
@@ -499,12 +529,210 @@ impl SimState {
                 v.failed_targets.clear();
             }
         }
-        if self.clock.life_day(self.tick, t) != self.clock.life_day(self.tick - 1, t) {
+        if self.clock.life_day(self.tick, t) != self.clock.life_day(prev_tick, t) {
             life::new_day(self, cfg);
         }
         if new_day {
             settlement::new_day(self, cfg, cal.season);
+            if quiet {
+                self.quiet_meals(cfg, cal.season);
+                self.quiet_chats(cfg);
+            }
         }
+        cal
+    }
+
+    /// One day passes quietly (time away): the calendar, life, crops, the
+    /// land, influence, and the camp's meals move on, but nobody walks,
+    /// works, or gets hungry. Lasting effects run out on time. Calendar
+    /// events fire on the exact tick they would in `step`; the land changes
+    /// on the same slow ticks.
+    pub fn quiet_day(&mut self, cfg: &SimConfig) {
+        self.ensure_runtime(cfg);
+        let t = &cfg.time;
+        let pace = u64::from(t.pace.max(1));
+        let end = self.tick + u64::from(t.ticks_per_day);
+        let berry_max = berry_max(cfg);
+        // What decides whether calendar events fire between two ticks.
+        let marks = |s: &Self, tick: u64| {
+            let c = s.clock.calendar(tick, t);
+            (c.day, c.date.year, c.season, s.clock.life_day(tick, t))
+        };
+        while self.tick < end {
+            let prev = self.tick;
+            let mut next = ((prev / pace) + 1) * pace;
+            next = next.min(end);
+            let before = marks(self, prev);
+            if marks(self, next) != before {
+                // Find the first tick in (prev, next] where anything turns.
+                let (mut lo, mut hi) = (prev, next);
+                while hi - lo > 1 {
+                    let mid = lo + (hi - lo) / 2;
+                    if marks(self, mid) == before {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                next = hi;
+            }
+            self.tick = next;
+            let cal = self.on_time_passed(prev, cfg, true);
+            self.player.expire(self.tick);
+            self.player.regen_ticks(
+                self.villagers.len() as u32,
+                &cfg.powers,
+                t.ticks_per_day,
+                next - prev,
+            );
+            if self.tick.is_multiple_of(pace) {
+                ecology_step(
+                    &mut self.world,
+                    &mut self.rng,
+                    &cfg.ecology,
+                    cal.season,
+                    berry_max,
+                    cfg.worldgen.forest_wood,
+                    &self.player,
+                );
+            }
+        }
+    }
+
+    /// A quiet day's meals: the camp gathers ripe fields and berries nearest
+    /// first, enough for the day's meals and to top its store up to the
+    /// usual target, then everyone eats and is full. Short of food, the
+    /// store empties and births wait; hunger stays where it was (frozen, as
+    /// every need is on quiet days), so nobody leaves while the player is
+    /// away.
+    fn quiet_meals(&mut self, cfg: &SimConfig, season: Season) {
+        let vc = &cfg.villagers;
+        let slow = u64::from(cfg.time.slow_ticks_per_day());
+        let winter = season == Season::Winter;
+        let mut need_units = 0u64;
+        for v in &self.villagers {
+            let mut decay = u64::from(vc.decay.food);
+            if winter {
+                decay = decay * u64::from(vc.winter_food_decay_pct) / 100;
+            }
+            if v.is_child(self.tick, cfg) {
+                decay = decay * u64::from(cfg.life.child_food_decay_pct) / 100;
+            }
+            need_units += decay * slow;
+        }
+        let meals = need_units.div_ceil(u64::from(vc.food_per_item.max(1))) as u32;
+        let target = vc.stock.food_per_villager * self.villagers.len() as u32;
+        let want = meals + target.saturating_sub(self.camp.food);
+        let got = self.gather_nearest_food(want, vc.search_radius);
+        let fed = self.camp.food + got >= meals;
+        self.camp.food = (self.camp.food + got).saturating_sub(meals);
+        if fed {
+            for v in &mut self.villagers {
+                v.needs[NeedKind::Food as usize] = NEED_MAX;
+                v.hungry_ticks = 0;
+            }
+        }
+    }
+
+    /// A quiet day's company: everyone has a chat with their closest
+    /// acquaintance (most chats, then lowest id), or failing that the nearest
+    /// villager (then lowest id). Both count it, as after a real chat, so
+    /// friendships and couples keep forming while the player is away.
+    fn quiet_chats(&mut self, cfg: &SimConfig) {
+        let w = self.world.width();
+        let slots = cfg.life.affinity_slots;
+        let at = |t: u32| (t % w, t / w);
+        let mut pairs = Vec::new();
+        for (i, v) in self.villagers.iter().enumerate() {
+            let friend = v
+                .affinity
+                .iter()
+                .filter(|&&(u, _)| u != v.id)
+                .max_by_key(|&&(u, n)| (n, std::cmp::Reverse(u)))
+                .and_then(|&(u, _)| self.villagers.binary_search_by_key(&u, |o| o.id).ok());
+            let nearest = || {
+                let (x, y) = at(v.tile);
+                self.villagers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.id != v.id)
+                    .min_by_key(|(_, o)| {
+                        let (ox, oy) = at(o.tile);
+                        (x.abs_diff(ox).max(y.abs_diff(oy)), o.id)
+                    })
+                    .map(|(j, _)| j)
+            };
+            if let Some(j) = friend.or_else(nearest) {
+                pairs.push((i, j));
+            }
+        }
+        for (i, j) in pairs {
+            let (a, b) = (self.villagers[i].id, self.villagers[j].id);
+            self.villagers[i].bump_affinity(b, slots);
+            self.villagers[j].bump_affinity(a, slots);
+        }
+    }
+
+    /// Take up to `want` food from ripe fields and berry bushes within
+    /// `radius` of the camp, nearest first (ties by tile index).
+    fn gather_nearest_food(&mut self, want: u32, radius: u32) -> u32 {
+        if want == 0 {
+            return 0;
+        }
+        let w = self.world.width() as i64;
+        let h = self.world.height() as i64;
+        let (cx, cy) = (i64::from(self.camp.tile) % w, i64::from(self.camp.tile) / w);
+        let r = i64::from(radius);
+        let mut spots = Vec::new();
+        for y in (cy - r).max(0)..=(cy + r).min(h - 1) {
+            for x in (cx - r).max(0)..=(cx + r).min(w - 1) {
+                let i = (y * w + x) as usize;
+                if matches!(
+                    self.world.resource_at(i),
+                    Resource::Berries | Resource::Crop
+                ) && self.world.amount_at(i) > 0
+                {
+                    let d = (x - cx).pow(2) + (y - cy).pow(2);
+                    spots.push((d, i));
+                }
+            }
+        }
+        spots.sort_unstable();
+        let mut got = 0;
+        for (_, i) in spots {
+            while got < want && self.world.amount_at(i) > 0 {
+                self.world.take_resource(i);
+                got += 1;
+            }
+            if got >= want {
+                break;
+            }
+        }
+        got
+    }
+
+    /// A gift waits once per game day (the day turns at the rollover hour).
+    pub fn gift_ready(&self, cfg: &SimConfig) -> bool {
+        self.calendar(cfg).day > self.mailbox.last_gift_day
+    }
+
+    /// Claim today's gift: influence (capped). An input, like a command.
+    /// Returns the points given, or None if today's gift is already taken.
+    pub fn claim_gift(&mut self, cfg: &SimConfig) -> Option<u32> {
+        if !self.gift_ready(cfg) {
+            return None;
+        }
+        self.mailbox.last_gift_day = self.calendar(cfg).day;
+        let points = cfg.away.gift_influence;
+        self.player.add_influence(points, cfg);
+        Some(points)
+    }
+
+    pub fn step(&mut self, cfg: &SimConfig) {
+        self.ensure_runtime(cfg);
+        self.tick += 1;
+        let t = &cfg.time;
+        let cal = self.on_time_passed(self.tick - 1, cfg, false);
 
         for (serial, cmd) in self.player.take_pending() {
             let result = self.apply_command(cmd, cfg);
@@ -521,12 +749,7 @@ impl SimState {
             cfg.time.ticks_per_day,
         );
 
-        let berry_max = cfg
-            .worldgen
-            .resources
-            .iter()
-            .find(|d| d.kind == Resource::Berries)
-            .map_or(0, |d| d.amount);
+        let berry_max = berry_max(cfg);
         // The land changes on slow ticks only.
         if self.tick.is_multiple_of(u64::from(t.pace.max(1))) {
             ecology_step(
@@ -664,6 +887,14 @@ impl SimState {
         h.bytes(&postcard::to_stdvec(&self.player).expect("player state always serializes"));
         h.finish()
     }
+}
+
+fn berry_max(cfg: &SimConfig) -> u8 {
+    cfg.worldgen
+        .resources
+        .iter()
+        .find(|d| d.kind == Resource::Berries)
+        .map_or(0, |d| d.amount)
 }
 
 /// Forests creep into moist grassland; berry bushes regrow by season.

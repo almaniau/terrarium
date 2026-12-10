@@ -1,0 +1,384 @@
+//! Words for what the sim records: chronicle lines, lineage, buildings, and
+//! the settlement's label. Pure functions, so the wording is unit-tested and
+//! the drawing code only lays text out.
+
+use terrarium_core::camp::{self, Building, BuildingKind};
+use terrarium_core::chronicle::{Entry, Event};
+use terrarium_core::settlement::Settlement;
+use terrarium_core::terrain::Terrain;
+use terrarium_core::time::{self, TimeConfig};
+use terrarium_core::villager::Villager;
+use terrarium_core::{SimConfig, SimState};
+
+/// One chronicle event as a sentence, without the date.
+pub fn event_text(e: &Event) -> String {
+    match e {
+        Event::Founded { .. } => "The band made camp".into(),
+        Event::RecordsBegin => "Records begin".into(),
+        Event::NewYear { year } => format!("Year {year} begins"),
+        Event::Born { name, parents, .. } => {
+            format!("{name} was born to {} and {}", parents[0], parents[1])
+        }
+        Event::Partnered { a, b } => format!("{a} and {b} became partners"),
+        Event::Died { name, age, .. } => format!("{name} died at {age}"),
+        Event::Left { name, .. } => format!("{name} left to find food"),
+        Event::Arrived { name, .. } => format!("{name} arrived as a traveler"),
+        Event::TierReached { tier } => format!("The settlement became a {}", tier.name()),
+        Event::Built { kind } => {
+            format!("Villagers finished a {}", kind.name().to_lowercase())
+        }
+        Event::Renamed { old, new, .. } => format!("{old} is now called {new}"),
+        Event::SettlementRenamed { old, new } => format!("{old} was renamed {new}"),
+    }
+}
+
+/// "Year 2, Summer 3" for a tick.
+pub fn date_label(tick: u64, t: &TimeConfig) -> String {
+    let c = time::calendar(tick, t);
+    format!("Year {}, {} {}", c.year, c.season.name(), c.day_of_season)
+}
+
+/// A dated chronicle line.
+pub fn chronicle_line(e: &Entry, t: &TimeConfig) -> String {
+    format!("{}: {}", date_label(e.tick, t), event_text(&e.event))
+}
+
+/// "Fernley (Hamlet)" for the top bar.
+pub fn settlement_text(s: &Settlement) -> String {
+    format!("{} ({})", s.name, s.tier.name())
+}
+
+/// `text` cut to at most `max` characters, ending in "..." when cut (if
+/// there is room for it).
+pub fn fit_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    if max <= 3 {
+        return text.chars().take(max).collect();
+    }
+    let mut out: String = text.chars().take(max - 3).collect();
+    out.push_str("...");
+    out
+}
+
+/// "A", "A and B", or "A, B, and C".
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+fn name_of(sim: &SimState, id: u32) -> Option<String> {
+    sim.villager(id).map(|v| v.name.clone())
+}
+
+/// Partner, parents, and children of `v`, one line each.
+pub fn lineage_lines(sim: &SimState, v: &Villager, cfg: &SimConfig) -> Vec<String> {
+    let partner = if v.is_child(sim.tick, cfg) {
+        "Partner: none (child)".to_string()
+    } else {
+        match v.partner {
+            Some(p) => format!(
+                "Partner: {}",
+                name_of(sim, p).unwrap_or_else(|| "one now gone".into())
+            ),
+            None => "Partner: none".to_string(),
+        }
+    };
+
+    let parents = match v.parents {
+        [None, None] => "Parents: first of the line".to_string(),
+        ids => {
+            let names: Vec<String> = ids
+                .iter()
+                .flatten()
+                .map(|&p| name_of(sim, p).unwrap_or_else(|| "one now gone".into()))
+                .collect();
+            if names.iter().all(|n| n == "one now gone") && names.len() == 2 {
+                "Parents: both now gone".to_string()
+            } else {
+                format!("Parents: {}", join_names(&names))
+            }
+        }
+    };
+
+    let living: Vec<String> = sim
+        .villagers
+        .iter()
+        .filter(|c| c.parents.contains(&Some(v.id)))
+        .map(|c| c.name.clone())
+        .collect();
+    let gone = (v.children as usize).saturating_sub(living.len());
+    let children = match (living.is_empty(), gone) {
+        (true, 0) => "Children: none".to_string(),
+        (true, g) => format!("Children: {g} gone"),
+        (false, 0) => format!("Children: {}", living.join(", ")),
+        (false, g) => format!("Children: {} and {g} gone", living.join(", ")),
+    };
+    vec![partner, parents, children]
+}
+
+/// What a building is and how it is doing, one line each.
+pub fn building_lines(sim: &SimState, b: &Building, cfg: &SimConfig) -> Vec<String> {
+    let name = b.kind.name();
+    if !b.complete() {
+        let pct = u64::from(b.progress) * 100 / u64::from(b.required.max(1));
+        return vec![
+            format!("{name} (building, {pct}%)"),
+            "Villagers are building it".to_string(),
+        ];
+    }
+    let detail = match b.kind {
+        BuildingKind::Hut => {
+            let names: Vec<String> = b
+                .residents
+                .iter()
+                .filter_map(|&id| name_of(sim, id))
+                .collect();
+            if names.is_empty() {
+                "Nobody lives here yet".to_string()
+            } else {
+                format!("Home to {}", join_names(&names))
+            }
+        }
+        BuildingKind::Farm => {
+            let fields: Vec<u32> = camp::neighbors8(&sim.world, b.tile)
+                .into_iter()
+                .filter(|&t| sim.world.terrain_at(t as usize) == Terrain::Farmland)
+                .collect();
+            let food: u32 = fields
+                .iter()
+                .map(|&t| u32::from(sim.world.amount_at(t as usize)))
+                .sum();
+            format!("Fields: {}, food ready: {food}", fields.len())
+        }
+        BuildingKind::Storehouse => "Villagers drop off and take goods here".to_string(),
+        BuildingKind::Well => format!(
+            "Waters farms within {} tiles",
+            cfg.buildings.crops.well_radius
+        ),
+    };
+    vec![name.to_string(), detail]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terrarium_core::camp::{Building, BuildingKind};
+    use terrarium_core::chronicle::{Entry, Event};
+    use terrarium_core::settlement::{Settlement, Tier};
+    use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
+    use terrarium_core::{SimConfig, SimState};
+
+    fn s(x: &str) -> String {
+        x.to_string()
+    }
+
+    #[test]
+    fn every_event_reads_as_a_sentence() {
+        let cases = [
+            (Event::Founded { camp: 0 }, "The band made camp"),
+            (Event::RecordsBegin, "Records begin"),
+            (Event::NewYear { year: 3 }, "Year 3 begins"),
+            (
+                Event::Born {
+                    id: 1,
+                    name: s("Ada"),
+                    parents: [s("Bo"), s("Cy")],
+                },
+                "Ada was born to Bo and Cy",
+            ),
+            (
+                Event::Partnered {
+                    a: s("Bo"),
+                    b: s("Cy"),
+                },
+                "Bo and Cy became partners",
+            ),
+            (
+                Event::Died {
+                    id: 1,
+                    name: s("Bo"),
+                    age: 71,
+                },
+                "Bo died at 71",
+            ),
+            (
+                Event::Left {
+                    id: 1,
+                    name: s("Bo"),
+                },
+                "Bo left to find food",
+            ),
+            (
+                Event::Arrived {
+                    id: 1,
+                    name: s("Eli"),
+                },
+                "Eli arrived as a traveler",
+            ),
+            (
+                Event::TierReached {
+                    tier: Tier::Village,
+                },
+                "The settlement became a Village",
+            ),
+            (
+                Event::Built {
+                    kind: BuildingKind::Storehouse,
+                },
+                "Villagers finished a storehouse",
+            ),
+            (
+                Event::Renamed {
+                    id: 1,
+                    old: s("Bo"),
+                    new: s("Bob"),
+                },
+                "Bo is now called Bob",
+            ),
+            (
+                Event::SettlementRenamed {
+                    old: s("Ashford"),
+                    new: s("Elmby"),
+                },
+                "Ashford was renamed Elmby",
+            ),
+        ];
+        for (e, want) in cases {
+            assert_eq!(event_text(&e), want);
+        }
+    }
+
+    #[test]
+    fn chronicle_lines_lead_with_the_date() {
+        let cfg = SimConfig::embedded().unwrap();
+        let tpd = u64::from(cfg.time.ticks_per_day);
+        let dps = u64::from(cfg.time.days_per_season);
+        assert_eq!(date_label(0, &cfg.time), "Year 1, Spring 1");
+        assert_eq!(date_label(dps * tpd, &cfg.time), "Year 1, Summer 1");
+        let e = Entry {
+            tick: 0,
+            event: Event::Founded { camp: 0 },
+        };
+        assert_eq!(
+            chronicle_line(&e, &cfg.time),
+            "Year 1, Spring 1: The band made camp"
+        );
+    }
+
+    #[test]
+    fn the_settlement_label_names_its_tier() {
+        let st = Settlement {
+            name: s("Fernley"),
+            tier: Tier::Hamlet,
+        };
+        assert_eq!(settlement_text(&st), "Fernley (Hamlet)");
+    }
+
+    #[test]
+    fn long_text_is_clipped_with_an_ellipsis() {
+        assert_eq!(fit_chars("Short", 10), "Short");
+        assert_eq!(fit_chars("A very long line", 8), "A ver...");
+        assert_eq!(fit_chars("Anything", 2), "An");
+        assert_eq!(fit_chars("", 5), "");
+    }
+
+    /// A sim where villager 0 and 1 are partners with a child (villager 2's
+    /// slot reused), and villager 3 is a first-generation single.
+    fn family() -> (SimConfig, SimState, [u32; 3]) {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let (a, b, c) = (
+            sim.villagers[0].id,
+            sim.villagers[1].id,
+            sim.villagers[2].id,
+        );
+        sim.villagers[0].partner = Some(b);
+        sim.villagers[1].partner = Some(a);
+        sim.villagers[0].children = 1;
+        sim.villagers[1].children = 1;
+        sim.villagers[2].parents = [Some(a), Some(b)];
+        sim.villagers[2].age_days_at_spawn = 3 * DAYS_PER_YEAR_DEFAULT;
+        (cfg, sim, [a, b, c])
+    }
+
+    #[test]
+    fn lineage_names_partner_parents_and_children() {
+        let (cfg, sim, [a, b, c]) = family();
+        let name = |id| sim.villager(id).unwrap().name.clone();
+        let lines = lineage_lines(&sim, sim.villager(a).unwrap(), &cfg);
+        assert_eq!(lines[0], format!("Partner: {}", name(b)));
+        assert_eq!(lines[1], "Parents: first of the line");
+        assert_eq!(lines[2], format!("Children: {}", name(c)));
+
+        let kid = lineage_lines(&sim, sim.villager(c).unwrap(), &cfg);
+        assert_eq!(kid[0], "Partner: none (child)");
+        assert_eq!(kid[1], format!("Parents: {} and {}", name(a), name(b)));
+        assert_eq!(kid[2], "Children: none");
+
+        let single = lineage_lines(&sim, &sim.villagers[3], &cfg);
+        assert_eq!(single[0], "Partner: none");
+    }
+
+    #[test]
+    fn lineage_remembers_family_who_are_gone() {
+        let (cfg, mut sim, [a, b, c]) = family();
+        let b_name = sim.villager(b).unwrap().name.clone();
+        let i = sim.villagers.iter().position(|v| v.id == b).unwrap();
+        sim.villagers.remove(i);
+        let kid = lineage_lines(&sim, sim.villager(c).unwrap(), &cfg);
+        let a_name = sim.villager(a).unwrap().name.clone();
+        assert_eq!(kid[1], format!("Parents: {a_name} and one now gone"));
+        assert!(!kid[1].contains(&b_name));
+        // Children counted by the parent even if some are gone.
+        sim.villagers[0].children = 2;
+        let parent = lineage_lines(&sim, sim.villager(a).unwrap(), &cfg);
+        let c_name = sim.villager(c).unwrap().name.clone();
+        assert_eq!(parent[2], format!("Children: {c_name} and 1 gone"));
+    }
+
+    fn building(kind: BuildingKind, progress: u32, residents: Vec<u32>) -> Building {
+        Building {
+            id: 4,
+            kind,
+            tile: 0,
+            progress,
+            required: 200,
+            capacity: 2,
+            residents,
+        }
+    }
+
+    #[test]
+    fn building_lines_describe_progress_and_purpose() {
+        let (cfg, sim, [a, b, _]) = family();
+        let name = |id| sim.villager(id).unwrap().name.clone();
+
+        let site = building_lines(&sim, &building(BuildingKind::Farm, 50, vec![]), &cfg);
+        assert_eq!(site[0], "Farm (building, 25%)");
+
+        let hut = building_lines(&sim, &building(BuildingKind::Hut, 200, vec![a, b]), &cfg);
+        assert_eq!(hut[0], "Hut");
+        assert_eq!(hut[1], format!("Home to {} and {}", name(a), name(b)));
+        let empty = building_lines(&sim, &building(BuildingKind::Hut, 200, vec![]), &cfg);
+        assert_eq!(empty[1], "Nobody lives here yet");
+
+        let well = building_lines(&sim, &building(BuildingKind::Well, 200, vec![]), &cfg);
+        assert_eq!(
+            well[1],
+            format!(
+                "Waters farms within {} tiles",
+                cfg.buildings.crops.well_radius
+            )
+        );
+        let store = building_lines(&sim, &building(BuildingKind::Storehouse, 200, vec![]), &cfg);
+        assert_eq!(store[1], "Villagers drop off and take goods here");
+        let farm = building_lines(&sim, &building(BuildingKind::Farm, 200, vec![]), &cfg);
+        assert!(farm[1].starts_with("Fields: "), "{}", farm[1]);
+    }
+}

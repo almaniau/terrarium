@@ -35,7 +35,8 @@ pub struct World {
 /// Gatherable things a villager searches for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResKind {
-    Berries = 0,
+    /// Ripe berries or crops.
+    Food = 0,
     Wood = 1,
     Stone = 2,
 }
@@ -113,7 +114,7 @@ impl World {
     fn flags(&self, i: usize) -> u8 {
         let r = self.resource[i];
         let a = self.amount[i] > 0;
-        u8::from(r == Resource::Berries && a)
+        u8::from(matches!(r, Resource::Berries | Resource::Crop) && a)
             | u8::from(self.terrain[i] == Terrain::Forest && self.wood[i] > 0) << 1
             | u8::from(r == Resource::Stone && a) << 2
     }
@@ -317,8 +318,8 @@ impl World {
         self.set_terrain(idx, Terrain::Forest);
     }
 
-    /// Take one unit of the tile's resource. Depleted berry bushes stay (and
-    /// regrow); depleted mineral deposits disappear.
+    /// Take one unit of the tile's resource. Depleted berry bushes and crop
+    /// fields stay (and regrow); depleted mineral deposits disappear.
     pub fn take_resource(&mut self, idx: usize) -> Option<Resource> {
         let r = self.resource[idx];
         if r == Resource::None || self.amount[idx] == 0 {
@@ -326,7 +327,7 @@ impl World {
         }
         self.edit(idx, |w| {
             w.amount[idx] -= 1;
-            if w.amount[idx] == 0 && r != Resource::Berries {
+            if w.amount[idx] == 0 && !matches!(r, Resource::Berries | Resource::Crop) {
                 w.resource[idx] = Resource::None;
             }
         });
@@ -343,6 +344,31 @@ impl World {
         }
         self.edit(idx, |w| w.amount[idx] += 1);
         if self.amount[idx] == 1 {
+            self.touch(idx);
+        }
+        true
+    }
+
+    /// Till a tile into an empty crop field.
+    pub fn sow(&mut self, idx: usize) {
+        self.edit(idx, |w| {
+            w.resource[idx] = Resource::Crop;
+            w.amount[idx] = 0;
+            w.wood[idx] = 0;
+        });
+        self.set_terrain(idx, Terrain::Farmland);
+    }
+
+    /// Grow a crop field by `n`, up to `max`. Returns true if it grew.
+    pub fn grow_crop(&mut self, idx: usize, n: u8, max: u8) -> bool {
+        if n == 0 || self.resource[idx] != Resource::Crop || self.amount[idx] >= max {
+            return false;
+        }
+        let was_bare = self.amount[idx] == 0;
+        self.edit(idx, |w| {
+            w.amount[idx] = w.amount[idx].saturating_add(n).min(max)
+        });
+        if was_bare {
             self.touch(idx);
         }
         true
@@ -522,7 +548,7 @@ pub(crate) mod tests {
         let live = w.avail.clone();
         w.validate().unwrap();
         assert_eq!(live, w.avail, "incremental counts drifted from a rebuild");
-        for kind in [ResKind::Berries, ResKind::Wood] {
+        for kind in [ResKind::Food, ResKind::Wood] {
             for from in [0u32, 1000, 2080, 4095] {
                 let got = w.nearest_offering(kind, from, 40, |_| true);
                 let (fx, fy) = (from % 64, from / 64);

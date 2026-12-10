@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use crate::camp::{Building, Camp};
+use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
 use crate::path::{Pathfinder, passable, step_cost};
 use crate::rng::SplitMix64;
@@ -141,7 +141,8 @@ pub struct Ctx<'a> {
     pub cal: Calendar,
     pub night: bool,
     pub population: u32,
-    pub hut_need: (u32, u32),
+    /// (wood, stone) wanted for the next building, on top of reserves.
+    pub build_need: (u32, u32),
     pub seen: &'a [Seen],
     pub spatial: &'a SpatialHash,
     pub scratch: &'a mut Vec<(u32, u32)>,
@@ -203,7 +204,12 @@ fn home_building<'b>(v: &Villager, buildings: &'b [Building]) -> Option<&'b Buil
 }
 
 fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
-    (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
+    camp::chebyshev(w, a, b)
+}
+
+/// Nearest place to drop off or take goods: the fire or a storehouse.
+fn drop_point(from: u32, ctx: &Ctx) -> u32 {
+    camp::drop_point(ctx.world.width(), ctx.camp.tile, ctx.buildings, from)
 }
 
 // ---------------------------------------------------------------- needs
@@ -306,13 +312,13 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             if v.carrying.is_some_and(|(g, _)| g != Good::Wood) {
                 return None;
             }
-            pressure(ctx.camp.wood, vc.stock.wood_reserve + ctx.hut_need.0) * 6 / 10
+            pressure(ctx.camp.wood, vc.stock.wood_reserve + ctx.build_need.0) * 6 / 10
         }
         Action::Quarry => {
             if v.carrying.is_some_and(|(g, _)| g != Good::Stone) {
                 return None;
             }
-            pressure(ctx.camp.stone, vc.stock.stone_reserve + ctx.hut_need.1) * 5 / 10
+            pressure(ctx.camp.stone, vc.stock.stone_reserve + ctx.build_need.1) * 5 / 10
         }
         Action::Deliver => match v.carrying {
             None => return None,
@@ -429,8 +435,9 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                 v.task.timer = EAT_TICKS;
                 true
             } else if ctx.camp.food > 0 {
-                begin(v, a, s, Some(ctx.camp.tile));
-                request_path(v, ctx.camp.tile, Leg::Target, ctx);
+                let store = drop_point(v.tile, ctx);
+                begin(v, a, s, Some(store));
+                request_path(v, store, Leg::Target, ctx);
                 true
             } else {
                 false
@@ -438,7 +445,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         }
         Action::Forage | Action::Chop | Action::Quarry => {
             let kind = match a {
-                Action::Forage => ResKind::Berries,
+                Action::Forage => ResKind::Food,
                 Action::Chop => ResKind::Wood,
                 _ => ResKind::Stone,
             };
@@ -459,8 +466,9 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             if v.carrying.is_none() {
                 return false;
             }
-            begin(v, a, s, Some(ctx.camp.tile));
-            request_path(v, ctx.camp.tile, Leg::Camp, ctx);
+            let store = drop_point(v.tile, ctx);
+            begin(v, a, s, Some(store));
+            request_path(v, store, Leg::Camp, ctx);
             true
         }
         Action::Sleep => {
@@ -686,7 +694,10 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             let i = t as usize;
             let good = v.task.action.gathers().expect("gather action");
             let got = match v.task.action {
-                Action::Forage => ctx.world.take_resource(i) == Some(Resource::Berries),
+                Action::Forage => matches!(
+                    ctx.world.take_resource(i),
+                    Some(Resource::Berries | Resource::Crop)
+                ),
                 Action::Chop => ctx.world.chop(i),
                 _ => ctx.world.take_resource(i) == Some(Resource::Stone),
             };
@@ -711,8 +722,8 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                     ctx.claims[i] = 0;
                 }
                 if v.carrying.is_some() {
-                    let camp = ctx.camp.tile;
-                    request_path(v, camp, Leg::Camp, ctx);
+                    let store = drop_point(v.tile, ctx);
+                    request_path(v, store, Leg::Camp, ctx);
                 } else {
                     end_task(v, ctx.claims);
                 }

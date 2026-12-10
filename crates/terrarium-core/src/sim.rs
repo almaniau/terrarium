@@ -13,6 +13,7 @@ use crate::hash::Fnv64;
 use crate::path::{Pathfinder, passable};
 use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
 use crate::rng::SplitMix64;
+use crate::settlement::{self, NameError, Settlement};
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season};
@@ -41,6 +42,8 @@ pub struct SimState {
     path_queue: VecDeque<PathRequest>,
     /// History of the settlement (save v4+).
     pub chronicle: Chronicle,
+    /// Name and tier (save v5+).
+    pub settlement: Settlement,
     /// Influence, queued commands, cooldowns, and lasting effects. Real
     /// state, but saved as its own block after the rest (save format v3) so
     /// v2 saves still decode; `hash()` includes it.
@@ -62,6 +65,9 @@ struct Runtime {
     outcomes: Vec<Outcome>,
     seen: Vec<Seen>,
     scratch: Vec<(u32, u32)>,
+    /// Ids of building sites at the start of the act phase, to notice which
+    /// ones villagers finish this tick.
+    sites: Vec<u32>,
 }
 
 impl Clone for Runtime {
@@ -102,6 +108,7 @@ impl SimState {
             next_building_id: 0,
             path_queue: VecDeque::new(),
             chronicle: Chronicle::default(),
+            settlement: Settlement::founded(seed, &cfg.settlement),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         };
@@ -153,18 +160,43 @@ impl SimState {
     pub(crate) fn from_v2(old: save::v2::SimStateV2, cfg: &SimConfig) -> Self {
         let mut chronicle = Chronicle::default();
         chronicle.push(old.tick, Event::RecordsBegin);
+        Self::from_v4(
+            save::v4::SimStateV4 {
+                seed: old.seed,
+                tick: old.tick,
+                world: old.world,
+                rng: old.rng,
+                villagers: old.villagers.into_iter().map(Into::into).collect(),
+                next_villager_id: old.next_villager_id,
+                camp: old.camp,
+                buildings: old.buildings,
+                next_building_id: old.next_building_id,
+                path_queue: old.path_queue,
+                chronicle,
+            },
+            cfg,
+        )
+    }
+
+    /// Rebuild a v4 body (before the settlement had a name and tier). The
+    /// name comes from the seed; the tier is whatever the save already meets.
+    pub(crate) fn from_v4(old: save::v4::SimStateV4, cfg: &SimConfig) -> Self {
+        let mut settlement = Settlement::founded(old.seed, &cfg.settlement);
+        settlement.tier =
+            settlement::evaluate_tier(old.villagers.len() as u32, &old.buildings, &cfg.settlement);
         Self {
             seed: old.seed,
             tick: old.tick,
             world: old.world,
             rng: old.rng,
-            villagers: old.villagers.into_iter().map(Into::into).collect(),
+            villagers: old.villagers,
             next_villager_id: old.next_villager_id,
             camp: old.camp,
             buildings: old.buildings,
             next_building_id: old.next_building_id,
             path_queue: old.path_queue,
-            chronicle,
+            chronicle: old.chronicle,
+            settlement,
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -187,6 +219,35 @@ impl SimState {
             }
         }
         Some(v)
+    }
+
+    /// Give a villager a new name. Free and immediate (naming is a light
+    /// touch, not a power), and chronicled when the name changes.
+    pub fn rename_villager(&mut self, id: u32, name: &str) -> Result<(), NameError> {
+        let name = settlement::clean_name(name)?;
+        let i = self
+            .villagers
+            .binary_search_by_key(&id, |v| v.id)
+            .map_err(|_| NameError::NoSuchVillager)?;
+        if self.villagers[i].name == name {
+            return Ok(());
+        }
+        let old = std::mem::replace(&mut self.villagers[i].name, name.clone());
+        self.chronicle
+            .push(self.tick, Event::Renamed { id, old, new: name });
+        Ok(())
+    }
+
+    /// Give the settlement a new name. Free, immediate, and chronicled.
+    pub fn rename_settlement(&mut self, name: &str) -> Result<(), NameError> {
+        let name = settlement::clean_name(name)?;
+        if self.settlement.name == name {
+            return Ok(());
+        }
+        let old = std::mem::replace(&mut self.settlement.name, name.clone());
+        self.chronicle
+            .push(self.tick, Event::SettlementRenamed { old, new: name });
+        Ok(())
     }
 
     /// Queue a player command; it is applied at the start of the next tick.
@@ -356,6 +417,7 @@ impl SimState {
                 v.failed_targets.clear();
             }
             life::new_day(self, cfg);
+            settlement::new_day(self, cfg, cal.season);
         }
 
         for (serial, cmd) in self.player.take_pending() {
@@ -418,7 +480,7 @@ impl SimState {
                 pf,
             );
         }
-        let hut_need = camp::hut_material_need(&self.buildings, &self.villagers, &cfg.buildings);
+        let build_need = camp::material_need(&self.buildings, &self.villagers, &cfg.buildings);
 
         let decide_every = u64::from(cfg.villagers.decide_every_ticks);
         let nearby_radius = cfg.villagers.nearby_radius;
@@ -434,7 +496,7 @@ impl SimState {
             cal,
             night: time::is_night(cal.minute_of_day),
             population: self.villagers.len() as u32,
-            hut_need,
+            build_need,
             seen: &rt.seen,
             spatial: rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut rt.scratch,
@@ -458,6 +520,14 @@ impl SimState {
             cfg,
         );
 
+        let mut sites = std::mem::take(&mut self.rt.sites);
+        sites.clear();
+        sites.extend(
+            self.buildings
+                .iter()
+                .filter(|b| !b.complete())
+                .map(|b| b.id),
+        );
         let mut ctx = Ctx {
             world: &mut self.world,
             camp: &mut self.camp,
@@ -470,7 +540,7 @@ impl SimState {
             cal,
             night: time::is_night(cal.minute_of_day),
             population: self.villagers.len() as u32,
-            hut_need,
+            build_need,
             seen: &self.rt.seen,
             spatial: self.rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut self.rt.scratch,
@@ -478,6 +548,12 @@ impl SimState {
         for v in &mut self.villagers {
             ai::act(v, &mut ctx);
         }
+        for &id in &sites {
+            if self.buildings.iter().any(|b| b.id == id && b.complete()) {
+                settlement::on_built(self, id);
+            }
+        }
+        self.rt.sites = sites;
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {

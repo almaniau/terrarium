@@ -1,0 +1,22 @@
+// The settlement: its name and the tiers it grows through. Embedded at build
+// time. Tiers are checked once a day, rise at most one step a day, and never
+// fall. Only finished buildings count.
+(
+    // A new settlement's name is one start plus one end, e.g. "Ashford".
+    name_starts: [
+        "Ash", "Elm", "Oak", "Fern", "Willow", "Hazel", "Alder", "Birch",
+        "Stone", "Mill", "Bright", "Red", "Cold", "Green", "Long", "High",
+    ],
+    name_ends: [
+        "ford", "by", "wick", "ton", "dale", "stead", "mere", "field",
+        "holm", "brook", "ley", "hollow",
+    ],
+    // Hamlet, Village, Town, City, in that order. Each needs more villagers
+    // and at least the buildings of the tier before it.
+    tiers: [
+        (population: 10, huts: 4, farms: 0, storehouses: 0, wells: 0),
+        (population: 20, huts: 7, farms: 2, storehouses: 1, wells: 0),
+        (population: 40, huts: 14, farms: 4, storehouses: 2, wells: 1),
+        (population: 80, huts: 28, farms: 8, storehouses: 4, wells: 2),
+    ],
+)

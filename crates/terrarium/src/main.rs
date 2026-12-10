@@ -5,9 +5,11 @@ mod camera;
 mod clock;
 mod debug;
 mod font;
+mod naming;
 mod pacing;
 mod platform;
 mod render;
+mod story;
 mod targeting;
 mod ui;
 
@@ -25,9 +27,10 @@ use camera::{Camera, CameraController};
 use clock::SimClock;
 use debug::DebugOverlay;
 use font::Font;
+use naming::{NameEntry, NameTarget};
 use pacing::FramePacer;
 use render::ChunkCache;
-use render::entities;
+use render::entities::{self, Selection};
 use render::paint::{DEEP, icon_rgba};
 use targeting::Targeting;
 use terrarium_core::player::POWERS;
@@ -247,8 +250,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut hud = Ui::new();
     let mut speed = 0usize;
     let mut selected: Option<u32> = None;
+    let mut selected_building: Option<u32> = None;
     let mut following = false;
     let mut targeting = Targeting::default();
+    let mut chronicle_open = false;
+    let mut chronicle_scroll = 0usize;
+    let mut naming: Option<NameEntry> = None;
 
     prevent_quit();
     loop {
@@ -289,46 +296,105 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if selected.is_some_and(|id| sim.villager(id).is_none()) {
                 selected = None;
             }
-            following &= selected.is_some();
-            let layout = Layout::new(screen, s, selected.is_some());
-
-            if is_key_pressed(KeyCode::F3) {
-                overlay.visible = !overlay.visible;
+            if selected_building.is_some_and(|id| !sim.buildings.iter().any(|b| b.id == id)) {
+                selected_building = None;
             }
-            if is_key_pressed(KeyCode::Escape) {
-                if targeting.armed().is_some() {
-                    targeting.cancel();
-                } else {
-                    selected = None;
-                    following = false;
+            following &= selected.is_some();
+            let inspecting = selected.is_some() || selected_building.is_some();
+            let layout = Layout::new(screen, s, inspecting).with_chronicle(chronicle_open);
+
+            let mut ui_action = None;
+            if let Some(entry) = naming.as_mut() {
+                // The rename box has the keyboard until it closes.
+                while let Some(c) = get_char_pressed() {
+                    entry.type_char(c);
                 }
+                if is_key_pressed(KeyCode::Backspace) {
+                    entry.backspace();
+                }
+                if is_key_pressed(KeyCode::Delete) {
+                    entry.clear();
+                }
+                if is_key_pressed(KeyCode::Escape) {
+                    naming = None;
+                } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                    let text = match entry.commit(&mut sim) {
+                        Ok(()) => {
+                            let done = match entry.target() {
+                                NameTarget::Villager(_) => "Name saved",
+                                NameTarget::Settlement => "The settlement has a new name",
+                            };
+                            naming = None;
+                            done
+                        }
+                        Err(e) => e.message(),
+                    };
+                    notice = Some((text.into(), get_time() + OUTCOME_SECONDS));
+                }
+            } else {
+                if is_key_pressed(KeyCode::F3) {
+                    overlay.visible = !overlay.visible;
+                }
+                if is_key_pressed(KeyCode::Escape) {
+                    if targeting.armed().is_some() {
+                        targeting.cancel();
+                    } else {
+                        selected = None;
+                        selected_building = None;
+                        following = false;
+                    }
+                }
+                if is_key_pressed(KeyCode::F) && selected.is_some() {
+                    following = !following;
+                }
+                if is_key_pressed(KeyCode::C) {
+                    chronicle_open = !chronicle_open;
+                    chronicle_scroll = 0;
+                }
+                if is_key_pressed(KeyCode::Space) {
+                    ui_action = Some(UiAction::TogglePause);
+                }
+                for (key, i) in [(KeyCode::Key1, 0), (KeyCode::Key2, 1), (KeyCode::Key3, 2)] {
+                    if is_key_pressed(key) {
+                        ui_action = Some(UiAction::SetSpeed(i));
+                    }
+                }
+                let power_keys = [
+                    KeyCode::Key4,
+                    KeyCode::Key5,
+                    KeyCode::Key6,
+                    KeyCode::Key7,
+                    KeyCode::Key8,
+                ];
+                for (key, kind) in power_keys.into_iter().zip(POWERS) {
+                    if is_key_pressed(key) {
+                        ui_action = Some(UiAction::Power(kind));
+                    }
+                }
+                if is_key_pressed(KeyCode::N) {
+                    naming = Some(
+                        selected
+                            .and_then(|id| NameEntry::for_villager(&sim, id))
+                            .unwrap_or_else(|| NameEntry::for_settlement(&sim)),
+                    );
+                }
+                // Typed characters only count while the rename box is open
+                // (this also drops the 'n' that opened it).
+                while get_char_pressed().is_some() {}
             }
             if is_mouse_button_pressed(MouseButton::Right) {
                 targeting.cancel();
             }
-            if is_key_pressed(KeyCode::F) && selected.is_some() {
-                following = !following;
-            }
-            let mut ui_action = None;
-            if is_key_pressed(KeyCode::Space) {
-                ui_action = Some(UiAction::TogglePause);
-            }
-            for (key, i) in [(KeyCode::Key1, 0), (KeyCode::Key2, 1), (KeyCode::Key3, 2)] {
-                if is_key_pressed(key) {
-                    ui_action = Some(UiAction::SetSpeed(i));
-                }
-            }
-            let power_keys = [
-                KeyCode::Key4,
-                KeyCode::Key5,
-                KeyCode::Key6,
-                KeyCode::Key7,
-                KeyCode::Key8,
-            ];
-            for (key, kind) in power_keys.into_iter().zip(POWERS) {
-                if is_key_pressed(key) {
-                    ui_action = Some(UiAction::Power(kind));
-                }
+            let mouse_now = Vec2::from(mouse_position());
+            let wheel = mouse_wheel().1;
+            if wheel != 0.0 && layout.over_chronicle(mouse_now) {
+                let len = sim.chronicle.len();
+                let most = ui::max_scroll(len, layout.chronicle_rows());
+                chronicle_scroll = if wheel > 0.0 {
+                    (chronicle_scroll + 3).min(most)
+                } else {
+                    chronicle_scroll.min(most).saturating_sub(3)
+                };
             }
             if is_mouse_button_pressed(MouseButton::Left) {
                 ui_action = layout.click(Vec2::from(mouse_position())).or(ui_action);
@@ -342,6 +408,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 }
                 Some(UiAction::CloseInspect) => {
                     selected = None;
+                    selected_building = None;
                     following = false;
                 }
                 Some(UiAction::Power(kind)) => {
@@ -356,6 +423,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
 
             controller.no_double_click = targeting.armed().is_some();
+            controller.typing = naming.is_some();
             let clicked =
                 controller.update(&mut camera, get_frame_time(), screen, world_size, |p| {
                     layout.contains(p)
@@ -375,9 +443,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 } else {
                     let radius = (8.0 / camera.scale).max(0.8);
                     selected = entities::pick_villager(&sim, world_pt, alpha, radius);
+                    selected_building = if selected.is_none() {
+                        entities::pick_building(&sim, world_pt)
+                    } else {
+                        None
+                    };
                 }
             }
-            if following && (controller.is_dragging() || CameraController::keys_panning()) {
+            if following && (controller.is_dragging() || controller.keys_panning()) {
                 following = false;
             }
             if following && let Some(v) = selected.and_then(|id| sim.villager(id)) {
@@ -396,7 +469,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.update(&sim.world, cal.season, &camera, screen, budget);
             chunks.draw(&camera, screen);
             let t = get_time();
-            entities::draw(&sim, &camera, screen, alpha, selected, t);
+            let selection = Selection {
+                villager: selected,
+                building: selected_building,
+            };
+            entities::draw(&sim, &cfg, &camera, screen, alpha, selection, t);
             targeting::draw_effects(&sim, &camera, screen);
 
             let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
@@ -419,11 +496,16 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 targeting::draw_brush(&sim, &cfg, &targeting, &camera, screen, tile, shift);
             }
 
-            let layout = Layout::new(screen, s, selected.is_some());
+            let inspecting = selected.is_some() || selected_building.is_some();
+            let layout = Layout::new(screen, s, inspecting).with_chronicle(chronicle_open);
             let st = HudState {
                 speed: (!clock.paused).then_some(speed),
                 selected: selected.and_then(|id| sim.villager(id)),
+                building: selected_building
+                    .and_then(|id| sim.buildings.iter().find(|b| b.id == id)),
                 following,
+                chronicle_scroll,
+                naming: naming.as_ref(),
                 armed: targeting.armed(),
                 mouse,
             };

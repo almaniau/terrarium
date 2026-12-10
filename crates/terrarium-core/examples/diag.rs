@@ -74,10 +74,23 @@ fn main() {
             terrarium_core::chronicle::Event::Died { .. } => "died",
             terrarium_core::chronicle::Event::Left { .. } => "left",
             terrarium_core::chronicle::Event::Arrived { .. } => "arrived",
+            terrarium_core::chronicle::Event::TierReached { .. } => "tier",
+            terrarium_core::chronicle::Event::Built { .. } => "built",
+            terrarium_core::chronicle::Event::Renamed { .. }
+            | terrarium_core::chronicle::Event::SettlementRenamed { .. } => "renamed",
         };
         *kinds.entry(k).or_default() += 1;
     }
     println!("chronicle {kinds:?}");
+    let mut built: BTreeMap<&str, u32> = BTreeMap::new();
+    for b in s.buildings.iter().filter(|b| b.complete()) {
+        *built.entry(b.kind.name()).or_default() += 1;
+    }
+    println!(
+        "settlement {} ({}) buildings {built:?}",
+        s.settlement.name,
+        s.settlement.tier.name()
+    );
     let el = t0.elapsed().as_secs_f64();
     let total: u64 = acts.values().sum();
     for (k, v) in &acts {

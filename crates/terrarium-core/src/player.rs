@@ -285,7 +285,7 @@ fn band(t: Terrain) -> u8 {
         Terrain::DeepWater => 0,
         Terrain::ShallowWater => 1,
         Terrain::Sand => 2,
-        Terrain::Grass | Terrain::Forest | Terrain::River => 3,
+        Terrain::Grass | Terrain::Forest | Terrain::River | Terrain::Farmland => 3,
         Terrain::Hills => 4,
         Terrain::Mountain => 5,
     }

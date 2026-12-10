@@ -25,6 +25,7 @@ const MOUNTAIN: Rgb = [146, 138, 132];
 const SNOW: Rgb = [238, 240, 244];
 const FOAM: Rgb = [206, 230, 236];
 const FLOWER: Rgb = [244, 226, 150];
+const SOIL: Rgb = [150, 114, 78];
 
 /// Seasonal colors for vegetation. Summer is the base palette.
 #[derive(Clone, Copy)]
@@ -91,6 +92,7 @@ fn base_color(t: Terrain, pal: &Palette) -> Rgb {
         Terrain::Forest => pal.forest_ground,
         Terrain::Hills => pal.hills,
         Terrain::Mountain => MOUNTAIN,
+        Terrain::Farmland => SOIL,
     }
 }
 
@@ -123,6 +125,12 @@ fn resource_pixel(r: Resource, amount: u8, px: u32, py: u32, th: u32) -> Option<
             [206, 64, 92]
         } else {
             [78, 124, 66]
+        }),
+        // Furrow rows: bare soil, green shoots, then a ripe gold crop.
+        Resource::Crop => (py % 3 == 1 && (1..7).contains(&px)).then_some(match amount {
+            0 => [112, 82, 56],
+            1..=3 => [120, 170, 80],
+            _ => [214, 184, 92],
         }),
     }
 }

@@ -1,23 +1,30 @@
-//! Top bar (population, influence, date, stockpile, speed buttons), the
-//! power bar along the bottom, and the villager inspect panel. Layout is computed from the screen size alone, so
+//! Top bar (population, influence, settlement, date, stockpile, speed
+//! buttons), the power bar along the bottom, the villager and building
+//! inspect panel, the chronicle, and the rename box. Layout is computed from
+//! the screen size alone, so
 //! the same rectangles serve hit-testing (before the camera sees the mouse)
 //! and drawing.
 
 use std::fmt::Write as _;
 
 use macroquad::prelude::*;
+use terrarium_core::camp::Building;
 use terrarium_core::player::{POWERS, PowerKind};
 use terrarium_core::villager::{NEED_MAX, NEEDS, NeedKind, Villager};
 use terrarium_core::{SimConfig, SimState};
 
 use crate::font::{ADVANCE, Font, LINE};
+use crate::naming::NameEntry;
 use crate::render::entities::{good_color, shirt};
+use crate::story::{building_lines, chronicle_line, fit_chars, lineage_lines, settlement_text};
 
 /// Speed multipliers for the 1, 2, 3 keys and the speed buttons.
 pub const SPEEDS: [u32; 3] = [1, 2, 4];
 const BUTTON_LABELS: [&str; 4] = ["||", "1x", "2x", "4x"];
 const PANEL_CHARS: f32 = 34.0;
-const PANEL_TEXT_LINES: f32 = 7.0;
+const PANEL_TEXT_LINES: f32 = 10.0;
+/// Widest chronicle line, in characters, when the screen allows.
+const CHRONICLE_CHARS: f32 = 52.0;
 /// Keys for the powers, in `POWERS` order.
 pub const POWER_KEYS: [&str; 5] = ["4", "5", "6", "7", "8"];
 /// Widest power button label, in characters ("8 Travel").
@@ -69,6 +76,20 @@ pub enum UiAction {
     Nothing,
 }
 
+/// Largest scroll (entries skipped from the newest) that still fills `rows`.
+pub fn max_scroll(len: usize, rows: usize) -> usize {
+    len.saturating_sub(rows)
+}
+
+/// Chronicle entry indices to show, newest first, after skipping `scroll`
+/// of the newest (clamped so the panel stays full).
+pub fn chronicle_window(len: usize, scroll: usize, rows: usize) -> Vec<usize> {
+    let scroll = scroll.min(max_scroll(len, rows));
+    (0..rows)
+        .filter_map(|i| len.checked_sub(1 + scroll + i))
+        .collect()
+}
+
 /// UI scale in screen pixels per font pixel: 2 at 100% display scaling.
 pub fn ui_scale(dpi: f32) -> f32 {
     (2.0 * dpi).round().max(2.0)
@@ -87,6 +108,8 @@ pub struct Layout {
     power_bar: Rect,
     panel: Option<Rect>,
     close: Option<Rect>,
+    /// The chronicle (C), down the right side.
+    chronicle: Option<Rect>,
 }
 
 impl Layout {
@@ -140,7 +163,48 @@ impl Layout {
             power_bar,
             panel,
             close,
+            chronicle: None,
         }
+    }
+
+    /// Add the chronicle panel: right of the inspect panel, between the top
+    /// bar and the power hint line, as wide as `CHRONICLE_CHARS` allows.
+    pub fn with_chronicle(mut self, open: bool) -> Self {
+        if !open {
+            self.chronicle = None;
+            return self;
+        }
+        let pp = 3.0 * self.ps;
+        let screen_w = self.bar.w;
+        let want = CHRONICLE_CHARS * ADVANCE * self.ps + 2.0 * pp;
+        let left = self.panel.map_or(self.pad, |p| p.x + p.w + self.pad);
+        let x = (screen_w - self.pad - want).max(left);
+        let y = self.bar.h + self.pad;
+        let bottom = self.power_bar.y - LINE * self.s - 2.0 * self.pad;
+        self.chronicle = Some(Rect::new(x, y, screen_w - self.pad - x, bottom - y));
+        self
+    }
+
+    /// Entry lines that fit in the chronicle panel under its header.
+    pub fn chronicle_rows(&self) -> usize {
+        self.chronicle.map_or(0, |c| {
+            let pp = 3.0 * self.ps;
+            let line = LINE * self.ps;
+            ((c.h - 2.0 * pp - 1.5 * line) / line).floor().max(0.0) as usize
+        })
+    }
+
+    /// Characters that fit on one chronicle line.
+    pub fn chronicle_chars(&self) -> usize {
+        self.chronicle.map_or(0, |c| {
+            ((c.w - 6.0 * self.ps) / (ADVANCE * self.ps))
+                .floor()
+                .max(0.0) as usize
+        })
+    }
+
+    pub fn over_chronicle(&self, p: Vec2) -> bool {
+        self.chronicle.is_some_and(|c| c.contains(p))
     }
 
     /// True if `p` is over any UI element (the camera must ignore it).
@@ -148,6 +212,7 @@ impl Layout {
         self.bar.contains(p)
             || self.power_bar.contains(p)
             || self.panel.is_some_and(|r| r.contains(p))
+            || self.over_chronicle(p)
     }
 
     /// Right edge for top bar text (the speed buttons start after it).
@@ -196,7 +261,11 @@ pub struct HudState<'a> {
     /// Index into `SPEEDS`, or None while paused.
     pub speed: Option<usize>,
     pub selected: Option<&'a Villager>,
+    pub building: Option<&'a Building>,
     pub following: bool,
+    /// Newest chronicle entries skipped (scrolled past).
+    pub chronicle_scroll: usize,
+    pub naming: Option<&'a NameEntry>,
     pub armed: Option<PowerKind>,
     pub mouse: Vec2,
 }
@@ -227,7 +296,7 @@ impl Ui {
         let limit = l.text_limit();
         let gap = 3.0 * ADVANCE * s;
         let mut x = pad;
-        for seg in 0..3 {
+        for seg in 0..4 {
             self.text.clear();
             let _ = match seg {
                 0 => {
@@ -239,7 +308,11 @@ impl Ui {
                     self.text.push_str(&status);
                     Ok(())
                 }
-                1 => write!(
+                1 => {
+                    self.text.push_str(&settlement_text(&sim.settlement));
+                    Ok(())
+                }
+                2 => write!(
                     self.text,
                     "Year {}  {} {}  {:02}:{:02}",
                     cal.year,
@@ -278,6 +351,12 @@ impl Ui {
 
         if let Some(v) = st.selected {
             self.draw_panel(l, font, sim, cfg, v, st.following);
+        } else if let Some(b) = st.building {
+            draw_building_panel(l, font, sim, cfg, b);
+        }
+        draw_chronicle(l, font, sim, cfg, st.chronicle_scroll);
+        if let Some(n) = st.naming {
+            draw_name_entry(l, font, n);
         }
     }
 
@@ -435,7 +514,14 @@ impl Ui {
             None => self.text.push_str("Home:   none yet"),
         }
         font.draw(&self.text, x, y, s, TEXT);
-        y += line * 1.5;
+        y += line;
+
+        let chars = ((p.w - (x - p.x) - pad) / (ADVANCE * s)).floor().max(0.0) as usize;
+        for text in lineage_lines(sim, v, cfg) {
+            font.draw(&fit_chars(&text, chars), x, y, s, TEXT);
+            y += line;
+        }
+        y += line * 0.5;
 
         let label_w = 8.0 * ADVANCE * s;
         let bar_w = p.w - (x - p.x) - label_w - pad;
@@ -448,12 +534,75 @@ impl Ui {
             y += line;
         }
         let follow = if following {
-            "F: stop following"
+            "F: stop following  N: rename"
         } else {
-            "F: follow"
+            "F: follow  N: rename"
         };
         font.draw(follow, x, y + line * 0.5, s, DIM);
     }
+}
+
+/// Inspect panel for a building: what it is and how it is doing.
+fn draw_building_panel(l: &Layout, font: &Font, sim: &SimState, cfg: &SimConfig, b: &Building) {
+    let Some(p) = l.panel else {
+        return;
+    };
+    let (s, pad) = (l.ps, 3.0 * l.ps);
+    draw_rectangle(p.x, p.y, p.w, p.h, PANEL_BG);
+    if let Some(c) = l.close {
+        font.draw("x", c.x + pad, c.y + pad, s, DIM);
+    }
+    let chars = ((p.w - 2.0 * pad) / (ADVANCE * s)).floor().max(0.0) as usize;
+    let (x, mut y) = (p.x + pad, p.y + pad);
+    for (i, text) in building_lines(sim, b, cfg).iter().enumerate() {
+        font.draw(
+            &fit_chars(text, chars),
+            x,
+            y,
+            s,
+            if i == 0 { TEXT } else { DIM },
+        );
+        y += LINE * s * if i == 0 { 1.5 } else { 1.0 };
+    }
+}
+
+/// The chronicle (C): newest first, scrolled by the mouse wheel.
+fn draw_chronicle(l: &Layout, font: &Font, sim: &SimState, cfg: &SimConfig, scroll: usize) {
+    let Some(c) = l.chronicle else {
+        return;
+    };
+    let (s, pad) = (l.ps, 3.0 * l.ps);
+    draw_rectangle(c.x, c.y, c.w, c.h, PANEL_BG);
+    let chars = l.chronicle_chars();
+    let line = LINE * s;
+    let (x, mut y) = (c.x + pad, c.y + pad);
+    let title = format!("Chronicle of {} (C closes)", sim.settlement.name);
+    font.draw(&fit_chars(&title, chars), x, y, s, TEXT);
+    y += line * 1.5;
+    let entries: Vec<_> = sim.chronicle.entries().collect();
+    for (row, i) in chronicle_window(entries.len(), scroll, l.chronicle_rows())
+        .into_iter()
+        .enumerate()
+    {
+        let text = chronicle_line(entries[i], &cfg.time);
+        let color = if row == 0 && scroll == 0 { TEXT } else { DIM };
+        font.draw(&fit_chars(&text, chars), x, y, s, color);
+        y += line;
+    }
+}
+
+/// The rename box (N), centered over the map.
+fn draw_name_entry(l: &Layout, font: &Font, n: &NameEntry) {
+    let (s, pad) = (l.s, l.pad);
+    let first = format!("{}: {}_", n.prompt(), n.text());
+    let second = "Enter saves, Esc cancels";
+    let w = Font::width(&first, s).max(Font::width(second, s)) + 2.0 * pad;
+    let h = 2.0 * LINE * s + 2.0 * pad;
+    let x = ((l.bar.w - w) * 0.5).max(0.0);
+    let y = ((l.bar.h + l.power_bar.y - h) * 0.5).max(l.bar.h);
+    draw_rectangle(x, y, w, h, PANEL_BG);
+    font.draw(&first, x + pad, y + pad, s, TEXT);
+    font.draw(second, x + pad, y + pad + LINE * s, s, DIM);
 }
 
 fn need_name(n: NeedKind) -> &'static str {
@@ -568,5 +717,46 @@ mod tests {
         assert_eq!(ui_scale(1.0), 2.0);
         assert_eq!(ui_scale(1.5), 3.0);
         assert_eq!(ui_scale(0.5), 2.0);
+    }
+
+    #[test]
+    fn chronicle_panel_fits_beside_the_inspect_panel() {
+        for screen in [SMALL, SCREEN] {
+            for inspecting in [false, true] {
+                let l = Layout::new(screen, 2.0, inspecting).with_chronicle(true);
+                let c = l.chronicle.unwrap();
+                let top = l.powers.iter().map(|b| b.y).fold(f32::MAX, f32::min);
+                if let Some(p) = l.panel {
+                    assert!(c.x >= p.x + p.w, "overlaps the inspect panel at {screen}");
+                }
+                assert!(c.x + c.w <= screen.x, "off screen at {screen}");
+                assert!(c.y >= l.bar.h, "under the top bar at {screen}");
+                assert!(c.y + c.h <= top, "over the power bar at {screen}");
+                assert!(l.chronicle_rows() >= 3, "too short at {screen}");
+            }
+        }
+        assert!(Layout::new(SCREEN, 2.0, false).chronicle.is_none());
+    }
+
+    #[test]
+    fn the_chronicle_panel_takes_its_clicks() {
+        let l = Layout::new(SCREEN, 2.0, false).with_chronicle(true);
+        let c = l.chronicle.unwrap();
+        let center = c.point() + c.size() * 0.5;
+        assert_eq!(l.click(center), Some(UiAction::Nothing));
+        assert!(l.contains(center));
+        assert!(l.over_chronicle(center));
+        assert!(!l.over_chronicle(vec2(4.0, SCREEN.y / 2.0)));
+    }
+
+    #[test]
+    fn chronicle_scroll_shows_newest_first_and_clamps() {
+        assert_eq!(chronicle_window(10, 0, 3), vec![9, 8, 7]);
+        assert_eq!(chronicle_window(10, 2, 3), vec![7, 6, 5]);
+        assert_eq!(chronicle_window(10, 50, 3), vec![2, 1, 0]);
+        assert_eq!(chronicle_window(2, 0, 5), vec![1, 0]);
+        assert_eq!(chronicle_window(0, 4, 5), Vec::<usize>::new());
+        assert_eq!(max_scroll(10, 3), 7);
+        assert_eq!(max_scroll(2, 5), 0);
     }
 }

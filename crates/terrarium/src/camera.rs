@@ -79,6 +79,8 @@ pub struct CameraController {
     /// Double-click recenters the view. Off while a power is armed, so
     /// repeated clicks with a brush do not jump the camera.
     pub no_double_click: bool,
+    /// True while the rename box has the keyboard: pan keys are letters.
+    pub typing: bool,
 }
 
 impl CameraController {
@@ -87,20 +89,31 @@ impl CameraController {
         self.dragging
     }
 
-    /// True if a pan key is held.
-    pub fn keys_panning() -> bool {
-        [
-            KeyCode::W,
-            KeyCode::A,
-            KeyCode::S,
-            KeyCode::D,
-            KeyCode::Up,
-            KeyCode::Down,
-            KeyCode::Left,
-            KeyCode::Right,
-        ]
-        .into_iter()
-        .any(is_key_down)
+    /// Pan direction from the keys `down` reports held (unnormalized), or
+    /// zero while typing.
+    pub fn pan_dir(&self, down: impl Fn(KeyCode) -> bool) -> Vec2 {
+        let mut dir = Vec2::ZERO;
+        if self.typing {
+            return dir;
+        }
+        if down(KeyCode::W) || down(KeyCode::Up) {
+            dir.y -= 1.0;
+        }
+        if down(KeyCode::S) || down(KeyCode::Down) {
+            dir.y += 1.0;
+        }
+        if down(KeyCode::A) || down(KeyCode::Left) {
+            dir.x -= 1.0;
+        }
+        if down(KeyCode::D) || down(KeyCode::Right) {
+            dir.x += 1.0;
+        }
+        dir
+    }
+
+    /// True if the pan keys are moving the view.
+    pub fn keys_panning(&self) -> bool {
+        self.pan_dir(is_key_down) != Vec2::ZERO
     }
 
     /// Pan, zoom, and click handling. Presses and wheel events where
@@ -115,19 +128,7 @@ impl CameraController {
         over_ui: impl Fn(Vec2) -> bool,
     ) -> Option<Vec2> {
         let mut clicked = None;
-        let mut dir = Vec2::ZERO;
-        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
-            dir.y -= 1.0;
-        }
-        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
-            dir.y += 1.0;
-        }
-        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
-            dir.x -= 1.0;
-        }
-        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
-            dir.x += 1.0;
-        }
+        let dir = self.pan_dir(is_key_down);
         if dir != Vec2::ZERO {
             cam.center += dir.normalize() * PAN_SPEED_PX * dt / cam.scale;
         }
@@ -193,6 +194,21 @@ impl CameraController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pan_keys_steer_the_view_unless_typing() {
+        let mut c = CameraController::default();
+        assert_eq!(c.pan_dir(|k| k == KeyCode::A), vec2(-1.0, 0.0));
+        assert_eq!(
+            c.pan_dir(|k| k == KeyCode::Down || k == KeyCode::D),
+            vec2(1.0, 1.0)
+        );
+        assert_eq!(c.pan_dir(|_| false), Vec2::ZERO);
+        // While the rename box is open, letters are typing, not panning.
+        c.typing = true;
+        assert_eq!(c.pan_dir(|k| k == KeyCode::A), Vec2::ZERO);
+        assert_eq!(c.pan_dir(|k| k == KeyCode::Up), Vec2::ZERO);
+    }
 
     #[test]
     fn follow_eases_toward_target_without_overshoot() {

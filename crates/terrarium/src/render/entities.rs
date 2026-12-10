@@ -1,11 +1,11 @@
-//! Villagers, huts, construction sites, and the camp, drawn as procedural
+//! Villagers, buildings, construction sites, and the camp, drawn as procedural
 //! pixel sprites on top of the baked terrain. Positions are interpolated
 //! between sim ticks so walking is smooth at any frame rate.
 
 use macroquad::prelude::*;
-use terrarium_core::SimState;
-use terrarium_core::camp::Building;
+use terrarium_core::camp::{Building, BuildingKind};
 use terrarium_core::villager::{Good, STEP, Villager};
+use terrarium_core::{SimConfig, SimState};
 
 use crate::camera::Camera;
 
@@ -39,6 +39,19 @@ const WOOD: Color = Color::new(0.52, 0.34, 0.20, 1.0);
 const STONE: Color = Color::new(0.66, 0.66, 0.64, 1.0);
 const BERRY: Color = Color::new(0.80, 0.22, 0.34, 1.0);
 const SELECT: Color = Color::new(1.0, 0.92, 0.30, 1.0);
+const BARN: Color = Color::new(0.66, 0.24, 0.20, 1.0);
+const BARN_DARK: Color = Color::new(0.46, 0.16, 0.14, 1.0);
+const HAY: Color = Color::new(0.90, 0.78, 0.38, 1.0);
+const WATER: Color = Color::new(0.30, 0.56, 0.80, 1.0);
+/// Children are drawn at this fraction of adult size.
+const CHILD_SIZE: f32 = 0.7;
+
+/// What is selected, for highlighting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub villager: Option<u32>,
+    pub building: Option<u32>,
+}
 
 pub fn shirt(id: u32) -> Color {
     SHIRTS[(id % 8) as usize]
@@ -86,6 +99,20 @@ pub fn pick_villager(sim: &SimState, world_pt: Vec2, alpha: f32, radius: f32) ->
         .map(|(_, id)| id)
 }
 
+/// The building on the tile under `world_pt`.
+pub fn pick_building(sim: &SimState, world_pt: Vec2) -> Option<u32> {
+    let (w, h) = (sim.world.width(), sim.world.height());
+    if world_pt.x < 0.0 || world_pt.y < 0.0 {
+        return None;
+    }
+    let (x, y) = (world_pt.x as u32, world_pt.y as u32);
+    if x >= w || y >= h {
+        return None;
+    }
+    let tile = y * w + x;
+    sim.buildings.iter().find(|b| b.tile == tile).map(|b| b.id)
+}
+
 /// Maps the 8x8 sprite grid of one tile-sized sprite onto the screen.
 struct Sprite {
     origin: Vec2,
@@ -98,6 +125,16 @@ impl Sprite {
         Self {
             origin: cam.world_to_screen(top_left, screen),
             unit: cam.scale / UNITS,
+        }
+    }
+
+    /// A sprite shrunk to `k` of a tile, centered and standing on the same
+    /// ground line as a full-size one.
+    fn scaled(top_left: Vec2, k: f32, cam: &Camera, screen: Vec2) -> Self {
+        let inset = vec2((1.0 - k) * 0.5, 1.0 - k);
+        Self {
+            origin: cam.world_to_screen(top_left + inset, screen),
+            unit: cam.scale * k / UNITS,
         }
     }
 
@@ -116,7 +153,15 @@ fn visible(p: Vec2, min: Vec2, max: Vec2) -> bool {
     p.x >= min.x - 2.0 && p.y >= min.y - 2.0 && p.x <= max.x + 2.0 && p.y <= max.y + 2.0
 }
 
-pub fn draw(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Option<u32>, t: f64) {
+pub fn draw(
+    sim: &SimState,
+    cfg: &SimConfig,
+    cam: &Camera,
+    screen: Vec2,
+    alpha: f32,
+    selected: Selection,
+    t: f64,
+) {
     let w = sim.world.width();
     let (min, max) = cam.visible_world(screen);
 
@@ -128,6 +173,11 @@ pub fn draw(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Op
         let c = tile_center(b.tile, w);
         if visible(c, min, max) {
             draw_building(b, &Sprite::at(c - 0.5, cam, screen));
+            if selected.building == Some(b.id) {
+                let s = cam.world_to_screen(c, screen);
+                let r = (cam.scale * 0.6).max(5.0);
+                draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
+            }
         }
     }
 
@@ -138,12 +188,17 @@ pub fn draw(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Op
             continue;
         }
         if detail {
-            draw_villager(v, &Sprite::at(p - 0.5, cam, screen), t);
+            let sprite = if v.is_child(sim.tick, cfg) {
+                Sprite::scaled(p - 0.5, CHILD_SIZE, cam, screen)
+            } else {
+                Sprite::at(p - 0.5, cam, screen)
+            };
+            draw_villager(v, &sprite, t);
         } else {
             let s = cam.world_to_screen(p, screen);
             draw_rectangle(s.x - 1.5, s.y - 1.5, 3.0, 3.0, shirt(v.id));
         }
-        if selected == Some(v.id) {
+        if selected.villager == Some(v.id) {
             let s = cam.world_to_screen(p, screen);
             let r = (cam.scale * 0.6).max(5.0);
             draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
@@ -187,12 +242,40 @@ fn draw_camp(sim: &SimState, s: &Sprite, t: f64) {
 
 fn draw_building(b: &Building, s: &Sprite) {
     if b.complete() {
-        s.rect(1.0, 4.0, 6.0, 4.0, WALL);
-        s.rect(3.0, 5.5, 2.0, 2.5, DOOR);
-        s.rect(3.0, 1.0, 2.0, 1.0, ROOF);
-        s.rect(2.0, 2.0, 4.0, 1.0, ROOF);
-        s.rect(1.0, 3.0, 6.0, 1.0, ROOF);
-        s.rect(0.0, 4.0, 8.0, 0.75, ROOF_DARK);
+        match b.kind {
+            BuildingKind::Hut => {
+                s.rect(1.0, 4.0, 6.0, 4.0, WALL);
+                s.rect(3.0, 5.5, 2.0, 2.5, DOOR);
+                s.rect(3.0, 1.0, 2.0, 1.0, ROOF);
+                s.rect(2.0, 2.0, 4.0, 1.0, ROOF);
+                s.rect(1.0, 3.0, 6.0, 1.0, ROOF);
+                s.rect(0.0, 4.0, 8.0, 0.75, ROOF_DARK);
+            }
+            BuildingKind::Farm => {
+                // A small red barn with a hay bale.
+                s.rect(1.0, 3.5, 5.0, 4.5, BARN);
+                s.rect(2.75, 5.5, 1.5, 2.5, BARN_DARK);
+                s.rect(0.5, 2.5, 6.0, 1.0, BARN_DARK);
+                s.rect(2.0, 1.5, 3.0, 1.0, BARN_DARK);
+                s.rect(6.0, 6.0, 2.0, 2.0, HAY);
+            }
+            BuildingKind::Storehouse => {
+                // Long stone store with a plank roof and crates by the door.
+                s.rect(0.0, 3.5, 8.0, 4.5, STONE);
+                s.rect(0.0, 2.5, 8.0, 1.0, WOOD);
+                s.rect(3.0, 5.0, 2.0, 3.0, DOOR);
+                s.rect(0.5, 6.0, 1.5, 1.5, WOOD);
+                s.rect(6.0, 6.0, 1.5, 1.5, WOOD);
+            }
+            BuildingKind::Well => {
+                // Stone ring with water, posts, and a crossbar.
+                s.rect(1.5, 5.0, 5.0, 2.5, STONE);
+                s.rect(2.5, 5.5, 3.0, 1.0, WATER);
+                s.rect(1.5, 2.0, 0.75, 3.0, WOOD);
+                s.rect(5.75, 2.0, 0.75, 3.0, WOOD);
+                s.rect(1.0, 1.5, 6.0, 0.75, ROOF);
+            }
+        }
     } else {
         // Marked-out plot, corner posts, and a progress bar.
         s.rect(1.0, 4.0, 6.0, 4.0, Color::new(0.62, 0.50, 0.34, 0.75));
@@ -240,7 +323,7 @@ fn draw_villager(v: &Villager, s: &Sprite, t: f64) {
     }
 }
 
-/// Warm light from the campfire and huts, drawn after the night tint so it
+/// Warm light from the campfire and huts (not farms, stores, or wells), drawn after the night tint so it
 /// reads as glowing. `darkness` runs from 0 (day) to 1 (deep night).
 pub fn draw_lights(sim: &SimState, cam: &Camera, screen: Vec2, darkness: f32) {
     if darkness <= 0.01 {
@@ -266,7 +349,11 @@ pub fn draw_lights(sim: &SimState, cam: &Camera, screen: Vec2, darkness: f32) {
         }
     };
     glow(tile_center(sim.camp.tile, w), 5.0, 1.0);
-    for b in sim.buildings.iter().filter(|b| b.complete()) {
+    for b in sim
+        .buildings
+        .iter()
+        .filter(|b| b.complete() && b.kind == BuildingKind::Hut)
+    {
         glow(tile_center(b.tile, w) + vec2(0.0, 0.2), 1.2, 0.8);
     }
 }
@@ -305,5 +392,26 @@ mod tests {
         let d = villager_pos(sim.villager(picked).unwrap(), w, 0.0).distance(target);
         assert!(d <= 0.1 + 1e-4);
         assert!(pick_villager(&sim, vec2(-50.0, -50.0), 0.0, 0.8).is_none());
+    }
+
+    #[test]
+    fn picks_the_building_under_the_pointer() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let w = sim.world.width();
+        let t = sim.camp.tile + 3;
+        sim.buildings.push(Building {
+            id: 7,
+            kind: terrarium_core::camp::BuildingKind::Well,
+            tile: t,
+            progress: 0,
+            required: 10,
+            capacity: 0,
+            residents: Vec::new(),
+        });
+        let c = tile_center(t, w);
+        assert_eq!(pick_building(&sim, c + vec2(0.3, -0.4)), Some(7));
+        assert_eq!(pick_building(&sim, c + vec2(1.0, 0.0)), None);
+        assert_eq!(pick_building(&sim, vec2(-5.0, -5.0)), None);
     }
 }

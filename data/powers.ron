@@ -7,8 +7,8 @@
         base_per_day: 48,
         per_villager_per_day: 6,
     ),
-    // Every power needs exactly one entry. cooldown_ticks counts sim ticks
-    // (12000 = one in-game day).
+    // Every power needs exactly one entry. cooldown_ticks counts slow ticks
+    // (12000 = one day).
     powers: [
         (kind: Terraform, cost: 10, cooldown_ticks: 0),
         (kind: Forest, cost: 15, cooldown_ticks: 0),

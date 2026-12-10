@@ -14,7 +14,7 @@ const V4_FIXTURE: &[u8] = include_bytes!("fixtures/v4_seed42.sav");
 const V5_FIXTURE: &[u8] = include_bytes!("fixtures/v5_seed42.sav");
 
 fn new_sim(seed: u64) -> (SimConfig, SimState) {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let s = SimState::new(seed, &cfg).unwrap();
     (cfg, s)
 }
@@ -35,7 +35,7 @@ fn steps(s: &mut SimState, cfg: &SimConfig, n: u64) {
 
 /// Step across the next calendar day change.
 fn next_day(s: &mut SimState, cfg: &SimConfig) {
-    while time::calendar(s.tick + 1, &cfg.time).day == s.calendar(cfg).day {
+    while s.clock.calendar(s.tick + 1, &cfg.time).day == s.calendar(cfg).day {
         s.step(cfg);
     }
     s.step(cfg);
@@ -136,7 +136,7 @@ fn a_new_world_is_a_named_camp() {
 
 #[test]
 fn tiers_need_population_and_buildings() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let hamlet = &cfg.settlement.tiers[0];
     let huts = |n: usize| -> Vec<Building> {
         (0..n as u32)
@@ -341,7 +341,7 @@ fn farm_sites_leave_room_for_their_fields() {
 }
 
 #[test]
-fn crops_grow_each_day_by_season_and_not_in_winter() {
+fn crops_grow_each_day_by_season_and_slowly_in_winter() {
     let (cfg, mut s, farm) = with_farm(42);
     s.villagers.clear(); // nobody harvests
     let f = fields(&s, farm);
@@ -357,20 +357,25 @@ fn crops_grow_each_day_by_season_and_not_in_winter() {
         assert!(s.world.offers(i, ResKind::Food), "ripe crops are food");
     }
 
+    // Skip ahead to late November, then walk into winter a day at a time.
+    let late_nov = time::days_from_civil(2026, 11, 28) * 86_400;
+    assert!(s.rest_until(s.clock.tick_at(late_nov, &cfg.time)));
     while s.calendar(&cfg).season != Season::Winter {
         next_day(&mut s, &cfg);
     }
-    assert_eq!(
-        settlement::crop_growth(Season::Winter, true, &cfg.buildings.crops),
-        0
+    let c = &cfg.buildings.crops;
+    let g = settlement::crop_growth(Season::Winter, false, c);
+    assert!(g > 0, "winter fields still grow");
+    assert!(
+        g < settlement::crop_growth(Season::Summer, false, c),
+        "but slowly"
     );
-    let before = total(&s);
+    let before: Vec<u32> = f.iter().map(|&i| u32::from(s.world.amount_at(i))).collect();
     next_day(&mut s, &cfg);
     assert_eq!(s.calendar(&cfg).season, Season::Winter);
-    assert_eq!(total(&s), before, "winter fields do not grow");
-    let max = u32::from(cfg.buildings.crops.max);
-    for &i in &f {
-        assert!(u32::from(s.world.amount_at(i)) <= max);
+    let max = u32::from(c.max);
+    for (&i, b) in f.iter().zip(before) {
+        assert_eq!(u32::from(s.world.amount_at(i)), (b + u32::from(g)).min(max));
     }
 }
 
@@ -463,7 +468,7 @@ fn deliveries_go_to_the_nearest_store() {
 
 #[test]
 fn v4_saves_migrate_with_a_settlement() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let loaded = save::decode(V4_FIXTURE, &cfg).expect("v4 fixture must load");
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the v4 fixture was made.
@@ -482,11 +487,12 @@ fn v4_saves_migrate_with_a_settlement() {
 
 #[test]
 fn v5_saves_keep_the_settlement_and_fields_exactly() {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let loaded = save::decode(V5_FIXTURE, &cfg).expect("v5 fixture must load");
     let s = &loaded.sim;
-    // Printed by examples/write_fixture.rs when the fixture was made.
-    assert_eq!(s.hash(), 0x08A4_9DFC_28EC_1171);
+    // Printed by examples/write_fixture.rs when the fixture was made. (The
+    // sim hash it printed, 0x08A4_9DFC_28EC_1171, now also covers the clock
+    // that v6 adds, so only the world is pinned.)
     assert_eq!(s.world.hash(), 0xA124_2327_4DE7_C6B4);
     assert_eq!(s.settlement.name, "Fernley");
     assert_eq!(s.settlement.tier, Tier::Camp);
@@ -502,12 +508,10 @@ fn v5_saves_keep_the_settlement_and_fields_exactly() {
         == Event::Built {
             kind: BuildingKind::Farm
         }));
-    // Re-encoding reproduces the file byte for byte.
-    assert_eq!(
-        save::encode(s, loaded.saved_at_unix).unwrap(),
-        V5_FIXTURE,
-        "v5 encoding is not stable"
-    );
+    // Saved again (as v6), it comes back the same.
+    let again = save::decode(&save::encode(s, loaded.saved_at_unix).unwrap(), &cfg).unwrap();
+    assert_eq!(again.sim.hash(), s.hash());
+    assert_eq!(again.sim.clock, s.clock);
 }
 
 #[test]

@@ -11,5 +11,5 @@
     // Chance a sampled berry bush grows one berry, before the season factor.
     berry_regrow_ppm: 300000,
     // Season factors, percent: spring, summer, autumn, winter.
-    berry_season_pct: (100, 120, 80, 0),
+    berry_season_pct: (100, 120, 80, 25),
 )

@@ -6,7 +6,7 @@ use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::settlement::Settlement;
 use terrarium_core::terrain::Terrain;
-use terrarium_core::time::{self, TimeConfig};
+use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
 use terrarium_core::villager::Villager;
 use terrarium_core::{SimConfig, SimState};
 
@@ -32,15 +32,48 @@ pub fn event_text(e: &Event) -> String {
     }
 }
 
-/// "Year 2, Summer 3" for a tick.
-pub fn date_label(tick: u64, t: &TimeConfig) -> String {
-    let c = time::calendar(tick, t);
-    format!("Year {}, {} {}", c.year, c.season.name(), c.day_of_season)
+/// "Dec 10, 2026".
+fn date_text(d: &Date) -> String {
+    format!("{} {}, {}", d.month_name(), d.day, d.year)
+}
+
+/// The local date at `tick`, as the player's calendar shows it.
+pub fn date_label(tick: u64, clock: &WorldClock, t: &TimeConfig) -> String {
+    date_text(&clock.calendar(tick, t).date)
+}
+
+/// "3:45 PM" for a minute of the day.
+pub fn time_label(minute_of_day: u32) -> String {
+    let (h, m) = ((minute_of_day / 60) % 24, minute_of_day % 60);
+    let (h12, half) = match h {
+        0 => (12, "AM"),
+        1..=11 => (h, "AM"),
+        12 => (12, "PM"),
+        _ => (h - 12, "PM"),
+    };
+    format!("{h12}:{m:02} {half}")
+}
+
+/// "Thu" for a date (1970-01-01 was a Thursday).
+fn weekday(d: &Date) -> &'static str {
+    const NAMES: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    NAMES[time::days_from_civil(d.year, d.month, d.day).rem_euclid(7) as usize]
+}
+
+/// "Thu, Dec 10, 2026  3:45 PM  Winter" for the top bar.
+pub fn top_date_text(c: &Calendar) -> String {
+    format!(
+        "{}, {}  {}  {}",
+        weekday(&c.date),
+        date_text(&c.date),
+        time_label(c.minute_of_day),
+        c.season.name()
+    )
 }
 
 /// A dated chronicle line.
-pub fn chronicle_line(e: &Entry, t: &TimeConfig) -> String {
-    format!("{}: {}", date_label(e.tick, t), event_text(&e.event))
+pub fn chronicle_line(e: &Entry, clock: &WorldClock, t: &TimeConfig) -> String {
+    format!("{}: {}", date_label(e.tick, clock, t), event_text(&e.event))
 }
 
 /// "Fernley (Hamlet)" for the top bar.
@@ -171,6 +204,7 @@ mod tests {
     use terrarium_core::camp::{Building, BuildingKind};
     use terrarium_core::chronicle::{Entry, Event};
     use terrarium_core::settlement::{Settlement, Tier};
+    use terrarium_core::time::{Hemisphere, WorldClock};
     use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
     use terrarium_core::{SimConfig, SimState};
 
@@ -254,21 +288,43 @@ mod tests {
         }
     }
 
+    /// 2026-12-10 15:45 local, five hours west of UTC.
+    fn december_clock() -> WorldClock {
+        let utc = time::days_from_civil(2026, 12, 10) * 86_400 + 20 * 3600 + 45 * 60;
+        WorldClock::starting_at(utc, -5 * 3600, Hemisphere::North)
+    }
+
     #[test]
     fn chronicle_lines_lead_with_the_date() {
         let cfg = SimConfig::embedded().unwrap();
-        let tpd = u64::from(cfg.time.ticks_per_day);
-        let dps = u64::from(cfg.time.days_per_season);
-        assert_eq!(date_label(0, &cfg.time), "Year 1, Spring 1");
-        assert_eq!(date_label(dps * tpd, &cfg.time), "Year 1, Summer 1");
+        let c = december_clock();
+        assert_eq!(date_label(0, &c, &cfg.time), "Dec 10, 2026");
+        let day = u64::from(cfg.time.ticks_per_day);
+        assert_eq!(date_label(30 * day, &c, &cfg.time), "Jan 9, 2027");
         let e = Entry {
             tick: 0,
             event: Event::Founded { camp: 0 },
         };
         assert_eq!(
-            chronicle_line(&e, &cfg.time),
-            "Year 1, Spring 1: The band made camp"
+            chronicle_line(&e, &c, &cfg.time),
+            "Dec 10, 2026: The band made camp"
         );
+    }
+
+    #[test]
+    fn times_read_like_a_wall_clock() {
+        assert_eq!(time_label(15 * 60 + 45), "3:45 PM");
+        assert_eq!(time_label(9 * 60 + 5), "9:05 AM");
+        assert_eq!(time_label(0), "12:00 AM");
+        assert_eq!(time_label(12 * 60), "12:00 PM");
+        assert_eq!(time_label(23 * 60 + 59), "11:59 PM");
+    }
+
+    #[test]
+    fn the_top_bar_shows_weekday_date_time_and_season() {
+        let cfg = SimConfig::embedded().unwrap();
+        let cal = december_clock().calendar(0, &cfg.time);
+        assert_eq!(top_date_text(&cal), "Thu, Dec 10, 2026  3:45 PM  Winter");
     }
 
     #[test]

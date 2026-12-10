@@ -4,15 +4,22 @@
 use terrarium_core::hash::Fnv64;
 use terrarium_core::player::Command;
 use terrarium_core::save::{self, FORMAT_VERSION};
+use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
 use terrarium_core::{SimConfig, SimState, Terrain};
 
 fn main() {
-    let mut cfg = SimConfig::embedded().unwrap();
+    let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
     // Lineage worth saving (v4+): one couple, made at tick 1000, has a child
     // at the next day change (births forced on).
     cfg.life.birth_daily_ppm = 1_000_000;
     let mut s = SimState::new(42, &cfg).unwrap();
+    // A clock worth saving (v6+): southern hemisphere, eight hours west.
+    s.clock = WorldClock::starting_at(
+        days_from_civil(2026, 11, 30) * 86_400 + 18 * 3600,
+        -8 * 3600,
+        Hemisphere::South,
+    );
     // Fields worth saving (v5+): run until the first farm has crops.
     for t in 0..30_000 {
         // Player state worth saving (v3+): an active blessing, a cooldown,
@@ -39,7 +46,8 @@ fn main() {
         }
     }
     s.command(Command::DropCache);
-    let bytes = save::encode(&s, 1_765_000_000).unwrap();
+    let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
+    let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(
         "{}/tests/fixtures/v{FORMAT_VERSION}_seed42.sav",
         env!("CARGO_MANIFEST_DIR")
@@ -76,6 +84,7 @@ fn main() {
         s.player.pending().count()
     );
     println!("world_hash 0x{:016X}", s.world.hash());
+    println!("clock {:?}  saved_at {saved_at}", s.clock);
     println!("villager_hash 0x{:016X}", v.finish());
     println!(
         "camp {:?}",

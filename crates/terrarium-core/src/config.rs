@@ -348,6 +348,7 @@ pub struct InfluenceConfig {
 pub struct PowerDef {
     pub kind: PowerKind,
     pub cost: u32,
+    /// Slow ticks (12,000 = one day at any tick rate).
     pub cooldown_ticks: u32,
 }
 
@@ -519,14 +520,17 @@ impl SimConfig {
         Ok(cfg)
     }
 
-    fn validate(&self) -> Result<(), ConfigError> {
-        let t = &self.time;
-        if t.ticks_per_day < 24 || t.days_per_season == 0 || t.start_minute >= 1440 {
-            return Err(invalid(
-                "time.ron",
-                "need ticks_per_day >= 24, days_per_season >= 1, start_minute < 1440",
-            ));
-        }
+    /// The same settings on `TimeConfig::fast()`: twenty-minute days, for
+    /// tests, tools, and anything that needs to cover many days quickly.
+    pub fn with_fast_clock(mut self) -> Self {
+        self.time = TimeConfig::fast();
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        self.time
+            .validate()
+            .map_err(|why| invalid("time.ron", &why))?;
         let v = &self.villagers;
         if v.band_size == 0
             || v.decide_every_ticks == 0

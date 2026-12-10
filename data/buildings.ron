@@ -28,7 +28,7 @@
         // Food a field grows per day at 100%.
         per_day: 2,
         // Spring, summer, autumn, winter.
-        season_pct: (100, 150, 100, 0),
+        season_pct: (100, 150, 100, 50),
         // Extra food per growing day for a farm within well_radius of a well.
         well_bonus: 1,
         well_radius: 8,

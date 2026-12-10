@@ -21,6 +21,7 @@ use macroquad::miniquad::conf::Icon;
 use macroquad::prelude::*;
 use terrarium_core::rng::SplitMix64;
 use terrarium_core::save::{self, LoadOutcome};
+use terrarium_core::time::{Hemisphere, WorldClock};
 use terrarium_core::{SimConfig, SimState};
 
 use camera::{Camera, CameraController};
@@ -41,6 +42,13 @@ static GLOBAL: debug::CountingAlloc = debug::CountingAlloc;
 
 const AUTOSAVE_EVERY: Duration = Duration::from_secs(60);
 const MAX_TICKS_PER_FRAME: u32 = 20;
+/// Extra ticks a frame may run to close a small gap with the real clock.
+const KEEP_UP_EXTRA: u32 = 20;
+/// Seconds behind the real clock after which the world rests up to it
+/// instead of catching up tick by tick.
+const KEEP_UP_GAP_SECONDS: u64 = 60;
+/// How often to look for a time zone or daylight saving change.
+const OFFSET_CHECK_EVERY: Duration = Duration::from_secs(60);
 const BAKES_PER_FRAME: u32 = 4;
 const NOTICE_SECONDS: f64 = 8.0;
 /// Power outcome notices are short-lived.
@@ -54,15 +62,20 @@ const NIGHT_ALPHA: f32 = 0.55;
 const START_SCALE: f32 = 20.0;
 
 const USAGE: &str = "\
-usage: terrarium [--seed N] [--new] [--save PATH] [--bench [TICKS]] [--villagers N]
+usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
+                 [--bench [TICKS]] [--villagers N]
   --seed N        world seed for a new world (ignored when a save is loaded)
   --new           start a new world; an existing save is kept as <save>.replaced-<unix time>
+  --southern      a new world follows southern hemisphere seasons
+  --dev           developer controls: pause and 2x/4x speed (the world then
+                  runs ahead of your clock until real time catches up)
   --save PATH     save file location (default: <user data dir>/Terrarium/world.sav)
   --bench [TICKS] headless benchmark, default 36000 ticks; prints timings and exits
   --villagers N   population for --bench (default 500)
 controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
-          Space to pause, 1/2/3 for 1x/2x/4x speed, F3 debug overlay
+          C chronicle, N rename, F3 debug overlay (with --dev: Space to
+          pause, 1/2/3 for 1x/2x/4x speed)
 powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
           8 send traveler; aimed powers: click to use (Shift+click lowers
           land), right-click or Esc to stop";
@@ -74,6 +87,8 @@ struct Args {
     save: Option<PathBuf>,
     bench_ticks: Option<u64>,
     bench_villagers: Option<u32>,
+    southern: bool,
+    dev: bool,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -86,6 +101,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.seed = Some(v.parse().map_err(|_| format!("bad seed: {v}"))?);
             }
             "--new" => a.new_world = true,
+            "--southern" => a.southern = true,
+            "--dev" => a.dev = true,
             "--save" => a.save = Some(it.next().ok_or("--save needs a path")?.into()),
             "--bench" => {
                 a.bench_ticks = Some(DEFAULT_BENCH_TICKS);
@@ -117,6 +134,17 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn unix_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The player's local time minus UTC, in seconds.
+fn local_utc_offset() -> i32 {
+    chrono::Local::now().offset().local_minus_utc()
+}
+
 fn random_seed() -> u64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -136,7 +164,14 @@ fn default_save_path() -> PathBuf {
 fn load_or_create(args: &Args, cfg: &SimConfig, path: &Path) -> (SimState, Option<String>) {
     let new_world = |note: Option<String>| {
         let seed = args.seed.unwrap_or_else(random_seed);
-        let sim = SimState::new(seed, cfg).expect("embedded config produces a valid world");
+        let mut sim = SimState::new(seed, cfg).expect("embedded config produces a valid world");
+        // The world starts now, on the player's clock.
+        let hemisphere = if args.southern {
+            Hemisphere::South
+        } else {
+            Hemisphere::North
+        };
+        sim.clock = WorldClock::starting_at(unix_now() as i64, local_utc_offset(), hemisphere);
         (sim, note)
     };
     if args.new_world {
@@ -227,6 +262,9 @@ fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2, bottom: f32) {
 async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let save_path = args.save.clone().unwrap_or_else(default_save_path);
     let (mut sim, first_notice) = load_or_create(&args, &cfg, &save_path);
+    sim.set_utc_offset(local_utc_offset());
+    let mut last_offset_check = Instant::now();
+    let keep_up_gap = KEEP_UP_GAP_SECONDS * cfg.time.ticks_per_hour() / 3600;
     // Message and the time it disappears.
     let mut notice = first_notice.map(|n| (n, get_time() + NOTICE_SECONDS));
 
@@ -261,7 +299,25 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     loop {
         let window = pacer.begin_frame();
 
-        let ticks = clock.advance(Instant::now());
+        let planned = clock.advance(Instant::now());
+        // Keep the world on the player's clock (unless paused in dev mode).
+        let ticks = if clock.paused {
+            planned
+        } else {
+            let real = clock::real_tick(&sim.clock, unix_now_ms(), &cfg.time);
+            let k = clock::keep_up(sim.tick, real, planned, keep_up_gap, KEEP_UP_EXTRA);
+            if let Some(t) = k.rest_to {
+                sim.rest_until(t);
+            }
+            k.steps
+        };
+        if last_offset_check.elapsed() >= OFFSET_CHECK_EVERY {
+            let offset = local_utc_offset();
+            if offset != sim.clock.utc_offset_s {
+                sim.set_utc_offset(offset);
+            }
+            last_offset_check = Instant::now();
+        }
         if ticks > 0 {
             let t = Instant::now();
             for _ in 0..ticks {
@@ -301,7 +357,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             following &= selected.is_some();
             let inspecting = selected.is_some() || selected_building.is_some();
-            let layout = Layout::new(screen, s, inspecting).with_chronicle(chronicle_open);
+            let layout = Layout::new(screen, s, inspecting)
+                .with_chronicle(chronicle_open)
+                .with_speed_controls(args.dev);
 
             let mut ui_action = None;
             if let Some(entry) = naming.as_mut() {
@@ -351,12 +409,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     chronicle_open = !chronicle_open;
                     chronicle_scroll = 0;
                 }
-                if is_key_pressed(KeyCode::Space) {
-                    ui_action = Some(UiAction::TogglePause);
-                }
-                for (key, i) in [(KeyCode::Key1, 0), (KeyCode::Key2, 1), (KeyCode::Key3, 2)] {
-                    if is_key_pressed(key) {
-                        ui_action = Some(UiAction::SetSpeed(i));
+                if args.dev {
+                    if is_key_pressed(KeyCode::Space) {
+                        ui_action = Some(UiAction::TogglePause);
+                    }
+                    for (key, i) in [(KeyCode::Key1, 0), (KeyCode::Key2, 1), (KeyCode::Key3, 2)] {
+                        if is_key_pressed(key) {
+                            ui_action = Some(UiAction::SetSpeed(i));
+                        }
                     }
                 }
                 let power_keys = [
@@ -497,7 +557,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
 
             let inspecting = selected.is_some() || selected_building.is_some();
-            let layout = Layout::new(screen, s, inspecting).with_chronicle(chronicle_open);
+            let layout = Layout::new(screen, s, inspecting)
+                .with_chronicle(chronicle_open)
+                .with_speed_controls(args.dev);
             let st = HudState {
                 speed: (!clock.paused).then_some(speed),
                 selected: selected.and_then(|id| sim.villager(id)),
@@ -603,6 +665,10 @@ mod tests {
     #[test]
     fn rejects_unknown_and_bad_values() {
         assert!(parse("--wat").is_err());
+        let a = parse("--southern --dev").unwrap();
+        assert!(a.southern && a.dev);
+        let a = parse("--new").unwrap();
+        assert!(!a.southern && !a.dev);
         assert!(parse("--seed abc").is_err());
         assert!(parse("--seed").is_err());
         assert!(parse("--villagers many").is_err());

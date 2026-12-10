@@ -7,7 +7,7 @@ use terrarium_core::save::{self, LoadOutcome, SaveError};
 use terrarium_core::{SimConfig, SimState};
 
 fn sim(ticks: u64) -> (SimConfig, SimState) {
-    let cfg = SimConfig::embedded().unwrap();
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let mut s = SimState::new(5, &cfg).unwrap();
     for _ in 0..ticks {
         s.step(&cfg);
@@ -27,7 +27,7 @@ fn temp_dir(name: &str) -> PathBuf {
 fn encode_decode_round_trip_preserves_hash() {
     let (_, s) = sim(50);
     let bytes = save::encode(&s, 1_700_000_000).unwrap();
-    let loaded = save::decode(&bytes, &SimConfig::embedded().unwrap()).unwrap();
+    let loaded = save::decode(&bytes, &SimConfig::embedded().unwrap().with_fast_clock()).unwrap();
     assert_eq!(loaded.sim.hash(), s.hash());
     assert_eq!(loaded.saved_at_unix, 1_700_000_000);
 }
@@ -59,7 +59,7 @@ fn detects_corruption() {
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0xFF;
     assert!(matches!(
-        save::decode(&bytes, &SimConfig::embedded().unwrap()),
+        save::decode(&bytes, &SimConfig::embedded().unwrap().with_fast_clock()),
         Err(SaveError::Checksum { .. })
     ));
 }
@@ -69,11 +69,17 @@ fn detects_truncation_and_bad_magic() {
     let (_, s) = sim(0);
     let bytes = save::encode(&s, 0).unwrap();
     assert!(matches!(
-        save::decode(&bytes[..bytes.len() - 10], &SimConfig::embedded().unwrap()),
+        save::decode(
+            &bytes[..bytes.len() - 10],
+            &SimConfig::embedded().unwrap().with_fast_clock()
+        ),
         Err(SaveError::Truncated)
     ));
     assert!(matches!(
-        save::decode(b"PNG\0not a save at all", &SimConfig::embedded().unwrap()),
+        save::decode(
+            b"PNG\0not a save at all",
+            &SimConfig::embedded().unwrap().with_fast_clock()
+        ),
         Err(SaveError::BadMagic)
     ));
 }
@@ -84,7 +90,7 @@ fn rejects_newer_format_version() {
     let mut bytes = save::encode(&s, 0).unwrap();
     bytes[4..8].copy_from_slice(&(save::FORMAT_VERSION + 1).to_le_bytes());
     assert!(matches!(
-        save::decode(&bytes, &SimConfig::embedded().unwrap()),
+        save::decode(&bytes, &SimConfig::embedded().unwrap().with_fast_clock()),
         Err(SaveError::TooNew(_))
     ));
 }
@@ -136,7 +142,11 @@ fn recovers_from_backup_and_sets_corrupt_file_aside() {
 fn missing_save_is_reported_as_no_save() {
     let dir = temp_dir("missing");
     assert!(matches!(
-        save::load_with_recovery(&dir.join("world.sav"), 0, &SimConfig::embedded().unwrap()),
+        save::load_with_recovery(
+            &dir.join("world.sav"),
+            0,
+            &SimConfig::embedded().unwrap().with_fast_clock()
+        ),
         LoadOutcome::NoSave
     ));
 }
@@ -148,7 +158,7 @@ fn both_files_bad_is_unrecoverable_and_nothing_is_deleted() {
     fs::write(&path, b"junk").unwrap();
     fs::write(save::backup_path(&path), b"junk").unwrap();
     assert!(matches!(
-        save::load_with_recovery(&path, 7, &SimConfig::embedded().unwrap()),
+        save::load_with_recovery(&path, 7, &SimConfig::embedded().unwrap().with_fast_clock()),
         LoadOutcome::Unrecoverable { .. }
     ));
     let kept = fs::read_dir(&dir).unwrap().count();

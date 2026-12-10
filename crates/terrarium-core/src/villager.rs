@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::ai::Task;
 use crate::config::{NameParts, SimConfig, VillagerConfig};
 use crate::rng::SplitMix64;
+use crate::time::TimeConfig;
 
 /// Needs run 0..=NEED_MAX, where NEED_MAX is fully satisfied.
 pub const NEED_MAX: u32 = 1_000_000;
@@ -170,15 +171,19 @@ impl Villager {
         (NEED_MAX - self.need(n).min(NEED_MAX)) / 1000
     }
 
-    pub fn age_years(&self, tick: u64, ticks_per_day: u32) -> u32 {
-        let days = self.age_days_at_spawn as u64
-            + tick.saturating_sub(self.spawn_tick) / u64::from(ticks_per_day.max(1));
-        (days / u64::from(DAYS_PER_YEAR_DEFAULT)) as u32
+    /// Age in life years (28 life days each) at `tick`. Life days run at
+    /// `life_days_per_day` per day of world time.
+    pub fn age_years(&self, tick: u64, t: &TimeConfig) -> u32 {
+        let lived = u128::from(tick.saturating_sub(self.spawn_tick))
+            * u128::from(t.life_days_per_day)
+            / u128::from(t.ticks_per_day.max(1));
+        let days = u128::from(self.age_days_at_spawn) + lived;
+        (days / u128::from(DAYS_PER_YEAR_DEFAULT)) as u32
     }
 
     /// Under `life.adult_age`: children play, eat, and sleep but never work.
     pub fn is_child(&self, tick: u64, cfg: &SimConfig) -> bool {
-        self.age_years(tick, cfg.time.ticks_per_day) < cfg.life.adult_age
+        self.age_years(tick, &cfg.time) < cfg.life.adult_age
     }
 
     /// Count a finished chat with `other`. A full list forgets its weakest

@@ -1,6 +1,7 @@
 //! Life cycle (SPEC 5.3): partners, births, old age, and villagers who leave
-//! after going hungry too long. Runs once per in-game day, before villagers
-//! act, so the day's spatial snapshot already reflects any change.
+//! after going hungry too long. Runs once per life day (hourly in real
+//! time, daily on the fast clock), before villagers act, so the tick's
+//! spatial snapshot already reflects any change.
 
 use std::collections::BTreeSet;
 
@@ -28,7 +29,7 @@ enum Departure {
     Left,
 }
 
-/// Everything that happens to the population at the turn of a day.
+/// Everything that happens to the population at the turn of a life day.
 pub(crate) fn new_day(s: &mut SimState, cfg: &SimConfig) {
     if !cfg.life.enabled {
         return;
@@ -60,15 +61,18 @@ fn coming_of_age(s: &mut SimState, cfg: &SimConfig) {
 
 fn departures(s: &mut SimState, cfg: &SimConfig) {
     let l = &cfg.life;
-    let tpd = cfg.time.ticks_per_day;
-    let hungry_limit = l.leave_after_hungry_days.saturating_mul(tpd);
+    // Hunger is counted in slow ticks, so the limit is in days of world
+    // time at any pace.
+    let hungry_limit = l
+        .leave_after_hungry_days
+        .saturating_mul(cfg.time.slow_ticks_per_day());
     let mut out: Vec<(u32, Departure)> = Vec::new();
     for v in &s.villagers {
         if v.hungry_ticks >= hungry_limit {
             out.push((v.id, Departure::Left));
             continue;
         }
-        let age = v.age_years(s.tick, tpd);
+        let age = v.age_years(s.tick, &cfg.time);
         let ppm = old_age_daily_ppm(age, l);
         if ppm > 0 && s.rng.chance_ppm(ppm) {
             out.push((v.id, Departure::Died(age)));
@@ -128,7 +132,7 @@ fn partnering(s: &mut SimState, cfg: &SimConfig) {
 }
 
 fn can_bear(v: &Villager, tick: u64, cfg: &SimConfig) -> bool {
-    let age = v.age_years(tick, cfg.time.ticks_per_day);
+    let age = v.age_years(tick, &cfg.time);
     (cfg.life.birth_min_age..=cfg.life.birth_max_age).contains(&age) && v.birth_ready_tick <= tick
 }
 
@@ -177,7 +181,9 @@ fn births(s: &mut SimState, cfg: &SimConfig) {
         };
         s.villagers.push(child);
 
-        let ready = tick + u64::from(l.birth_cooldown_days) * u64::from(cfg.time.ticks_per_day);
+        // The spacing is in life days.
+        let life_day = u64::from(cfg.time.ticks_per_day / cfg.time.life_days_per_day);
+        let ready = tick + u64::from(l.birth_cooldown_days) * life_day;
         for k in [i, j] {
             s.villagers[k].children += 1;
             s.villagers[k].birth_ready_tick = ready;

@@ -1,8 +1,16 @@
-// Calendar. Embedded into the binary at build time.
+// The world's clock (M5a). Embedded into the binary at build time.
+// A world runs on the player's local time: day, night, and the seasons
+// (by month) are the player's own.
 (
-    // 20 real minutes per in-game day at 10 ticks per second.
-    ticks_per_day: 12000,
-    days_per_season: 7,
-    // Clock time at tick 0, minutes after midnight (480 = 08:00).
-    start_minute: 480,
+    // 10 ticks a second, all day. Villagers walk every tick.
+    ticks_per_day: 864000,
+    // Needs, work, and the land advance once every `pace` ticks (7.2
+    // seconds), so a real day holds as much living as the 20-minute days
+    // the sim was first balanced at.
+    pace: 72,
+    // Aging, partnering, births, and old age run hourly: a life year is 28
+    // hours, so a child grows up in about 19 days.
+    life_days_per_day: 24,
+    // The game day turns at 05:00 local time.
+    rollover_hour: 5,
 )

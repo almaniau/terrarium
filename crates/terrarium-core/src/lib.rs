@@ -11,6 +11,7 @@ pub mod path;
 pub mod player;
 pub mod rng;
 pub mod save;
+pub mod settlement;
 pub mod sim;
 pub mod spatial;
 pub mod terrain;

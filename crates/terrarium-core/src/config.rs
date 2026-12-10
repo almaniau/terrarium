@@ -159,20 +159,98 @@ pub fn lookup_pct<K: PartialEq>(table: &[(K, u32)], key: K) -> u32 {
         .map_or(100, |&(_, p)| p)
 }
 
+/// What one building costs and holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct HutConfig {
+pub struct BuildingCost {
     pub wood: u32,
     pub stone: u32,
     pub work_ticks: u32,
+    /// Residents (huts only; 0 elsewhere).
     pub capacity: u32,
+}
+
+/// How farm fields grow (M4b).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CropConfig {
+    /// Most food one field holds.
+    pub max: u8,
+    /// Food a field grows per day at 100% season.
+    pub per_day: u8,
+    /// Growth by season (spring, summer, autumn, winter), percent.
+    pub season_pct: [u32; 4],
+    /// Extra food per day for fields of a farm near a finished well.
+    pub well_bonus: u8,
+    /// Chebyshev tiles from a well to a farm's center.
+    pub well_radius: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BuildingConfig {
-    pub hut: HutConfig,
+    pub hut: BuildingCost,
+    pub farm: BuildingCost,
+    pub storehouse: BuildingCost,
+    pub well: BuildingCost,
     pub plan_every_ticks: u32,
     pub max_radius: u32,
     pub min_spacing: u32,
+    /// One farm is wanted per this many villagers.
+    pub villagers_per_farm: u32,
+    /// One storehouse is wanted per this many villagers.
+    pub villagers_per_storehouse: u32,
+    /// One well is wanted per this many farms.
+    pub farms_per_well: u32,
+    /// A farm site needs at least this many of its 8 neighbors free for fields.
+    pub farm_min_fields: u32,
+    pub crops: CropConfig,
+}
+
+/// Requirements for one settlement tier: complete buildings only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TierRequirement {
+    pub population: u32,
+    pub huts: u32,
+    pub farms: u32,
+    pub storehouses: u32,
+    pub wells: u32,
+}
+
+/// Settlement names and tiers (`data/settlement.ron`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SettlementConfig {
+    pub name_starts: Vec<String>,
+    pub name_ends: Vec<String>,
+    /// Hamlet, Village, Town, City, in that order.
+    pub tiers: Vec<TierRequirement>,
+}
+
+impl SettlementConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let f = "settlement.ron";
+        if self.name_starts.is_empty() || self.name_ends.is_empty() {
+            return Err(invalid(f, "name_starts and name_ends need an entry"));
+        }
+        if self.tiers.len() != 4 {
+            return Err(invalid(
+                f,
+                "need exactly 4 tiers: Hamlet, Village, Town, City",
+            ));
+        }
+        let rising = self.tiers.windows(2).all(|p| {
+            let (a, b) = (&p[0], &p[1]);
+            a.population < b.population
+                && a.huts <= b.huts
+                && a.farms <= b.farms
+                && a.storehouses <= b.storehouses
+                && a.wells <= b.wells
+        });
+        if !rising {
+            return Err(invalid(
+                f,
+                "each tier needs more villagers and at least the buildings of the one before",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -193,6 +271,7 @@ const VILLAGERS_RON: &str = include_str!("../../../data/villagers.ron");
 const BUILDINGS_RON: &str = include_str!("../../../data/buildings.ron");
 const POWERS_RON: &str = include_str!("../../../data/powers.ron");
 const LIFE_RON: &str = include_str!("../../../data/life.ron");
+const SETTLEMENT_RON: &str = include_str!("../../../data/settlement.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -421,6 +500,7 @@ pub struct SimConfig {
     pub buildings: BuildingConfig,
     pub powers: PowersConfig,
     pub life: LifeConfig,
+    pub settlement: SettlementConfig,
 }
 
 impl SimConfig {
@@ -433,6 +513,7 @@ impl SimConfig {
             buildings: parse_ron(BUILDINGS_RON, "buildings.ron")?,
             powers: parse_ron(POWERS_RON, "powers.ron")?,
             life: parse_ron(LIFE_RON, "life.ron")?,
+            settlement: parse_ron(SETTLEMENT_RON, "settlement.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -470,14 +551,33 @@ impl SimConfig {
             return Err(invalid("villagers.ron", "need at least 3 traits"));
         }
         let b = &self.buildings;
-        if b.hut.capacity == 0 || b.hut.work_ticks == 0 || b.plan_every_ticks == 0 {
+        if b.hut.capacity == 0 || b.plan_every_ticks == 0 {
             return Err(invalid(
                 "buildings.ron",
-                "hut capacity, work_ticks, and plan_every_ticks must be > 0",
+                "hut capacity and plan_every_ticks must be > 0",
+            ));
+        }
+        if [&b.hut, &b.farm, &b.storehouse, &b.well]
+            .iter()
+            .any(|c| c.work_ticks == 0)
+        {
+            return Err(invalid("buildings.ron", "every work_ticks must be > 0"));
+        }
+        if b.villagers_per_farm == 0
+            || b.villagers_per_storehouse == 0
+            || b.farms_per_well == 0
+            || b.farm_min_fields > 8
+            || b.crops.max == 0
+        {
+            return Err(invalid(
+                "buildings.ron",
+                "villagers_per_*, farms_per_well, and crops.max must be > 0; \
+                 farm_min_fields must be <= 8",
             ));
         }
         self.powers.validate()?;
-        self.life.validate()
+        self.life.validate()?;
+        self.settlement.validate()
     }
 }
 
@@ -489,6 +589,17 @@ mod tests {
     fn embedded_data_files_parse_and_validate() {
         let cfg = SimConfig::embedded().expect("embedded data must be valid");
         assert_eq!(cfg.worldgen.width % CHUNK_SIZE, 0);
+    }
+
+    #[test]
+    fn settlement_tiers_must_rise() {
+        let mut s = SimConfig::embedded().unwrap().settlement;
+        assert!(s.validate().is_ok());
+        s.tiers.swap(0, 1);
+        assert!(s.validate().is_err());
+        s.tiers.swap(0, 1);
+        s.tiers.pop();
+        assert!(s.validate().is_err(), "needs all four tiers");
     }
 
     #[test]

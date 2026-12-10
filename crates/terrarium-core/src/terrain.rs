@@ -12,6 +12,8 @@ pub enum Terrain {
     Forest,
     Hills,
     Mountain,
+    /// Tilled fields around a farm (M4b). Appended so older saves decode.
+    Farmland,
 }
 
 impl Terrain {
@@ -33,4 +35,6 @@ pub enum Resource {
     Clay,
     CopperOre,
     IronOre,
+    /// Grows on Farmland and is harvested as food (M4b).
+    Crop,
 }

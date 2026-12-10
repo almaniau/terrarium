@@ -1,9 +1,9 @@
-//! The band's camp: shared stockpile, hut planning, and housing.
-//! One camp in M2; settlements and tiers arrive in M4.
+//! The band's camp: shared stockpile, building planning, and housing.
+//! Tiers and the settlement's name live in `settlement`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::BuildingConfig;
+use crate::config::{BuildingConfig, BuildingCost};
 use crate::path::Pathfinder;
 use crate::rng::SplitMix64;
 use crate::terrain::{Resource, Terrain};
@@ -62,6 +62,30 @@ impl Camp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildingKind {
     Hut,
+    // M4b. Appended so older saves decode.
+    Farm,
+    Storehouse,
+    Well,
+}
+
+impl BuildingKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            BuildingKind::Hut => "Hut",
+            BuildingKind::Farm => "Farm",
+            BuildingKind::Storehouse => "Storehouse",
+            BuildingKind::Well => "Well",
+        }
+    }
+
+    pub fn cost(self, cfg: &BuildingConfig) -> &BuildingCost {
+        match self {
+            BuildingKind::Hut => &cfg.hut,
+            BuildingKind::Farm => &cfg.farm,
+            BuildingKind::Storehouse => &cfg.storehouse,
+            BuildingKind::Well => &cfg.well,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,7 +105,7 @@ impl Building {
     }
 }
 
-fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
+pub(crate) fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
 }
 
@@ -186,24 +210,56 @@ fn buildable(world: &World, t: u32) -> bool {
         && world.resource_at(t as usize) == Resource::None
 }
 
-/// First buildable tile in rings around the camp, spaced from the fire and
-/// other buildings, and reachable from the camp.
-pub fn find_hut_site(
+/// A tile a farm can till: open grass.
+pub fn fieldable(world: &World, t: u32) -> bool {
+    world.terrain_at(t as usize) == Terrain::Grass
+        && world.resource_at(t as usize) == Resource::None
+}
+
+/// The 8 tiles around `center`, clipped to the map, in a fixed order.
+pub fn neighbors8(world: &World, center: u32) -> Vec<u32> {
+    let mut out = Vec::with_capacity(8);
+    ring(world.width(), world.height(), center, 1, |t| {
+        out.push(t);
+        false
+    });
+    out
+}
+
+/// First suitable tile in rings around the camp, spaced from the fire and
+/// other buildings, and reachable from the camp. A farm keeps one more tile
+/// clear than other buildings and needs room for its fields.
+pub fn find_site(
     world: &World,
     camp: &Camp,
     buildings: &[Building],
+    kind: BuildingKind,
     cfg: &BuildingConfig,
     pf: &mut Pathfinder,
 ) -> Option<u32> {
     let w = world.width();
-    for r in cfg.min_spacing.max(1)..=cfg.max_radius {
+    let farm = kind == BuildingKind::Farm;
+    let spacing = cfg.min_spacing + u32::from(farm);
+    let occupied = |t: u32| t == camp.tile || buildings.iter().any(|b| b.tile == t);
+    for r in spacing.max(1)..=cfg.max_radius {
         let mut candidates = Vec::new();
         ring(w, world.height(), camp.tile, r, |t| {
-            if buildable(world, t)
-                && buildings
-                    .iter()
-                    .all(|b| chebyshev(w, b.tile, t) >= cfg.min_spacing)
-            {
+            let spaced = buildings.iter().all(|b| {
+                let gap = if b.kind == BuildingKind::Farm {
+                    // Keep other buildings off a farm's fields.
+                    cfg.min_spacing + 1
+                } else {
+                    spacing
+                };
+                chebyshev(w, b.tile, t) >= gap
+            });
+            let room = !farm
+                || neighbors8(world, t)
+                    .into_iter()
+                    .filter(|&n| fieldable(world, n) && !occupied(n))
+                    .count() as u32
+                    >= cfg.farm_min_fields;
+            if buildable(world, t) && spaced && room {
                 candidates.push(t);
             }
             false
@@ -217,29 +273,65 @@ pub fn find_hut_site(
     None
 }
 
-/// Wood and stone the camp still needs before it can plan the next hut.
+/// What the camp wants to build next, ignoring sites in progress: a hut
+/// while anyone is homeless, then farms, storehouses, and wells as the
+/// population grows.
+pub fn wanted_building(
+    buildings: &[Building],
+    villagers: &[Villager],
+    cfg: &BuildingConfig,
+) -> Option<BuildingKind> {
+    if villagers.iter().any(|v| v.home.is_none()) {
+        return Some(BuildingKind::Hut);
+    }
+    let pop = villagers.len() as u32;
+    let n = |k: BuildingKind| buildings.iter().filter(|b| b.kind == k).count() as u32;
+    let farms = n(BuildingKind::Farm);
+    if farms < pop / cfg.villagers_per_farm {
+        Some(BuildingKind::Farm)
+    } else if n(BuildingKind::Storehouse) < pop / cfg.villagers_per_storehouse {
+        Some(BuildingKind::Storehouse)
+    } else if n(BuildingKind::Well) < farms / cfg.farms_per_well {
+        Some(BuildingKind::Well)
+    } else {
+        None
+    }
+}
+
 /// (wood, stone) the camp should hold on top of its reserves: the full cost
-/// of the next hut while someone is homeless and no site is underway.
-pub fn hut_material_need(
+/// of the wanted building while no site is underway.
+pub fn material_need(
     buildings: &[Building],
     villagers: &[Villager],
     cfg: &BuildingConfig,
 ) -> (u32, u32) {
-    if needs_new_hut(buildings, villagers) {
-        (cfg.hut.wood, cfg.hut.stone)
-    } else {
-        (0, 0)
+    if buildings.iter().any(|b| !b.complete()) {
+        return (0, 0);
     }
+    wanted_building(buildings, villagers, cfg).map_or((0, 0), |k| {
+        let c = k.cost(cfg);
+        (c.wood, c.stone)
+    })
 }
 
-fn needs_new_hut(buildings: &[Building], villagers: &[Villager]) -> bool {
-    let homeless = villagers.iter().filter(|v| v.home.is_none()).count() as u32;
-    let any_site = buildings.iter().any(|b| !b.complete());
-    homeless > 0 && !any_site
+/// Where a villager at `from` drops off or takes goods: the nearer of the
+/// fire and any finished storehouse (ties go to the fire).
+pub fn drop_point(w: u32, fire: u32, buildings: &[Building], from: u32) -> u32 {
+    let mut best = (chebyshev(w, from, fire), fire);
+    for b in buildings
+        .iter()
+        .filter(|b| b.kind == BuildingKind::Storehouse && b.complete())
+    {
+        let d = chebyshev(w, from, b.tile);
+        if d < best.0 {
+            best = (d, b.tile);
+        }
+    }
+    best.1
 }
 
-/// Periodic camp logic: house the homeless, and plan a hut when there are
-/// homeless villagers, no site in progress, and enough materials.
+/// Periodic camp logic: house the homeless, and plan the wanted building
+/// when no site is in progress and the camp has the materials.
 pub fn plan_step(
     world: &World,
     camp: &mut Camp,
@@ -261,20 +353,26 @@ pub fn plan_step(
         }
     }
 
-    if needs_new_hut(buildings, villagers)
-        && camp.wood >= cfg.hut.wood
-        && camp.stone >= cfg.hut.stone
-        && let Some(tile) = find_hut_site(world, camp, buildings, cfg, pf)
+    if buildings.iter().any(|b| !b.complete()) {
+        return;
+    }
+    let Some(kind) = wanted_building(buildings, villagers, cfg) else {
+        return;
+    };
+    let cost = kind.cost(cfg);
+    if camp.wood >= cost.wood
+        && camp.stone >= cost.stone
+        && let Some(tile) = find_site(world, camp, buildings, kind, cfg, pf)
     {
-        camp.wood -= cfg.hut.wood;
-        camp.stone -= cfg.hut.stone;
+        camp.wood -= cost.wood;
+        camp.stone -= cost.stone;
         buildings.push(Building {
             id: *next_building_id,
-            kind: BuildingKind::Hut,
+            kind,
             tile,
             progress: 0,
-            required: cfg.hut.work_ticks,
-            capacity: cfg.hut.capacity,
+            required: cost.work_ticks,
+            capacity: cost.capacity,
             residents: Vec::new(),
         });
         *next_building_id += 1;
@@ -325,7 +423,7 @@ mod tests {
         let mut pf = Pathfinder::new(w.len(), 0);
         let mut buildings = Vec::new();
         for id in 0..6 {
-            let t = find_hut_site(&w, &camp, &buildings, &cfg, &mut pf).unwrap();
+            let t = find_site(&w, &camp, &buildings, BuildingKind::Hut, &cfg, &mut pf).unwrap();
             assert!(chebyshev(64, t, camp.tile) >= cfg.min_spacing);
             for b in &buildings {
                 assert!(chebyshev(64, t, b.tile) >= cfg.min_spacing);

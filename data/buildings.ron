@@ -1,10 +1,36 @@
 // Buildings the villagers place themselves. Embedded at build time.
 (
     hut: (wood: 20, stone: 10, work_ticks: 600, capacity: 2),
-    // How often (ticks) the camp considers planning a new hut.
+    // Tills the 8 tiles around it into crop fields when finished.
+    farm: (wood: 15, stone: 0, work_ticks: 800, capacity: 0),
+    // A second place to drop off and take goods; the stock is shared.
+    storehouse: (wood: 30, stone: 15, work_ticks: 1200, capacity: 0),
+    // Waters nearby farms (see crops.well_bonus).
+    well: (wood: 5, stone: 20, work_ticks: 900, capacity: 0),
+    // How often (ticks) the camp considers planning a new building.
     plan_every_ticks: 50,
-    // Huts are placed within this many tiles of the camp...
+    // Buildings are placed within this many tiles of the camp...
     max_radius: 14,
-    // ...and at least this many tiles (Chebyshev) from each other and the fire.
+    // ...and at least this many tiles (Chebyshev) from each other and the
+    // fire. Farms keep one more tile clear so their fields fit.
     min_spacing: 2,
+    // What the camp plans once nobody is homeless, in this order: a farm per
+    // villagers_per_farm villagers, a storehouse per villagers_per_storehouse
+    // villagers, and a well per farms_per_well farms.
+    villagers_per_farm: 5,
+    villagers_per_storehouse: 12,
+    farms_per_well: 2,
+    // A farm site needs at least this many of its 8 neighbors open for fields.
+    farm_min_fields: 6,
+    crops: (
+        // Most food one field holds.
+        max: 8,
+        // Food a field grows per day at 100%.
+        per_day: 2,
+        // Spring, summer, autumn, winter.
+        season_pct: (100, 150, 100, 0),
+        // Extra food per growing day for a farm within well_radius of a well.
+        well_bonus: 1,
+        well_radius: 8,
+    ),
 )

@@ -8,6 +8,9 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+use crate::camp::BuildingKind;
+use crate::settlement::Tier;
+
 /// Entries kept; older ones are dropped first.
 pub const CHRONICLE_CAP: u32 = 1_000;
 
@@ -45,6 +48,15 @@ pub enum Event {
     Arrived {
         id: u32,
         name: String,
+    },
+    // M4b. Appended so v4 chronicles still decode.
+    /// The settlement rose to a new tier.
+    TierReached {
+        tier: Tier,
+    },
+    /// Villagers finished a building.
+    Built {
+        kind: BuildingKind,
     },
 }
 

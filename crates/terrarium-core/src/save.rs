@@ -15,7 +15,8 @@
 //! villagers, the camp, and buildings. v3 (M3) appends the player block
 //! (influence, queued commands, cooldowns, effects) after the v2 body. v4
 //! (M4) adds lineage, hunger, and acquaintances to villagers and the
-//! chronicle to the sim; the v2/v3 body is frozen in `v2`.
+//! chronicle to the sim; the v2/v3 body is frozen in `v2`. v5 (M4b) adds
+//! the settlement's name and tier; the v4 body is frozen in `v4`.
 
 use std::fs;
 use std::io::{self, Write};
@@ -32,9 +33,10 @@ use crate::world::{Layers, World, WorldError};
 
 mod v1;
 pub(crate) mod v2;
+pub(crate) mod v4;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -59,6 +61,13 @@ struct SaveV3 {
 
 #[derive(Deserialize)]
 struct SaveV4 {
+    saved_at_unix: u64,
+    sim: v4::SimStateV4,
+    player: PlayerState,
+}
+
+#[derive(Deserialize)]
+struct SaveV5 {
     saved_at_unix: u64,
     sim: SimState,
     player: PlayerState,
@@ -152,6 +161,15 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
         }
         4 => {
             let s: SaveV4 = postcard::from_bytes(body)?;
+            let mut sim = SimState::from_v4(s.sim, cfg);
+            sim.player = s.player;
+            Loaded {
+                sim,
+                saved_at_unix: s.saved_at_unix,
+            }
+        }
+        5 => {
+            let s: SaveV5 = postcard::from_bytes(body)?;
             let mut sim = s.sim;
             sim.player = s.player;
             Loaded {

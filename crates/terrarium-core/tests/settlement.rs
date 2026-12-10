@@ -118,7 +118,10 @@ fn a_new_world_is_a_named_camp() {
     let (cfg, s) = new_sim(42);
     assert_eq!(s.settlement.tier, Tier::Camp);
     let name = &s.settlement.name;
-    assert!(name.chars().next().is_some_and(char::is_uppercase), "{name}");
+    assert!(
+        name.chars().next().is_some_and(char::is_uppercase),
+        "{name}"
+    );
     assert_eq!(SimState::new(42, &cfg).unwrap().settlement.name, *name);
     let mut names: Vec<String> = (0..8u64)
         .map(|seed| SimState::new(seed, &cfg).unwrap().settlement.name)
@@ -148,7 +151,11 @@ fn tiers_need_population_and_buildings() {
     let mut unfinished = huts(need);
     unfinished[0].progress = 0;
     assert_eq!(tier(pop, &unfinished), Tier::Camp, "sites do not count");
-    assert_eq!(tier(10_000, &huts(need)), Tier::Hamlet, "village needs farms");
+    assert_eq!(
+        tier(10_000, &huts(need)),
+        Tier::Hamlet,
+        "village needs farms"
+    );
 }
 
 #[test]
@@ -183,10 +190,9 @@ fn the_settlement_rises_a_tier_at_day_change_and_it_is_chronicled() {
     next_day(&mut s, &cfg);
     assert_eq!(s.settlement.tier, Tier::Hamlet);
     assert!(
-        s.chronicle.entries().any(|e| e.event
-            == Event::TierReached {
-                tier: Tier::Hamlet
-            })
+        s.chronicle
+            .entries()
+            .any(|e| e.event == Event::TierReached { tier: Tier::Hamlet })
     );
 }
 
@@ -264,7 +270,11 @@ fn the_planner_wants_huts_first_then_farms_storehouses_and_wells() {
     assert_eq!(want(&s), None, "nothing left to want");
 
     s.villagers[0].home = None;
-    assert_eq!(want(&s), Some(BuildingKind::Hut), "homeless come first again");
+    assert_eq!(
+        want(&s),
+        Some(BuildingKind::Hut),
+        "homeless come first again"
+    );
 }
 
 #[test]
@@ -304,7 +314,10 @@ fn a_finished_farm_lays_fields_and_is_chronicled() {
     for b in &s.buildings {
         assert!(!f.contains(&(b.tile as usize)), "a field under a building");
     }
-    assert!(!f.contains(&(s.camp.tile as usize)), "a field under the fire");
+    assert!(
+        !f.contains(&(s.camp.tile as usize)),
+        "a field under the fire"
+    );
     assert!(s.chronicle.entries().any(|e| e.event
         == Event::Built {
             kind: BuildingKind::Farm
@@ -318,7 +331,10 @@ fn farm_sites_leave_room_for_their_fields() {
     let w = s.world.width();
     let cheb = |a: u32, b: u32| (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w));
     for b in s.buildings.iter().filter(|b| b.tile != farm) {
-        assert!(cheb(b.tile, farm) > cfg.buildings.min_spacing, "crowded farm");
+        assert!(
+            cheb(b.tile, farm) > cfg.buildings.min_spacing,
+            "crowded farm"
+        );
     }
     assert!(cheb(s.camp.tile, farm) > cfg.buildings.min_spacing);
 }
@@ -343,7 +359,10 @@ fn crops_grow_each_day_by_season_and_not_in_winter() {
     while s.calendar(&cfg).season != Season::Winter {
         next_day(&mut s, &cfg);
     }
-    assert_eq!(settlement::crop_growth(Season::Winter, true, &cfg.buildings.crops), 0);
+    assert_eq!(
+        settlement::crop_growth(Season::Winter, true, &cfg.buildings.crops),
+        0
+    );
     let before = total(&s);
     next_day(&mut s, &cfg);
     assert_eq!(s.calendar(&cfg).season, Season::Winter);
@@ -375,9 +394,19 @@ fn a_well_waters_nearby_farms() {
     let f = fields(&dry, farm);
     assert!(settlement::crop_growth(season, true, c) > settlement::crop_growth(season, false, c));
     for &i in &f {
-        assert_eq!(wet.world.amount_at(i), settlement::crop_growth(season, true, c));
-        assert_eq!(dry.world.amount_at(i), settlement::crop_growth(season, false, c));
-        assert_eq!(far.world.amount_at(i), dry.world.amount_at(i), "well too far");
+        assert_eq!(
+            wet.world.amount_at(i),
+            settlement::crop_growth(season, true, c)
+        );
+        assert_eq!(
+            dry.world.amount_at(i),
+            settlement::crop_growth(season, false, c)
+        );
+        assert_eq!(
+            far.world.amount_at(i),
+            dry.world.amount_at(i),
+            "well too far"
+        );
     }
 }
 
@@ -416,9 +445,17 @@ fn deliveries_go_to_the_nearest_store() {
     assert_eq!(camp::drop_point(w, fire, &b, near_store), store);
     assert_eq!(camp::drop_point(w, fire, &b, fire), fire);
     b[0].progress = 0;
-    assert_eq!(camp::drop_point(w, fire, &b, near_store), fire, "unfinished");
+    assert_eq!(
+        camp::drop_point(w, fire, &b, near_store),
+        fire,
+        "unfinished"
+    );
     let hut = vec![done(0, BuildingKind::Hut, store)];
-    assert_eq!(camp::drop_point(w, fire, &hut, near_store), fire, "huts are not stores");
+    assert_eq!(
+        camp::drop_point(w, fire, &hut, near_store),
+        fire,
+        "huts are not stores"
+    );
 }
 
 // ------------------------------------------------------------ saves

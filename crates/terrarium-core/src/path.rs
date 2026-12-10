@@ -17,7 +17,7 @@ use crate::world::World;
 /// Cost to enter a tile on a straight step, or None if impassable.
 pub fn tile_cost(t: Terrain) -> Option<u32> {
     match t {
-        Terrain::Grass | Terrain::Forest => Some(10),
+        Terrain::Grass | Terrain::Forest | Terrain::Farmland => Some(10),
         Terrain::Sand => Some(12),
         Terrain::Hills => Some(20),
         Terrain::Mountain => Some(40),

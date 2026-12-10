@@ -1,0 +1,87 @@
+//! Fixed-timestep accumulator that decouples sim ticks from frame rate.
+
+use std::time::{Duration, Instant};
+
+use terrarium_core::sim::TICKS_PER_SECOND;
+
+pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / TICKS_PER_SECOND as u64);
+
+pub struct SimClock {
+    acc: Duration,
+    last: Instant,
+    max_ticks_per_frame: u32,
+}
+
+impl SimClock {
+    pub fn new(now: Instant, max_ticks_per_frame: u32) -> Self {
+        Self {
+            acc: Duration::ZERO,
+            last: now,
+            max_ticks_per_frame,
+        }
+    }
+
+    /// Ticks to run this frame. If the backlog exceeds `max_ticks_per_frame`
+    /// (a stall, or the OS suspended us), the excess is dropped instead of
+    /// spiraling. Long absences are handled by offline catch-up (M5), not here.
+    pub fn advance(&mut self, now: Instant) -> u32 {
+        self.acc += now.saturating_duration_since(self.last);
+        self.last = now;
+        let mut n = 0;
+        while self.acc >= TICK && n < self.max_ticks_per_frame {
+            self.acc -= TICK;
+            n += 1;
+        }
+        if n == self.max_ticks_per_frame {
+            self.acc = self.acc.min(TICK);
+        }
+        n
+    }
+
+    /// Fraction of the way to the next tick, for render interpolation.
+    #[allow(dead_code, reason = "consumed by entity interpolation in M2")]
+    pub fn alpha(&self) -> f32 {
+        self.acc.as_secs_f32() / TICK.as_secs_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticks_at_fixed_rate_regardless_of_frame_rate() {
+        let t0 = Instant::now();
+        let mut c = SimClock::new(t0, 100);
+        // 60 frames over one second.
+        let total: u32 = (1..=60)
+            .map(|i| c.advance(t0 + Duration::from_micros(1_000_000 * i / 60)))
+            .sum();
+        assert_eq!(total, TICKS_PER_SECOND);
+    }
+
+    #[test]
+    fn slow_frames_run_multiple_ticks() {
+        let t0 = Instant::now();
+        let mut c = SimClock::new(t0, 100);
+        // One frame at 5 FPS = 200 ms = 2 ticks.
+        assert_eq!(c.advance(t0 + Duration::from_millis(200)), 2);
+    }
+
+    #[test]
+    fn drops_backlog_beyond_cap() {
+        let t0 = Instant::now();
+        let mut c = SimClock::new(t0, 5);
+        assert_eq!(c.advance(t0 + Duration::from_secs(60)), 5);
+        assert!(c.alpha() <= 1.0);
+        assert_eq!(c.advance(t0 + Duration::from_secs(60)), 1);
+    }
+
+    #[test]
+    fn alpha_tracks_partial_tick() {
+        let t0 = Instant::now();
+        let mut c = SimClock::new(t0, 10);
+        c.advance(t0 + TICK / 2);
+        assert!((c.alpha() - 0.5).abs() < 1e-3);
+    }
+}

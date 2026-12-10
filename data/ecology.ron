@@ -1,0 +1,11 @@
+// Slow background terrain processes. Embedded into the binary at build time.
+(
+    // Random tiles examined per sim tick (10 ticks per second).
+    samples_per_tick: 32,
+    // Chance, in parts per million, that a qualifying grass tile next to
+    // forest becomes forest when sampled.
+    forest_spread_ppm: 20000,
+    // Grass must be at least this moist to regrow forest. Kept a little below
+    // worldgen's forest_moisture so forests creep into their margins and stop.
+    regrow_min_moisture: 138,
+)

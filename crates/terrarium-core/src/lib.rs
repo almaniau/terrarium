@@ -1,0 +1,16 @@
+//! Terrarium simulation core. No windowing or rendering dependencies, so it
+//! runs headless for tests, benchmarks, and offline catch-up.
+
+pub mod config;
+pub mod hash;
+pub mod rng;
+pub mod save;
+pub mod sim;
+pub mod terrain;
+pub mod world;
+pub mod worldgen;
+
+pub use config::{EcologyConfig, SimConfig, WorldGenConfig};
+pub use sim::SimState;
+pub use terrain::{Resource, Terrain};
+pub use world::{CHUNK_SIZE, World};

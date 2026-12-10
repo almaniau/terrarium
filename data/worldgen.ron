@@ -1,0 +1,36 @@
+// World generation tuning. Embedded into the binary at build time.
+// Elevation and moisture are rank-equalized to 0..=255, so every threshold
+// below is a percentile: a value of v means "the lowest v/256 of the map".
+// Example: sea_level 102 = 40% of tiles are water on every seed.
+(
+    width: 256,
+    height: 256,
+
+    elevation: (scale: 96.0, octaves: 5, persistence: 0.5, lacunarity: 2.0),
+    moisture: (scale: 72.0, octaves: 4, persistence: 0.55, lacunarity: 2.0),
+
+    // 0.0 = no island shaping, 1.0 = strong falloff toward the map edge.
+    island_falloff: 0.55,
+
+    sea_level: 102,
+    deep_water_band: 40,
+    beach_band: 8,
+    hill_level: 212,
+    mountain_level: 240,
+    forest_moisture: 150,
+
+    rivers: (
+        count: 10,
+        min_source_elevation: 225,
+        min_length: 12,
+        max_length: 400,
+    ),
+
+    resources: [
+        (kind: Stone, deposits: 40, radius: 3, density_pct: 70, terrains: [Hills, Mountain]),
+        (kind: CopperOre, deposits: 14, radius: 2, density_pct: 60, terrains: [Hills, Mountain]),
+        (kind: IronOre, deposits: 8, radius: 2, density_pct: 55, terrains: [Mountain]),
+        (kind: Clay, deposits: 18, radius: 2, density_pct: 65, terrains: [Sand, Grass]),
+        (kind: Berries, deposits: 50, radius: 2, density_pct: 50, terrains: [Grass, Forest]),
+    ],
+)

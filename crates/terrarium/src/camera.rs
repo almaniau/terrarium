@@ -1,0 +1,203 @@
+//! 2D camera in tile units, plus mouse/keyboard control. Never feeds into
+//! sim state.
+
+use macroquad::prelude::*;
+
+pub const MIN_SCALE: f32 = 2.0;
+pub const MAX_SCALE: f32 = 48.0;
+const ZOOM_STEP: f32 = 1.15;
+const PAN_SPEED_PX: f32 = 900.0;
+const DRAG_THRESHOLD_PX: f32 = 4.0;
+const DOUBLE_CLICK_S: f64 = 0.35;
+const DOUBLE_CLICK_SLOP_PX: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Camera {
+    /// World position (in tiles) at the screen center.
+    pub center: Vec2,
+    /// Screen pixels per tile.
+    pub scale: f32,
+}
+
+impl Camera {
+    pub fn new(center: Vec2, scale: f32) -> Self {
+        Self {
+            center,
+            scale: scale.clamp(MIN_SCALE, MAX_SCALE),
+        }
+    }
+
+    pub fn world_to_screen(&self, p: Vec2, screen: Vec2) -> Vec2 {
+        (p - self.center) * self.scale + screen * 0.5
+    }
+
+    pub fn screen_to_world(&self, s: Vec2, screen: Vec2) -> Vec2 {
+        (s - screen * 0.5) / self.scale + self.center
+    }
+
+    /// Zoom by `factor`, keeping the world point under `cursor` fixed.
+    pub fn zoom_at(&mut self, cursor: Vec2, factor: f32, screen: Vec2) {
+        let before = self.screen_to_world(cursor, screen);
+        self.scale = (self.scale * factor).clamp(MIN_SCALE, MAX_SCALE);
+        let after = self.screen_to_world(cursor, screen);
+        self.center += before - after;
+    }
+
+    /// Move the view so content follows a screen-space drag of `delta` px.
+    pub fn drag_by(&mut self, delta: Vec2) {
+        self.center -= delta / self.scale;
+    }
+
+    pub fn clamp_to(&mut self, world_size: Vec2) {
+        self.center = self.center.clamp(Vec2::ZERO, world_size);
+    }
+
+    /// Visible world rectangle in tiles: (min, max).
+    pub fn visible_world(&self, screen: Vec2) -> (Vec2, Vec2) {
+        (
+            self.screen_to_world(Vec2::ZERO, screen),
+            self.screen_to_world(screen, screen),
+        )
+    }
+}
+
+#[derive(Default)]
+pub struct CameraController {
+    press_pos: Option<Vec2>,
+    last_mouse: Vec2,
+    dragging: bool,
+    last_click: Option<(f64, Vec2)>,
+}
+
+impl CameraController {
+    pub fn update(&mut self, cam: &mut Camera, dt: f32, screen: Vec2, world_size: Vec2) {
+        let mut dir = Vec2::ZERO;
+        if is_key_down(KeyCode::W) || is_key_down(KeyCode::Up) {
+            dir.y -= 1.0;
+        }
+        if is_key_down(KeyCode::S) || is_key_down(KeyCode::Down) {
+            dir.y += 1.0;
+        }
+        if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) {
+            dir.x -= 1.0;
+        }
+        if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) {
+            dir.x += 1.0;
+        }
+        if dir != Vec2::ZERO {
+            cam.center += dir.normalize() * PAN_SPEED_PX * dt / cam.scale;
+        }
+
+        let mouse = Vec2::from(mouse_position());
+        if is_mouse_button_pressed(MouseButton::Left) {
+            self.press_pos = Some(mouse);
+            self.dragging = false;
+            self.last_mouse = mouse;
+        }
+        if let Some(press) = self.press_pos {
+            if is_mouse_button_down(MouseButton::Left) {
+                if !self.dragging && press.distance(mouse) > DRAG_THRESHOLD_PX {
+                    self.dragging = true;
+                }
+                if self.dragging {
+                    cam.drag_by(mouse - self.last_mouse);
+                }
+                self.last_mouse = mouse;
+            }
+            if is_mouse_button_released(MouseButton::Left) {
+                if !self.dragging {
+                    self.on_click(cam, mouse, screen);
+                }
+                self.press_pos = None;
+                self.dragging = false;
+            }
+        }
+
+        let wheel = mouse_wheel().1;
+        if wheel != 0.0 {
+            let factor = if wheel > 0.0 {
+                ZOOM_STEP
+            } else {
+                1.0 / ZOOM_STEP
+            };
+            cam.zoom_at(mouse, factor, screen);
+        }
+
+        cam.clamp_to(world_size);
+    }
+
+    fn on_click(&mut self, cam: &mut Camera, mouse: Vec2, screen: Vec2) {
+        let now = get_time();
+        match self.last_click {
+            Some((t, p))
+                if now - t <= DOUBLE_CLICK_S && p.distance(mouse) <= DOUBLE_CLICK_SLOP_PX =>
+            {
+                cam.center = cam.screen_to_world(mouse, screen);
+                self.last_click = None;
+            }
+            _ => self.last_click = Some((now, mouse)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Vec2 = Vec2::new(1280.0, 720.0);
+
+    #[test]
+    fn screen_world_round_trip() {
+        let c = Camera::new(vec2(100.0, 50.0), 8.0);
+        let p = vec2(37.5, 91.25);
+        let back = c.screen_to_world(c.world_to_screen(p, SCREEN), SCREEN);
+        assert!((back - p).length() < 1e-4);
+    }
+
+    #[test]
+    fn center_maps_to_screen_middle() {
+        let c = Camera::new(vec2(10.0, 20.0), 4.0);
+        assert_eq!(c.world_to_screen(vec2(10.0, 20.0), SCREEN), SCREEN * 0.5);
+    }
+
+    #[test]
+    fn zoom_keeps_point_under_cursor() {
+        let mut c = Camera::new(vec2(128.0, 128.0), 8.0);
+        let cursor = vec2(200.0, 600.0);
+        let before = c.screen_to_world(cursor, SCREEN);
+        c.zoom_at(cursor, 1.5, SCREEN);
+        let after = c.screen_to_world(cursor, SCREEN);
+        assert!((before - after).length() < 1e-3);
+        assert!((c.scale - 12.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn zoom_is_clamped() {
+        let mut c = Camera::new(Vec2::ZERO, 8.0);
+        for _ in 0..100 {
+            c.zoom_at(Vec2::ZERO, 2.0, SCREEN);
+        }
+        assert_eq!(c.scale, MAX_SCALE);
+        for _ in 0..100 {
+            c.zoom_at(Vec2::ZERO, 0.5, SCREEN);
+        }
+        assert_eq!(c.scale, MIN_SCALE);
+    }
+
+    #[test]
+    fn drag_moves_content_with_cursor() {
+        let mut c = Camera::new(vec2(50.0, 50.0), 10.0);
+        let p = vec2(55.0, 52.0);
+        let s0 = c.world_to_screen(p, SCREEN);
+        c.drag_by(vec2(30.0, -20.0));
+        let s1 = c.world_to_screen(p, SCREEN);
+        assert!((s1 - s0 - vec2(30.0, -20.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn clamp_keeps_center_in_world() {
+        let mut c = Camera::new(vec2(-10.0, 300.0), 8.0);
+        c.clamp_to(vec2(256.0, 256.0));
+        assert_eq!(c.center, vec2(0.0, 256.0));
+    }
+}

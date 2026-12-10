@@ -1,11 +1,12 @@
 //! Headless benchmark (`--bench [TICKS] [--villagers N]`): no window, no
-//! GPU. Measures worldgen, the sim tick with a full population, and
-//! save/load. Section 7 targets: tick mean under 2 ms and p99 under 10 ms
+//! GPU. Measures worldgen, the sim tick with a full population and the
+//! player using a power every in-game hour, and save/load. Section 7 targets: tick mean under 2 ms and p99 under 10 ms
 //! with 500 villagers.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use terrarium_core::player::Command;
 use terrarium_core::villager::NeedKind;
 use terrarium_core::{SimConfig, SimState, save};
 
@@ -13,6 +14,26 @@ use crate::debug::{heap_bytes, process_rss_bytes};
 
 const TARGET_MEAN_US: f64 = 2_000.0;
 const TARGET_P99_US: f64 = 10_000.0;
+
+/// A power every in-game hour, cycling through all five, aimed at land
+/// around the camp so terraforming really reshapes walked ground.
+fn bench_command(sim: &SimState, n: u64) -> Command {
+    let w = i64::from(sim.world.width());
+    let h = i64::from(sim.world.height());
+    let (cx, cy) = (i64::from(sim.camp.tile) % w, i64::from(sim.camp.tile) / w);
+    let k = n as i64;
+    let x = (cx + (k * 7) % 41 - 20).clamp(0, w - 1);
+    let y = (cy + (k * 13) % 41 - 20).clamp(0, h - 1);
+    let tile = (y * w + x) as u32;
+    match n % 6 {
+        0 => Command::Terraform { tile, raise: false },
+        1 => Command::Terraform { tile, raise: true },
+        2 => Command::PlantForest { tile },
+        3 => Command::DropCache,
+        4 => Command::BlessHarvest,
+        _ => Command::SendTraveler,
+    }
+}
 
 pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
     let t = Instant::now();
@@ -25,10 +46,24 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
 
     let mut samples: Vec<u32> = Vec::with_capacity(ticks as usize);
     let mut activity: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let (mut applied, mut rejected) = (0u32, 0u32);
+    let every = u64::from(cfg.time.ticks_per_day / 24).max(1);
     let run_start = Instant::now();
     for i in 0..ticks {
+        if i % every == 0 {
+            // Keep influence topped up so every power is exercised.
+            sim.player.add_influence(cfg.powers.influence.cap, cfg);
+            sim.command(bench_command(&sim, i / every));
+        }
         let t = Instant::now();
         sim.step(cfg);
+        for o in sim.take_outcomes() {
+            if o.result.is_ok() {
+                applied += 1;
+            } else {
+                rejected += 1;
+            }
+        }
         samples.push(t.elapsed().as_nanos().min(u128::from(u32::MAX)) as u32);
         if i % 100 == 0 {
             for v in &sim.villagers {
@@ -73,7 +108,7 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         .filter(|v| v.need(NeedKind::Food) == 0)
         .count();
     let huts = sim.buildings.iter().filter(|b| b.complete()).count();
-    println!("terrarium bench (M2: villagers, camp, huts)");
+    println!("terrarium bench (M3: villagers, camp, huts, powers)");
     println!("  seed               {seed}");
     println!(
         "  world              {}x{}",
@@ -121,6 +156,7 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         .map(|(k, v)| format!("{k} {:.0}%", *v as f64 * 100.0 / total as f64))
         .collect();
     println!("  activity           {}", line.join(", "));
+    println!("  powers             {applied} applied, {rejected} rejected");
     println!(
         "  save               {:.1} KiB  encode {encode_ms:.2} ms  decode+validate {decode_ms:.2} ms",
         bytes.len() as f64 / 1024.0

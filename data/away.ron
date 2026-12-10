@@ -1,0 +1,20 @@
+// Time away (M5b). When the player comes back, the world catches up oldest
+// time first: anything older than the quiet days and the simulated window
+// rests, up to max_quiet_days earlier days pass as quiet days (daily life
+// only: aging, births, deaths, crops, meals), and the last hours are
+// simulated in full.
+(
+    // The most recent hours simulated in full...
+    max_simulated_hours: 12,
+    // ...but no more than this many villager-ticks (about 20 seconds at a
+    // microsecond per villager per tick), so big towns simulate less.
+    catch_up_villager_ticks: 20000000,
+    // Earlier days that pass quietly before the world simply rests.
+    max_quiet_days: 30,
+    // A "While you were away" letter comes after an absence this long.
+    letter_after_minutes: 60,
+    // Letters kept in the mailbox (oldest go first).
+    mailbox_cap: 30,
+    // Influence in the gift that waits each game day (from 05:00).
+    gift_influence: 20,
+)

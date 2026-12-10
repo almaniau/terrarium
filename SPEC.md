@@ -42,7 +42,10 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Real-time clock tied to the system clock (Animal Crossing style, decided in M5). One in-game day is one real day: the world shows the player's local date and time, and the game day turns at 05:00.
 - Seasons follow the calendar months (March to May is spring in the north; a hemisphere setting flips them) and affect crops, weather, and villager behavior. Winter slows growth rather than stopping it.
 - Pace: the sim ticks 10 times a second so villagers walk at normal speed, but needs, work, and the land advance every 7.2 seconds, so a real day holds the same amount of living at any tick rate. Life (aging, partnering, births) runs hourly: a life year is 28 hours, so a child grows up in about 19 days.
-- Offline progression (M5b): on launch, simulate the last hours away (up to 12, fewer for large populations so it stays under about 20 seconds), run earlier days as quiet days (daily growth and life events only, up to 30), and let the world simply rest beyond that. Show a "While you were away" letter.
+- Offline progression (M5b, decided): when the world is more than a minute behind the clock (on launch or after a sleep), it catches up oldest time first. Anything older than 30 days plus the lived window simply rests. Then up to 30 quiet days pass: daily life only (meals from a food ledger, crops, aging, partnering, births, deaths, and visits), with no walking. Then the most recent hours are lived in full: up to 12, capped at 20 million villager-ticks so big towns live fewer hours and catching up stays under about 20 seconds. A progress screen shows meanwhile, with Skip to let the rest pass quietly.
+- "While you were away" letter (M5b): after an absence of an hour or more, a letter tells how long you were gone, population and food before and after, a tier rise, counts of births, deaths, departures, arrivals, couples, buildings, and milestone birthdays, how the time was spent, and up to 8 dated highlights. A mailbox (M, or the Mail button with an unread count) keeps the latest 30 letters.
+- Daily card (M5b): on the first visit of each game day (the day turns at 05:00) a card greets the player with the date, season, a villager to drop by and see, and a gift of 20 influence to claim once per game day. "Later" puts it off until tomorrow.
+- Milestone birthdays (M5b): a life year is 28 hours, so birthdays cannot follow the real calendar. Instead the chronicle and the letter mark coming of age (16) and becoming an elder (60).
 - Speed controls are for developers only (`--dev`): the world keeps the player's time.
 
 ### 5.2 World
@@ -83,7 +86,7 @@ No direct control of villagers. Influence nudges; villagers decide.
 
 - Camera: mouse drag or WASD to pan, scroll to zoom, double-click to center.
 - Click a villager or building to inspect (small side panel).
-- Bottom bar: influence powers. Top bar: date, season, population, era, influence.
+- Bottom bar: influence powers. Top bar: date, season, population, era, influence, mail.
 - Speed controls: pause, 1x, 2x, 4x, for developers only (`--dev`).
 - Overlays toggle: resources, happiness, territory.
 - Cozy, readable art style. Soft palette. Day/night tint.
@@ -96,7 +99,7 @@ No direct control of villagers. Influence nudges; villagers decide.
 - Render only visible chunks. Cache static terrain chunks to textures; redraw only dirty chunks.
 - Batch draw calls. No per-frame heap allocation in the hot loop.
 - Built-in debug overlay (F3): FPS, tick time, agent count, memory.
-- Headless benchmark mode: `--bench` runs N in-game days with 500 villagers and reports tick timings.
+- Headless benchmark mode: `--bench` runs N ticks with 500 villagers and reports tick timings, plus the time to catch up on the longest absence that is not rested (target about 20 seconds).
 
 ## 8. Project structure (suggested)
 
@@ -137,5 +140,5 @@ Multiplayer, mods, combat simulation, 3D, audio beyond simple optional ambient s
 ## 12. Open questions for the planner to raise
 
 - Default world size and day length (balance vs. performance). Day length: decided in M5, one real day.
-- Whether offline catch-up should be capped harder to keep launch time under 2 seconds.
+- Whether offline catch-up should be capped harder to keep launch time under 2 seconds. Decided in M5b: no hard cap; the world is drawn at once behind a catch-up progress screen with Skip, so the player is never stuck waiting.
 - Whether to add an optional "desktop companion" mode (small always-on-top window) after v1.

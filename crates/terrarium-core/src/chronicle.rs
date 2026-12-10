@@ -69,6 +69,17 @@ pub enum Event {
         old: String,
         new: String,
     },
+    // M5b. Appended so v6 chronicles still decode.
+    /// Milestone birthday: reached `life.adult_age`.
+    CameOfAge {
+        id: u32,
+        name: String,
+    },
+    /// Milestone birthday: reached `life.elder_age`.
+    BecameElder {
+        id: u32,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

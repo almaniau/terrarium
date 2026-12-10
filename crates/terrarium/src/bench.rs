@@ -1,11 +1,14 @@
 //! Headless benchmark (`--bench [TICKS] [--villagers N]`): no window, no
 //! GPU. Measures worldgen, the sim tick with a full population and the
-//! player using a power every in-game hour, and save/load. Section 7 targets: tick mean under 2 ms and p99 under 10 ms
-//! with 500 villagers.
+//! player using a power every in-game hour, save/load, and catching up on
+//! the longest absence that is not simply rested. Section 7 targets: tick
+//! mean under 2 ms and p99 under 10 ms with 500 villagers; catching up
+//! within about 20 s.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use terrarium_core::away::{AwayPlan, CatchUp};
 use terrarium_core::player::Command;
 use terrarium_core::villager::NeedKind;
 use terrarium_core::{SimConfig, SimState, save};
@@ -14,6 +17,28 @@ use crate::debug::{heap_bytes, process_rss_bytes};
 
 const TARGET_MEAN_US: f64 = 2_000.0;
 const TARGET_P99_US: f64 = 10_000.0;
+const TARGET_CATCH_UP_S: f64 = 20.0;
+/// Simulated ticks per catch-up chunk, as in the app.
+const CATCH_UP_CHUNK: u64 = 64;
+
+/// Catch a copy of `sim` up on the longest absence that is not rested
+/// (every quiet day plus the full simulated window). Returns the plan and
+/// the seconds it took.
+fn time_catch_up(sim: &SimState, cfg: &SimConfig) -> (AwayPlan, f64) {
+    let mut s = sim.clone();
+    let a = &cfg.away;
+    let behind = u64::from(a.max_quiet_days) * u64::from(cfg.time.ticks_per_day)
+        + u64::from(a.max_simulated_hours) * cfg.time.ticks_per_hour();
+    let target = s.tick + behind;
+    let t = Instant::now();
+    let mut c = CatchUp::begin(&mut s, target, cfg).expect("time is owed");
+    let plan = c.plan();
+    while !c.done() {
+        c.run(&mut s, cfg, CATCH_UP_CHUNK);
+    }
+    c.finish(&mut s, cfg);
+    (plan, t.elapsed().as_secs_f64())
+}
 
 /// A power every in-game hour, cycling through all five, aimed at land
 /// around the camp so terraforming really reshapes walked ground.
@@ -96,6 +121,8 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         "save round-trip changed the world"
     );
 
+    let (away, catch_up_s) = time_catch_up(&sim, cfg);
+
     let tpd = f64::from(cfg.time.ticks_per_day);
     let n = sim.villagers.len().max(1);
     let avg = |k: NeedKind| {
@@ -166,6 +193,10 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         bytes.len() as f64 / 1024.0
     );
     println!(
+        "  catch-up           {} quiet days + {} ticks lived in {catch_up_s:.1} s",
+        away.quiet_days, away.simulate
+    );
+    println!(
         "  memory             heap {:.1} MiB  process {:.1} MiB",
         heap_bytes() as f64 / 1_048_576.0,
         process_rss_bytes().unwrap_or(0) as f64 / 1_048_576.0
@@ -175,5 +206,13 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
     println!(
         "  targets            mean <= {TARGET_MEAN_US:.0} us, p99 <= {TARGET_P99_US:.0} us: {}",
         if ok { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "  catch-up target    <= {TARGET_CATCH_UP_S:.0} s: {}",
+        if catch_up_s <= TARGET_CATCH_UP_S {
+            "PASS"
+        } else {
+            "FAIL"
+        }
     );
 }

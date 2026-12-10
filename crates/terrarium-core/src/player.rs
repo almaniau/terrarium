@@ -243,12 +243,24 @@ impl PlayerState {
 
     /// One tick of regeneration for a population of `villagers`.
     pub(crate) fn regen(&mut self, villagers: u32, cfg: &PowersConfig, ticks_per_day: u32) {
+        self.regen_ticks(villagers, cfg, ticks_per_day, 1);
+    }
+
+    /// `regen` for `ticks` ticks at once (quiet days), exactly as if called
+    /// once per tick while the cap is not reached.
+    pub(crate) fn regen_ticks(
+        &mut self,
+        villagers: u32,
+        cfg: &PowersConfig,
+        ticks_per_day: u32,
+        ticks: u64,
+    ) {
         let ic = &cfg.influence;
         let per_day_milli = (u64::from(ic.base_per_day)
             + u64::from(ic.per_villager_per_day) * u64::from(villagers))
             * 1000;
         let tpd = u64::from(ticks_per_day);
-        let acc = u64::from(self.regen_acc) + per_day_milli;
+        let acc = u64::from(self.regen_acc) + per_day_milli * ticks;
         self.regen_acc = (acc % tpd) as u32;
         let cap = u64::from(ic.cap) * 1000;
         self.influence_milli = (u64::from(self.influence_milli) + acc / tpd).min(cap) as u32;

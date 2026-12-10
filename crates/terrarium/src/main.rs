@@ -5,9 +5,11 @@ mod camera;
 mod clock;
 mod debug;
 mod font;
+mod naming;
 mod pacing;
 mod platform;
 mod render;
+mod story;
 mod targeting;
 mod ui;
 

@@ -306,4 +306,25 @@ mod tests {
         assert!(d <= 0.1 + 1e-4);
         assert!(pick_villager(&sim, vec2(-50.0, -50.0), 0.0, 0.8).is_none());
     }
+
+    #[test]
+    fn picks_the_building_under_the_pointer() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let w = sim.world.width();
+        let t = sim.camp.tile + 3;
+        sim.buildings.push(Building {
+            id: 7,
+            kind: terrarium_core::camp::BuildingKind::Well,
+            tile: t,
+            progress: 0,
+            required: 10,
+            capacity: 0,
+            residents: Vec::new(),
+        });
+        let c = tile_center(t, w);
+        assert_eq!(pick_building(&sim, c + vec2(0.3, -0.4)), Some(7));
+        assert_eq!(pick_building(&sim, c + vec2(1.0, 0.0)), None);
+        assert_eq!(pick_building(&sim, vec2(-5.0, -5.0)), None);
+    }
 }

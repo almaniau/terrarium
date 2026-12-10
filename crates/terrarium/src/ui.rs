@@ -569,4 +569,45 @@ mod tests {
         assert_eq!(ui_scale(1.5), 3.0);
         assert_eq!(ui_scale(0.5), 2.0);
     }
+
+    #[test]
+    fn chronicle_panel_fits_beside_the_inspect_panel() {
+        for screen in [SMALL, SCREEN] {
+            for inspecting in [false, true] {
+                let l = Layout::new(screen, 2.0, inspecting).with_chronicle(true);
+                let c = l.chronicle.unwrap();
+                let top = l.powers.iter().map(|b| b.y).fold(f32::MAX, f32::min);
+                if let Some(p) = l.panel {
+                    assert!(c.x >= p.x + p.w, "overlaps the inspect panel at {screen}");
+                }
+                assert!(c.x + c.w <= screen.x, "off screen at {screen}");
+                assert!(c.y >= l.bar.h, "under the top bar at {screen}");
+                assert!(c.y + c.h <= top, "over the power bar at {screen}");
+                assert!(l.chronicle_rows() >= 3, "too short at {screen}");
+            }
+        }
+        assert!(Layout::new(SCREEN, 2.0, false).chronicle.is_none());
+    }
+
+    #[test]
+    fn the_chronicle_panel_takes_its_clicks() {
+        let l = Layout::new(SCREEN, 2.0, false).with_chronicle(true);
+        let c = l.chronicle.unwrap();
+        let center = c.point() + c.size() * 0.5;
+        assert_eq!(l.click(center), Some(UiAction::Nothing));
+        assert!(l.contains(center));
+        assert!(l.over_chronicle(center));
+        assert!(!l.over_chronicle(vec2(4.0, SCREEN.y / 2.0)));
+    }
+
+    #[test]
+    fn chronicle_scroll_shows_newest_first_and_clamps() {
+        assert_eq!(chronicle_window(10, 0, 3), vec![9, 8, 7]);
+        assert_eq!(chronicle_window(10, 2, 3), vec![7, 6, 5]);
+        assert_eq!(chronicle_window(10, 50, 3), vec![2, 1, 0]);
+        assert_eq!(chronicle_window(2, 0, 5), vec![1, 0]);
+        assert_eq!(chronicle_window(0, 4, 5), Vec::<usize>::new());
+        assert_eq!(max_scroll(10, 3), 7);
+        assert_eq!(max_scroll(2, 5), 0);
+    }
 }

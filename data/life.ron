@@ -1,5 +1,7 @@
-// Life cycle (M4). Ages are in years of 28 in-game days; one day is 20 real
-// minutes by default, so a child grows up in about 6 real days.
+// Life cycle (M4, paced for real time in M5a). Ages are in life years of
+// 28 life days; time.ron runs 24 life days a real day, so a life year is 28
+// hours, a child grows up in about 19 days, and elders pass on after two to
+// three months. Births are spaced 56 life days (about 2.3 real days).
 (
     // Off: no partnering, births, deaths, or leaving (the benchmark uses this
     // to hold its population steady).
@@ -25,7 +27,7 @@
     birth_min_age: 18,
     birth_max_age: 45,
     birth_daily_ppm: 120000,
-    birth_cooldown_days: 28,
+    birth_cooldown_days: 56,
     birth_food_per_villager: 4,
 
     // Children eat less.

@@ -14,6 +14,7 @@ use terrarium_core::time::days_from_civil;
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
 
 const V6_FIXTURE: &[u8] = include_bytes!("fixtures/v6_seed42.sav");
+const V7_FIXTURE: &[u8] = include_bytes!("fixtures/v7_seed42.sav");
 
 fn real() -> SimConfig {
     SimConfig::embedded().unwrap()
@@ -552,6 +553,29 @@ fn v6_saves_load_with_an_empty_mailbox() {
         (1_796_061_600, -28_800),
         "the clock is kept"
     );
+}
+
+#[test]
+fn v7_saves_load_exactly() {
+    let cfg = fast();
+    let loaded = save::decode(V7_FIXTURE, &cfg).unwrap();
+    let s = &loaded.sim;
+    // Printed by examples/write_fixture.rs when the fixture was made.
+    assert_eq!(s.hash(), 0x68A9_40FC_F7FC_D782);
+    assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
+    assert_eq!(s.tick, 9500);
+    assert_eq!(loaded.saved_at_unix, 1_796_130_000);
+    assert_eq!(s.mailbox.len(), 1, "the fixture holds one letter");
+    assert_eq!(s.mailbox.unread(), 1);
+    let LetterBody::Away(r) = &s.mailbox.letters().next().unwrap().body;
+    assert_eq!(
+        (r.from_tick, r.to_tick, r.born, r.built),
+        (3500, 9500, 1, 1)
+    );
+    assert_eq!(r.highlights.len(), 2);
+    assert!(!s.gift_ready(&cfg), "the fixture's gift was claimed");
+    let again = save::encode(s, loaded.saved_at_unix).unwrap();
+    assert_eq!(again, V7_FIXTURE, "re-encoding is byte for byte");
 }
 
 // ---- balance: quiet days stand in for lived days ----

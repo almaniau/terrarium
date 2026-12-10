@@ -1,6 +1,7 @@
 //! Writes tests/fixtures/v<FORMAT>_seed42.sav with the current format and
 //! prints the checksums its migration test pins. Run once per format bump,
 //! before changing the format.
+use terrarium_core::away::{AwayReport, Letter, LetterBody};
 use terrarium_core::hash::Fnv64;
 use terrarium_core::player::Command;
 use terrarium_core::save::{self, FORMAT_VERSION};
@@ -46,6 +47,38 @@ fn main() {
         }
     }
     s.command(Command::DropCache);
+    // Mail worth saving (v7+): today's gift taken, and one unread letter
+    // about the last half day, quoting the latest chronicle entries.
+    s.claim_gift(&cfg);
+    let pop = s.villagers.len() as u32;
+    let highlights = s.chronicle.entries().rev().take(2).rev().cloned().collect();
+    let report = AwayReport {
+        from_tick: s.tick - 6_000,
+        to_tick: s.tick,
+        rested_ticks: 0,
+        quiet_days: 0,
+        simulated_ticks: 6_000,
+        population_before: pop,
+        population_after: pop,
+        food_before: s.camp.food,
+        food_after: s.camp.food,
+        tier_before: s.settlement.tier,
+        tier_after: s.settlement.tier,
+        born: 1,
+        died: 0,
+        left: 0,
+        arrived: 0,
+        partnered: 0,
+        built: 1,
+        birthdays: 0,
+        highlights,
+    };
+    let letter = Letter {
+        tick: s.tick,
+        read: false,
+        body: LetterBody::Away(report),
+    };
+    s.mailbox.deliver(letter, cfg.away.mailbox_cap);
     let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
     let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(

@@ -1,11 +1,12 @@
-//! Top bar (date, time, population, stockpile, speed buttons) and the
-//! villager inspect panel. Layout is computed from the screen size alone, so
+//! Top bar (population, influence, date, stockpile, speed buttons), the
+//! power bar along the bottom, and the villager inspect panel. Layout is computed from the screen size alone, so
 //! the same rectangles serve hit-testing (before the camera sees the mouse)
 //! and drawing.
 
 use std::fmt::Write as _;
 
 use macroquad::prelude::*;
+use terrarium_core::player::{POWERS, PowerKind};
 use terrarium_core::villager::{NEED_MAX, NEEDS, NeedKind, Villager};
 use terrarium_core::{SimConfig, SimState};
 
@@ -13,10 +14,14 @@ use crate::font::{ADVANCE, Font, LINE};
 use crate::render::entities::{good_color, shirt};
 
 /// Speed multipliers for the 1, 2, 3 keys and the speed buttons.
-pub const SPEEDS: [u32; 3] = [1, 4, 16];
-const BUTTON_LABELS: [&str; 4] = ["||", "1x", "4x", "16x"];
+pub const SPEEDS: [u32; 3] = [1, 2, 4];
+const BUTTON_LABELS: [&str; 4] = ["||", "1x", "2x", "4x"];
 const PANEL_CHARS: f32 = 34.0;
-const PANEL_TEXT_LINES: f32 = 6.0;
+const PANEL_TEXT_LINES: f32 = 7.0;
+/// Keys for the powers, in `POWERS` order.
+pub const POWER_KEYS: [&str; 5] = ["4", "5", "6", "7", "8"];
+/// Widest power button label, in characters ("8 Travel").
+const POWER_CHARS: f32 = 8.0;
 
 const BAR_BG: Color = Color::new(0.08, 0.09, 0.11, 0.82);
 const PANEL_BG: Color = Color::new(0.08, 0.09, 0.11, 0.88);
@@ -24,12 +29,42 @@ const BUTTON_BG: Color = Color::new(0.22, 0.24, 0.28, 1.0);
 const BUTTON_ON: Color = Color::new(0.86, 0.72, 0.32, 1.0);
 const TEXT: Color = Color::new(0.94, 0.94, 0.92, 1.0);
 const DIM: Color = Color::new(0.66, 0.68, 0.70, 1.0);
+const BUTTON_OFF: Color = Color::new(0.14, 0.15, 0.18, 1.0);
+const TEXT_OFF: Color = Color::new(0.48, 0.50, 0.52, 1.0);
+
+/// Short label for a power button.
+pub fn power_label(kind: PowerKind) -> &'static str {
+    match kind {
+        PowerKind::Terraform => "Land",
+        PowerKind::Forest => "Forest",
+        PowerKind::Cache => "Gift",
+        PowerKind::Bless => "Bless",
+        PowerKind::Traveler => "Travel",
+    }
+}
+
+/// How to use a power, shown while it is hovered or armed.
+pub fn power_hint(kind: PowerKind) -> &'static str {
+    match kind {
+        PowerKind::Terraform => "click raises land, Shift+click lowers it",
+        PowerKind::Forest => "click to plant trees on bare grass",
+        PowerKind::Cache => "food, wood, and stone appear at the camp",
+        PowerKind::Bless => "berries near the camp regrow faster",
+        PowerKind::Traveler => "a newcomer arrives on the coast",
+    }
+}
+
+/// The top bar's first segment; it is always shown.
+pub fn status_text(villagers: usize, influence: u32, cap: u32) -> String {
+    format!("Pop {villagers}  Influence {influence}/{cap}")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiAction {
     TogglePause,
     SetSpeed(usize),
     CloseInspect,
+    Power(PowerKind),
     /// Swallowed click on a panel background.
     Nothing,
 }
@@ -47,6 +82,9 @@ pub struct Layout {
     ps: f32,
     pub bar: Rect,
     buttons: [Rect; 4],
+    /// Power buttons along the bottom, in `POWERS` order.
+    powers: [Rect; 5],
+    power_bar: Rect,
     panel: Option<Rect>,
     close: Option<Rect>,
 }
@@ -66,13 +104,25 @@ impl Layout {
             x -= pad * 0.5;
         }
 
+        let mut powers = [Rect::default(); 5];
+        let bw = POWER_CHARS * ADVANCE * s + 2.0 * pad;
+        let bh = (2.0 * LINE * s + 2.0 * pad).round();
+        let gap = pad;
+        let total = POWERS.len() as f32 * (bw + gap) - gap;
+        let x0 = ((screen.x - total) * 0.5).max(0.0).round();
+        let by = screen.y - bh - pad;
+        for (i, r) in powers.iter_mut().enumerate() {
+            *r = Rect::new(x0 + i as f32 * (bw + gap), by, bw, bh);
+        }
+        let power_bar = Rect::new(x0 - pad, by - pad, total + 2.0 * pad, bh + 2.0 * pad);
+
         let ps = (s * 2.0 / 3.0).round().max(2.0);
         let (panel, close) = if inspecting {
             let pp = 3.0 * ps;
             let w = PANEL_CHARS * ADVANCE * ps + 2.0 * pp;
             let h = (PANEL_TEXT_LINES + NEEDS.len() as f32) * LINE * ps + 3.0 * pp;
-            // Bottom-left, clear of the top bar and the screen center.
-            let y = (screen.y - h - pad).max(bar_h + pad);
+            // Bottom-left, above the power bar and clear of the top bar.
+            let y = (power_bar.y - h - pad).max(bar_h + pad);
             let p = Rect::new(pad, y, w, h);
             let cw = Font::width("x", ps) + 2.0 * pp;
             let c = Rect::new(p.x + p.w - cw, p.y, cw, LINE * ps + pp);
@@ -86,6 +136,8 @@ impl Layout {
             ps,
             bar,
             buttons,
+            powers,
+            power_bar,
             panel,
             close,
         }
@@ -93,10 +145,34 @@ impl Layout {
 
     /// True if `p` is over any UI element (the camera must ignore it).
     pub fn contains(&self, p: Vec2) -> bool {
-        self.bar.contains(p) || self.panel.is_some_and(|r| r.contains(p))
+        self.bar.contains(p)
+            || self.power_bar.contains(p)
+            || self.panel.is_some_and(|r| r.contains(p))
+    }
+
+    /// Right edge for top bar text (the speed buttons start after it).
+    pub fn text_limit(&self) -> f32 {
+        self.buttons[0].x - self.pad
+    }
+
+    /// The power whose button is under `p`.
+    pub fn power_at(&self, p: Vec2) -> Option<PowerKind> {
+        self.powers
+            .iter()
+            .position(|b| b.contains(p))
+            .map(|i| POWERS[i])
+    }
+
+    /// Lowest y for centered notices, so they stay above the hint line and
+    /// the power bar.
+    pub fn notice_bottom(&self) -> f32 {
+        self.power_bar.y - LINE * self.s - 3.0 * self.pad
     }
 
     pub fn click(&self, p: Vec2) -> Option<UiAction> {
+        if let Some(k) = self.power_at(p) {
+            return Some(UiAction::Power(k));
+        }
         if let Some(i) = self.buttons.iter().position(|b| b.contains(p)) {
             return Some(if i == 0 {
                 UiAction::TogglePause
@@ -115,6 +191,16 @@ pub struct Ui {
     text: String,
 }
 
+/// Interaction state the HUD reflects.
+pub struct HudState<'a> {
+    /// Index into `SPEEDS`, or None while paused.
+    pub speed: Option<usize>,
+    pub selected: Option<&'a Villager>,
+    pub following: bool,
+    pub armed: Option<PowerKind>,
+    pub mouse: Vec2,
+}
+
 impl Ui {
     pub fn new() -> Self {
         Self {
@@ -128,24 +214,32 @@ impl Ui {
         font: &Font,
         sim: &SimState,
         cfg: &SimConfig,
-        // Index into `SPEEDS`, or None while paused.
-        speed: Option<usize>,
-        selected: Option<&Villager>,
+        st: &HudState,
     ) {
         let (s, pad) = (l.s, l.pad);
+        let speed = st.speed;
         draw_rectangle(l.bar.x, l.bar.y, l.bar.w, l.bar.h, BAR_BG);
 
         // Segments in priority order; those that do not fit before the
         // buttons are dropped rather than drawn underneath them.
         let cal = sim.calendar(cfg);
         let housed = sim.villagers.iter().filter(|v| v.home.is_some()).count();
-        let limit = l.buttons[0].x - pad;
+        let limit = l.text_limit();
         let gap = 3.0 * ADVANCE * s;
         let mut x = pad;
         for seg in 0..3 {
             self.text.clear();
             let _ = match seg {
-                0 => write!(
+                0 => {
+                    let status = status_text(
+                        sim.villagers.len(),
+                        sim.player.influence(),
+                        cfg.powers.influence.cap,
+                    );
+                    self.text.push_str(&status);
+                    Ok(())
+                }
+                1 => write!(
                     self.text,
                     "Year {}  {} {}  {:02}:{:02}",
                     cal.year,
@@ -154,15 +248,10 @@ impl Ui {
                     cal.minute_of_day / 60,
                     cal.minute_of_day % 60
                 ),
-                1 => write!(
-                    self.text,
-                    "Food {}  Wood {}  Stone {}",
-                    sim.camp.food, sim.camp.wood, sim.camp.stone
-                ),
                 _ => write!(
                     self.text,
-                    "Villagers {}  Housed {housed}",
-                    sim.villagers.len()
+                    "Food {}  Wood {}  Stone {}  Housed {housed}",
+                    sim.camp.food, sim.camp.wood, sim.camp.stone
                 ),
             };
             let w = Font::width(&self.text, s);
@@ -185,20 +274,107 @@ impl Ui {
             font.draw(label, b.x + pad, ty, s, tc);
         }
 
-        if let (Some(p), Some(v)) = (l.panel, selected) {
-            self.draw_panel(p, l, font, sim, cfg, v);
+        self.draw_powers(l, font, sim, cfg, st);
+
+        if let Some(v) = st.selected {
+            self.draw_panel(l, font, sim, cfg, v, st.following);
         }
+    }
+
+    fn draw_powers(
+        &mut self,
+        l: &Layout,
+        font: &Font,
+        sim: &SimState,
+        cfg: &SimConfig,
+        st: &HudState,
+    ) {
+        let (s, pad) = (l.s, l.pad);
+        let r = l.power_bar;
+        draw_rectangle(r.x, r.y, r.w, r.h, BAR_BG);
+        let influence = sim.player.influence();
+        let ticks_per_hour = u64::from(cfg.time.ticks_per_day / 24).max(1);
+        for ((b, kind), key) in l.powers.iter().zip(POWERS).zip(POWER_KEYS) {
+            let cost = cfg.powers.cost(kind);
+            let wait = sim.player.cooldown_left(kind, sim.tick);
+            let usable = wait == 0 && influence >= cost;
+            let on = st.armed == Some(kind);
+            let bg = if on {
+                BUTTON_ON
+            } else if usable {
+                BUTTON_BG
+            } else {
+                BUTTON_OFF
+            };
+            draw_rectangle(b.x, b.y, b.w, b.h, bg);
+            let tc = if on {
+                BLACK
+            } else if usable {
+                TEXT
+            } else {
+                TEXT_OFF
+            };
+            self.text.clear();
+            let _ = write!(self.text, "{key} {}", power_label(kind));
+            font.draw(&self.text, b.x + pad, b.y + pad, s, tc);
+            self.text.clear();
+            if wait > 0 {
+                let _ = write!(self.text, "{}h", wait.div_ceil(ticks_per_hour));
+            } else {
+                let _ = write!(self.text, "{cost}");
+            }
+            font.draw(
+                &self.text,
+                b.x + pad,
+                b.y + pad + LINE * s,
+                s,
+                if on { BLACK } else { DIM },
+            );
+        }
+
+        // Usage hint for the hovered power, else the armed one.
+        let Some(kind) = l.power_at(st.mouse).or(st.armed) else {
+            return;
+        };
+        self.text.clear();
+        let _ = write!(
+            self.text,
+            "{}: {} ({} influence)",
+            kind.name(),
+            power_hint(kind),
+            cfg.powers.cost(kind)
+        );
+        if st.armed == Some(kind) {
+            self.text.push_str(". Right-click or Esc to stop");
+        }
+        let mut hs = s;
+        while hs > 1.0 && Font::width(&self.text, hs) + 2.0 * pad > l.bar.w {
+            hs -= 1.0;
+        }
+        let w = Font::width(&self.text, hs);
+        let (x, y) = (((l.bar.w - w) * 0.5).max(pad), r.y - LINE * hs - pad);
+        draw_rectangle(
+            x - pad,
+            y - pad * 0.5,
+            w + 2.0 * pad,
+            LINE * hs + pad,
+            PANEL_BG,
+        );
+        font.draw(&self.text, x, y, hs, TEXT);
     }
 
     fn draw_panel(
         &mut self,
-        p: Rect,
         l: &Layout,
         font: &Font,
         sim: &SimState,
         cfg: &SimConfig,
         v: &Villager,
+        following: bool,
     ) {
+        let Some(p) = l.panel else {
+            return;
+        };
         let (s, pad) = (l.ps, 3.0 * l.ps);
         draw_rectangle(p.x, p.y, p.w, p.h, PANEL_BG);
         draw_rectangle(p.x, p.y, 2.0 * s, p.h, shirt(v.id));
@@ -271,6 +447,12 @@ impl Ui {
             draw_rectangle(bx, by, bar_w * frac, bh, need_color(frac));
             y += line;
         }
+        let follow = if following {
+            "F: stop following"
+        } else {
+            "F: follow"
+        };
+        font.draw(follow, x, y + line * 0.5, s, DIM);
     }
 }
 
@@ -318,6 +500,7 @@ mod tests {
         let center = |r: Rect| r.point() + r.size() * 0.5;
         assert_eq!(l.click(center(l.buttons[0])), Some(UiAction::TogglePause));
         assert_eq!(l.click(center(l.buttons[3])), Some(UiAction::SetSpeed(2)));
+        assert_eq!(l.click(center(l.buttons[2])), Some(UiAction::SetSpeed(1)));
         assert_eq!(
             l.click(center(l.close.unwrap())),
             Some(UiAction::CloseInspect)
@@ -331,6 +514,53 @@ mod tests {
         let l = Layout::new(SCREEN, 2.0, false);
         assert!(!l.contains(vec2(20.0, l.bar.h + 40.0)));
         assert!(l.contains(vec2(20.0, 4.0)));
+    }
+
+    const SMALL: Vec2 = Vec2::new(640.0, 360.0);
+
+    #[test]
+    fn speeds_are_one_two_and_four_times() {
+        assert_eq!(SPEEDS, [1, 2, 4]);
+    }
+
+    #[test]
+    fn power_buttons_fit_a_small_window_without_overlap() {
+        let l = Layout::new(SMALL, 2.0, false);
+        for w in l.powers.windows(2) {
+            assert!(w[0].x + w[0].w <= w[1].x);
+        }
+        for b in l.powers {
+            assert!(b.x >= 0.0 && b.x + b.w <= SMALL.x);
+            assert!(b.y > SMALL.y / 2.0 && b.y + b.h <= SMALL.y);
+            assert!(l.contains(b.point()));
+        }
+    }
+
+    #[test]
+    fn power_clicks_map_to_powers() {
+        let l = Layout::new(SCREEN, 2.0, false);
+        let center = |r: Rect| r.point() + r.size() * 0.5;
+        for (b, kind) in l.powers.iter().zip(POWERS) {
+            assert_eq!(l.click(center(*b)), Some(UiAction::Power(kind)));
+        }
+    }
+
+    #[test]
+    fn inspect_panel_sits_above_the_power_bar() {
+        for screen in [SMALL, SCREEN] {
+            let l = Layout::new(screen, 2.0, true);
+            let p = l.panel.unwrap();
+            let top = l.powers.iter().map(|b| b.y).fold(f32::MAX, f32::min);
+            assert!(p.y + p.h <= top, "panel overlaps the power bar at {screen}");
+        }
+    }
+
+    #[test]
+    fn population_and_influence_always_fit() {
+        let l = Layout::new(SMALL, 2.0, false);
+        let worst = status_text(9_999, 100, 100);
+        assert!(worst.contains("9999") && worst.contains("100"));
+        assert!(l.pad + Font::width(&worst, l.s) <= l.text_limit());
     }
 
     #[test]

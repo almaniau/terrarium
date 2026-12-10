@@ -10,11 +10,12 @@ use crate::camp::{self, Building, Camp};
 use crate::config::{EcologyConfig, SimConfig};
 use crate::hash::Fnv64;
 use crate::path::{Pathfinder, passable};
+use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
 use crate::rng::SplitMix64;
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season};
-use crate::villager::Villager;
+use crate::villager::{Good, Villager};
 use crate::world::{World, WorldError};
 use crate::worldgen;
 
@@ -36,6 +37,11 @@ pub struct SimState {
     pub buildings: Vec<Building>,
     pub next_building_id: u32,
     path_queue: VecDeque<PathRequest>,
+    /// Influence, queued commands, cooldowns, and lasting effects. Real
+    /// state, but saved as its own block after the rest (save format v3) so
+    /// v2 saves still decode; `hash()` includes it.
+    #[serde(skip)]
+    pub player: PlayerState,
     #[serde(skip)]
     rt: Runtime,
 }
@@ -48,6 +54,8 @@ struct Runtime {
     spatial: Option<SpatialHash>,
     /// Per tile: 0 = free, else (villager id + 1) gathering there.
     claims: Vec<u32>,
+    /// Results of commands applied since the last `take_outcomes`.
+    outcomes: Vec<Outcome>,
     seen: Vec<Seen>,
     scratch: Vec<(u32, u32)>,
 }
@@ -89,6 +97,7 @@ impl SimState {
             buildings: Vec::new(),
             next_building_id: 0,
             path_queue: VecDeque::new(),
+            player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         };
         s.spawn_villagers(
@@ -131,6 +140,92 @@ impl SimState {
             let v = Villager::spawn(id, tile, self.tick, self.world.width(), rng, &cfg.villagers);
             self.villagers.push(v);
         }
+    }
+
+    /// Queue a player command; it is applied at the start of the next tick.
+    /// Returns a serial that matches the command's `Outcome`.
+    pub fn command(&mut self, cmd: Command) -> u32 {
+        self.player.queue(cmd)
+    }
+
+    /// Outcomes of commands applied since the last call.
+    pub fn take_outcomes(&mut self) -> Vec<Outcome> {
+        std::mem::take(&mut self.rt.outcomes)
+    }
+
+    /// Tiles powers must not reshape: the camp, buildings, and every tile a
+    /// villager stands on or is stepping into. Sorted.
+    fn protected_tiles(&self, with_villagers: bool) -> Vec<u32> {
+        let mut t: Vec<u32> = std::iter::once(self.camp.tile)
+            .chain(self.buildings.iter().map(|b| b.tile))
+            .collect();
+        if with_villagers {
+            t.extend(
+                self.villagers
+                    .iter()
+                    .flat_map(|v| std::iter::once(v.tile).chain(v.next)),
+            );
+        }
+        t.sort_unstable();
+        t.dedup();
+        t
+    }
+
+    fn apply_command(&mut self, cmd: Command, cfg: &SimConfig) -> Result<(), Rejection> {
+        let kind = cmd.power();
+        if cmd.tile().is_some_and(|t| t as usize >= self.world.len()) {
+            return Err(Rejection::OutOfBounds);
+        }
+        self.player.check(kind, self.tick, &cfg.powers)?;
+        match cmd {
+            Command::Terraform { tile, raise } => {
+                let protected = self.protected_tiles(true);
+                if player::terraform(&mut self.world, tile, raise, &protected, cfg) == 0 {
+                    return Err(Rejection::NothingToChange);
+                }
+                // Walkability changed: cached paths may cross new water.
+                if let Some(pf) = self.rt.pf.as_mut() {
+                    pf.invalidate();
+                }
+            }
+            Command::PlantForest { tile } => {
+                let protected = self.protected_tiles(false);
+                if player::plant_forest(&mut self.world, tile, &protected, cfg) == 0 {
+                    return Err(Rejection::NothingToChange);
+                }
+            }
+            Command::DropCache => {
+                let c = &cfg.powers.cache;
+                self.camp.add(Good::Food, c.food);
+                self.camp.add(Good::Wood, c.wood);
+                self.camp.add(Good::Stone, c.stone);
+            }
+            Command::SendTraveler => {
+                let pf = self.rt.pf.as_mut().expect("runtime initialized");
+                let site =
+                    player::traveler_site(&self.world, self.camp.tile, &mut self.rng, pf, cfg)
+                        .ok_or(Rejection::NoReachableCoast)?;
+                let id = self.next_villager_id;
+                self.next_villager_id += 1;
+                let w = self.world.width();
+                let mut v = Villager::spawn(id, site, self.tick, w, &mut self.rng, &cfg.villagers);
+                v.prev_fp = v.fp(w);
+                self.villagers.push(v);
+            }
+            Command::BlessHarvest => {
+                let b = &cfg.powers.bless;
+                self.player.add_effect(Effect {
+                    kind: PowerKind::Bless,
+                    center: self.camp.tile,
+                    radius: b.radius,
+                    regrow_pct: b.regrow_pct,
+                    until_tick: self.tick
+                        + u64::from(b.duration_days) * u64::from(cfg.time.ticks_per_day),
+                });
+            }
+        }
+        self.player.charge(kind, self.tick, &cfg.powers);
+        Ok(())
     }
 
     /// Re-check invariants after deserializing. Derived state is rebuilt
@@ -206,6 +301,21 @@ impl SimState {
             }
         }
 
+        for (serial, cmd) in self.player.take_pending() {
+            let result = self.apply_command(cmd, cfg);
+            self.rt.outcomes.push(Outcome {
+                serial,
+                power: cmd.power(),
+                result,
+            });
+        }
+        self.player.expire(self.tick);
+        self.player.regen(
+            self.villagers.len() as u32,
+            &cfg.powers,
+            cfg.time.ticks_per_day,
+        );
+
         let berry_max = cfg
             .worldgen
             .resources
@@ -219,6 +329,7 @@ impl SimState {
             cal.season,
             berry_max,
             cfg.worldgen.forest_wood,
+            &self.player,
         );
 
         let w = self.world.width();
@@ -321,9 +432,9 @@ impl SimState {
     /// Hash of every saved field, via the canonical save encoding, so no
     /// field can be forgotten. Runtime state is excluded by construction.
     pub fn hash(&self) -> u64 {
-        let bytes = postcard::to_stdvec(self).expect("sim state always serializes");
         let mut h = Fnv64::new();
-        h.bytes(&bytes);
+        h.bytes(&postcard::to_stdvec(self).expect("sim state always serializes"));
+        h.bytes(&postcard::to_stdvec(&self.player).expect("player state always serializes"));
         h.finish()
     }
 }
@@ -336,13 +447,17 @@ fn ecology_step(
     season: Season,
     berry_max: u8,
     forest_wood: u8,
+    player: &PlayerState,
 ) {
     let n = world.len() as u32;
+    let w = world.width();
     let season_pct = cfg.berry_season_pct[season as usize];
     for _ in 0..cfg.samples_per_tick {
         let i = rng.below(n) as usize;
         if world.resource_at(i) == Resource::Berries {
-            if season_pct > 0 && rng.chance_ppm(cfg.berry_regrow_ppm * season_pct / 100) {
+            let boost = player.berry_regrow_pct(w, i as u32);
+            let ppm = cfg.berry_regrow_ppm * season_pct / 100 * boost / 100;
+            if season_pct > 0 && rng.chance_ppm(ppm) {
                 world.regrow_berries(i, berry_max);
             }
             continue;

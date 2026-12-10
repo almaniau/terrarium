@@ -565,7 +565,14 @@ pub fn act(v: &mut Villager, ctx: &mut Ctx) {
     if v.next.is_none()
         && let Some(n) = v.path.pop()
     {
-        v.next = Some(n);
+        if passable(ctx.world, n) {
+            v.next = Some(n);
+        } else {
+            // The land changed under the path (terraforming): give up and
+            // re-plan rather than walk into water.
+            v.path.clear();
+            end_task(v, ctx.claims);
+        }
     }
     if let Some(n) = v.next {
         let cost = step_cost(ctx.world, v.tile, n).unwrap_or(10).max(1);

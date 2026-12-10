@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ai::Task;
-use crate::config::{NameParts, VillagerConfig};
+use crate::config::{NameParts, SimConfig, VillagerConfig};
 use crate::rng::SplitMix64;
 
 /// Needs run 0..=NEED_MAX, where NEED_MAX is fully satisfied.
@@ -108,6 +108,17 @@ pub struct Villager {
     /// render interpolation. Derived, so not saved or hashed.
     #[serde(skip)]
     pub prev_fp: (i32, i32),
+    /// Parent ids, lower first; None for the founding band and travelers.
+    pub parents: [Option<u32>; 2],
+    pub partner: Option<u32>,
+    /// Children born to this villager (including any no longer here).
+    pub children: u32,
+    /// Consecutive ticks with the food need at zero.
+    pub hungry_ticks: u32,
+    /// Finished chats per acquaintance: (villager id, count).
+    pub affinity: Vec<(u32, u32)>,
+    /// First tick this villager may have another child.
+    pub birth_ready_tick: u64,
 }
 
 impl Villager {
@@ -139,6 +150,12 @@ impl Villager {
             sleeping: false,
             failed_targets: Vec::new(),
             prev_fp: (0, 0),
+            parents: [None, None],
+            partner: None,
+            children: 0,
+            hungry_ticks: 0,
+            affinity: Vec::new(),
+            birth_ready_tick: 0,
         };
         v.prev_fp = v.fp(world_w);
         v
@@ -157,6 +174,27 @@ impl Villager {
         let days = self.age_days_at_spawn as u64
             + tick.saturating_sub(self.spawn_tick) / u64::from(ticks_per_day.max(1));
         (days / u64::from(DAYS_PER_YEAR_DEFAULT)) as u32
+    }
+
+    /// Under `life.adult_age`: children play, eat, and sleep but never work.
+    pub fn is_child(&self, tick: u64, cfg: &SimConfig) -> bool {
+        self.age_years(tick, cfg.time.ticks_per_day) < cfg.life.adult_age
+    }
+
+    /// Count a finished chat with `other`. A full list forgets its weakest
+    /// acquaintance (lowest count, then lowest id) to make room.
+    pub(crate) fn bump_affinity(&mut self, other: u32, slots: u32) {
+        if let Some(e) = self.affinity.iter_mut().find(|e| e.0 == other) {
+            e.1 = e.1.saturating_add(1);
+            return;
+        }
+        if self.affinity.len() >= slots as usize
+            && let Some(i) = (0..self.affinity.len()).min_by_key(|&i| self.affinity[i])
+        {
+            self.affinity.swap_remove(i);
+        }
+        self.affinity.push((other, 1));
+        self.affinity.sort_unstable();
     }
 
     pub fn has_trait(&self, t: Trait) -> bool {

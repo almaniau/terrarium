@@ -36,6 +36,10 @@ fn bench_command(sim: &SimState, n: u64) -> Command {
 }
 
 pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
+    // Hold the population steady so the timings measure the requested size.
+    let mut held = cfg.clone();
+    held.life.enabled = false;
+    let cfg = &held;
     let t = Instant::now();
     let mut sim = SimState::new(seed, cfg).expect("embedded config produces a valid world");
     let gen_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -108,7 +112,7 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         .filter(|v| v.need(NeedKind::Food) == 0)
         .count();
     let huts = sim.buildings.iter().filter(|b| b.complete()).count();
-    println!("terrarium bench (M3: villagers, camp, huts, powers)");
+    println!("terrarium bench (M4: villagers, camp, huts, powers; births and deaths off)");
     println!("  seed               {seed}");
     println!(
         "  world              {}x{}",

@@ -118,7 +118,11 @@ fn children_never_gather_haul_or_build() {
             assert!(
                 !matches!(
                     v.task.action,
-                    Action::Forage | Action::Chop | Action::Quarry | Action::Deliver | Action::Build
+                    Action::Forage
+                        | Action::Chop
+                        | Action::Quarry
+                        | Action::Deliver
+                        | Action::Build
                 ),
                 "child {} is {:?}",
                 v.id,
@@ -208,7 +212,11 @@ fn no_births_without_spare_food() {
 fn no_births_or_deaths_when_life_is_off() {
     let (mut cfg, mut s, a, b) = ready_couple(42);
     cfg.life.enabled = false;
-    let elder = s.villagers.iter().position(|v| v.id != a && v.id != b).unwrap();
+    let elder = s
+        .villagers
+        .iter()
+        .position(|v| v.id != a && v.id != b)
+        .unwrap();
     set_age(&mut s, elder, cfg.life.max_age + 1);
     let n = s.villagers.len();
     next_day(&mut s, &cfg);
@@ -301,8 +309,13 @@ fn chronicle_opens_with_the_founding() {
 #[test]
 fn chronicle_marks_each_new_year() {
     let (cfg, mut s) = new_sim(42);
+    // First tick of year 2 (the clock starts mid-morning, so it is not a
+    // whole number of days from tick 0).
     let year = u64::from(DAYS_PER_YEAR_DEFAULT) * day_ticks(&cfg);
-    s.tick = year - 2_000;
+    let boundary = (year - day_ticks(&cfg)..year)
+        .find(|&t| time::calendar(t, &cfg.time).year == 2)
+        .unwrap();
+    s.tick = boundary - 1_000;
     steps(&mut s, &cfg, 3_000);
     let years: Vec<u32> = s
         .chronicle
@@ -394,7 +407,10 @@ fn soak(seed: u64) {
     let start = s.villagers.len();
     for day in 0..u64::from(DAYS_PER_YEAR_DEFAULT) * 3 {
         steps(&mut s, &cfg, day_ticks(&cfg));
-        assert!(!s.villagers.is_empty(), "seed {seed}: died out on day {day}");
+        assert!(
+            !s.villagers.is_empty(),
+            "seed {seed}: died out on day {day}"
+        );
     }
     let n = s.villagers.len();
     assert!(

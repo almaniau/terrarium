@@ -192,6 +192,7 @@ const TIME_RON: &str = include_str!("../../../data/time.ron");
 const VILLAGERS_RON: &str = include_str!("../../../data/villagers.ron");
 const BUILDINGS_RON: &str = include_str!("../../../data/buildings.ron");
 const POWERS_RON: &str = include_str!("../../../data/powers.ron");
+const LIFE_RON: &str = include_str!("../../../data/life.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -357,6 +358,59 @@ impl PowersConfig {
     }
 }
 
+/// Births, partners, aging, and leaving (`data/life.ron`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct LifeConfig {
+    pub enabled: bool,
+    pub adult_age: u32,
+    pub elder_age: u32,
+    pub max_age: u32,
+    pub elder_daily_ppm: u32,
+    pub oldest_daily_ppm: u32,
+    pub partner_chats: u32,
+    pub affinity_slots: u32,
+    pub birth_min_age: u32,
+    pub birth_max_age: u32,
+    pub birth_daily_ppm: u32,
+    pub birth_cooldown_days: u32,
+    pub birth_food_per_villager: u32,
+    pub child_food_decay_pct: u32,
+    pub leave_after_hungry_days: u32,
+}
+
+impl LifeConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let f = "life.ron";
+        if !(self.adult_age <= self.birth_min_age
+            && self.birth_min_age <= self.birth_max_age
+            && self.birth_max_age < self.elder_age
+            && self.elder_age < self.max_age)
+        {
+            return Err(invalid(
+                f,
+                "ages must satisfy adult <= birth_min <= birth_max < elder < max",
+            ));
+        }
+        if self.elder_daily_ppm > self.oldest_daily_ppm || self.oldest_daily_ppm >= 1_000_000 {
+            return Err(invalid(
+                f,
+                "need elder_daily_ppm <= oldest_daily_ppm < 1000000",
+            ));
+        }
+        if self.birth_daily_ppm > 1_000_000 {
+            return Err(invalid(f, "birth_daily_ppm must be <= 1000000"));
+        }
+        if self.partner_chats == 0 || self.affinity_slots == 0 || self.leave_after_hungry_days == 0
+        {
+            return Err(invalid(
+                f,
+                "partner_chats, affinity_slots, and leave_after_hungry_days must be > 0",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Everything the sim needs besides its own state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimConfig {
@@ -366,6 +420,7 @@ pub struct SimConfig {
     pub villagers: VillagerConfig,
     pub buildings: BuildingConfig,
     pub powers: PowersConfig,
+    pub life: LifeConfig,
 }
 
 impl SimConfig {
@@ -377,6 +432,7 @@ impl SimConfig {
             villagers: parse_ron(VILLAGERS_RON, "villagers.ron")?,
             buildings: parse_ron(BUILDINGS_RON, "buildings.ron")?,
             powers: parse_ron(POWERS_RON, "powers.ron")?,
+            life: parse_ron(LIFE_RON, "life.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -420,7 +476,8 @@ impl SimConfig {
                 "hut capacity, work_ticks, and plan_every_ticks must be > 0",
             ));
         }
-        self.powers.validate()
+        self.powers.validate()?;
+        self.life.validate()
     }
 }
 

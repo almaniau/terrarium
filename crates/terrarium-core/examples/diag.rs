@@ -39,11 +39,17 @@ fn main() {
                 .count();
             let homes = s.villagers.iter().filter(|v| v.home.is_some()).count();
             println!(
-                "day {:>2} {:02}:{:02} {:?}  food {:>3} rest {:>3} shelter {:>3} social {:>3} weak {weak:>3} | stock f{} w{} s{} | huts {}/{} housed {homes} | queue {}",
+                "day {:>2} {:02}:{:02} {:?}  pop {:>3} kids {:>2} pairs {:>2}  food {:>3} rest {:>3} shelter {:>3} social {:>3} weak {weak:>3} | stock f{} w{} s{} | huts {}/{} housed {homes} | queue {}",
                 c.day,
                 c.minute_of_day / 60,
                 c.minute_of_day % 60,
                 c.season,
+                n,
+                s.villagers
+                    .iter()
+                    .filter(|v| v.is_child(s.tick, &cfg))
+                    .count(),
+                s.villagers.iter().filter(|v| v.partner.is_some()).count() / 2,
                 avg(NeedKind::Food),
                 avg(NeedKind::Rest),
                 avg(NeedKind::Shelter),
@@ -57,6 +63,21 @@ fn main() {
             );
         }
     }
+    let mut kinds: BTreeMap<&str, u32> = BTreeMap::new();
+    for e in s.chronicle.entries() {
+        let k = match e.event {
+            terrarium_core::chronicle::Event::Founded { .. } => "founded",
+            terrarium_core::chronicle::Event::RecordsBegin => "records begin",
+            terrarium_core::chronicle::Event::NewYear { .. } => "new year",
+            terrarium_core::chronicle::Event::Born { .. } => "born",
+            terrarium_core::chronicle::Event::Partnered { .. } => "partnered",
+            terrarium_core::chronicle::Event::Died { .. } => "died",
+            terrarium_core::chronicle::Event::Left { .. } => "left",
+            terrarium_core::chronicle::Event::Arrived { .. } => "arrived",
+        };
+        *kinds.entry(k).or_default() += 1;
+    }
+    println!("chronicle {kinds:?}");
     let el = t0.elapsed().as_secs_f64();
     let total: u64 = acts.values().sum();
     for (k, v) in &acts {

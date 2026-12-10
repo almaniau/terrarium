@@ -137,6 +137,7 @@ pub struct Ctx<'a> {
     pub claims: &'a mut [u32],
     pub path_queue: &'a mut VecDeque<PathRequest>,
     pub cfg: &'a SimConfig,
+    pub tick: u64,
     pub cal: Calendar,
     pub night: bool,
     pub population: u32,
@@ -216,7 +217,15 @@ pub fn update_needs(v: &mut Villager, ctx: &Ctx, nearby_others: bool) {
     if winter {
         food = food * vc.winter_food_decay_pct / 100;
     }
+    if v.is_child(ctx.tick, cfg) {
+        food = food * cfg.life.child_food_decay_pct / 100;
+    }
     sub_need(v, NeedKind::Food, food);
+    v.hungry_ticks = if v.need(NeedKind::Food) == 0 {
+        v.hungry_ticks.saturating_add(1)
+    } else {
+        0
+    };
 
     let in_hut = home_building(v, ctx.buildings).is_some_and(|b| b.tile == v.tile);
     if v.sleeping {
@@ -265,6 +274,13 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
     let food_def = v.deficit(NeedKind::Food);
     let carrying_food = matches!(v.carrying, Some((Good::Food, n)) if n > 0);
     let carrying_other = matches!(v.carrying, Some((g, _)) if g != Good::Food);
+    if matches!(
+        a,
+        Action::Forage | Action::Chop | Action::Quarry | Action::Deliver | Action::Build
+    ) && v.is_child(ctx.tick, cfg)
+    {
+        return None;
+    }
     let base = match a {
         Action::Idle => return None,
         Action::Eat => {
@@ -718,6 +734,9 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             add_need(v, NeedKind::Social, vc.chat_restore);
             v.task.timer = v.task.timer.saturating_sub(1);
             if v.task.timer == 0 {
+                if let Some(p) = v.task.partner {
+                    v.bump_affinity(p, cfg.life.affinity_slots);
+                }
                 end_task(v, ctx.claims);
             }
         }

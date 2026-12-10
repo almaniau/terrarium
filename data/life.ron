@@ -1,0 +1,37 @@
+// Life cycle (M4). Ages are in years of 28 in-game days; one day is 20 real
+// minutes by default, so a child grows up in about 6 real days.
+(
+    // Off: no partnering, births, deaths, or leaving (the benchmark uses this
+    // to hold its population steady).
+    enabled: true,
+    adult_age: 16,
+
+    // Old age, checked once a day. The daily chance rises linearly from
+    // elder_daily_ppm at elder_age to oldest_daily_ppm the year before
+    // max_age; nobody lives past max_age.
+    elder_age: 60,
+    max_age: 85,
+    elder_daily_ppm: 500,
+    oldest_daily_ppm: 20000,
+
+    // Finished chats with the same villager before two adults pair up, and
+    // how many acquaintances each villager remembers.
+    partner_chats: 6,
+    affinity_slots: 4,
+
+    // A couple may have a child when both are within these ages, the birth
+    // spacing has passed, one of them has a home, and the camp holds at
+    // least birth_food_per_villager food per villager.
+    birth_min_age: 18,
+    birth_max_age: 45,
+    birth_daily_ppm: 120000,
+    birth_cooldown_days: 28,
+    birth_food_per_villager: 4,
+
+    // Children eat less.
+    child_food_decay_pct: 60,
+
+    // A villager with no food for this many days in a row leaves to seek a
+    // better place (no one starves to death).
+    leave_after_hungry_days: 3,
+)

@@ -603,6 +603,10 @@ mod tests {
     #[test]
     fn rejects_unknown_and_bad_values() {
         assert!(parse("--wat").is_err());
+        let a = parse("--southern --dev").unwrap();
+        assert!(a.southern && a.dev);
+        let a = parse("--new").unwrap();
+        assert!(!a.southern && !a.dev);
         assert!(parse("--seed abc").is_err());
         assert!(parse("--seed").is_err());
         assert!(parse("--villagers many").is_err());

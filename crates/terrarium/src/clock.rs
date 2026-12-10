@@ -61,6 +61,49 @@ impl SimClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use terrarium_core::SimConfig;
+    use terrarium_core::time::{Hemisphere, WorldClock};
+
+    const GAP: u64 = 600;
+    const EXTRA: u32 = 50;
+
+    #[test]
+    fn on_time_the_frame_runs_as_planned() {
+        let k = keep_up(1_000, 1_002, 2, GAP, EXTRA);
+        assert_eq!(k, KeepUp { rest_to: None, steps: 2 });
+    }
+
+    #[test]
+    fn a_little_behind_catches_up_over_a_few_frames() {
+        let k = keep_up(1_000, 1_300, 2, GAP, EXTRA);
+        assert_eq!(k, KeepUp { rest_to: None, steps: 2 + EXTRA });
+        let k = keep_up(1_000, 1_010, 2, GAP, EXTRA);
+        assert_eq!(k.steps, 10, "never past the clock");
+    }
+
+    #[test]
+    fn far_behind_rests_up_to_the_clock() {
+        // A save from yesterday, or the computer slept.
+        let k = keep_up(1_000, 900_000, 2, GAP, EXTRA);
+        assert_eq!(k, KeepUp { rest_to: Some(899_998), steps: 2 });
+    }
+
+    #[test]
+    fn ahead_of_the_clock_runs_as_planned() {
+        // Developer speed-up runs the world into the future.
+        let k = keep_up(5_000, 1_000, 8, GAP, EXTRA);
+        assert_eq!(k, KeepUp { rest_to: None, steps: 8 });
+    }
+
+    #[test]
+    fn real_ticks_count_milliseconds() {
+        let cfg = SimConfig::embedded().unwrap();
+        let c = WorldClock::starting_at(1_000_000, 0, Hemisphere::North);
+        assert_eq!(real_tick(&c, 1_000_000_000, &cfg.time), 0);
+        assert_eq!(real_tick(&c, 1_000_000_250, &cfg.time), 2);
+        assert_eq!(real_tick(&c, 1_000_003_600, &cfg.time), 36);
+        assert_eq!(real_tick(&c, 999_000_000, &cfg.time), 0);
+    }
 
     #[test]
     fn ticks_at_fixed_rate_regardless_of_frame_rate() {

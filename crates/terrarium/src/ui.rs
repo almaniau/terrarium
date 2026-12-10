@@ -668,6 +668,23 @@ mod tests {
     const SMALL: Vec2 = Vec2::new(640.0, 360.0);
 
     #[test]
+    fn speed_controls_are_for_developers_only() {
+        let full = Layout::new(SCREEN, 2.0, false);
+        let l = Layout::new(SCREEN, 2.0, false).with_speed_controls(false);
+        for b in full.buttons {
+            let c = b.point() + b.size() * 0.5;
+            assert!(!matches!(
+                l.click(c),
+                Some(UiAction::SetSpeed(_) | UiAction::TogglePause)
+            ));
+        }
+        assert!(l.text_limit() > full.text_limit(), "the date gets the room");
+        assert!(l.text_limit() <= SCREEN.x);
+        let dev = Layout::new(SCREEN, 2.0, false).with_speed_controls(true);
+        assert_eq!(dev.buttons, full.buttons);
+    }
+
+    #[test]
     fn speeds_are_one_two_and_four_times() {
         assert_eq!(SPEEDS, [1, 2, 4]);
     }

@@ -168,6 +168,7 @@ pub fn building_lines(sim: &SimState, b: &Building, cfg: &SimConfig) -> Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use terrarium_core::time::{Hemisphere, WorldClock};
     use terrarium_core::camp::{Building, BuildingKind};
     use terrarium_core::chronicle::{Entry, Event};
     use terrarium_core::settlement::{Settlement, Tier};
@@ -254,21 +255,43 @@ mod tests {
         }
     }
 
+    /// 2026-12-10 15:45 local, five hours west of UTC.
+    fn december_clock() -> WorldClock {
+        let utc = time::days_from_civil(2026, 12, 10) * 86_400 + 20 * 3600 + 45 * 60;
+        WorldClock::starting_at(utc, -5 * 3600, Hemisphere::North)
+    }
+
     #[test]
     fn chronicle_lines_lead_with_the_date() {
         let cfg = SimConfig::embedded().unwrap();
-        let tpd = u64::from(cfg.time.ticks_per_day);
-        let dps = u64::from(cfg.time.days_per_season);
-        assert_eq!(date_label(0, &cfg.time), "Year 1, Spring 1");
-        assert_eq!(date_label(dps * tpd, &cfg.time), "Year 1, Summer 1");
+        let c = december_clock();
+        assert_eq!(date_label(0, &c, &cfg.time), "Dec 10, 2026");
+        let day = u64::from(cfg.time.ticks_per_day);
+        assert_eq!(date_label(30 * day, &c, &cfg.time), "Jan 9, 2027");
         let e = Entry {
             tick: 0,
             event: Event::Founded { camp: 0 },
         };
         assert_eq!(
-            chronicle_line(&e, &cfg.time),
-            "Year 1, Spring 1: The band made camp"
+            chronicle_line(&e, &c, &cfg.time),
+            "Dec 10, 2026: The band made camp"
         );
+    }
+
+    #[test]
+    fn times_read_like_a_wall_clock() {
+        assert_eq!(time_label(15 * 60 + 45), "3:45 PM");
+        assert_eq!(time_label(9 * 60 + 5), "9:05 AM");
+        assert_eq!(time_label(0), "12:00 AM");
+        assert_eq!(time_label(12 * 60), "12:00 PM");
+        assert_eq!(time_label(23 * 60 + 59), "11:59 PM");
+    }
+
+    #[test]
+    fn the_top_bar_shows_weekday_date_time_and_season() {
+        let cfg = SimConfig::embedded().unwrap();
+        let cal = december_clock().calendar(0, &cfg.time);
+        assert_eq!(top_date_text(&cal), "Thu, Dec 10, 2026  3:45 PM  Winter");
     }
 
     #[test]

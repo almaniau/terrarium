@@ -408,8 +408,9 @@ fn v3_save_keeps_player_state_exactly() {
     let cfg = SimConfig::embedded().unwrap();
     let loaded = save::decode(V3_FIXTURE, &cfg).expect("v3 fixture must load");
     let mut s = loaded.sim;
-    // Printed by examples/write_fixture.rs when the fixture was made.
-    assert_eq!(s.hash(), 0x3E02_1736_8F4C_35A3);
+    // Printed by examples/write_fixture.rs when the fixture was made. (The
+    // whole-sim hash changed in v4, which adds lineage and the chronicle.)
+    assert_eq!(s.world.hash(), 0x19F7_F420_8E3A_F940);
     assert_eq!(s.player.influence(), 36);
     assert_eq!(s.player.effects().len(), 1, "blessing still active");
     assert_eq!(

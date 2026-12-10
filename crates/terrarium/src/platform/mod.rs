@@ -50,6 +50,10 @@ pub fn initial_window_size(logical_w: i32, logical_h: i32) -> (i32, i32) {
 
 /// Scale `(w, h)` by `scale`, then shrink (keeping aspect) to fit 80% of
 /// `screen`. Never returns less than the logical size's half.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the Windows backend sizes windows itself")
+)]
 pub fn fit_window(w: i32, h: i32, scale: f32, screen: (i32, i32)) -> (i32, i32) {
     let (mut fw, mut fh) = (w as f32 * scale.max(1.0), h as f32 * scale.max(1.0));
     if screen.0 > 0 && screen.1 > 0 {

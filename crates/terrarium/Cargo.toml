@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 macroquad = { version = "0.4.16", default-features = false }
 memory-stats = "1.2.0"

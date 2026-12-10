@@ -6,7 +6,7 @@ use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::settlement::Settlement;
 use terrarium_core::terrain::Terrain;
-use terrarium_core::time::{self, TimeConfig};
+use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
 use terrarium_core::villager::Villager;
 use terrarium_core::{SimConfig, SimState};
 
@@ -32,15 +32,48 @@ pub fn event_text(e: &Event) -> String {
     }
 }
 
-/// "Year 2, Summer 3" for a tick.
-pub fn date_label(tick: u64, t: &TimeConfig) -> String {
-    let c = time::calendar(tick, t);
-    format!("Year {}, {} {}", c.year, c.season.name(), c.day_of_season)
+/// "Dec 10, 2026".
+fn date_text(d: &Date) -> String {
+    format!("{} {}, {}", d.month_name(), d.day, d.year)
+}
+
+/// The local date at `tick`, as the player's calendar shows it.
+pub fn date_label(tick: u64, clock: &WorldClock, t: &TimeConfig) -> String {
+    date_text(&clock.calendar(tick, t).date)
+}
+
+/// "3:45 PM" for a minute of the day.
+pub fn time_label(minute_of_day: u32) -> String {
+    let (h, m) = ((minute_of_day / 60) % 24, minute_of_day % 60);
+    let (h12, half) = match h {
+        0 => (12, "AM"),
+        1..=11 => (h, "AM"),
+        12 => (12, "PM"),
+        _ => (h - 12, "PM"),
+    };
+    format!("{h12}:{m:02} {half}")
+}
+
+/// "Thu" for a date (1970-01-01 was a Thursday).
+fn weekday(d: &Date) -> &'static str {
+    const NAMES: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    NAMES[time::days_from_civil(d.year, d.month, d.day).rem_euclid(7) as usize]
+}
+
+/// "Thu, Dec 10, 2026  3:45 PM  Winter" for the top bar.
+pub fn top_date_text(c: &Calendar) -> String {
+    format!(
+        "{}, {}  {}  {}",
+        weekday(&c.date),
+        date_text(&c.date),
+        time_label(c.minute_of_day),
+        c.season.name()
+    )
 }
 
 /// A dated chronicle line.
-pub fn chronicle_line(e: &Entry, t: &TimeConfig) -> String {
-    format!("{}: {}", date_label(e.tick, t), event_text(&e.event))
+pub fn chronicle_line(e: &Entry, clock: &WorldClock, t: &TimeConfig) -> String {
+    format!("{}: {}", date_label(e.tick, clock, t), event_text(&e.event))
 }
 
 /// "Fernley (Hamlet)" for the top bar.
@@ -168,10 +201,10 @@ pub fn building_lines(sim: &SimState, b: &Building, cfg: &SimConfig) -> Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use terrarium_core::time::{Hemisphere, WorldClock};
     use terrarium_core::camp::{Building, BuildingKind};
     use terrarium_core::chronicle::{Entry, Event};
     use terrarium_core::settlement::{Settlement, Tier};
+    use terrarium_core::time::{Hemisphere, WorldClock};
     use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
     use terrarium_core::{SimConfig, SimState};
 

@@ -39,9 +39,11 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 ## 5. Systems
 
 ### 5.1 Time
-- Real-time clock tied to the system clock (Animal Crossing style). One in-game day = configurable real minutes (default 20).
-- Seasons cycle (spring, summer, autumn, winter) and affect crops, weather, and villager behavior.
-- Offline progression: on launch, simulate elapsed time in fast-forward with a cap (default 24 in-game days) and show a "While you were away" summary.
+- Real-time clock tied to the system clock (Animal Crossing style, decided in M5). One in-game day is one real day: the world shows the player's local date and time, and the game day turns at 05:00.
+- Seasons follow the calendar months (March to May is spring in the north; a hemisphere setting flips them) and affect crops, weather, and villager behavior. Winter slows growth rather than stopping it.
+- Pace: the sim ticks 10 times a second so villagers walk at normal speed, but needs, work, and the land advance every 7.2 seconds, so a real day holds the same amount of living at any tick rate. Life (aging, partnering, births) runs hourly: a life year is 28 hours, so a child grows up in about 19 days.
+- Offline progression (M5b): on launch, simulate the last hours away (up to 12, fewer for large populations so it stays under about 20 seconds), run earlier days as quiet days (daily growth and life events only, up to 30), and let the world simply rest beyond that. Show a "While you were away" letter.
+- Speed controls are for developers only (`--dev`): the world keeps the player's time.
 
 ### 5.2 World
 - Tile grid, default 256x256, chunked for culling and dirty-region rendering.
@@ -82,7 +84,7 @@ No direct control of villagers. Influence nudges; villagers decide.
 - Camera: mouse drag or WASD to pan, scroll to zoom, double-click to center.
 - Click a villager or building to inspect (small side panel).
 - Bottom bar: influence powers. Top bar: date, season, population, era, influence.
-- Speed controls: pause, 1x, 2x, 4x.
+- Speed controls: pause, 1x, 2x, 4x, for developers only (`--dev`).
 - Overlays toggle: resources, happiness, territory.
 - Cozy, readable art style. Soft palette. Day/night tint.
 
@@ -134,6 +136,6 @@ Multiplayer, mods, combat simulation, 3D, audio beyond simple optional ambient s
 
 ## 12. Open questions for the planner to raise
 
-- Default world size and day length (balance vs. performance).
+- Default world size and day length (balance vs. performance). Day length: decided in M5, one real day.
 - Whether offline catch-up should be capped harder to keep launch time under 2 seconds.
 - Whether to add an optional "desktop companion" mode (small always-on-top window) after v1.

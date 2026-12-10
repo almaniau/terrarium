@@ -16,7 +16,9 @@ use terrarium_core::{SimConfig, SimState};
 use crate::font::{ADVANCE, Font, LINE};
 use crate::naming::NameEntry;
 use crate::render::entities::{good_color, shirt};
-use crate::story::{building_lines, chronicle_line, fit_chars, lineage_lines, settlement_text};
+use crate::story::{
+    building_lines, chronicle_line, fit_chars, lineage_lines, settlement_text, top_date_text,
+};
 
 /// Speed multipliers for the 1, 2, 3 keys and the speed buttons.
 pub const SPEEDS: [u32; 3] = [1, 2, 4];
@@ -215,6 +217,16 @@ impl Layout {
             || self.over_chronicle(p)
     }
 
+    /// Show the pause and speed buttons (developers only: the world keeps
+    /// the player's time). Hidden, they take no room and no clicks.
+    pub fn with_speed_controls(mut self, shown: bool) -> Self {
+        if !shown {
+            let edge = Rect::new(self.bar.w, 0.0, 0.0, 0.0);
+            self.buttons = [edge; 4];
+        }
+        self
+    }
+
     /// Right edge for top bar text (the speed buttons start after it).
     pub fn text_limit(&self) -> f32 {
         self.buttons[0].x - self.pad
@@ -312,15 +324,10 @@ impl Ui {
                     self.text.push_str(&settlement_text(&sim.settlement));
                     Ok(())
                 }
-                2 => write!(
-                    self.text,
-                    "Year {}  {} {}  {:02}:{:02}",
-                    cal.year,
-                    cal.season.name(),
-                    cal.day_of_season,
-                    cal.minute_of_day / 60,
-                    cal.minute_of_day % 60
-                ),
+                2 => {
+                    self.text.push_str(&top_date_text(&cal));
+                    Ok(())
+                }
                 _ => write!(
                     self.text,
                     "Food {}  Wood {}  Stone {}  Housed {housed}",
@@ -336,6 +343,9 @@ impl Ui {
         }
 
         for (i, (b, label)) in l.buttons.iter().zip(BUTTON_LABELS).enumerate() {
+            if b.w <= 0.0 {
+                continue;
+            }
             let on = if i == 0 {
                 speed.is_none()
             } else {
@@ -463,7 +473,7 @@ impl Ui {
 
         let line = LINE * s;
         let (x, mut y) = (p.x + pad + 2.0 * s, p.y + pad);
-        let age = v.age_years(sim.tick, cfg.time.ticks_per_day);
+        let age = v.age_years(sim.tick, &cfg.time);
         self.text.clear();
         let _ = write!(self.text, "{}, age {age}", v.name);
         font.draw(&self.text, x, y, s, TEXT);
@@ -584,7 +594,7 @@ fn draw_chronicle(l: &Layout, font: &Font, sim: &SimState, cfg: &SimConfig, scro
         .into_iter()
         .enumerate()
     {
-        let text = chronicle_line(entries[i], &cfg.time);
+        let text = chronicle_line(entries[i], &sim.clock, &cfg.time);
         let color = if row == 0 && scroll == 0 { TEXT } else { DIM };
         font.draw(&fit_chars(&text, chars), x, y, s, color);
         y += line;

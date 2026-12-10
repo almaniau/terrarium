@@ -26,8 +26,16 @@ fn main() {
         }
     }
     println!("wrote {path} ({} bytes)", bytes.len());
-    println!("tick {}  villagers {}  buildings {}", s.tick, s.villagers.len(), s.buildings.len());
+    println!(
+        "tick {}  villagers {}  buildings {}",
+        s.tick,
+        s.villagers.len(),
+        s.buildings.len()
+    );
     println!("world_hash 0x{:016X}", s.world.hash());
     println!("villager_hash 0x{:016X}", v.finish());
-    println!("camp {:?}", (s.camp.tile, s.camp.food, s.camp.wood, s.camp.stone));
+    println!(
+        "camp {:?}",
+        (s.camp.tile, s.camp.food, s.camp.wood, s.camp.stone)
+    );
 }

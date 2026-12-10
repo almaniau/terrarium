@@ -6,6 +6,7 @@ pub mod camp;
 pub mod config;
 pub mod hash;
 pub mod path;
+pub mod player;
 pub mod rng;
 pub mod save;
 pub mod sim;

@@ -97,7 +97,11 @@ fn unaffordable_command_is_rejected_and_free() {
     s.step(&cfg);
     let outcomes = s.take_outcomes();
     assert_eq!(outcomes.len() as u32, affordable + 1);
-    assert!(outcomes[..affordable as usize].iter().all(|o| o.result.is_ok()));
+    assert!(
+        outcomes[..affordable as usize]
+            .iter()
+            .all(|o| o.result.is_ok())
+    );
     assert_eq!(
         outcomes[affordable as usize].result,
         Err(Rejection::NotEnoughInfluence)
@@ -260,10 +264,7 @@ fn planting_with_nothing_to_plant_is_rejected_and_free() {
     let before = s.player.influence();
     s.command(Command::PlantForest { tile: sea });
     s.step(&cfg);
-    assert_eq!(
-        s.take_outcomes()[0].result,
-        Err(Rejection::NothingToChange)
-    );
+    assert_eq!(s.take_outcomes()[0].result, Err(Rejection::NothingToChange));
     assert!(s.player.influence() >= before);
 }
 
@@ -346,7 +347,10 @@ fn bless_speeds_regrowth_near_camp_only_and_expires() {
         &cfg,
         u64::from(cfg.powers.bless.duration_days) * day,
     );
-    assert!(blessed.player.effects().is_empty(), "blessing never expired");
+    assert!(
+        blessed.player.effects().is_empty(),
+        "blessing never expired"
+    );
 }
 
 // ---------------------------------------------------------------- saves

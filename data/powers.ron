@@ -1,0 +1,27 @@
+// Player influence and powers (M3). Influence is whole points; regeneration
+// is per in-game day and exact (no rounding drift).
+(
+    influence: (
+        start: 50,
+        cap: 100,
+        base_per_day: 48,
+        per_villager_per_day: 6,
+    ),
+    // Every power needs exactly one entry. cooldown_ticks counts sim ticks
+    // (12000 = one in-game day).
+    powers: [
+        (kind: Terraform, cost: 10, cooldown_ticks: 0),
+        (kind: Forest, cost: 15, cooldown_ticks: 0),
+        (kind: Cache, cost: 20, cooldown_ticks: 0),
+        (kind: Bless, cost: 30, cooldown_ticks: 24000),
+        (kind: Traveler, cost: 50, cooldown_ticks: 12000),
+    ],
+    // Elevation change at the brush center; falls off to 1 at the edge.
+    terraform: (radius: 3, step: 24),
+    forest: (radius: 3),
+    cache: (food: 20, wood: 20, stone: 10),
+    // Berries within `radius` tiles of the camp regrow at regrow_pct %.
+    bless: (radius: 24, duration_days: 2, regrow_pct: 300),
+    // Travelers arrive on a coastal tile this far (tiles) from the camp.
+    traveler: (min_dist: 12, max_dist: 60),
+)

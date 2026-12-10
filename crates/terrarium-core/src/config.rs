@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::ai::Action;
+use crate::player::{POWERS, PowerKind};
 use crate::terrain::{Resource, Terrain};
 use crate::time::TimeConfig;
 use crate::villager::{NeedKind, Trait};
@@ -190,6 +191,7 @@ const ECOLOGY_RON: &str = include_str!("../../../data/ecology.ron");
 const TIME_RON: &str = include_str!("../../../data/time.ron");
 const VILLAGERS_RON: &str = include_str!("../../../data/villagers.ron");
 const BUILDINGS_RON: &str = include_str!("../../../data/buildings.ron");
+const POWERS_RON: &str = include_str!("../../../data/powers.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -254,6 +256,107 @@ impl EcologyConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct InfluenceConfig {
+    pub start: u32,
+    pub cap: u32,
+    pub base_per_day: u32,
+    pub per_villager_per_day: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PowerDef {
+    pub kind: PowerKind,
+    pub cost: u32,
+    pub cooldown_ticks: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct TerraformConfig {
+    pub radius: u32,
+    pub step: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ForestPowerConfig {
+    pub radius: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct CacheConfig {
+    pub food: u32,
+    pub wood: u32,
+    pub stone: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct BlessConfig {
+    pub radius: u32,
+    pub duration_days: u32,
+    pub regrow_pct: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct TravelerConfig {
+    pub min_dist: u32,
+    pub max_dist: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PowersConfig {
+    pub influence: InfluenceConfig,
+    pub powers: Vec<PowerDef>,
+    pub terraform: TerraformConfig,
+    pub forest: ForestPowerConfig,
+    pub cache: CacheConfig,
+    pub bless: BlessConfig,
+    pub traveler: TravelerConfig,
+}
+
+impl PowersConfig {
+    fn def(&self, kind: PowerKind) -> &PowerDef {
+        self.powers
+            .iter()
+            .find(|d| d.kind == kind)
+            .expect("validated: every power has a definition")
+    }
+
+    /// Influence points the power costs.
+    pub fn cost(&self, kind: PowerKind) -> u32 {
+        self.def(kind).cost
+    }
+
+    pub fn cooldown_ticks(&self, kind: PowerKind) -> u32 {
+        self.def(kind).cooldown_ticks
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let f = "powers.ron";
+        let i = &self.influence;
+        if i.cap == 0 || i.start > i.cap {
+            return Err(invalid(f, "influence needs cap > 0 and start <= cap"));
+        }
+        for k in POWERS {
+            if self.powers.iter().filter(|d| d.kind == k).count() != 1 {
+                return Err(invalid(f, "every power needs exactly one entry"));
+            }
+        }
+        if self.terraform.radius == 0 || self.terraform.step == 0 || self.forest.radius == 0 {
+            return Err(invalid(
+                f,
+                "terraform and forest radius and step must be > 0",
+            ));
+        }
+        if self.bless.radius == 0 || self.bless.duration_days == 0 {
+            return Err(invalid(f, "bless radius and duration must be > 0"));
+        }
+        if self.traveler.min_dist == 0 || self.traveler.max_dist < self.traveler.min_dist {
+            return Err(invalid(f, "traveler needs 0 < min_dist <= max_dist"));
+        }
+        Ok(())
+    }
+}
+
 /// Everything the sim needs besides its own state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SimConfig {
@@ -262,6 +365,7 @@ pub struct SimConfig {
     pub time: TimeConfig,
     pub villagers: VillagerConfig,
     pub buildings: BuildingConfig,
+    pub powers: PowersConfig,
 }
 
 impl SimConfig {
@@ -272,6 +376,7 @@ impl SimConfig {
             time: parse_ron(TIME_RON, "time.ron")?,
             villagers: parse_ron(VILLAGERS_RON, "villagers.ron")?,
             buildings: parse_ron(BUILDINGS_RON, "buildings.ron")?,
+            powers: parse_ron(POWERS_RON, "powers.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -315,7 +420,7 @@ impl SimConfig {
                 "hut capacity, work_ticks, and plan_every_ticks must be > 0",
             ));
         }
-        Ok(())
+        self.powers.validate()
     }
 }
 

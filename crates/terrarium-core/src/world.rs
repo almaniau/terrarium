@@ -271,6 +271,46 @@ impl World {
         }
     }
 
+    /// Set a tile's elevation. Hillshade reads the north-west neighbor, so
+    /// the south-east neighbor's chunk is redrawn too.
+    pub fn set_elevation(&mut self, idx: usize, e: u8) {
+        if self.elevation[idx] == e {
+            return;
+        }
+        self.elevation[idx] = e;
+        self.touch(idx);
+        let (x, y) = self.xy(idx);
+        if x + 1 < self.width && y + 1 < self.height {
+            self.touch(self.idx(x + 1, y + 1));
+        }
+    }
+
+    /// Remove any resource from the tile (e.g. it flooded).
+    pub fn clear_resource(&mut self, idx: usize) {
+        if self.resource[idx] != Resource::None || self.amount[idx] != 0 {
+            self.edit(idx, |w| {
+                w.resource[idx] = Resource::None;
+                w.amount[idx] = 0;
+            });
+            self.touch(idx);
+        }
+    }
+
+    /// True if the incremental per-chunk availability counts match a full
+    /// recount. For tests and debug checks.
+    pub fn availability_consistent(&self) -> bool {
+        let mut counts = vec![[0u16; 3]; self.avail.len()];
+        for i in 0..self.len() {
+            let f = self.flags(i);
+            for (k, c) in counts[self.chunk_of(i)].iter_mut().enumerate() {
+                if f & (1 << k) != 0 {
+                    *c += 1;
+                }
+            }
+        }
+        counts == self.avail
+    }
+
     /// Turn a tile into forest with `wood` chops available.
     pub fn plant_forest(&mut self, idx: usize, wood: u8) {
         self.edit(idx, |w| w.wood[idx] = wood);

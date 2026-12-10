@@ -12,7 +12,8 @@
 //! `FORMAT_VERSION`, and add an `N => migrate_vN(..)` arm to `decode_body`.
 //!
 //! History: v1 (M1) terrain only. v2 (M2) adds resource amounts, wood,
-//! villagers, the camp, and buildings.
+//! villagers, the camp, and buildings. v3 (M3) appends the player block
+//! (influence, queued commands, cooldowns, effects) after the v2 body.
 
 use std::fs;
 use std::io::{self, Write};
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::SimConfig;
+use crate::player::PlayerState;
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
@@ -29,19 +31,29 @@ use crate::world::{Layers, World, WorldError};
 mod v1;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
 struct SaveRef<'a> {
     saved_at_unix: u64,
     sim: &'a SimState,
+    player: &'a PlayerState,
 }
 
+/// v2 body. `SimState`'s own serialized fields have not changed since v2
+/// (the player block is separate), so it still decodes directly.
 #[derive(Deserialize)]
 struct SaveV2 {
     saved_at_unix: u64,
     sim: SimState,
+}
+
+#[derive(Deserialize)]
+struct SaveV3 {
+    saved_at_unix: u64,
+    sim: SimState,
+    player: PlayerState,
 }
 
 #[derive(Debug)]
@@ -71,7 +83,11 @@ pub enum SaveError {
 }
 
 pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> {
-    let body = postcard::to_stdvec(&SaveRef { saved_at_unix, sim })?;
+    let body = postcard::to_stdvec(&SaveRef {
+        saved_at_unix,
+        sim,
+        player: &sim.player,
+    })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
@@ -112,8 +128,19 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
         1 => migrate_v1(postcard::from_bytes(body)?, cfg)?,
         2 => {
             let s: SaveV2 = postcard::from_bytes(body)?;
+            let mut sim = s.sim;
+            sim.player = PlayerState::new(&cfg.powers);
             Loaded {
-                sim: s.sim,
+                sim,
+                saved_at_unix: s.saved_at_unix,
+            }
+        }
+        3 => {
+            let s: SaveV3 = postcard::from_bytes(body)?;
+            let mut sim = s.sim;
+            sim.player = s.player;
+            Loaded {
+                sim,
                 saved_at_unix: s.saved_at_unix,
             }
         }

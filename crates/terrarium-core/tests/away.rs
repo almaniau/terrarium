@@ -450,7 +450,9 @@ fn coming_back_brings_a_letter_about_the_time_away() {
     let letter: &Letter = s.mailbox.letters().last().unwrap();
     assert!(!letter.read);
     assert_eq!(letter.tick, real_tick);
-    let LetterBody::Away(r) = &letter.body;
+    let LetterBody::Away(r) = &letter.body else {
+        panic!("expected an away letter")
+    };
     assert_eq!((r.from_tick, r.to_tick), (from, real_tick));
     assert_eq!(r.quiet_days, 3);
     assert_eq!(r.simulated_ticks, hours(&cfg, 3));
@@ -567,7 +569,9 @@ fn v7_saves_load_exactly() {
     assert_eq!(loaded.saved_at_unix, 1_796_130_000);
     assert_eq!(s.mailbox.len(), 1, "the fixture holds one letter");
     assert_eq!(s.mailbox.unread(), 1);
-    let LetterBody::Away(r) = &s.mailbox.letters().next().unwrap().body;
+    let LetterBody::Away(r) = &s.mailbox.letters().next().unwrap().body else {
+        panic!("expected an away letter")
+    };
     assert_eq!(
         (r.from_tick, r.to_tick, r.born, r.built),
         (3500, 9500, 1, 1)

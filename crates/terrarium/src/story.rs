@@ -32,6 +32,7 @@ pub fn event_text(e: &Event) -> String {
         Event::SettlementRenamed { old, new } => format!("{old} was renamed {new}"),
         Event::CameOfAge { name, .. } => format!("{name} came of age"),
         Event::BecameElder { name, .. } => format!("{name} became an elder"),
+        Event::Retired { .. } | Event::Helped { .. } => todo!("M7 app: event text"),
     }
 }
 
@@ -119,7 +120,9 @@ pub fn duration_text(ticks: u64, t: &TimeConfig) -> String {
 /// A letter as lines: what changed, what happened, how the time passed,
 /// then the latest notable events, dated.
 pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<String> {
-    let LetterBody::Away(r) = &letter.body;
+    let LetterBody::Away(r) = &letter.body else {
+        todo!("M7 app: villager letters")
+    };
     let mut lines = vec![
         format!(
             "While you were away ({})",

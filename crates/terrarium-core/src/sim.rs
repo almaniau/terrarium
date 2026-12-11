@@ -11,6 +11,7 @@ use crate::camp::{self, Building, Camp};
 use crate::chronicle::{Chronicle, Event};
 use crate::config::{EcologyConfig, SimConfig};
 use crate::hash::Fnv64;
+use crate::neighbors::{self, Neighbors, Personality};
 use crate::path::{Pathfinder, passable};
 use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
 use crate::rng::SplitMix64;
@@ -51,6 +52,9 @@ pub struct SimState {
     /// Letters from time away and the day the last gift was claimed (save
     /// v7+).
     pub mailbox: Mailbox,
+    /// Friendships with the player and open requests (save v8+).
+    #[serde(skip)]
+    pub neighbors: Neighbors,
     /// Influence, queued commands, cooldowns, and lasting effects. Real
     /// state, but saved as its own block after the rest (save format v3) so
     /// v2 saves still decode; `hash()` includes it.
@@ -118,6 +122,7 @@ impl SimState {
             settlement: Settlement::founded(seed, &cfg.settlement),
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         };
@@ -205,6 +210,7 @@ impl SimState {
             settlement: old.settlement,
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -227,6 +233,7 @@ impl SimState {
             settlement: old.settlement,
             clock: old.clock,
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -253,6 +260,7 @@ impl SimState {
             settlement,
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -709,6 +717,23 @@ impl SimState {
             }
         }
         got
+    }
+
+    /// Villager `id`'s personality (from the seed; fixed for life).
+    pub fn personality(&self, id: u32) -> Personality {
+        neighbors::personality(self.seed, id)
+    }
+
+    /// Whole hearts of friendship between the player and villager `id`.
+    pub fn hearts(&self, id: u32, cfg: &SimConfig) -> u32 {
+        todo!("M7: hearts of {id} {}", cfg.neighbors.max_hearts)
+    }
+
+    /// The player drops by villager `id` (opens their panel). Counts once per
+    /// game day per villager. An input, like a command. Returns whether it
+    /// counted.
+    pub fn visit(&mut self, id: u32, cfg: &SimConfig) -> bool {
+        todo!("M7: visit {id} {}", cfg.neighbors.visit_points)
     }
 
     /// A gift waits once per game day (the day turns at the rollover hour).

@@ -94,6 +94,8 @@ pub enum Rejection {
     OutOfBounds,
     NothingToChange,
     NoReachableCoast,
+    /// The town already holds `town_cap` villagers.
+    TownFull,
 }
 
 impl Rejection {
@@ -104,6 +106,7 @@ impl Rejection {
             Rejection::OutOfBounds => "That is beyond the edge of the world",
             Rejection::NothingToChange => "Nothing there would change",
             Rejection::NoReachableCoast => "No shore the camp can reach",
+            Rejection::TownFull => todo!("M7: town full message"),
         }
     }
 }

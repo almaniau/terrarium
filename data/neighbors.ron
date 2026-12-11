@@ -1,0 +1,132 @@
+// Neighbors (M7). One cozy town: everyone is known by name, has a
+// personality, a friendship with the player measured in hearts, a line of
+// chatter each day, and now and then a request the player can answer with a
+// power. Embedded at build time.
+//
+// Chatter and notes are templates: {name} is the villager, {friend} their
+// closest acquaintance (or "everyone"), {town} the settlement, {season} the
+// season in lower case.
+(
+    // Births wait and travelers are turned away once the town holds this
+    // many villagers.
+    town_cap: 16,
+
+    // Friendship with the player, in points. Hearts are whole
+    // points_per_heart, up to max_hearts.
+    points_per_heart: 100,
+    max_hearts: 5,
+    // Dropping by (opening a villager's panel) counts once per game day.
+    visit_points: 10,
+    // Answering a request.
+    request_points: 60,
+
+    // Each game day a new request is asked with this chance, while fewer
+    // than max_open_requests are open. A request stays open request_days
+    // game days, then is quietly let go.
+    request_daily_ppm: 500000,
+    max_open_requests: 2,
+    request_days: 3,
+    // Targeted powers answer a request when aimed this close (tiles) to the
+    // villager's home, or to the camp if they have none.
+    request_radius: 8,
+
+    // Each game day one friend with at least note_min_hearts hearts may
+    // write a note.
+    note_min_hearts: 2,
+    note_daily_ppm: 200000,
+
+    // Exactly one entry per personality. Request weights pick what each
+    // personality tends to ask for.
+    personalities: [
+        (
+            kind: Cheery,
+            requests: [(Trees, 1), (Food, 2), (Land, 1), (Company, 3)],
+            chatter: [
+                "Morning! Isn't {town} looking lovely this {season}?",
+                "I waved at a cloud and I'm fairly sure it waved back.",
+                "{friend} told me the funniest story at supper. I'm still giggling.",
+                "Every day here is a little better than the last one.",
+                "If you ever need a smile, I've got spares!",
+            ],
+            notes: [
+                "Just a note to say hello! Having you look after {town} makes my whole week. {name}",
+                "I saved you the best seat by the fire, in spirit. Warmly, {name}",
+            ],
+        ),
+        (
+            kind: Bookish,
+            requests: [(Trees, 3), (Food, 1), (Land, 2), (Company, 1)],
+            chatter: [
+                "Did you know moss grows thickest on the shady side? I checked.",
+                "I'm writing down everything that happens in {town}. Someone ought to.",
+                "{season} light is best for reading. Don't tell {friend} I said so.",
+                "I counted the trees by the river. Then I counted them again.",
+                "Quiet days are the best days for thinking.",
+            ],
+            notes: [
+                "I pressed a leaf from this {season} between two pages for you. Thank you for your kindness. {name}",
+                "I've begun a history of {town}. You are in it, of course. Respectfully, {name}",
+            ],
+        ),
+        (
+            kind: Gruff,
+            requests: [(Trees, 1), (Food, 3), (Land, 2), (Company, 1)],
+            chatter: [
+                "Hmph. Work won't do itself.",
+                "Too much chatter around here. {friend} is fine, I suppose.",
+                "{season} again. Fine. I'll manage.",
+                "You keep an eye on things. Good. Somebody should.",
+                "Don't make a fuss. I'm doing well enough.",
+            ],
+            notes: [
+                "Thanks. That's all. {name}",
+                "Not one for letters. But you've been good to {town}. {name}",
+            ],
+        ),
+        (
+            kind: Dreamy,
+            requests: [(Trees, 2), (Food, 1), (Land, 3), (Company, 2)],
+            chatter: [
+                "I dreamt the hills were humming. Can you hear them?",
+                "{friend} and I watched the stars until they got sleepy.",
+                "This {season} smells like a story about to begin.",
+                "Sometimes I think the river remembers everyone who crosses it.",
+                "I wonder what's beyond the far hills.",
+            ],
+            notes: [
+                "I saw a shape in the clouds today and thought of you. Drifting your way, {name}",
+                "Last night {town} glowed like a lantern. Did you see it too? {name}",
+            ],
+        ),
+        (
+            kind: Sporty,
+            requests: [(Trees, 1), (Food, 2), (Land, 3), (Company, 2)],
+            chatter: [
+                "Race you to the well! Oh, right. You're everywhere at once.",
+                "Hauled twice my weight in wood today. Feeling great!",
+                "{friend} can't keep up with me. Yet.",
+                "Nothing beats a brisk {season} morning run.",
+                "Stretch first, then work. That's my rule.",
+            ],
+            notes: [
+                "Ran a lap of {town} in your honor this morning. Keep it up! {name}",
+                "You're the best coach a town could ask for. Cheering you on, {name}",
+            ],
+        ),
+        (
+            kind: Gentle,
+            requests: [(Trees, 2), (Food, 2), (Land, 1), (Company, 2)],
+            chatter: [
+                "I left a little bread by {friend}'s door. Don't tell.",
+                "Have you eaten today? I worry about you.",
+                "The {season} flowers are shy this year. I talk to them.",
+                "It's a good place, {town}. We're lucky.",
+                "Rest when you need to. We'll be here.",
+            ],
+            notes: [
+                "I hope you are taking care of yourself as well as you care for us. Gently, {name}",
+                "I planted something small by my door and named it after you. With love, {name}",
+            ],
+        ),
+    ],
+)

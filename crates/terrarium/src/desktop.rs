@@ -123,6 +123,11 @@ impl ModeMachine {
     }
 }
 
+/// Tray menu entries, top to bottom, for the current state.
+pub fn tray_menu(_rendering_paused: bool) -> [(&'static str, Event); 3] {
+    todo!()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub left: i32,
@@ -280,6 +285,22 @@ mod tests {
         m.handle(Event::TrayToggleRendering);
         m.handle(Event::TrayToggleRendering);
         assert!(!m.rendering_paused());
+    }
+
+    #[test]
+    fn tray_menu_offers_play_pause_and_quit() {
+        assert_eq!(
+            tray_menu(false),
+            [
+                ("Play", Event::TrayPlay),
+                ("Pause drawing", Event::TrayToggleRendering),
+                ("Quit", Event::TrayQuit),
+            ]
+        );
+        assert_eq!(
+            tray_menu(true)[1],
+            ("Resume drawing", Event::TrayToggleRendering)
+        );
     }
 
     #[test]

@@ -98,6 +98,8 @@ struct Args {
     bench_villagers: Option<u32>,
     southern: bool,
     dev: bool,
+    /// `--window` or `--wallpaper`: overrides the settings for this run.
+    start_in: Option<settings::StartMode>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -800,6 +802,21 @@ mod tests {
         assert_eq!(
             (a.bench_ticks, a.seed),
             (Some(DEFAULT_BENCH_TICKS), Some(3))
+        );
+    }
+
+    #[test]
+    fn start_mode_flags_override_settings() {
+        use settings::StartMode;
+        assert_eq!(parse("").unwrap().start_in, None);
+        assert_eq!(parse("--window").unwrap().start_in, Some(StartMode::Window));
+        assert_eq!(
+            parse("--wallpaper --seed 1").unwrap().start_in,
+            Some(StartMode::Wallpaper)
+        );
+        assert_eq!(
+            parse("--wallpaper --window").unwrap().start_in,
+            Some(StartMode::Window)
         );
     }
 

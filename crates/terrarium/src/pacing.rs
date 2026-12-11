@@ -38,6 +38,23 @@ impl WindowState {
     }
 }
 
+/// How the game is shown this frame when it lives on the desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WallpaperView {
+    pub fps: u32,
+    /// Covered by another window, or drawing paused from the tray.
+    pub hidden: bool,
+}
+
+/// The frame state from what the OS reports. `wallpaper` wins when set.
+pub fn choose_state(
+    _wallpaper: Option<WallpaperView>,
+    _minimized: bool,
+    _focused: bool,
+) -> WindowState {
+    todo!()
+}
+
 /// Receives miniquad's window events. On every desktop backend miniquad
 /// reports focus loss as `window_minimized_event` and focus gain as
 /// `window_restored_event`, so this tracks focus, not iconification.
@@ -136,6 +153,32 @@ mod tests {
             WindowState::Hidden.frame_interval(),
             Duration::from_millis(200)
         );
+    }
+
+    #[test]
+    fn wallpaper_view_decides_the_state() {
+        let view = |fps, hidden| Some(WallpaperView { fps, hidden });
+        assert_eq!(
+            choose_state(view(15, false), false, false),
+            WindowState::Wallpaper(15)
+        );
+        assert_eq!(
+            choose_state(view(15, true), false, false),
+            WindowState::Hidden
+        );
+        // A desktop child never reports minimized or focused, but if it
+        // did, the wallpaper view still wins.
+        assert_eq!(
+            choose_state(view(5, false), true, true),
+            WindowState::Wallpaper(5)
+        );
+    }
+
+    #[test]
+    fn a_window_follows_focus_and_minimize() {
+        assert_eq!(choose_state(None, true, true), WindowState::Minimized);
+        assert_eq!(choose_state(None, false, true), WindowState::Focused);
+        assert_eq!(choose_state(None, false, false), WindowState::Unfocused);
     }
 
     #[test]

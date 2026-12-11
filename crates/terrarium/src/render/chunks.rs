@@ -1,11 +1,16 @@
 //! Chunk texture cache: bake each 32x32-tile chunk once, re-bake only when the
-//! world bumps that chunk's revision, draw only chunks on screen.
+//! world bumps that chunk's revision, draw only chunks on screen. Each chunk
+//! has a full and a half-size texture so it is never shrunk on screen; far
+//! out, [`MapView`] draws the whole world instead.
 
 use macroquad::prelude::*;
 use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, World};
 
-use super::paint::{CHUNK_BYTES, CHUNK_PX, TILE_PX, paint_chunk};
+use super::lod::{self, Level};
+use super::paint::{
+    CHUNK_BYTES, CHUNK_PX, MAP_PX, map_side, paint_chunk, paint_map, paint_map_chunk,
+};
 use crate::camera::Camera;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -19,10 +24,11 @@ pub struct ChunkCache {
     chunks_x: u32,
     chunks_y: u32,
     textures: Vec<Option<Texture2D>>,
+    /// The same chunks at half size, box-filtered.
+    halves: Vec<Option<Texture2D>>,
     baked_rev: Vec<u32>,
     /// Reused for every bake: no per-bake allocation.
     scratch: Vec<u8>,
-    filter: FilterMode,
     pub stats: ChunkStats,
 }
 
@@ -52,9 +58,9 @@ impl ChunkCache {
             chunks_x: world.chunks_x(),
             chunks_y: world.chunks_y(),
             textures: vec![None; n],
+            halves: vec![None; n],
             baked_rev: vec![0; n],
             scratch: vec![0; CHUNK_BYTES],
-            filter: FilterMode::Nearest,
             stats: ChunkStats::default(),
         }
     }
@@ -69,20 +75,12 @@ impl ChunkCache {
         screen: Vec2,
         budget: u32,
     ) {
-        // Minified nearest sampling shimmers; switch to linear below 1:1.
-        let want = if cam.scale < TILE_PX as f32 {
-            FilterMode::Linear
-        } else {
-            FilterMode::Nearest
-        };
-        if want != self.filter {
-            self.filter = want;
-            for t in self.textures.iter().flatten() {
-                t.set_filter(want);
-            }
-        }
-
         let mut baked = 0;
+        // Far out the map covers the terrain: nothing to bake.
+        if lod::map_alpha(cam.scale) >= 1.0 {
+            self.stats.baked_this_frame = 0;
+            return;
+        }
         let (x0, y0, x1, y1) = visible_chunks(cam, screen, self.chunks_x, self.chunks_y);
         'outer: for cy in y0..y1 {
             for cx in x0..x1 {
@@ -95,15 +93,15 @@ impl ChunkCache {
                     continue;
                 }
                 paint_chunk(world, season, cx, cy, &mut self.scratch);
-                match &self.textures[i] {
-                    Some(t) => t.update_from_bytes(CHUNK_PX, CHUNK_PX, &self.scratch),
-                    None => {
-                        let t =
-                            Texture2D::from_rgba8(CHUNK_PX as u16, CHUNK_PX as u16, &self.scratch);
-                        t.set_filter(self.filter);
-                        self.textures[i] = Some(t);
-                    }
-                }
+                let half = lod::box_half(&self.scratch, CHUNK_PX, CHUNK_PX);
+                upload(
+                    &mut self.textures[i],
+                    CHUNK_PX,
+                    &self.scratch,
+                    FilterMode::Nearest,
+                );
+                // The half size is drawn magnified up to 2x: smooth it.
+                upload(&mut self.halves[i], CHUNK_PX / 2, &half, FilterMode::Linear);
                 self.baked_rev[i] = rev;
                 baked += 1;
             }
@@ -113,12 +111,20 @@ impl ChunkCache {
     }
 
     pub fn draw(&mut self, cam: &Camera, screen: Vec2) {
+        self.stats.drawn = 0;
+        if lod::map_alpha(cam.scale) >= 1.0 {
+            return;
+        }
+        let set = match lod::chunk_level(cam.scale) {
+            Level::Full => &self.textures,
+            Level::Half => &self.halves,
+        };
         let (x0, y0, x1, y1) = visible_chunks(cam, screen, self.chunks_x, self.chunks_y);
         let cs = CHUNK_SIZE as f32;
         let mut drawn = 0;
         for cy in y0..y1 {
             for cx in x0..x1 {
-                let Some(tex) = &self.textures[(cy * self.chunks_x + cx) as usize] else {
+                let Some(tex) = &set[(cy * self.chunks_x + cx) as usize] else {
                     continue;
                 };
                 // Round both edges to whole pixels so neighbors share a seam
@@ -143,6 +149,105 @@ impl ChunkCache {
             }
         }
         self.stats.drawn = drawn;
+    }
+}
+
+fn upload(slot: &mut Option<Texture2D>, side: u32, bytes: &[u8], filter: FilterMode) {
+    match slot {
+        Some(t) => t.update_from_bytes(side, side, bytes),
+        None => {
+            let t = Texture2D::from_rgba8(side as u16, side as u16, bytes);
+            t.set_filter(filter);
+            *slot = Some(t);
+        }
+    }
+}
+
+/// The far view: the whole world as one hand-styled map, faded in over the
+/// terrain as the camera zooms out (see [`lod::map_alpha`]).
+pub struct MapView {
+    pixels: Vec<u8>,
+    texture: Option<Texture2D>,
+    season: Option<Season>,
+    revs: Vec<u32>,
+    chunks_x: u32,
+    size: Vec2,
+}
+
+impl MapView {
+    pub fn new(world: &World) -> Self {
+        let side = map_side(world);
+        Self {
+            pixels: vec![0; (side * world.height() * MAP_PX * 4) as usize],
+            texture: None,
+            season: None,
+            revs: vec![0; (world.chunks_x() * world.chunks_y()) as usize],
+            chunks_x: world.chunks_x(),
+            size: vec2(world.width() as f32, world.height() as f32),
+        }
+    }
+
+    /// Keeps the map current, only while it can be seen: a new season
+    /// repaints it all, a changed chunk repaints just that chunk.
+    pub fn update(&mut self, world: &World, season: Season, cam: &Camera) {
+        if lod::map_alpha(cam.scale) <= 0.0 {
+            return;
+        }
+        let mut changed = false;
+        if self.season != Some(season) {
+            paint_map(world, season, &mut self.pixels);
+            for (i, r) in self.revs.iter_mut().enumerate() {
+                let i = i as u32;
+                *r = world.chunk_revision(i % self.chunks_x, i / self.chunks_x);
+            }
+            self.season = Some(season);
+            changed = true;
+        } else {
+            for (i, r) in self.revs.iter_mut().enumerate() {
+                let (cx, cy) = (i as u32 % self.chunks_x, i as u32 / self.chunks_x);
+                let now = world.chunk_revision(cx, cy);
+                if *r != now {
+                    paint_map_chunk(world, season, cx, cy, &mut self.pixels);
+                    *r = now;
+                    changed = true;
+                }
+            }
+        }
+        if changed || self.texture.is_none() {
+            let (w, h) = (map_side(world), world.height() * MAP_PX);
+            match &self.texture {
+                Some(t) => t.update_from_bytes(w, h, &self.pixels),
+                None => {
+                    let t = Texture2D::from_rgba8(w as u16, h as u16, &self.pixels);
+                    // Drawn between 3 and 6 px per tile from 4 texels per
+                    // tile: close to 1:1, so smoothing keeps it calm.
+                    t.set_filter(FilterMode::Linear);
+                    self.texture = Some(t);
+                }
+            }
+        }
+    }
+
+    pub fn draw(&self, cam: &Camera, screen: Vec2) {
+        let alpha = lod::map_alpha(cam.scale);
+        let Some(tex) = &self.texture else {
+            return;
+        };
+        if alpha <= 0.0 {
+            return;
+        }
+        let a = cam.world_to_screen(Vec2::ZERO, screen).round();
+        let b = cam.world_to_screen(self.size, screen).round();
+        draw_texture_ex(
+            tex,
+            a.x,
+            a.y,
+            Color::new(1.0, 1.0, 1.0, alpha),
+            DrawTextureParams {
+                dest_size: Some(b - a),
+                ..Default::default()
+            },
+        );
     }
 }
 

@@ -3,7 +3,7 @@
 
 use macroquad::prelude::*;
 
-pub const MIN_SCALE: f32 = 2.0;
+pub const MIN_SCALE: f32 = 3.0;
 pub const MAX_SCALE: f32 = 48.0;
 const ZOOM_STEP: f32 = 1.15;
 /// Holding a zoom key zooms by this factor per second.
@@ -253,8 +253,10 @@ mod tests {
     fn the_farthest_zoom_still_has_room_for_detail() {
         // The map view shows the whole 256-tile world at this zoom on a
         // 1280-wide window; going farther out only makes it tiny.
-        assert!(MIN_SCALE >= 3.0, "{MIN_SCALE} px per tile is too far");
-        assert!(256.0 * MIN_SCALE <= 1280.0);
+        const {
+            assert!(MIN_SCALE >= 3.0, "the farthest zoom is too far");
+            assert!(256.0 * MIN_SCALE <= 1280.0);
+        }
     }
 
     #[test]

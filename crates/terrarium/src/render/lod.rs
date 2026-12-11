@@ -4,6 +4,9 @@
 //! pixel art without mipmaps is what made it speckle). Far out, a hand-styled
 //! map of the whole world fades in over the terrain. Pure math, no GPU.
 
+#[cfg(test)]
+use super::paint::TILE_PX;
+
 /// Screen pixels per tile from which the full diorama is drawn.
 pub const CLOSE_FROM: f32 = 12.0;
 /// Below this, the map view takes over.
@@ -23,15 +26,20 @@ pub enum Tier {
 }
 
 pub fn tier(scale: f32) -> Tier {
-    let _ = scale;
-    todo!()
+    if scale >= CLOSE_FROM {
+        Tier::Close
+    } else if scale >= FAR_BELOW {
+        Tier::Middle
+    } else {
+        Tier::Far
+    }
 }
 
 /// How opaque the map view is at this zoom: 0 close up, 1 far out, eased
 /// in between so it never pops.
 pub fn map_alpha(scale: f32) -> f32 {
-    let _ = scale;
-    todo!()
+    let t = ((FADE_FROM - scale) / (FADE_FROM - FADE_TO)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Which baked size of a terrain chunk to draw.
@@ -42,28 +50,49 @@ pub enum Level {
 }
 
 /// Texels per tile in each level.
+#[cfg(test)]
 pub fn texels_per_tile(level: Level) -> f32 {
-    let _ = level;
-    todo!()
+    match level {
+        Level::Full => TILE_PX as f32,
+        Level::Half => TILE_PX as f32 * 0.5,
+    }
 }
 
 pub fn chunk_level(scale: f32) -> Level {
-    let _ = scale;
-    todo!()
+    if scale >= HALF_BELOW {
+        Level::Full
+    } else {
+        Level::Half
+    }
 }
 
 /// Halves an RGBA image by averaging each 2 x 2 block (a box filter), so
 /// every texel counts, unlike sampling, which skips most of them.
 pub fn box_half(src: &[u8], w: u32, h: u32) -> Vec<u8> {
-    let _ = (src, w, h);
-    todo!()
+    assert_eq!(src.len(), (w * h * 4) as usize);
+    let (hw, hh) = (w / 2, h / 2);
+    let mut out = vec![0u8; (hw * hh * 4) as usize];
+    for y in 0..hh {
+        for x in 0..hw {
+            let at = |dx: u32, dy: u32| (((2 * y + dy) * w + 2 * x + dx) * 4) as usize;
+            let o = ((y * hw + x) * 4) as usize;
+            for c in 0..4 {
+                let sum: u32 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]
+                    .iter()
+                    .map(|&i| u32::from(src[i + c]))
+                    .sum();
+                out[o + c] = ((sum + 2) / 4) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// Radius in screen pixels of the soft marker that stands for a town's
 /// people when villagers are too small to draw one by one.
 pub fn town_marker_radius(pop: u32, scale: f32) -> f32 {
-    let _ = (pop, scale);
-    todo!()
+    // Area grows with population, so the radius goes with its square root.
+    (6.0 + 2.0 * (pop as f32).sqrt()) * scale / 3.0
 }
 
 #[cfg(test)]

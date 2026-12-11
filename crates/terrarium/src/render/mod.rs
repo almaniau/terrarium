@@ -4,4 +4,4 @@ pub mod folk;
 pub mod lod;
 pub mod paint;
 
-pub use chunks::ChunkCache;
+pub use chunks::{ChunkCache, MapView};

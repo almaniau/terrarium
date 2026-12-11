@@ -256,22 +256,94 @@ pub const MAP_PX: u32 = 4;
 
 /// Side of the map texture in pixels.
 pub fn map_side(world: &World) -> u32 {
-    let _ = world;
-    todo!()
+    world.width() * MAP_PX
 }
 
 /// Paints the whole map: flat, calm colors, forests merged into outlined
 /// blobs, and one clean line along every shore. No dither, so nothing
 /// speckles when it is drawn small.
 pub fn paint_map(world: &World, season: Season, out: &mut [u8]) {
-    let _ = (world, season, out);
-    todo!()
+    for cy in 0..world.chunks_y() {
+        for cx in 0..world.chunks_x() {
+            paint_map_chunk(world, season, cx, cy, out);
+        }
+    }
 }
 
 /// Repaints one chunk's part of the map (after the world changed there).
 pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
-    let _ = (world, season, cx, cy, out);
-    todo!()
+    let pal = palette(season);
+    let side = map_side(world);
+    assert_eq!(out.len(), (side * world.height() * MAP_PX * 4) as usize);
+    let (ww, wh) = (world.width(), world.height());
+    let at = |x: i64, y: i64| -> Option<Terrain> {
+        (x >= 0 && y >= 0 && x < i64::from(ww) && y < i64::from(wh))
+            .then(|| world.terrain(x as u32, y as u32))
+    };
+    let last = MAP_PX - 1;
+    for ty in 0..CHUNK_SIZE {
+        for tx in 0..CHUNK_SIZE {
+            let (wx, wy) = (cx * CHUNK_SIZE + tx, cy * CHUNK_SIZE + ty);
+            let idx = world.idx(wx, wy);
+            let t = world.terrain_at(idx);
+            let e = i32::from(world.elevation_at(idx));
+            let (x, y) = (i64::from(wx), i64::from(wy));
+            // North, east, south, west.
+            let near = [at(x, y - 1), at(x + 1, y), at(x, y + 1), at(x - 1, y)];
+            let water = t.is_water();
+
+            // Calm, flat color per tile: shading in a few steps, no dither.
+            let mut base = base_color(t, &pal);
+            if t == Terrain::Mountain && e == 255 {
+                base = SNOW;
+            }
+            if matches!(t, Terrain::DeepWater | Terrain::ShallowWater) {
+                // The open sea is exactly the background sea, so the map
+                // has no visible edge; shallower water is a step lighter.
+                base = shade(base, ((e - 100) / 4 + 20).clamp(0, 22) / 8 * 8);
+            }
+            if !water {
+                let nw = i32::from(
+                    world.elevation_at(world.idx(wx.saturating_sub(1), wy.saturating_sub(1))),
+                );
+                let step = match e - nw {
+                    d if d >= 3 => 10,
+                    d if d <= -3 => -10,
+                    _ => 0,
+                };
+                base = shade(base, step);
+            }
+            // Woods: one canopy color per patch of a few tiles.
+            let canopy = pal.trees[(hash2(wx / 3, wy / 3) >> 5) as usize % 3];
+            let wood = |n: Option<Terrain>| n.is_none_or(|n| n == Terrain::Forest);
+            let open = near.map(|n| !wood(n));
+            let shore = near.map(|n| water && n.is_some_and(|n| !n.is_water()));
+
+            for py in 0..MAP_PX {
+                for px in 0..MAP_PX {
+                    let side_of = [py == 0, px == last, py == last, px == 0];
+                    let on = |sides: [bool; 4]| (0..4).any(|k| sides[k] && side_of[k]);
+                    let corner = (0..4).filter(|&k| side_of[k] && open[k]).count() == 2;
+                    let mut c = base;
+                    match t {
+                        Terrain::Forest if corner => c = pal.grass,
+                        Terrain::Forest if on(open) => c = shade(canopy, -40),
+                        Terrain::Forest if px == 1 && py == 1 && open[0] && open[3] => {
+                            c = pal.highlight
+                        }
+                        Terrain::Forest => c = canopy,
+                        Terrain::Farmland if py % 2 == 1 => c = shade(base, -14),
+                        _ => {}
+                    }
+                    if on(shore) {
+                        c = FOAM;
+                    }
+                    let o = (((wy * MAP_PX + py) * side + wx * MAP_PX + px) * 4) as usize;
+                    out[o..o + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+        }
+    }
 }
 
 /// Procedural window icon: a small island in a calm sea.

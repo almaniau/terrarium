@@ -250,6 +250,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_farthest_zoom_still_has_room_for_detail() {
+        // The map view shows the whole 256-tile world at this zoom on a
+        // 1280-wide window; going farther out only makes it tiny.
+        assert!(MIN_SCALE >= 3.0, "{MIN_SCALE} px per tile is too far");
+        assert!(256.0 * MIN_SCALE <= 1280.0);
+    }
+
+    #[test]
     fn zoom_keys_zoom_unless_typing() {
         let mut c = CameraController::default();
         assert_eq!(c.zoom_dir(|k| k == KeyCode::Equal), 1.0);

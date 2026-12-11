@@ -129,6 +129,8 @@ struct Args {
     art_shot: Option<PathBuf>,
     /// Save a frame of the running game to this PNG, then quit.
     shot: Option<PathBuf>,
+    /// `--zoom PX`: start zoom in screen pixels per tile.
+    zoom: Option<f32>,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
     /// `--light day|gold|night` for the style sample.
@@ -1051,6 +1053,15 @@ mod tests {
         assert!(parse("--light noon").is_err());
         assert!(parse("--at soon").is_err());
         assert!(parse("--art-shot").is_err());
+    }
+
+    #[test]
+    fn zoom_flag() {
+        assert_eq!(parse("--zoom 3.5").unwrap().zoom, Some(3.5));
+        assert_eq!(parse("").unwrap().zoom, None);
+        assert!(parse("--zoom").is_err());
+        assert!(parse("--zoom far").is_err());
+        assert!(parse("--zoom -2").is_err());
     }
 
     #[test]

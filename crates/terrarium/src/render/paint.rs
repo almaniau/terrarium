@@ -250,6 +250,30 @@ pub fn paint_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mut [u
     }
 }
 
+/// Map pixels per tile: the far view of the whole world (256 tiles make a
+/// 1024 px map, 4 MiB).
+pub const MAP_PX: u32 = 4;
+
+/// Side of the map texture in pixels.
+pub fn map_side(world: &World) -> u32 {
+    let _ = world;
+    todo!()
+}
+
+/// Paints the whole map: flat, calm colors, forests merged into outlined
+/// blobs, and one clean line along every shore. No dither, so nothing
+/// speckles when it is drawn small.
+pub fn paint_map(world: &World, season: Season, out: &mut [u8]) {
+    let _ = (world, season, out);
+    todo!()
+}
+
+/// Repaints one chunk's part of the map (after the world changed there).
+pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
+    let _ = (world, season, cx, cy, out);
+    todo!()
+}
+
 /// Procedural window icon: a small island in a calm sea.
 pub fn icon_rgba<const N: usize>(size: u32) -> [u8; N] {
     assert_eq!(N, (size * size * 4) as usize);
@@ -336,6 +360,161 @@ mod tests {
                 .sum::<u64>()
         };
         assert!(lum(&wi) > lum(&s));
+    }
+
+    fn map_of(w: &World, season: Season) -> (Vec<u8>, u32) {
+        let side = map_side(w);
+        let mut m = vec![0u8; (side * side * 4) as usize];
+        paint_map(w, season, &mut m);
+        (m, side)
+    }
+
+    fn px(m: &[u8], side: u32, x: u32, y: u32) -> [u8; 3] {
+        let o = ((y * side + x) * 4) as usize;
+        [m[o], m[o + 1], m[o + 2]]
+    }
+
+    fn lum(c: [u8; 3]) -> i32 {
+        c.iter().map(|&v| i32::from(v)).sum()
+    }
+
+    /// Tiles of `t` whose eight neighbors are all `t` too.
+    fn inland(w: &World, t: Terrain) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for y in 1..w.height() - 1 {
+            for x in 1..w.width() - 1 {
+                let all = (0..9).all(|k| w.terrain(x + k % 3 - 1, y + k / 3 - 1) == t);
+                if all {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_map_is_world_sized_and_opaque() {
+        let w = world();
+        let (m, side) = map_of(&w, Season::Summer);
+        assert_eq!(side, w.width() * MAP_PX);
+        assert!(m.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn the_map_shows_the_terrain() {
+        let w = world();
+        let (m, side) = map_of(&w, Season::Summer);
+        let center = |(x, y): (u32, u32)| px(&m, side, x * MAP_PX + 2, y * MAP_PX + 2);
+        let sea = center(inland(&w, Terrain::DeepWater)[0]);
+        assert!(sea[2] > sea[0], "deep water is blue: {sea:?}");
+        let wood = center(inland(&w, Terrain::Forest)[0]);
+        let field = center(inland(&w, Terrain::Grass)[0]);
+        assert!(
+            wood[1] > wood[0] && wood[1] > wood[2],
+            "forest is green: {wood:?}"
+        );
+        assert!(lum(wood) < lum(field), "the canopy is darker than grass");
+    }
+
+    #[test]
+    fn forests_merge_into_outlined_blobs() {
+        let w = world();
+        let (m, side) = map_of(&w, Season::Summer);
+        // Deep in a wood the canopy is calm...
+        for (x, y) in inland(&w, Terrain::Forest).into_iter().take(40) {
+            let l: Vec<i32> = (0..16)
+                .map(|k| lum(px(&m, side, x * MAP_PX + k % 4, y * MAP_PX + k / 4)))
+                .collect();
+            let spread = l.iter().max().unwrap() - l.iter().min().unwrap();
+            assert!(spread < 40, "a busy canopy at ({x}, {y}): {spread}");
+        }
+        // ...and where it meets open ground it gets a dark edge.
+        let mut edges = 0;
+        for y in 1..w.height() - 1 {
+            for x in 1..w.width() - 2 {
+                if w.terrain(x, y) == Terrain::Forest && w.terrain(x + 1, y) == Terrain::Grass {
+                    let (x0, y0) = (x * MAP_PX, y * MAP_PX);
+                    let rim = px(&m, side, x0 + MAP_PX - 1, y0 + 1);
+                    let mid = px(&m, side, x0 + 1, y0 + 1);
+                    assert!(lum(rim) < lum(mid), "no edge at ({x}, {y})");
+                    edges += 1;
+                }
+            }
+        }
+        assert!(edges > 10);
+    }
+
+    #[test]
+    fn shorelines_are_one_clean_line() {
+        let w = world();
+        let (m, side) = map_of(&w, Season::Summer);
+        let mut shores = 0;
+        for y in 1..w.height() {
+            for x in 0..w.width() {
+                if !w.terrain(x, y).is_water() || w.terrain(x, y - 1).is_water() {
+                    continue;
+                }
+                let (x0, y0) = (x * MAP_PX, y * MAP_PX);
+                for i in 1..MAP_PX - 1 {
+                    assert_eq!(px(&m, side, x0 + i, y0), FOAM, "no shore at ({x}, {y})");
+                    assert_ne!(
+                        px(&m, side, x0 + i, y0 + 1),
+                        FOAM,
+                        "a thick shore at ({x}, {y})"
+                    );
+                }
+                shores += 1;
+            }
+        }
+        assert!(shores > 50);
+    }
+
+    /// Mean color change between side-by-side pixels: how speckled it looks.
+    fn speckle(img: &[u8], w: u32, h: u32, stride: u32, step: u32) -> f64 {
+        let mut total = 0u64;
+        let mut n = 0u64;
+        for y in (0..h).step_by(step as usize) {
+            for x in (0..w - step).step_by(step as usize) {
+                let a = ((y * stride + x) * 4) as usize;
+                let b = a + (step * 4) as usize;
+                total += (0..3)
+                    .map(|c| img[a + c].abs_diff(img[b + c]) as u64)
+                    .sum::<u64>();
+                n += 1;
+            }
+        }
+        total as f64 / n as f64
+    }
+
+    #[test]
+    fn the_map_has_less_speckle_than_shrunk_terrain() {
+        let w = world();
+        let (cx, cy) = (w.chunks_x() / 2, w.chunks_y() / 2);
+        let mut chunk = vec![0u8; CHUNK_BYTES];
+        paint_chunk(&w, Season::Summer, cx, cy, &mut chunk);
+        // The old far view: every other texel of the terrain, i.e. what a
+        // shrunk texture without mipmaps shows.
+        let raw = speckle(&chunk, CHUNK_PX, CHUNK_PX, CHUNK_PX, 2);
+        let (m, side) = map_of(&w, Season::Summer);
+        let region = CHUNK_SIZE * MAP_PX;
+        let o = ((cy * region * side + cx * region) * 4) as usize;
+        let map = speckle(&m[o..], region, region, side, 1);
+        assert!(map * 2.0 < raw, "map {map:.1} vs shrunk terrain {raw:.1}");
+    }
+
+    #[test]
+    fn a_refreshed_chunk_matches_the_whole_map() {
+        let w = world();
+        let (m, side) = map_of(&w, Season::Autumn);
+        let mut part = vec![0u8; m.len()];
+        let (cx, cy) = (3, 4);
+        paint_map_chunk(&w, Season::Autumn, cx, cy, &mut part);
+        let region = CHUNK_SIZE * MAP_PX;
+        for y in cy * region..(cy + 1) * region {
+            let a = ((y * side + cx * region) * 4) as usize;
+            let b = a + (region * 4) as usize;
+            assert_eq!(&part[a..b], &m[a..b], "row {y}");
+        }
     }
 
     #[test]

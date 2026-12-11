@@ -57,13 +57,14 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 ### 5.3 Villagers
 - Individual agents with name, age, traits (2 to 3 from a pool), needs (food, rest, shelter, social), and a current job.
 - Utility-based AI: score candidate actions each decision tick, pick the best. Decisions run at a lower frequency than movement (staggered across agents to spread CPU load).
-- Life cycle: birth, aging, relationships, death. Family lineage tracked.
+- Life cycle: birth, aging, relationships, and (since M7) retirement in place of death: elders leave town with a farewell letter. Family lineage tracked.
+- Neighbors (M7): each villager has one of six original personalities (Cheery, Bookish, Gruff, Dreamy, Sporty, Gentle), fixed by the seed and their id. Friendship with the player is counted in hearts (100 points each, up to 5): opening a villager's panel is a visit worth 10 points once per game day, and granting a wish is worth 60. Each villager has a line of chatter for the day. On lived days a neighbor may wish for something (at most 2 open, each for 3 game days): trees near home (Plant forest), a fuller larder (Drop cache or Bless harvest), the ground reshaped (Terraform), or a new face (Send traveler, only while there is room). Targeted powers must land within 8 tiles of the wisher's home. A granted wish brings a thank-you letter; friends with 2 or more hearts sometimes write notes. Tunable in `data/neighbors.ron`.
 - Pathfinding: A* on the tile grid with a path cache and a per-tick budget.
 
 ### 5.4 Settlements and progression
 - Settlement tiers: Camp, Hamlet, Village, Town, City. Unlocked by population and buildings.
 - Buildings placed by villagers (not the player): huts, farms, storehouses, workshops, wells, roads, walls, temples, markets.
-- One cozy town, not an empire: the population is capped at about 12 to 16 neighbors (M7), so each one is known by name. Tech eras, multiple settlements, and trade are out (decided when M6 was replanned).
+- One cozy town, not an empire: the population is capped at 16 neighbors (M7): births wait and travelers are turned away when it is full, so each one is known by name. Tiers need 10, 12, 14, and 16 villagers plus their buildings. Tech eras, multiple settlements, and trade are out (decided when M6 was replanned).
 - Cozy rating (M9): 1 to 5 stars from decorations, variety, and happiness; it draws move-ins, and unhappy neighbors may move out with a letter.
 
 ### 5.5 Player influence (no avatar)
@@ -89,7 +90,7 @@ No direct control of villagers. Influence nudges; villagers decide.
 - Desktop (M6): on Windows the game window becomes part of the desktop, below the icons, covering the primary monitor. It shows only the world (no panels). `settings.ron` beside the save sets where it starts (`Wallpaper` or `Window`), the hotkey (default Ctrl+Alt+T), the desktop and battery frame rates, and autostart (off unless turned on). `--window` and `--wallpaper` override the start for one run. Other systems, or a desktop that refuses the window, fall back to a normal window.
 - Switching: the hotkey or a left click on the tray icon opens the game as a normal window where it was last; the hotkey, Esc with nothing left to close, or the close button sends it back. The tray menu has Play, Pause or Resume drawing, and Quit. If the hotkey is taken by another program, a notice says so.
 - Camera: mouse drag or WASD to pan, scroll to zoom, double-click to center. The desktop has its own drifting camera, so playing resumes the player's view.
-- Click a villager or building to inspect (small side panel).
+- Click a villager or building to inspect (small side panel). For a villager it shows personality and hearts, today's chatter, and any wish with the power that grants it (M7). Villagers with a wish show a speech bubble, and the daily card points to one of them. In a small window the panel leaves out the rows that do not fit.
 - Bottom bar: influence powers. Top bar: date, season, population, era, influence, mail.
 - Speed controls: pause, 1x, 2x, 4x, for developers only (`--dev`).
 - Overlays toggle: resources, happiness, territory.

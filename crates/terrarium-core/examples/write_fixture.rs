@@ -14,6 +14,8 @@ fn main() {
     // Lineage worth saving (v4+): one couple, made at tick 1000, has a child
     // at the next day change (births forced on).
     cfg.life.birth_daily_ppm = 1_000_000;
+    // Neighbors worth saving (v8+): a request asked every day.
+    cfg.neighbors.request_daily_ppm = 1_000_000;
     let mut s = SimState::new(42, &cfg).unwrap();
     // A clock worth saving (v6+): southern hemisphere, eight hours west.
     s.clock = WorldClock::starting_at(
@@ -79,6 +81,9 @@ fn main() {
         body: LetterBody::Away(report),
     };
     s.mailbox.deliver(letter, cfg.away.mailbox_cap);
+    // A friendship worth saving (v8+): the player drops by the first villager.
+    let first = s.villagers[0].id;
+    s.visit(first, &cfg);
     let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
     let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(
@@ -117,6 +122,12 @@ fn main() {
         s.player.pending().count()
     );
     println!("world_hash 0x{:016X}", s.world.hash());
+    println!(
+        "neighbors: requests {:?}  friendship of {first} {:?}  letters {}",
+        s.neighbors.requests(),
+        s.neighbors.friendship(first),
+        s.mailbox.len()
+    );
     println!("clock {:?}  saved_at {saved_at}", s.clock);
     println!("villager_hash 0x{:016X}", v.finish());
     println!(

@@ -603,6 +603,9 @@ impl SimConfig {
                  farm_min_fields must be <= 8",
             ));
         }
+        self.neighbors
+            .validate()
+            .map_err(|why| invalid("neighbors.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

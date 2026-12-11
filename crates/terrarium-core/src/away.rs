@@ -279,7 +279,8 @@ impl CatchUp {
         for e in sim.chronicle.entries().filter(|e| e.tick > b.tick) {
             let counter = match e.event {
                 Event::Born { .. } => Some(&mut report.born),
-                Event::Died { .. } => Some(&mut report.died),
+                // Elders retire since M7; both are goodbyes for good.
+                Event::Died { .. } | Event::Retired { .. } => Some(&mut report.died),
                 Event::Left { .. } => Some(&mut report.left),
                 Event::Arrived { .. } => Some(&mut report.arrived),
                 Event::Partnered { .. } => Some(&mut report.partnered),
@@ -322,5 +323,6 @@ fn is_notable(e: &Event) -> bool {
             | Event::NewYear { .. }
             | Event::CameOfAge { .. }
             | Event::BecameElder { .. }
+            | Event::Retired { .. }
     )
 }

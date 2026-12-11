@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use crate::chronicle::Event;
 use crate::config::{LifeConfig, SimConfig};
+use crate::neighbors;
 use crate::sim::SimState;
 use crate::villager::Villager;
 
@@ -25,7 +26,8 @@ pub fn old_age_daily_ppm(age: u32, cfg: &LifeConfig) -> u32 {
 }
 
 enum Departure {
-    Died(u32),
+    /// Old age: elders retire rather than pass away in town (M7).
+    Retired(u32),
     Left,
 }
 
@@ -106,22 +108,19 @@ fn departures(s: &mut SimState, cfg: &SimConfig) {
         let age = v.age_years(s.tick, &cfg.time);
         let ppm = old_age_daily_ppm(age, l);
         if ppm > 0 && s.rng.chance_ppm(ppm) {
-            out.push((v.id, Departure::Died(age)));
+            out.push((v.id, Departure::Retired(age)));
         }
     }
     for (id, how) in out {
-        let Some(v) = s.remove_villager(id) else {
+        let Some(name) = s.villager(id).map(|v| v.name.clone()) else {
             continue;
         };
-        let event = match how {
-            Departure::Died(age) => Event::Died {
-                id,
-                name: v.name,
-                age,
-            },
-            Departure::Left => Event::Left { id, name: v.name },
-        };
-        s.chronicle.push(s.tick, event);
+        match how {
+            // Before removal, so the farewell counts the hearts.
+            Departure::Retired(age) => neighbors::retire(s, id, name, age, cfg),
+            Departure::Left => s.chronicle.push(s.tick, Event::Left { id, name }),
+        }
+        s.remove_villager(id);
     }
 }
 
@@ -185,6 +184,9 @@ fn births(s: &mut SimState, cfg: &SimConfig) {
         let (a, b) = (&s.villagers[i], &s.villagers[j]);
         let housed = a.home.or(b.home);
         let pop = s.villagers.len() as u32;
+        if pop >= cfg.neighbors.town_cap {
+            break;
+        }
         let fed = s.camp.food >= pop.saturating_mul(l.birth_food_per_villager);
         if housed.is_none() || !fed || !can_bear(a, tick, cfg) || !can_bear(b, tick, cfg) {
             continue;

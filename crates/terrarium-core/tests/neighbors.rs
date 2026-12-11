@@ -262,7 +262,10 @@ fn friendship_stops_at_full_hearts() {
     let mut s = new_sim(7, &cfg);
     let id = s.villagers[0].id;
     s.visit(id, &cfg);
-    assert_eq!(s.neighbors.friendship(id).points, cfg.neighbors.max_points());
+    assert_eq!(
+        s.neighbors.friendship(id).points,
+        cfg.neighbors.max_points()
+    );
     assert_eq!(s.hearts(id, &cfg), cfg.neighbors.max_hearts);
 }
 
@@ -342,7 +345,11 @@ fn powers_answer_the_requests_they_fit() {
     use RequestKind::*;
     for (kind, yes, no) in [
         (Trees, &[PowerKind::Forest][..], PowerKind::Cache),
-        (Food, &[PowerKind::Cache, PowerKind::Bless][..], PowerKind::Forest),
+        (
+            Food,
+            &[PowerKind::Cache, PowerKind::Bless][..],
+            PowerKind::Forest,
+        ),
         (Land, &[PowerKind::Terraform][..], PowerKind::Bless),
         (Company, &[PowerKind::Traveler][..], PowerKind::Terraform),
     ] {
@@ -511,7 +518,11 @@ fn v7_saves_load_with_no_friendships_or_requests() {
     let loaded = save::decode(V7_FIXTURE, &cfg).expect("v7 fixture must load");
     let s = loaded.sim;
     assert_eq!(s.tick, 9500);
-    assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E, "the land is untouched");
+    assert_eq!(
+        s.world.hash(),
+        0x6EAC_4522_AB5E_F60E,
+        "the land is untouched"
+    );
     assert_eq!(s.mailbox.len(), 1, "letters are kept");
     assert_eq!(s.neighbors, neighbors::Neighbors::default());
     for v in &s.villagers {
@@ -538,4 +549,31 @@ fn neighbors_are_deterministic() {
     let (a, b) = (run(), run());
     assert_eq!(a.neighbors, b.neighbors);
     assert_eq!(a.hash(), b.hash());
+}
+
+const V8_FIXTURE: &[u8] = include_bytes!("fixtures/v8_seed42.sav");
+
+#[test]
+fn v8_saves_load_exactly() {
+    let cfg = fast();
+    let loaded = save::decode(V8_FIXTURE, &cfg).expect("v8 fixture must load");
+    let s = &loaded.sim;
+    // Printed by examples/write_fixture.rs when the fixture was made.
+    assert_eq!(s.hash(), 0x4EE6_3B22_9343_3064);
+    assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
+    assert_eq!((s.tick, loaded.saved_at_unix), (9500, 1_796_130_000));
+    assert_eq!(
+        s.neighbors.requests(),
+        &[Request {
+            id: 0,
+            villager: 5,
+            kind: RequestKind::Company,
+            tile: 32033,
+            until_day: 20790,
+        }]
+    );
+    assert_eq!(s.neighbors.friendship(0).points, 10);
+    assert_eq!(s.neighbors.friendship(0).last_visit_day, 20788);
+    let again = save::encode(s, loaded.saved_at_unix).unwrap();
+    assert_eq!(again, V8_FIXTURE, "re-encoding is byte for byte");
 }

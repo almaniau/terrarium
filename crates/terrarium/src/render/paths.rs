@@ -252,4 +252,39 @@ mod tests {
         assert_ne!(first, p.on);
         assert_eq!(p.on, worn_paths(&w, camp, &buildings, 20_000));
     }
+
+    #[test]
+    fn worn_paths_go_around_trees_and_cross_on_bridges_and_ramps() {
+        let w = world();
+        let (camp, buildings) = town(&w);
+        let on = worn_paths(&w, camp, &buildings, 20_000);
+        let ends: Vec<u32> = buildings.iter().copied().chain([camp]).collect();
+        for i in (0..w.len()).filter(|&i| on[i] && !ends.contains(&(i as u32))) {
+            assert!(
+                w.object_at(i).is_none(),
+                "a path through a {:?} at {:?}",
+                w.object_at(i),
+                w.xy(i)
+            );
+        }
+        // Every building is joined by steps the land allows.
+        let mut seen = vec![false; on.len()];
+        let mut q = VecDeque::from([camp as usize]);
+        seen[camp as usize] = true;
+        while let Some(i) = q.pop_front() {
+            for n in w.neighbors4(i) {
+                if on[n] && !seen[n] && w.step_ok(i, n) {
+                    seen[n] = true;
+                    q.push_back(n);
+                }
+            }
+        }
+        for &b in &buildings {
+            assert!(
+                seen[b as usize],
+                "building at {:?} is joined only over a ledge or river",
+                w.xy(b as usize)
+            );
+        }
+    }
 }

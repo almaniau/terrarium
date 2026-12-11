@@ -9,6 +9,7 @@ pub mod config;
 pub mod hash;
 pub mod life;
 pub mod neighbors;
+pub mod passage;
 pub mod path;
 pub mod player;
 pub mod rng;

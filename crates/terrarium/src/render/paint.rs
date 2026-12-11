@@ -123,7 +123,39 @@ pub struct Painter {
     trees: Vec<TreeArt>,
 }
 
+/// Bridge planks over a river.
+pub const PLANK: Rgb = hex(0xb98a5e);
+/// The lit tread of a step cut into a ledge where a ramp climbs it.
+pub const STAIR: Rgb = hex(0xd9b98a);
+
+/// Where a tree of the world stands: its tile, which baked look, and its
+/// foot in world texels (`TILE_PX` per tile).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stand {
+    pub tile: u32,
+    pub look: usize,
+    pub foot: (i32, i32),
+}
+
+/// The trees standing on tiles `tx0..=tx1` x `ty0..=ty1` (clipped to the
+/// world), back to front: by foot row, then left to right.
+pub fn stands(_world: &World, _tx0: i32, _ty0: i32, _tx1: i32, _ty1: i32) -> Vec<Stand> {
+    todo!("W1b: tree stands from the world")
+}
+
 impl Painter {
+    /// The baked look `look` of a `Stand`.
+    pub fn tree_art(&self, look: usize) -> &TreeArt {
+        &self.trees[look]
+    }
+
+    /// Draw the bodies of the trees whose canopies reach the window at
+    /// (`x0`, `y0`) onto `c`: for the half and quarter sizes, where trees
+    /// are not sprites. Their shadows are already part of the ground.
+    pub fn stamp_trees(&self, _c: &mut Canvas, _world: &World, _x0: i32, _y0: i32) {
+        todo!("W1b: tree bodies stamped for the small sizes")
+    }
+
     pub fn new(season: Season) -> Painter {
         let trees = WOOD_SPECIES
             .iter()
@@ -456,7 +488,6 @@ pub fn icon_rgba<const N: usize>(size: u32) -> [u8; N] {
 mod tests {
     use super::*;
     use crate::art::kit::{self, FACE, O};
-    use crate::render::ground::level_of;
     use terrarium_core::worldgen::generate;
     use terrarium_core::{Resource, SimConfig};
 
@@ -546,7 +577,6 @@ mod tests {
     fn open_grass_is_soft_not_dithered() {
         let w = world();
         let paths = no_paths(&w);
-        let rules = GroundRules::embedded();
         let p = Painter::new(Season::Summer);
         // Grass tiles whose 5 x 5 block is grass on one level: open fields.
         let open: Vec<(u32, u32)> = inland(&w, Terrain::Grass)
@@ -557,7 +587,7 @@ mod tests {
                     && (0..25).all(|k| {
                         let (a, b) = (x + k % 5 - 2, y + k / 5 - 2);
                         w.terrain(a, b) == Terrain::Grass
-                            && level_of(&w, &rules, a, b) == level_of(&w, &rules, x, y)
+                            && w.level_at(w.idx(a, b)) == w.level_at(w.idx(x, y))
                     })
             })
             .take(30)
@@ -613,11 +643,10 @@ mod tests {
     #[test]
     fn soft_ledges_show_where_the_land_steps() {
         let w = world();
-        let rules = GroundRules::embedded();
         let steps = |x: u32, y: u32| {
             y + 1 < w.height()
                 && !w.terrain(x, y + 1).is_water()
-                && level_of(&w, &rules, x, y) > level_of(&w, &rules, x, y + 1)
+                && w.level_at(w.idx(x, y)) > w.level_at(w.idx(x, y + 1))
         };
         let (cx, cy) = chunk_with(&w, steps);
         let c = chunk(&w, Season::Summer, &no_paths(&w), cx, cy);
@@ -625,16 +654,143 @@ mod tests {
         assert!(faces > 400, "only {faces} ledge face texels");
     }
 
+    /// A forest chunk as ground alone, and with the tree bodies stamped.
+    fn woods(w: &World, season: Season) -> (Canvas, Canvas) {
+        let (cx, cy) = chunk_with(w, |x, y| w.terrain(x, y) == Terrain::Forest);
+        let side = CHUNK_PX as i32;
+        let (x0, y0) = (cx as i32 * side, cy as i32 * side);
+        let p = Painter::new(season);
+        let ground = p.paint_window(w, &no_paths(w), x0, y0, side, side);
+        let mut wooded = ground.clone();
+        p.stamp_trees(&mut wooded, w, x0, y0);
+        (ground, wooded)
+    }
+
     #[test]
     fn woods_have_outlined_trees() {
         let w = world();
-        let (cx, cy) = chunk_with(&w, |x, y| w.terrain(x, y) == Terrain::Forest);
-        let c = chunk(&w, Season::Summer, &no_paths(&w), cx, cy);
+        let (_, c) = woods(&w, Season::Summer);
         let outline = count(&c, |p| p == O);
         assert!(outline > 1500, "only {outline} outline texels in the woods");
         // Winter woods still have trees (pines keep their needles).
-        let c = chunk(&w, Season::Winter, &no_paths(&w), cx, cy);
+        let (_, c) = woods(&w, Season::Winter);
         assert!(count(&c, |p| p == O) > 1000);
+    }
+
+    #[test]
+    fn full_size_ground_leaves_tree_bodies_to_sprites_but_keeps_their_shadows() {
+        let w = world();
+        let (ground, wooded) = woods(&w, Season::Summer);
+        let (bare, full) = (count(&ground, |p| p == O), count(&wooded, |p| p == O));
+        assert!(
+            bare * 5 < full,
+            "tree bodies in the ground: {bare} of {full}"
+        );
+        // The shadows darken the ground under the woods.
+        let dark = |p: [u8; 3]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) < 300;
+        assert!(count(&ground, dark) > 2000, "no shadows under the trees");
+    }
+
+    #[test]
+    fn every_tree_of_the_world_stands_once_in_its_tile() {
+        let w = world();
+        let all = stands(&w, 0, 0, w.width() as i32 - 1, w.height() as i32 - 1);
+        let n = (0..w.len()).filter(|&i| w.tree_at(i)).count();
+        assert_eq!(all.len(), n);
+        let t = TILE_PX as i32;
+        for s in &all {
+            assert!(w.tree_at(s.tile as usize));
+            let (x, y) = w.xy(s.tile as usize);
+            let (x, y) = (x as i32 * t, y as i32 * t);
+            assert!(
+                (x..x + t).contains(&s.foot.0) && (y..y + t).contains(&s.foot.1),
+                "{s:?}"
+            );
+            assert!(s.look < WOOD_SPECIES.len() * TREE_LOOKS);
+        }
+        assert!(
+            all.windows(2)
+                .all(|p| (p[0].foot.1, p[0].foot.0) <= (p[1].foot.1, p[1].foot.0))
+        );
+    }
+
+    /// A 64 x 64 world from `f(x, y) -> (elevation, terrain)`.
+    fn made(f: impl Fn(u32, u32) -> (u8, Terrain)) -> World {
+        let n = 64 * 64;
+        let mut l = terrarium_core::world::Layers {
+            elevation: vec![128; n],
+            moisture: vec![128; n],
+            terrain: vec![Terrain::Grass; n],
+            resource: vec![Resource::None; n],
+            amount: vec![0; n],
+            wood: vec![0; n],
+        };
+        for i in 0..n {
+            let (e, t) = f(i as u32 % 64, i as u32 / 64);
+            l.elevation[i] = e;
+            l.terrain[i] = t;
+        }
+        World::new(64, 64, l).unwrap()
+    }
+
+    fn tile_canvas(w: &World, x: u32, y: u32, tiles: i32) -> Canvas {
+        let t = TILE_PX as i32;
+        Painter::new(Season::Summer).paint_window(
+            w,
+            &no_paths(w),
+            x as i32 * t,
+            y as i32 * t,
+            t,
+            t * tiles,
+        )
+    }
+
+    #[test]
+    fn bridges_are_planked_across_the_river() {
+        let w = made(|x, _| {
+            (
+                128,
+                if x == 32 {
+                    Terrain::River
+                } else {
+                    Terrain::Grass
+                },
+            )
+        });
+        let b = (0..w.len()).find(|&i| w.bridge_at(i)).expect("a bridge");
+        let (bx, by) = w.xy(b);
+        let planks = count(&tile_canvas(&w, bx, by, 1), |p| p == PLANK);
+        assert!(planks >= 40, "only {planks} plank texels on the bridge");
+        let far = (0..64)
+            .map(|y| w.idx(32, y))
+            .find(|&i| {
+                (0..w.len())
+                    .filter(|&j| w.bridge_at(j))
+                    .all(|j| w.xy(j).1.abs_diff(w.xy(i).1) > 3)
+            })
+            .unwrap();
+        let (fx, fy) = w.xy(far);
+        assert_eq!(count(&tile_canvas(&w, fx, fy, 1), |p| p == PLANK), 0);
+    }
+
+    #[test]
+    fn ramps_are_steps_cut_into_the_ledge() {
+        // High land to the north: its face shows on the south side.
+        let w = made(|_, y| (if y < 32 { 180 } else { 150 }, Terrain::Grass));
+        let ramp = (0..w.len() - 64)
+            .find(|&i| w.ramp_between(i, i + 64))
+            .expect("a ramp down the ledge");
+        let (rx, ry) = w.xy(ramp);
+        let steps = count(&tile_canvas(&w, rx, ry, 2), |p| p == STAIR);
+        assert!(steps >= 20, "only {steps} step texels on the ramp");
+        let plain = (2..62)
+            .find(|&x| {
+                (0..w.len() - 64)
+                    .filter(|&i| w.ramp_between(i, i + 64))
+                    .all(|i| w.xy(i).0.abs_diff(x) > 2)
+            })
+            .unwrap();
+        assert_eq!(count(&tile_canvas(&w, plain, ry, 2), |p| p == STAIR), 0);
     }
 
     #[test]

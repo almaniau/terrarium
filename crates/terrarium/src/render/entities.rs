@@ -153,6 +153,8 @@ pub enum Thing {
     Camp,
     Building(usize),
     Villager(usize),
+    /// A tree sprite: an index into this frame's stands.
+    Tree(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -161,6 +163,16 @@ pub struct Drawn {
     pub base: f32,
     pub x: f32,
     pub thing: Thing,
+}
+
+/// Tree stand `i` in the depth order: it touches the ground at its foot.
+pub fn tree_drawn(_i: usize, _stand: &crate::render::paint::Stand) -> Drawn {
+    todo!("W1b: trees in the depth order")
+}
+
+/// A sleeper beside their own hut is inside it, out of sight.
+pub fn indoors(_v: &Villager, _buildings: &[Building]) -> bool {
+    todo!("W1b: sleeping indoors")
 }
 
 /// Back to front: whatever stands further north (smaller base) is drawn
@@ -244,6 +256,7 @@ pub fn draw(
     for item in &items {
         match item.thing {
             Thing::Camp => draw_camp(sim, &Sprite::at(camp - 0.5, cam, screen), t),
+            Thing::Tree(_) => {}
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
                 let c = tile_center(b.tile, w);
@@ -623,5 +636,64 @@ mod tests {
         assert_eq!(pick_building(&sim, c + vec2(0.3, -0.4)), Some(7));
         assert_eq!(pick_building(&sim, c + vec2(1.0, 0.0)), None);
         assert_eq!(pick_building(&sim, vec2(-5.0, -5.0)), None);
+    }
+
+    #[test]
+    fn trees_take_their_place_in_the_depth_order() {
+        let st = crate::render::paint::Stand {
+            tile: 5 * 64 + 3,
+            look: 0,
+            foot: (3 * 16 + 8, 5 * 16 + 12),
+        };
+        let tree = tree_drawn(4, &st);
+        assert_eq!(tree.thing, Thing::Tree(4));
+        assert!((5.0..6.0).contains(&tree.base), "{}", tree.base);
+        let d = |base, thing| Drawn {
+            base,
+            x: 3.5,
+            thing,
+        };
+        let mut v = vec![d(5.9, Thing::Villager(1)), tree, d(5.3, Thing::Villager(0))];
+        depth_sort(&mut v);
+        let order: Vec<Thing> = v.iter().map(|d| d.thing).collect();
+        assert_eq!(
+            order,
+            [Thing::Villager(0), Thing::Tree(4), Thing::Villager(1)]
+        );
+    }
+
+    #[test]
+    fn sleepers_beside_their_own_hut_are_indoors() {
+        let cfg = SimConfig::embedded().unwrap();
+        let sim = SimState::new(42, &cfg).unwrap();
+        let mut v = sim.villagers[0].clone();
+        let t = sim.camp.tile + 3;
+        let hut = Building {
+            id: 7,
+            kind: BuildingKind::Hut,
+            tile: t,
+            progress: 10,
+            required: 10,
+            capacity: 2,
+            residents: vec![v.id],
+        };
+        v.home = Some(7);
+        v.tile = t + 1;
+        v.sleeping = true;
+        assert!(indoors(&v, std::slice::from_ref(&hut)));
+        v.sleeping = false;
+        assert!(
+            !indoors(&v, std::slice::from_ref(&hut)),
+            "awake, they are out"
+        );
+        v.sleeping = true;
+        v.tile = t + 5;
+        assert!(
+            !indoors(&v, std::slice::from_ref(&hut)),
+            "asleep far from home"
+        );
+        v.home = None;
+        v.tile = t + 1;
+        assert!(!indoors(&v, std::slice::from_ref(&hut)), "not their hut");
     }
 }

@@ -109,22 +109,9 @@ fn gather_targets_are_never_shared() {
     }
 }
 
-#[test]
-fn villagers_stay_on_passable_tiles() {
-    let (cfg, mut s) = run(3, 0);
-    s.populate(24, &cfg);
-    for _ in 0..12_000 {
-        s.step(&cfg);
-        for v in &s.villagers {
-            assert!(
-                terrarium_core::path::passable(&s.world, v.tile),
-                "villager {} on impassable tile at tick {}",
-                v.id,
-                s.tick
-            );
-        }
-    }
-}
+// `villagers_stay_on_passable_tiles` moved to tests/passage.rs as
+// `villagers_never_walk_onto_objects_cliffs_or_rivers`: a building can now
+// rise under someone's feet, so the check is on every step taken instead.
 
 /// Saving mid-task (queued paths, claims, half-walked steps) and loading
 /// must not change the future: runtime caches are rebuilt, not saved.

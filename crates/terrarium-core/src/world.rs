@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::hash::Fnv64;
+use crate::passage::{self, Object, Passage};
 use crate::terrain::{Resource, Terrain};
 
 /// Tiles per chunk side.
@@ -30,6 +31,18 @@ pub struct World {
     /// searches skip empty chunks.
     #[serde(skip)]
     avail: Vec<[u16; 3]>,
+    /// Levels, ramps, and bridges (`passage`). Derived, so not saved or
+    /// hashed.
+    #[serde(skip)]
+    passage: Passage,
+    /// Tiles a building, building site, or the campfire stands on. Set by
+    /// the sim from its buildings; not saved or hashed.
+    #[serde(skip)]
+    structure: Vec<bool>,
+    /// Bumped whenever a tile opens or closes to walking, so cached paths
+    /// are dropped. Not saved or hashed.
+    #[serde(skip)]
+    passage_rev: u64,
 }
 
 /// Gatherable things a villager searches for.
@@ -68,6 +81,9 @@ impl World {
             wood: l.wood,
             chunk_rev: Vec::new(),
             avail: Vec::new(),
+            passage: Passage::default(),
+            structure: Vec::new(),
+            passage_rev: 0,
         };
         w.validate()?;
         Ok(w)
@@ -400,6 +416,66 @@ impl World {
 
     pub fn chunk_revision(&self, cx: u32, cy: u32) -> u32 {
         self.chunk_rev[(cy * self.chunks_x() + cx) as usize]
+    }
+
+    /// The tile's level (0..=3); water is 0.
+    pub fn level_at(&self, _idx: usize) -> u8 {
+        todo!("W1b")
+    }
+
+    /// The tile's crossing bits (`passage::BRIDGE_NS` and friends).
+    pub fn crossing_at(&self, _idx: usize) -> u8 {
+        todo!("W1b")
+    }
+
+    /// A river tile with a bridge over it.
+    pub fn bridge_at(&self, _idx: usize) -> bool {
+        todo!("W1b")
+    }
+
+    /// A ramp joins the neighbors `a` and `b` (on different levels).
+    pub fn ramp_between(&self, _a: usize, _b: usize) -> bool {
+        todo!("W1b")
+    }
+
+    /// A tree stands here: most wooded forest tiles, by a fixed hash.
+    pub fn tree_at(&self, _idx: usize) -> bool {
+        todo!("W1b")
+    }
+
+    /// What stands on the tile and blocks it, if anything.
+    pub fn object_at(&self, _idx: usize) -> Option<Object> {
+        todo!("W1b")
+    }
+
+    /// Mark a tile as built on (or cleared).
+    pub fn set_structure(&mut self, _idx: usize, _on: bool) {
+        todo!("W1b")
+    }
+
+    /// Bumped whenever a tile opens or closes to walking.
+    pub fn passage_rev(&self) -> u64 {
+        todo!("W1b")
+    }
+
+    /// The land itself allows a step from `a` to its neighbor `b`: no
+    /// river without a bridge, no ledge without a ramp, and diagonal steps
+    /// only across level ground. Things standing on tiles are not counted.
+    pub fn step_ok(&self, _a: usize, _b: usize) -> bool {
+        todo!("W1b")
+    }
+
+    /// Rebuild levels, ramps, and bridges if the land changed.
+    pub fn refresh_passage(&mut self) {
+        let _ = passage::compute;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_resource_for_test(&mut self, idx: usize, r: Resource, n: u8) {
+        self.edit(idx, |w| {
+            w.resource[idx] = r;
+            w.amount[idx] = n;
+        });
     }
 
     /// 4-neighborhood indices in fixed order (N, E, S, W). Fixed order keeps

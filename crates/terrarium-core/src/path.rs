@@ -110,6 +110,19 @@ impl Pathfinder {
         result
     }
 
+    /// Path from `from` to a tile beside `object` (8 around it, on its
+    /// level, open to walking): where a villager stands to chop, pick,
+    /// build, or knock. `Some(empty)` if already beside it.
+    pub fn find_beside(
+        &mut self,
+        _world: &World,
+        _from: u32,
+        _object: u32,
+        _max_nodes: u32,
+    ) -> Option<Vec<u32>> {
+        todo!("W1b: paths that end beside an object")
+    }
+
     fn remember(&mut self, from: u32, to: u32, path: Vec<u32>) {
         if self.cache_cap == 0 {
             return;
@@ -305,5 +318,88 @@ mod tests {
             .unwrap();
         // Must step S then E (or similar), never the diagonal past water.
         assert_eq!(p.len(), 2);
+    }
+
+    fn chebyshev(w: &World, a: u32, b: u32) -> u32 {
+        let ((ax, ay), (bx, by)) = (w.xy(a as usize), w.xy(b as usize));
+        ax.abs_diff(bx).max(ay.abs_diff(by))
+    }
+
+    #[test]
+    fn a_beside_path_ends_next_to_the_object() {
+        let mut w = flat(32, 32);
+        let hut = w.idx(10, 10) as u32;
+        w.set_structure(hut as usize, true);
+        let mut pf = Pathfinder::new(w.len(), 16);
+        let from = w.idx(2, 2) as u32;
+        assert!(
+            pf.find(&w, from, hut, 10_000).is_none(),
+            "nobody walks into the hut"
+        );
+        let p = pf.find_beside(&w, from, hut, 10_000).unwrap();
+        let end = p[0];
+        assert_eq!(chebyshev(&w, end, hut), 1);
+        assert!(p.iter().all(|&t| passable(&w, t)));
+        // The shortest way there: 7 diagonal steps to (9, 9).
+        assert_eq!(p.len(), 7);
+        let near = w.idx(9, 10) as u32;
+        assert_eq!(pf.find_beside(&w, near, hut, 10_000), Some(Vec::new()));
+    }
+
+    #[test]
+    fn beside_means_on_the_same_level() {
+        // A shelf one level up east of x = 16; the object sits on its rim.
+        let n = 32 * 32;
+        let mut l = crate::world::Layers {
+            elevation: vec![150; n],
+            moisture: vec![128; n],
+            terrain: vec![Terrain::Grass; n],
+            resource: vec![crate::terrain::Resource::None; n],
+            amount: vec![0; n],
+            wood: vec![0; n],
+        };
+        for i in 0..n {
+            if i % 32 >= 16 {
+                l.elevation[i] = 180;
+            }
+        }
+        let mut w = World::new(32, 32, l).unwrap();
+        let obj = w.idx(17, 5);
+        w.set_structure(obj, true);
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let p = pf
+            .find_beside(&w, w.idx(2, 5) as u32, obj as u32, 50_000)
+            .unwrap();
+        assert_eq!(w.level_at(p[0] as usize), w.level_at(obj));
+    }
+
+    #[test]
+    fn paths_go_around_what_stands_in_the_way() {
+        let mut w = flat(32, 32);
+        for y in 0..30 {
+            w.set_structure(w.idx(16, y), true);
+        }
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let p = pf
+            .find(&w, w.idx(2, 5) as u32, w.idx(30, 5) as u32, 10_000)
+            .unwrap();
+        assert!(p.iter().all(|&t| passable(&w, t)));
+        assert!(p.iter().any(|&t| t / 32 >= 30), "around the end of the row");
+    }
+
+    #[test]
+    fn the_path_cache_forgets_when_the_way_changes() {
+        let mut w = flat(32, 32);
+        for y in 0..30 {
+            w.set_structure(w.idx(16, y), true);
+        }
+        let (a, b) = (w.idx(2, 5) as u32, w.idx(30, 5) as u32);
+        let mut cached = Pathfinder::new(w.len(), 8);
+        let long = cached.find(&w, a, b, 10_000).unwrap();
+        w.set_structure(w.idx(16, 5), false);
+        let fresh = Pathfinder::new(w.len(), 0).find(&w, a, b, 10_000).unwrap();
+        let again = cached.find(&w, a, b, 10_000).unwrap();
+        assert!(fresh.len() < long.len());
+        assert_eq!(again, fresh, "the old way is forgotten");
     }
 }

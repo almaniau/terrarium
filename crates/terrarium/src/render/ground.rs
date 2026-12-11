@@ -187,19 +187,16 @@ mod tests {
     #[test]
     fn the_embedded_rules_are_valid() {
         let r = GroundRules::embedded();
-        assert!(r.levels[0] < r.levels[1] && r.levels[1] < r.levels[2]);
-        assert!(r.trees_pct <= 100);
+        assert!(r.path_nodes > 0);
     }
 
     #[test]
     fn bad_rules_are_named() {
-        let ok = "(levels: [160, 212, 240], trees_pct: 70, path_nodes: 100, seed: 1)";
+        // Levels and tree density moved to the sim (`passage`), since they
+        // decide where villagers can walk.
+        let ok = "(path_nodes: 100, seed: 1)";
         assert!(GroundRules::parse(ok).is_ok());
-        let flat = "(levels: [160, 160, 240], trees_pct: 70, path_nodes: 100, seed: 1)";
-        assert!(GroundRules::parse(flat).unwrap_err().contains("levels"));
-        let dense = "(levels: [160, 212, 240], trees_pct: 101, path_nodes: 100, seed: 1)";
-        assert!(GroundRules::parse(dense).unwrap_err().contains("trees_pct"));
-        let blind = "(levels: [160, 212, 240], trees_pct: 70, path_nodes: 0, seed: 1)";
+        let blind = "(path_nodes: 0, seed: 1)";
         assert!(
             GroundRules::parse(blind)
                 .unwrap_err()
@@ -283,13 +280,27 @@ mod tests {
     #[test]
     fn levels_rise_with_the_land_and_water_lies_flat() {
         let w = world();
-        let rules = GroundRules::embedded();
+        let paths = vec![false; w.len()];
+        let all = WorldGround::new(
+            &w,
+            &GroundRules::embedded(),
+            &paths,
+            0,
+            0,
+            w.width() as i32,
+            w.height() as i32,
+        );
         let mut sum = [0u64; 3];
         let mut n = [0u64; 3];
         for i in 0..w.len() {
             let (x, y) = w.xy(i);
-            let l = level_of(&w, &rules, x, y);
+            let l = w.level_at(i);
             assert!(l <= 3);
+            assert_eq!(
+                all.level(x as i32, y as i32),
+                l,
+                "the ground draws the world's level"
+            );
             let t = w.terrain(x, y);
             if t.is_water() {
                 assert_eq!(l, 0, "water at ({x}, {y}) is raised");

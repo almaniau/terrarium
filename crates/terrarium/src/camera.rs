@@ -12,8 +12,7 @@ const PAN_SPEED_PX: f32 = 900.0;
 
 /// How far held zoom keys zoom over `dt` seconds, frame-rate independent.
 fn key_zoom_factor(dir: f32, dt: f32) -> f32 {
-    let _ = (dir, dt);
-    todo!()
+    ZOOM_KEY_RATE.powf(dir * dt)
 }
 const DRAG_THRESHOLD_PX: f32 = 4.0;
 const DOUBLE_CLICK_S: f64 = 0.35;
@@ -127,8 +126,17 @@ impl CameraController {
     /// +1 while a zoom-in key (= or keypad +) is held, -1 for zoom-out
     /// (- or keypad -), 0 for neither, both, or while typing.
     pub fn zoom_dir(&self, down: impl Fn(KeyCode) -> bool) -> f32 {
-        let _ = down;
-        todo!()
+        if self.typing {
+            return 0.0;
+        }
+        let mut dir = 0.0;
+        if down(KeyCode::Equal) || down(KeyCode::KpAdd) {
+            dir += 1.0;
+        }
+        if down(KeyCode::Minus) || down(KeyCode::KpSubtract) {
+            dir -= 1.0;
+        }
+        dir
     }
 
     /// True if the pan keys are moving the view.
@@ -177,6 +185,12 @@ impl CameraController {
                 self.press_pos = None;
                 self.dragging = false;
             }
+        }
+
+        // Zoom keys zoom about the middle of the screen.
+        let keys = self.zoom_dir(is_key_down);
+        if keys != 0.0 {
+            cam.zoom_at(screen * 0.5, key_zoom_factor(keys, dt), screen);
         }
 
         let wheel = mouse_wheel().1;

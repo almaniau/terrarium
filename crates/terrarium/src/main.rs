@@ -101,7 +101,7 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --art-shot PATH write the art style sample to a PNG and exit; --at SECONDS
                   picks the moment and --light day|gold|night the light
   --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
-controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
+controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
           pause, 1/2/3 for 1x/2x/4x speed)

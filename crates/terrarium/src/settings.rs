@@ -115,6 +115,12 @@ impl Settings {
     }
 }
 
+/// The command that starts the game on the desktop at sign-in. A save
+/// given on the command line is kept so the same world opens.
+pub fn autostart_command(_exe: &Path, _save: Option<&Path>) -> String {
+    todo!()
+}
+
 /// `settings.ron` beside the save file.
 pub fn path_beside(save: &Path) -> PathBuf {
     save.with_file_name("settings.ron")
@@ -356,6 +362,21 @@ mod tests {
         assert_eq!(
             path_beside(Path::new("/a/Terrarium/world.sav")),
             Path::new("/a/Terrarium/settings.ron")
+        );
+    }
+
+    #[test]
+    fn autostart_starts_on_the_desktop() {
+        assert_eq!(
+            autostart_command(Path::new(r"C:\Games\Terrarium\terrarium.exe"), None),
+            r#""C:\Games\Terrarium\terrarium.exe" --wallpaper"#
+        );
+        assert_eq!(
+            autostart_command(
+                Path::new(r"C:\T\terrarium.exe"),
+                Some(Path::new(r"D:\my saves\w.sav"))
+            ),
+            r#""C:\T\terrarium.exe" --wallpaper --save "D:\my saves\w.sav""#
         );
     }
 

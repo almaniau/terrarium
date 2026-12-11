@@ -117,8 +117,12 @@ impl Settings {
 
 /// The command that starts the game on the desktop at sign-in. A save
 /// given on the command line is kept so the same world opens.
-pub fn autostart_command(_exe: &Path, _save: Option<&Path>) -> String {
-    todo!()
+pub fn autostart_command(exe: &Path, save: Option<&Path>) -> String {
+    let mut cmd = format!("\"{}\" --wallpaper", exe.display());
+    if let Some(s) = save {
+        cmd.push_str(&format!(" --save \"{}\"", s.display()));
+    }
+    cmd
 }
 
 /// `settings.ron` beside the save file.

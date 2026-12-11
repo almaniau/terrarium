@@ -98,6 +98,23 @@ pub fn desktop_covered() -> bool {
     }
 }
 
+/// Start with the computer, or not, to match the settings.
+pub fn sync_autostart(enabled: bool, command: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::sync_autostart(enabled, command)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command;
+        if enabled {
+            Err("starting with the computer is not supported here yet".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub fn on_battery() -> bool {
     #[cfg(windows)]
     {

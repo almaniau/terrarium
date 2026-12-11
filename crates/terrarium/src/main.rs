@@ -375,6 +375,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             eprintln!("settings: could not write {}: {e}", settings_path.display());
         }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        let command = settings::autostart_command(&exe, args.save.as_deref());
+        if let Err(e) = platform::sync_autostart(settings.autostart, &command) {
+            eprintln!("autostart: {e}");
+        }
+    }
     if let Some(n) = settings_note {
         notice.get_or_insert((n, get_time() + NOTICE_SECONDS));
     }

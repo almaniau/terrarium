@@ -2,9 +2,14 @@ use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
@@ -308,5 +313,66 @@ pub fn on_battery() -> bool {
     unsafe {
         let mut s: SYSTEM_POWER_STATUS = std::mem::zeroed();
         GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0
+    }
+}
+
+/// Make the per-user Run entry match `enabled`: present with `command`, or
+/// gone. Touches the registry only when it differs.
+pub fn sync_autostart(enabled: bool, command: &str) -> Result<(), String> {
+    let path = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let name = wide("Terrarium");
+    // SAFETY: the key handle is opened and closed here; buffers and their
+    // byte lengths match.
+    unsafe {
+        let mut key: HKEY = null_mut();
+        let r = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut key,
+        );
+        if r != ERROR_SUCCESS {
+            return Err(format!("could not open the Run key (error {r})"));
+        }
+        let mut buf = [0u16; 2048];
+        let mut bytes = (buf.len() * 2) as u32;
+        let mut kind = 0u32;
+        let present = RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            null(),
+            &mut kind,
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        ) == ERROR_SUCCESS;
+        let current = present.then(|| {
+            let n = (bytes as usize / 2).min(buf.len());
+            String::from_utf16_lossy(&buf[..n])
+                .trim_end_matches('\0')
+                .to_owned()
+        });
+        let r = match (enabled, current) {
+            (true, Some(c)) if c == command => ERROR_SUCCESS,
+            (true, _) => {
+                let v = wide(command);
+                RegSetValueExW(
+                    key,
+                    name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    v.as_ptr().cast(),
+                    (v.len() * 2) as u32,
+                )
+            }
+            (false, Some(_)) => RegDeleteValueW(key, name.as_ptr()),
+            (false, None) => ERROR_SUCCESS,
+        };
+        RegCloseKey(key);
+        if r == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(format!("could not update the Run key (error {r})"))
+        }
     }
 }

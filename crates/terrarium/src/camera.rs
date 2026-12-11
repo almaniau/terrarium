@@ -6,7 +6,15 @@ use macroquad::prelude::*;
 pub const MIN_SCALE: f32 = 2.0;
 pub const MAX_SCALE: f32 = 48.0;
 const ZOOM_STEP: f32 = 1.15;
+/// Holding a zoom key zooms by this factor per second.
+const ZOOM_KEY_RATE: f32 = 2.5;
 const PAN_SPEED_PX: f32 = 900.0;
+
+/// How far held zoom keys zoom over `dt` seconds, frame-rate independent.
+fn key_zoom_factor(dir: f32, dt: f32) -> f32 {
+    let _ = (dir, dt);
+    todo!()
+}
 const DRAG_THRESHOLD_PX: f32 = 4.0;
 const DOUBLE_CLICK_S: f64 = 0.35;
 const DOUBLE_CLICK_SLOP_PX: f32 = 6.0;
@@ -116,6 +124,13 @@ impl CameraController {
         dir
     }
 
+    /// +1 while a zoom-in key (= or keypad +) is held, -1 for zoom-out
+    /// (- or keypad -), 0 for neither, both, or while typing.
+    pub fn zoom_dir(&self, down: impl Fn(KeyCode) -> bool) -> f32 {
+        let _ = down;
+        todo!()
+    }
+
     /// True if the pan keys are moving the view.
     pub fn keys_panning(&self) -> bool {
         self.pan_dir(is_key_down) != Vec2::ZERO
@@ -219,6 +234,33 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn zoom_keys_zoom_unless_typing() {
+        let mut c = CameraController::default();
+        assert_eq!(c.zoom_dir(|k| k == KeyCode::Equal), 1.0);
+        assert_eq!(c.zoom_dir(|k| k == KeyCode::KpAdd), 1.0);
+        assert_eq!(c.zoom_dir(|k| k == KeyCode::Minus), -1.0);
+        assert_eq!(c.zoom_dir(|k| k == KeyCode::KpSubtract), -1.0);
+        assert_eq!(c.zoom_dir(|_| false), 0.0);
+        assert_eq!(
+            c.zoom_dir(|k| k == KeyCode::Equal || k == KeyCode::Minus),
+            0.0,
+            "both at once cancel"
+        );
+        c.typing = true;
+        assert_eq!(c.zoom_dir(|k| k == KeyCode::Equal), 0.0);
+    }
+
+    #[test]
+    fn held_zoom_keys_zoom_at_a_steady_rate() {
+        assert_eq!(key_zoom_factor(0.0, 0.5), 1.0);
+        assert!((key_zoom_factor(1.0, 1.0) - ZOOM_KEY_RATE).abs() < 1e-5);
+        assert!((key_zoom_factor(-1.0, 1.0) * ZOOM_KEY_RATE - 1.0).abs() < 1e-5);
+        // Two half-second frames zoom as far as one whole-second frame.
+        let half = key_zoom_factor(1.0, 0.5);
+        assert!((half * half - key_zoom_factor(1.0, 1.0)).abs() < 1e-4);
+    }
 
     #[test]
     fn pan_keys_steer_the_view_unless_typing() {

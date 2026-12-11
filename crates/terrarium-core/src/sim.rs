@@ -11,6 +11,7 @@ use crate::camp::{self, Building, Camp};
 use crate::chronicle::{Chronicle, Event};
 use crate::config::{EcologyConfig, SimConfig};
 use crate::hash::Fnv64;
+use crate::neighbors::{self, Neighbors, Personality};
 use crate::path::{Pathfinder, passable};
 use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
 use crate::rng::SplitMix64;
@@ -51,6 +52,8 @@ pub struct SimState {
     /// Letters from time away and the day the last gift was claimed (save
     /// v7+).
     pub mailbox: Mailbox,
+    /// Friendships with the player and open requests (save v8+).
+    pub neighbors: Neighbors,
     /// Influence, queued commands, cooldowns, and lasting effects. Real
     /// state, but saved as its own block after the rest (save format v3) so
     /// v2 saves still decode; `hash()` includes it.
@@ -118,6 +121,7 @@ impl SimState {
             settlement: Settlement::founded(seed, &cfg.settlement),
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         };
@@ -205,6 +209,7 @@ impl SimState {
             settlement: old.settlement,
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -227,7 +232,33 @@ impl SimState {
             settlement: old.settlement,
             clock: old.clock,
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            rt: Runtime::default(),
+        }
+    }
+
+    /// Rebuild a v7 body (before neighbors): no friendships or requests yet.
+    /// Personalities come from the seed, so they need no migrating. The
+    /// player block is set by the caller.
+    pub(crate) fn from_v7(old: save::v7::SimStateV7) -> Self {
+        Self {
+            seed: old.seed,
+            tick: old.tick,
+            world: old.world,
+            rng: old.rng,
+            villagers: old.villagers,
+            next_villager_id: old.next_villager_id,
+            camp: old.camp,
+            buildings: old.buildings,
+            next_building_id: old.next_building_id,
+            path_queue: old.path_queue,
+            chronicle: old.chronicle,
+            settlement: old.settlement,
+            clock: old.clock,
+            mailbox: old.mailbox,
+            neighbors: Neighbors::default(),
+            player: PlayerState::default(),
             rt: Runtime::default(),
         }
     }
@@ -253,6 +284,7 @@ impl SimState {
             settlement,
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
+            neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
             rt: Runtime::default(),
         }
@@ -274,6 +306,7 @@ impl SimState {
                 o.partner = None;
             }
         }
+        self.neighbors.forget(id);
         Some(v)
     }
 
@@ -365,6 +398,9 @@ impl SimState {
                 self.camp.add(Good::Stone, c.stone);
             }
             Command::SendTraveler => {
+                if self.villagers.len() as u32 >= cfg.neighbors.town_cap {
+                    return Err(Rejection::TownFull);
+                }
                 let pf = self.rt.pf.as_mut().expect("runtime initialized");
                 let site =
                     player::traveler_site(&self.world, self.camp.tile, &mut self.rng, pf, cfg)
@@ -395,6 +431,7 @@ impl SimState {
         }
         self.player
             .charge(kind, self.tick, &cfg.powers, cfg.time.pace);
+        neighbors::on_power(self, kind, cmd.tile(), cfg);
         Ok(())
     }
 
@@ -534,6 +571,7 @@ impl SimState {
         }
         if new_day {
             settlement::new_day(self, cfg, cal.season);
+            neighbors::new_day(self, cfg, cal.day, quiet);
             if quiet {
                 self.quiet_meals(cfg, cal.season);
                 self.quiet_chats(cfg);
@@ -709,6 +747,24 @@ impl SimState {
             }
         }
         got
+    }
+
+    /// Villager `id`'s personality (from the seed; fixed for life).
+    pub fn personality(&self, id: u32) -> Personality {
+        neighbors::personality(self.seed, id)
+    }
+
+    /// Whole hearts of friendship between the player and villager `id`.
+    pub fn hearts(&self, id: u32, cfg: &SimConfig) -> u32 {
+        neighbors::hearts(self.neighbors.friendship(id).points, &cfg.neighbors)
+    }
+
+    /// The player drops by villager `id` (opens their panel). Counts once per
+    /// game day per villager. An input, like a command. Returns whether it
+    /// counted.
+    pub fn visit(&mut self, id: u32, cfg: &SimConfig) -> bool {
+        let day = self.calendar(cfg).day;
+        neighbors::visit(self, id, day, &cfg.neighbors)
     }
 
     /// A gift waits once per game day (the day turns at the rollover hour).

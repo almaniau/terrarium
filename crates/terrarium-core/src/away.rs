@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chronicle::{Entry, Event};
 use crate::config::SimConfig;
+use crate::neighbors::RequestKind;
 use crate::settlement::Tier;
 use crate::sim::SimState;
 
@@ -83,6 +84,26 @@ pub struct AwayReport {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LetterBody {
     Away(AwayReport),
+    // M7. Appended so v7 mailboxes still decode.
+    /// Thanks for answering a request.
+    Thanks {
+        id: u32,
+        name: String,
+        kind: RequestKind,
+    },
+    /// A friendly note from a good friend.
+    Note {
+        id: u32,
+        name: String,
+        text: String,
+    },
+    /// An elder retiring says goodbye.
+    Farewell {
+        id: u32,
+        name: String,
+        age: u32,
+        hearts: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,7 +279,8 @@ impl CatchUp {
         for e in sim.chronicle.entries().filter(|e| e.tick > b.tick) {
             let counter = match e.event {
                 Event::Born { .. } => Some(&mut report.born),
-                Event::Died { .. } => Some(&mut report.died),
+                // Elders retire since M7; both are goodbyes for good.
+                Event::Died { .. } | Event::Retired { .. } => Some(&mut report.died),
                 Event::Left { .. } => Some(&mut report.left),
                 Event::Arrived { .. } => Some(&mut report.arrived),
                 Event::Partnered { .. } => Some(&mut report.partnered),
@@ -301,5 +323,6 @@ fn is_notable(e: &Event) -> bool {
             | Event::NewYear { .. }
             | Event::CameOfAge { .. }
             | Event::BecameElder { .. }
+            | Event::Retired { .. }
     )
 }

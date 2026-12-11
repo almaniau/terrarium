@@ -5,6 +5,7 @@
 use terrarium_core::away::{Letter, LetterBody};
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
+use terrarium_core::neighbors::RequestKind;
 use terrarium_core::settlement::Settlement;
 use terrarium_core::terrain::Terrain;
 use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
@@ -32,6 +33,10 @@ pub fn event_text(e: &Event) -> String {
         Event::SettlementRenamed { old, new } => format!("{old} was renamed {new}"),
         Event::CameOfAge { name, .. } => format!("{name} came of age"),
         Event::BecameElder { name, .. } => format!("{name} became an elder"),
+        Event::Retired { name, age, .. } => format!("{name} retired at {age}"),
+        Event::Helped { name, kind, .. } => {
+            format!("You granted {name}'s wish for {}", request_text(*kind))
+        }
     }
 }
 
@@ -119,7 +124,45 @@ pub fn duration_text(ticks: u64, t: &TimeConfig) -> String {
 /// A letter as lines: what changed, what happened, how the time passed,
 /// then the latest notable events, dated.
 pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<String> {
-    let LetterBody::Away(r) = &letter.body;
+    let r = match &letter.body {
+        LetterBody::Away(r) => r,
+        LetterBody::Thanks { name, kind, .. } => {
+            let mut lines = vec![format!("A thank-you from {name}")];
+            lines.extend(wrap(
+                &format!(
+                    "Thank you for {}! It means more than you know. {name}",
+                    request_text(*kind)
+                ),
+                LETTER_CHARS,
+            ));
+            return lines;
+        }
+        LetterBody::Note { name, text, .. } => {
+            let mut lines = vec![format!("A note from {name}")];
+            lines.extend(wrap(text, LETTER_CHARS));
+            return lines;
+        }
+        LetterBody::Farewell {
+            name, age, hearts, ..
+        } => {
+            let mut lines = vec![format!("Farewell from {name}")];
+            lines.extend(wrap(
+                &format!(
+                    "After {age} good years I am retiring to a quiet cottage over the \
+                     hills. Thank you for watching over us."
+                ),
+                LETTER_CHARS,
+            ));
+            if *hearts > 0 {
+                lines.push(format!(
+                    "We were friends: {}",
+                    counted(u64::from(*hearts), "heart")
+                ));
+            }
+            lines.push(name.clone());
+            return lines;
+        }
+    };
     let mut lines = vec![
         format!(
             "While you were away ({})",
@@ -138,7 +181,8 @@ pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<
     }
     let happened: Vec<String> = [
         (r.born, "{} born"),
-        (r.died, "{} died"),
+        // Elders retire since M7; older saves counted deaths here.
+        (r.died, "{} said goodbye"),
         (r.left, "{} left"),
         (r.arrived, "{} arrived"),
     ]
@@ -218,7 +262,14 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         ),
     ];
     let n = sim.villagers.len() as i64;
-    lines.push(if n == 0 {
+    let wish = sim
+        .neighbors
+        .requests()
+        .iter()
+        .find_map(|r| sim.villager(r.villager).map(|v| (v, r.kind)));
+    lines.push(if let Some((v, kind)) = wish {
+        format!("{} wishes for {}", v.name, request_text(kind))
+    } else if n == 0 {
         "Nobody lives here yet".into()
     } else {
         let v = &sim.villagers[cal.day.rem_euclid(n) as usize];
@@ -232,6 +283,84 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         "A gift of {} influence is waiting",
         cfg.away.gift_influence
     ));
+    lines
+}
+
+/// Letter text wraps at this many characters (the centered panel fits 56).
+pub const LETTER_CHARS: usize = 54;
+
+/// What a request asks for, to follow "wishes for".
+pub fn request_text(kind: RequestKind) -> &'static str {
+    match kind {
+        RequestKind::Trees => "a few trees near home",
+        RequestKind::Food => "a fuller larder",
+        RequestKind::Land => "the ground near home reshaped",
+        RequestKind::Company => "a new face in town",
+    }
+}
+
+/// Which power answers a request, and where.
+pub fn request_hint(kind: RequestKind) -> &'static str {
+    match kind {
+        RequestKind::Trees => "Plant forest near their home",
+        RequestKind::Food => "Drop cache or Bless harvest",
+        RequestKind::Land => "Terraform near their home",
+        RequestKind::Company => "Send traveler",
+    }
+}
+
+/// `text` broken at spaces into lines of at most `width` characters. A word
+/// longer than `width` is cut.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        // Cut words that can never fit.
+        while word.len() > width {
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            lines.push(word.drain(..width).collect());
+        }
+        if word.is_empty() {
+            continue;
+        }
+        let used = line.chars().count();
+        if used > 0 && used + 1 + word.len() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.extend(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The neighbor part of the inspect panel, wrapped to `width`: personality
+/// and hearts, today's chatter in quotes, and any open wish with its hint.
+pub fn neighbor_lines(sim: &SimState, v: &Villager, cfg: &SimConfig, width: usize) -> Vec<String> {
+    let mut lines = wrap(
+        &format!(
+            "{}, {} of {} hearts",
+            sim.personality(v.id).name(),
+            sim.hearts(v.id, cfg),
+            cfg.neighbors.max_hearts
+        ),
+        width,
+    );
+    if let Some(said) = terrarium_core::neighbors::chatter(sim, v.id, cfg) {
+        lines.extend(wrap(&format!("\"{said}\""), width));
+    }
+    if let Some(r) = sim.neighbors.request_of(v.id) {
+        lines.extend(wrap(&format!("Wishes for {}", request_text(r.kind)), width));
+        lines.extend(wrap(&format!("({})", request_hint(r.kind)), width));
+    }
     lines
 }
 
@@ -684,7 +813,7 @@ mod tests {
         assert!(has("Population 9 -> 14, food 50 -> 84"), "{lines:?}");
         assert!(has("The settlement grew into a Hamlet"), "{lines:?}");
         assert!(
-            has("4 born, 1 died, 1 arrived, 2 new couples, 3 buildings, 2 birthdays"),
+            has("4 born, 1 said goodbye, 1 arrived, 2 new couples, 3 buildings, 2 birthdays"),
             "{lines:?}"
         );
         assert!(
@@ -765,5 +894,192 @@ mod tests {
         assert_eq!(catch_up_text(1.0), "Catching up on time away...  100%");
         assert_eq!(catch_up_text(1.7), "Catching up on time away...  100%");
         assert_eq!(catch_up_text(-1.0), "Catching up on time away...  0%");
+    }
+
+    // ------------------------------------------------------------ M7 neighbors
+
+    use terrarium_core::neighbors::{REQUEST_KINDS, RequestKind};
+
+    /// A fast-clock sim where everyone asks for `kind`, after the first day
+    /// change, so a wish is open.
+    fn wishing(kind: RequestKind) -> (SimConfig, SimState) {
+        let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        cfg.neighbors.request_daily_ppm = 1_000_000;
+        for p in &mut cfg.neighbors.personalities {
+            p.requests = vec![(kind, 1)];
+        }
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let day = sim.calendar(&cfg).day;
+        while sim.calendar(&cfg).day == day {
+            sim.step(&cfg);
+        }
+        assert!(!sim.neighbors.requests().is_empty(), "precondition: a wish");
+        (cfg, sim)
+    }
+
+    #[test]
+    fn retirements_and_answered_wishes_read_as_sentences() {
+        assert_eq!(
+            event_text(&Event::Retired {
+                id: 1,
+                name: s("Ada"),
+                age: 81
+            }),
+            "Ada retired at 81"
+        );
+        assert_eq!(
+            event_text(&Event::Helped {
+                id: 1,
+                name: s("Ada"),
+                kind: RequestKind::Trees
+            }),
+            "You granted Ada's wish for a few trees near home"
+        );
+    }
+
+    #[test]
+    fn every_wish_has_words_and_a_hint() {
+        for k in REQUEST_KINDS {
+            assert!(!request_text(k).is_empty(), "{k:?}");
+            assert!(!request_hint(k).is_empty(), "{k:?}");
+        }
+        assert_eq!(
+            request_hint(RequestKind::Food),
+            "Drop cache or Bless harvest"
+        );
+        assert_eq!(
+            request_hint(RequestKind::Trees),
+            "Plant forest near their home"
+        );
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces_and_cuts_long_words() {
+        assert_eq!(wrap("", 10), Vec::<String>::new());
+        assert_eq!(wrap("one two three", 7), vec![s("one two"), s("three")]);
+        assert_eq!(wrap("one two three", 100), vec![s("one two three")]);
+        assert_eq!(wrap("abcdefghij", 4), vec![s("abcd"), s("efgh"), s("ij")]);
+        for line in wrap("Morning! Isn't Fernley looking lovely this spring?", 12) {
+            assert!(line.chars().count() <= 12, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_panel_shows_personality_hearts_and_todays_chatter() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let id = sim.villagers[0].id;
+        sim.visit(id, &cfg);
+        let v = sim.villager(id).unwrap().clone();
+        let lines = neighbor_lines(&sim, &v, &cfg, 30);
+        assert_eq!(
+            lines[0],
+            format!("{}, 0 of 5 hearts", sim.personality(id).name())
+        );
+        let said = terrarium_core::neighbors::chatter(&sim, id, &cfg).unwrap();
+        let quoted: String = lines[1..].join(" ");
+        assert!(quoted.starts_with('"'), "{lines:?}");
+        assert!(quoted.contains(&said[..said.len().min(10)]), "{lines:?}");
+        assert!(lines.iter().all(|l| l.chars().count() <= 30), "{lines:?}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with("Wishes")),
+            "no wish yet"
+        );
+    }
+
+    #[test]
+    fn the_panel_shows_an_open_wish_and_how_to_grant_it() {
+        let (cfg, sim) = wishing(RequestKind::Food);
+        let r = sim.neighbors.requests()[0].clone();
+        let v = sim.villager(r.villager).unwrap().clone();
+        let lines = neighbor_lines(&sim, &v, &cfg, 60);
+        assert!(
+            lines.contains(&format!("Wishes for {}", request_text(RequestKind::Food))),
+            "{lines:?}"
+        );
+        assert!(
+            lines.contains(&format!("({})", request_hint(RequestKind::Food))),
+            "{lines:?}"
+        );
+    }
+
+    fn letter(body: LetterBody) -> Letter {
+        Letter {
+            tick: 0,
+            read: false,
+            body,
+        }
+    }
+
+    #[test]
+    fn villager_letters_read_as_letters() {
+        let t = SimConfig::embedded().unwrap().time;
+        let clock = WorldClock::default();
+        let thanks = letter_lines(
+            &letter(LetterBody::Thanks {
+                id: 1,
+                name: s("Ada"),
+                kind: RequestKind::Food,
+            }),
+            &clock,
+            &t,
+        );
+        assert_eq!(thanks[0], "A thank-you from Ada");
+        assert!(
+            thanks.join(" ").contains(request_text(RequestKind::Food)),
+            "{thanks:?}"
+        );
+
+        let long = "word ".repeat(40);
+        let note = letter_lines(
+            &letter(LetterBody::Note {
+                id: 1,
+                name: s("Bo"),
+                text: long.trim().to_string(),
+            }),
+            &clock,
+            &t,
+        );
+        assert_eq!(note[0], "A note from Bo");
+        assert!(note.len() > 2, "long notes wrap: {note:?}");
+        assert!(note.iter().all(|l| l.chars().count() <= LETTER_CHARS));
+
+        let bye = letter_lines(
+            &letter(LetterBody::Farewell {
+                id: 1,
+                name: s("Cy"),
+                age: 82,
+                hearts: 3,
+            }),
+            &clock,
+            &t,
+        );
+        assert_eq!(bye[0], "Farewell from Cy");
+        assert!(bye.join(" ").contains("82"), "{bye:?}");
+        assert!(bye.join(" ").contains("3 hearts"), "{bye:?}");
+    }
+
+    #[test]
+    fn goodbyes_in_the_away_letter_count_retirements() {
+        let t = SimConfig::embedded().unwrap().time;
+        let clock = WorldClock::default();
+        let r = report(&t);
+        let lines = letter_lines(&letter(LetterBody::Away(r)), &clock, &t);
+        assert!(
+            lines.iter().any(|l| l.contains("1 said goodbye")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn the_daily_card_points_to_a_neighbor_with_a_wish() {
+        let (cfg, sim) = wishing(RequestKind::Trees);
+        let r = &sim.neighbors.requests()[0];
+        let name = &sim.villager(r.villager).unwrap().name;
+        let lines = daily_card_lines(&sim, &cfg);
+        assert_eq!(
+            lines[2],
+            format!("{name} wishes for {}", request_text(RequestKind::Trees))
+        );
     }
 }

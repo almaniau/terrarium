@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::ai::Action;
+pub use crate::neighbors::NeighborsConfig;
 use crate::player::{POWERS, PowerKind};
 use crate::terrain::{Resource, Terrain};
 use crate::time::TimeConfig;
@@ -273,6 +274,7 @@ const POWERS_RON: &str = include_str!("../../../data/powers.ron");
 const LIFE_RON: &str = include_str!("../../../data/life.ron");
 const SETTLEMENT_RON: &str = include_str!("../../../data/settlement.ron");
 const AWAY_RON: &str = include_str!("../../../data/away.ron");
+const NEIGHBORS_RON: &str = include_str!("../../../data/neighbors.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -521,6 +523,7 @@ pub struct SimConfig {
     pub life: LifeConfig,
     pub settlement: SettlementConfig,
     pub away: AwayConfig,
+    pub neighbors: NeighborsConfig,
 }
 
 impl SimConfig {
@@ -535,6 +538,7 @@ impl SimConfig {
             life: parse_ron(LIFE_RON, "life.ron")?,
             settlement: parse_ron(SETTLEMENT_RON, "settlement.ron")?,
             away: parse_ron(AWAY_RON, "away.ron")?,
+            neighbors: parse_ron(NEIGHBORS_RON, "neighbors.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -599,6 +603,9 @@ impl SimConfig {
                  farm_min_fields must be <= 8",
             ));
         }
+        self.neighbors
+            .validate()
+            .map_err(|why| invalid("neighbors.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

@@ -8,6 +8,7 @@ pub mod chronicle;
 pub mod config;
 pub mod hash;
 pub mod life;
+pub mod neighbors;
 pub mod path;
 pub mod player;
 pub mod rng;

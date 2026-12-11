@@ -21,7 +21,9 @@
 //! ran at 12,000 ticks a day and move onto the configured clock when
 //! loaded (`SimState::adopt_clock`), anchored at their `saved_at_unix`.
 //! v7 (M5b) adds the mailbox (letters and the last gift day) and two
-//! chronicle events; the v6 body is frozen in `v6`.
+//! chronicle events; the v6 body is frozen in `v6`. v8 (M7) adds neighbors
+//! (friendships with the player and open requests), two chronicle events,
+//! and three letter kinds; the v7 body is frozen in `v7`.
 
 use std::fs;
 use std::io::{self, Write};
@@ -41,9 +43,10 @@ pub(crate) mod v2;
 pub(crate) mod v4;
 pub(crate) mod v5;
 pub(crate) mod v6;
+pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -89,6 +92,13 @@ struct SaveV6 {
 
 #[derive(Deserialize)]
 struct SaveV7 {
+    saved_at_unix: u64,
+    sim: v7::SimStateV7,
+    player: PlayerState,
+}
+
+#[derive(Deserialize)]
+struct SaveV8 {
     saved_at_unix: u64,
     sim: SimState,
     player: PlayerState,
@@ -209,6 +219,15 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
         }
         7 => {
             let s: SaveV7 = postcard::from_bytes(body)?;
+            let mut sim = SimState::from_v7(s.sim);
+            sim.player = s.player;
+            Loaded {
+                sim,
+                saved_at_unix: s.saved_at_unix,
+            }
+        }
+        8 => {
+            let s: SaveV8 = postcard::from_bytes(body)?;
             let mut sim = s.sim;
             sim.player = s.player;
             Loaded {

@@ -246,7 +246,7 @@ fn no_births_or_deaths_when_life_is_off() {
 // ---------------------------------------------------------------- leaving life
 
 #[test]
-fn elders_pass_away_and_are_unlinked() {
+fn elders_retire_and_are_unlinked() {
     let (cfg, mut s) = new_sim(42);
     steps(&mut s, &cfg, day_ticks(&cfg) * 3 / 2);
     set_age(&mut s, 0, cfg.life.max_age);
@@ -256,12 +256,12 @@ fn elders_pass_away_and_are_unlinked() {
     let name = s.villagers[0].name.clone();
 
     next_day(&mut s, &cfg);
-    assert!(s.villager(gone).is_none(), "elder still alive");
+    assert!(s.villager(gone).is_none(), "elder still in town");
     assert_eq!(s.villager(mate).unwrap().partner, None);
     assert!(s.buildings.iter().all(|b| !b.residents.contains(&gone)));
     assert!(s.chronicle.entries().any(|e| matches!(
         &e.event,
-        Event::Died { id, name: n, age } if *id == gone && *n == name && *age >= cfg.life.max_age
+        Event::Retired { id, name: n, age } if *id == gone && *n == name && *age >= cfg.life.max_age
     )));
     // The sim keeps running cleanly without them.
     steps(&mut s, &cfg, 2_000);

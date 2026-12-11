@@ -89,6 +89,8 @@ fn main() {
             | terrarium_core::chronicle::Event::SettlementRenamed { .. } => "renamed",
             terrarium_core::chronicle::Event::CameOfAge { .. } => "came of age",
             terrarium_core::chronicle::Event::BecameElder { .. } => "became elder",
+            terrarium_core::chronicle::Event::Retired { .. } => "retired",
+            terrarium_core::chronicle::Event::Helped { .. } => "helped",
         };
         *kinds.entry(k).or_default() += 1;
     }

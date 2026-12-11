@@ -18,14 +18,17 @@ use crate::font::{ADVANCE, Font, LINE};
 use crate::naming::NameEntry;
 use crate::render::entities::{good_color, shirt};
 use crate::story::{
-    building_lines, chronicle_line, fit_chars, lineage_lines, settlement_text, top_date_text,
+    building_lines, chronicle_line, fit_chars, lineage_lines, neighbor_lines, settlement_text,
+    top_date_text,
 };
 
 /// Speed multipliers for the 1, 2, 3 keys and the speed buttons.
 pub const SPEEDS: [u32; 3] = [1, 2, 4];
 const BUTTON_LABELS: [&str; 4] = ["||", "1x", "2x", "4x"];
 const PANEL_CHARS: f32 = 34.0;
-const PANEL_TEXT_LINES: f32 = 10.0;
+/// Name, traits, neighbor lines (personality and hearts, chatter, a wish),
+/// doing, holding, home, and lineage.
+const PANEL_TEXT_LINES: f32 = 17.0;
 /// Widest chronicle line, in characters, when the screen allows.
 const CHRONICLE_CHARS: f32 = 52.0;
 /// Keys for the powers, in `POWERS` order.
@@ -38,6 +41,7 @@ const MAIL_WIDEST: &str = "Mail 99";
 const MODAL_CHARS: f32 = 56.0;
 
 const BAR_BG: Color = Color::new(0.08, 0.09, 0.11, 0.82);
+const HEART: Color = Color::new(0.96, 0.62, 0.70, 1.0);
 const PANEL_BG: Color = Color::new(0.08, 0.09, 0.11, 0.88);
 const BUTTON_BG: Color = Color::new(0.22, 0.24, 0.28, 1.0);
 const BUTTON_ON: Color = Color::new(0.86, 0.72, 0.32, 1.0);
@@ -210,9 +214,13 @@ impl Layout {
         let (panel, close) = if inspecting {
             let pp = 3.0 * ps;
             let w = PANEL_CHARS * ADVANCE * ps + 2.0 * pp;
-            let h = (PANEL_TEXT_LINES + NEEDS.len() as f32) * LINE * ps + 3.0 * pp;
-            // Bottom-left, above the power bar and clear of the top bar.
-            let y = (power_bar.y - h - pad).max(bar_h + pad);
+            let want = (PANEL_TEXT_LINES + NEEDS.len() as f32) * LINE * ps + 3.0 * pp;
+            // Bottom-left, above the power bar and clear of the top bar. In a
+            // small window it is shorter, and the rows that do not fit are
+            // left out (`draw_panel`).
+            let room = (power_bar.y - pad - (bar_h + pad)).max(0.0);
+            let h = want.min(room);
+            let y = power_bar.y - h - pad;
             let p = Rect::new(pad, y, w, h);
             let cw = Font::width("x", ps) + 2.0 * pp;
             let c = Rect::new(p.x + p.w - cw, p.y, cw, LINE * ps + pp);
@@ -643,6 +651,8 @@ impl Ui {
         }
 
         let line = LINE * s;
+        let bottom = p.y + p.h - pad;
+        let fits = |y: f32| y + line <= bottom;
         let (x, mut y) = (p.x + pad + 2.0 * s, p.y + pad);
         let age = v.age_years(sim.tick, &cfg.time);
         self.text.clear();
@@ -658,7 +668,25 @@ impl Ui {
             self.text.push_str(t.name());
         }
         font.draw(&self.text, x, y, s, DIM);
-        y += line * 1.5;
+        y += line;
+
+        let chars = ((p.w - (x - p.x) - pad) / (ADVANCE * s)).floor().max(0.0) as usize;
+        // At most six neighbor lines, so the panel never overflows.
+        for (i, text) in neighbor_lines(sim, v, cfg, chars)
+            .into_iter()
+            .take(6)
+            .enumerate()
+        {
+            if fits(y) {
+                let color = if i == 0 { HEART } else { DIM };
+                font.draw(&text, x, y, s, color);
+            }
+            y += line;
+        }
+        y += line * 0.5;
+        if !fits(y) {
+            return;
+        }
 
         let doing = if v.sleeping {
             "Sleeping"
@@ -669,6 +697,9 @@ impl Ui {
         let _ = write!(self.text, "Doing:  {doing}");
         font.draw(&self.text, x, y, s, TEXT);
         y += line;
+        if !fits(y) {
+            return;
+        }
 
         self.text.clear();
         match v.carrying {
@@ -686,6 +717,9 @@ impl Ui {
         }
         font.draw(&self.text, x, y, s, TEXT);
         y += line;
+        if !fits(y) {
+            return;
+        }
 
         self.text.clear();
         match v.home {
@@ -697,9 +731,10 @@ impl Ui {
         font.draw(&self.text, x, y, s, TEXT);
         y += line;
 
-        let chars = ((p.w - (x - p.x) - pad) / (ADVANCE * s)).floor().max(0.0) as usize;
         for text in lineage_lines(sim, v, cfg) {
-            font.draw(&fit_chars(&text, chars), x, y, s, TEXT);
+            if fits(y) {
+                font.draw(&fit_chars(&text, chars), x, y, s, TEXT);
+            }
             y += line;
         }
         y += line * 0.5;
@@ -707,6 +742,9 @@ impl Ui {
         let label_w = 8.0 * ADVANCE * s;
         let bar_w = p.w - (x - p.x) - label_w - pad;
         for n in NEEDS {
+            if !fits(y) {
+                return;
+            }
             font.draw(need_name(n), x, y, s, DIM);
             let frac = v.need(n) as f32 / NEED_MAX as f32;
             let (bx, by, bh) = (x + label_w, y + s, 5.0 * s);
@@ -719,7 +757,9 @@ impl Ui {
         } else {
             "F: follow  N: rename"
         };
-        font.draw(follow, x, y + line * 0.5, s, DIM);
+        if fits(y + line * 0.5) {
+            font.draw(follow, x, y + line * 0.5, s, DIM);
+        }
     }
 }
 

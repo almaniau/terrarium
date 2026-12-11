@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::camp::BuildingKind;
+use crate::neighbors::RequestKind;
 use crate::settlement::Tier;
 
 /// Entries kept; older ones are dropped first.
@@ -79,6 +80,19 @@ pub enum Event {
     BecameElder {
         id: u32,
         name: String,
+    },
+    // M7. Appended so v7 chronicles still decode.
+    /// An elder retired (in place of passing away in town).
+    Retired {
+        id: u32,
+        name: String,
+        age: u32,
+    },
+    /// The player answered a villager's request.
+    Helped {
+        id: u32,
+        name: String,
+        kind: RequestKind,
     },
 }
 

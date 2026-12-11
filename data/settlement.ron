@@ -12,11 +12,13 @@
         "holm", "brook", "ley", "hollow",
     ],
     // Hamlet, Village, Town, City, in that order. Each needs more villagers
-    // and at least the buildings of the tier before it.
+    // and at least the buildings of the tier before it. One cozy town (M7):
+    // the city fits within neighbors.ron's town_cap of 16, so growth comes
+    // from buildings as much as from people.
     tiers: [
         (population: 10, huts: 4, farms: 0, storehouses: 0, wells: 0),
-        (population: 20, huts: 7, farms: 2, storehouses: 1, wells: 0),
-        (population: 40, huts: 14, farms: 4, storehouses: 2, wells: 1),
-        (population: 80, huts: 28, farms: 8, storehouses: 4, wells: 2),
+        (population: 12, huts: 5, farms: 2, storehouses: 1, wells: 0),
+        (population: 14, huts: 6, farms: 3, storehouses: 1, wells: 1),
+        (population: 16, huts: 7, farms: 4, storehouses: 2, wells: 2),
     ],
 )

@@ -122,6 +122,34 @@ world --season autumn --light gold` writes it to a PNG.
 
 ![The world sample: spring, summer, autumn, and winter by day; autumn at golden hour; a summer night](world.png)
 
+## The world's ground (W1)
+
+The running world is now drawn with the kit at 16 px per tile
+(`render/ground.rs`, `render/paint.rs`, rules in `data/art/ground.ron`).
+
+- **One bake, many windows.** Each 512 px chunk is a window of one
+  imagined bake of the whole world, so chunks join without a seam. A chunk
+  is baked again only when its own tiles, the 3-tile ring around it, a worn
+  path, or the season changes.
+- **Terrain maps onto the kit.** Deep and shallow water, sand, grass
+  (grass, forest, and hills), rock (mountains), and tilled soil (farmland,
+  in rows).
+- **Ledges come from height.** Smoothed elevation is cut into three levels;
+  where a level steps, the ground gets the kit's lip, face, and shadow. A
+  step seen from the side gets a lit rim on the high side.
+- **Worn paths.** Packed earth from the camp to every building, along the
+  shortest route over land; earlier paths are reused, and ties lean toward
+  the straight line. Paths are drawn only; the sim never sees them.
+- **Woods have trees.** Oaks, birches, and pines (pines on high ground and
+  a quarter of the lowland), each with an oval shadow. They stay baked in
+  the ground until W2 makes them sprites.
+- **One sea.** The open sea, the map, and the background share one
+  seasonal color.
+- **Zoom.** Full chunks from 16 px per tile, a half-size bake from 8, a
+  quarter-size bake below 8; at most 24 full chunks stay in memory.
+
+![W1 in the game: summer and winter close up, the far view, and worn paths](w1.png)
+
 ## Making a new villager look
 
 Add an entry to `data/art/looks.ron`: a 6-row `top` (hair or hat), a `face`

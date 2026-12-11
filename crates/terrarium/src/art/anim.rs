@@ -1,0 +1,130 @@
+//! Small timing helpers that give the art its life. All are pure functions
+//! of time in seconds, so a frame at a given time always looks the same.
+
+/// Walk frames per second.
+pub const WALK_FPS: f32 = 8.0;
+
+/// The leg frame of the walk cycle: stride, together, other stride, together.
+pub fn walk_leg(t: f32) -> usize {
+    let _ = t;
+    todo!()
+}
+
+/// Rows the body lifts during a stride (squash and stretch in pixels).
+pub fn step_bob(t: f32) -> i32 {
+    let _ = t;
+    todo!()
+}
+
+/// True while the eyes are shut: `len_ms` out of every `period_ms`.
+pub fn blink(t: f32, period_ms: u32, len_ms: u32) -> bool {
+    let _ = (t, period_ms, len_ms);
+    todo!()
+}
+
+/// Sideways lean of grass and flowers at column `x`: a wave that rolls
+/// across the field, -1, 0, or 1 pixel.
+pub fn wind(x: i32, t: f32) -> i32 {
+    let _ = (x, t);
+    todo!()
+}
+
+/// Sideways sway of a tree crown with its own `phase`.
+pub fn sway(t: f32, phase: f32) -> i32 {
+    let _ = (t, phase);
+    todo!()
+}
+
+/// A slow breath: 0 or 1 row, `rate` breaths per second.
+pub fn breath(t: f32, rate: f32) -> i32 {
+    let _ = (t, rate);
+    todo!()
+}
+
+/// Vertical offset of a speech bubble `age` seconds after it appears:
+/// it pops in low, overshoots, then settles.
+pub fn pop(age: f32) -> i32 {
+    let _ = age;
+    todo!()
+}
+
+/// Back and forth along `0..=len` at `speed` per second.
+pub fn ping_pong(t: f32, speed: f32, len: f32) -> f32 {
+    let _ = (t, speed, len);
+    todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_cycle_is_stride_together_stride_together() {
+        let legs: Vec<usize> = (0..8)
+            .map(|i| walk_leg(i as f32 / WALK_FPS + 0.01))
+            .collect();
+        assert_eq!(legs, vec![1, 0, 2, 0, 1, 0, 2, 0]);
+    }
+
+    #[test]
+    fn body_lifts_on_strides_only() {
+        for i in 0..8 {
+            let t = i as f32 / WALK_FPS + 0.01;
+            assert_eq!(step_bob(t), if walk_leg(t) == 0 { 0 } else { -1 });
+        }
+    }
+
+    #[test]
+    fn blinks_are_brief() {
+        let n = 3000;
+        let shut = (0..n)
+            .filter(|i| blink(*i as f32 * 0.01, 3000, 130))
+            .count();
+        let frac = shut as f32 / n as f32;
+        assert!((0.03..0.06).contains(&frac), "{frac}");
+    }
+
+    #[test]
+    fn wind_is_a_small_rolling_wave() {
+        let mut seen = std::collections::BTreeSet::new();
+        for x in 0..200 {
+            let w = wind(x, 1.0);
+            assert!((-1..=1).contains(&w));
+            seen.insert(w);
+        }
+        assert_eq!(
+            seen.len(),
+            3,
+            "the wave reaches every lean across the field"
+        );
+        assert_ne!(
+            (0..50).map(|x| wind(x, 0.0)).collect::<Vec<_>>(),
+            (0..50).map(|x| wind(x, 0.5)).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn sway_and_breath_stay_small() {
+        for i in 0..400 {
+            let t = i as f32 * 0.05;
+            assert!((-1..=1).contains(&sway(t, 1.7)));
+            assert!((0..=1).contains(&breath(t, 0.8)));
+        }
+        assert_ne!(sway(0.0, 0.0), sway(0.0, 1.6));
+    }
+
+    #[test]
+    fn bubbles_pop_then_settle() {
+        assert_eq!(pop(0.0), 2);
+        assert_eq!(pop(0.15), -1);
+        assert_eq!(pop(0.5), 0);
+    }
+
+    #[test]
+    fn ping_pong_turns_at_the_ends() {
+        assert_eq!(ping_pong(0.0, 10.0, 50.0), 0.0);
+        assert_eq!(ping_pong(5.0, 10.0, 50.0), 50.0);
+        assert_eq!(ping_pong(7.0, 10.0, 50.0), 30.0);
+        assert_eq!(ping_pong(10.0, 10.0, 50.0), 0.0);
+    }
+}

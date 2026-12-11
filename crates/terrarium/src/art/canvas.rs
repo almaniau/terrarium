@@ -1,0 +1,268 @@
+//! A small RGBA pixel canvas. Pure CPU code, clipped at the edges.
+
+pub type Rgb = [u8; 3];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Canvas {
+    pub w: i32,
+    pub h: i32,
+    px: Vec<[u8; 4]>,
+}
+
+impl Canvas {
+    /// A fully transparent canvas.
+    pub fn new(w: i32, h: i32) -> Self {
+        let _ = (w, h);
+        todo!()
+    }
+
+    /// An opaque canvas of one color.
+    pub fn filled(w: i32, h: i32, c: Rgb) -> Self {
+        let _ = (w, h, c);
+        todo!()
+    }
+
+    pub fn get(&self, x: i32, y: i32) -> Option<[u8; 4]> {
+        let _ = (x, y);
+        todo!()
+    }
+
+    /// The color at a point, ignoring alpha (black outside the canvas).
+    pub fn rgb(&self, x: i32, y: i32) -> Rgb {
+        let _ = (x, y);
+        todo!()
+    }
+
+    /// Sets one opaque pixel; points outside are ignored.
+    pub fn put(&mut self, x: i32, y: i32, c: Rgb) {
+        let _ = (x, y, c);
+        todo!()
+    }
+
+    /// Mixes `c` over the pixel with opacity `a` (0 to 1).
+    pub fn blend(&mut self, x: i32, y: i32, c: Rgb, a: f32) {
+        let _ = (x, y, c, a);
+        todo!()
+    }
+
+    pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
+        let _ = (x, y, w, h, c);
+        todo!()
+    }
+
+    pub fn rect_a(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb, a: f32) {
+        let _ = (x, y, w, h, c, a);
+        todo!()
+    }
+
+    /// A filled pixel disc, slightly plump so small discs read as round.
+    pub fn disc(&mut self, cx: i32, cy: i32, r: i32, c: Rgb) {
+        let _ = (cx, cy, r, c);
+        todo!()
+    }
+
+    pub fn disc_a(&mut self, cx: i32, cy: i32, r: i32, c: Rgb, a: f32) {
+        let _ = (cx, cy, r, c, a);
+        todo!()
+    }
+
+    /// A filled ellipse at opacity `a`.
+    pub fn oval_a(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, c: Rgb, a: f32) {
+        let _ = (cx, cy, rx, ry, c, a);
+        todo!()
+    }
+
+    /// Draws `src` with its top-left at (x, y), skipping transparent texels.
+    pub fn draw(&mut self, src: &Canvas, x: i32, y: i32) {
+        let _ = (src, x, y);
+        todo!()
+    }
+
+    /// Draws the `w`x`h` region of `src` at (sx, sy) to (dx, dy).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_region(
+        &mut self,
+        src: &Canvas,
+        sx: i32,
+        sy: i32,
+        w: i32,
+        h: i32,
+        dx: i32,
+        dy: i32,
+    ) {
+        let _ = (src, sx, sy, w, h, dx, dy);
+        todo!()
+    }
+
+    /// Multiplies every pixel by `c` (a light tint).
+    pub fn multiply(&mut self, c: Rgb) {
+        let _ = c;
+        todo!()
+    }
+
+    /// Adds `c` scaled by `a` to every pixel.
+    pub fn add(&mut self, c: Rgb, a: f32) {
+        let _ = (c, a);
+        todo!()
+    }
+
+    /// Adds a soft round light: `strength` at the center, fading to 0 at `r`.
+    pub fn glow(&mut self, cx: i32, cy: i32, r: i32, c: Rgb, strength: f32) {
+        let _ = (cx, cy, r, c, strength);
+        todo!()
+    }
+
+    /// The canvas grown `k` times with no smoothing.
+    pub fn scaled(&self, k: i32) -> Canvas {
+        let _ = k;
+        todo!()
+    }
+
+    /// RGBA bytes, rows top to bottom.
+    pub fn rgba(&self) -> Vec<u8> {
+        todo!()
+    }
+}
+
+pub fn luma(c: Rgb) -> f32 {
+    let _ = c;
+    todo!()
+}
+
+/// Hue in degrees (0 to 360).
+pub fn hue(c: Rgb) -> f32 {
+    let _ = c;
+    todo!()
+}
+
+pub const fn hex(v: u32) -> Rgb {
+    let _ = v;
+    [0, 0, 0]
+}
+
+/// Parses "#rrggbb".
+pub fn parse_hex(s: &str) -> Option<Rgb> {
+    let _ = s;
+    todo!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_canvas_is_transparent() {
+        let c = Canvas::new(3, 2);
+        assert_eq!(c.get(1, 1), Some([0, 0, 0, 0]));
+        assert_eq!(c.get(3, 0), None);
+    }
+
+    #[test]
+    fn put_ignores_points_outside() {
+        let mut c = Canvas::new(3, 2);
+        c.put(-1, 0, [9, 9, 9]);
+        c.put(3, 0, [9, 9, 9]);
+        c.put(0, 2, [9, 9, 9]);
+        assert!(c.rgba().iter().all(|&b| b == 0));
+        c.put(2, 1, [9, 8, 7]);
+        assert_eq!(c.get(2, 1), Some([9, 8, 7, 255]));
+    }
+
+    #[test]
+    fn rect_fills_only_its_area_and_clips() {
+        let mut c = Canvas::new(4, 4);
+        c.rect(1, 1, 2, 2, [1, 2, 3]);
+        let n = (0..16)
+            .filter(|i| c.get(i % 4, i / 4).unwrap()[3] == 255)
+            .count();
+        assert_eq!(n, 4);
+        c.rect(3, 3, 5, 5, [1, 2, 3]);
+        assert_eq!(c.get(3, 3).unwrap()[3], 255);
+    }
+
+    #[test]
+    fn disc_is_symmetric() {
+        let mut c = Canvas::new(21, 21);
+        c.disc(10, 10, 5, [200, 0, 0]);
+        let on = |x: i32, y: i32| c.get(x, y).unwrap()[3] == 255;
+        for y in 0..21 {
+            for x in 0..21 {
+                assert_eq!(on(x, y), on(20 - x, y));
+                assert_eq!(on(x, y), on(x, 20 - y));
+            }
+        }
+        assert!(on(10, 5) && on(15, 10) && !on(10, 3));
+    }
+
+    #[test]
+    fn blend_mixes_by_opacity() {
+        let mut c = Canvas::filled(1, 1, [0, 0, 0]);
+        c.blend(0, 0, [200, 100, 0], 0.5);
+        assert_eq!(c.rgb(0, 0), [100, 50, 0]);
+    }
+
+    #[test]
+    fn draw_skips_transparent_texels() {
+        let mut src = Canvas::new(2, 1);
+        src.put(1, 0, [5, 5, 5]);
+        let mut dst = Canvas::filled(3, 1, [1, 1, 1]);
+        dst.draw(&src, 1, 0);
+        assert_eq!(dst.rgb(1, 0), [1, 1, 1]);
+        assert_eq!(dst.rgb(2, 0), [5, 5, 5]);
+    }
+
+    #[test]
+    fn draw_region_copies_a_window() {
+        let mut src = Canvas::new(4, 1);
+        src.put(2, 0, [7, 7, 7]);
+        src.put(3, 0, [8, 8, 8]);
+        let mut dst = Canvas::filled(2, 1, [0, 0, 0]);
+        dst.draw_region(&src, 2, 0, 1, 1, 0, 0);
+        assert_eq!(dst.rgb(0, 0), [7, 7, 7]);
+        assert_eq!(dst.rgb(1, 0), [0, 0, 0]);
+    }
+
+    #[test]
+    fn multiply_tints() {
+        let mut c = Canvas::filled(1, 1, [200, 200, 200]);
+        c.multiply([128, 255, 0]);
+        assert_eq!(c.rgb(0, 0), [100, 200, 0]);
+    }
+
+    #[test]
+    fn glow_fades_from_the_center() {
+        let mut c = Canvas::filled(21, 1, [10, 10, 10]);
+        c.glow(10, 0, 8, [255, 200, 100], 0.5);
+        let l = |x| luma(c.rgb(x, 0));
+        assert!(l(10) > l(14) && l(14) > l(17));
+        assert_eq!(c.rgb(19, 0), [10, 10, 10]);
+    }
+
+    #[test]
+    fn scaled_repeats_texels() {
+        let mut c = Canvas::new(2, 1);
+        c.put(1, 0, [3, 4, 5]);
+        let s = c.scaled(3);
+        assert_eq!((s.w, s.h), (6, 3));
+        assert_eq!(s.rgb(4, 2), [3, 4, 5]);
+        assert_eq!(s.get(2, 2).unwrap()[3], 0);
+    }
+
+    #[test]
+    fn rgba_is_rows_top_down() {
+        let mut c = Canvas::new(2, 2);
+        c.put(1, 0, [1, 2, 3]);
+        assert_eq!(&c.rgba()[4..8], &[1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn hex_and_hue() {
+        assert_eq!(hex(0x3b2a35), [0x3b, 0x2a, 0x35]);
+        assert_eq!(parse_hex("#3b2a35"), Some([0x3b, 0x2a, 0x35]));
+        assert_eq!(parse_hex("3b2a35"), None);
+        assert_eq!(parse_hex("#3b2a3"), None);
+        assert!((hue([255, 0, 0]) - 0.0).abs() < 0.5);
+        assert!((hue([0, 0, 255]) - 240.0).abs() < 0.5);
+        assert!(luma([255, 255, 255]) > luma([90, 90, 90]));
+    }
+}

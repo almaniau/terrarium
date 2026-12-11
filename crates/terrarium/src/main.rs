@@ -1,5 +1,6 @@
 //! Terrarium: window, main loop, frame pacing, autosave.
 
+mod art;
 mod bench;
 mod camera;
 mod clock;
@@ -118,6 +119,14 @@ struct Args {
     dev: bool,
     /// `--window` or `--wallpaper`: overrides the settings for this run.
     start_in: Option<settings::StartMode>,
+    /// `--art-preview`: show the art style sample instead of the world.
+    art_preview: bool,
+    /// `--art-shot PATH`: write the style sample to a PNG and exit.
+    art_shot: Option<PathBuf>,
+    /// `--at SECONDS`: the moment of the style sample to capture.
+    art_at: Option<f32>,
+    /// `--light day|gold|night` for the style sample.
+    art_light: Option<art::preview::Light>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -983,5 +992,18 @@ mod tests {
         assert!(parse("--seed abc").is_err());
         assert!(parse("--seed").is_err());
         assert!(parse("--villagers many").is_err());
+    }
+
+    #[test]
+    fn art_sample_flags() {
+        assert!(parse("--art-preview").unwrap().art_preview);
+        assert!(!parse("").unwrap().art_preview);
+        let a = parse("--art-shot a.png --at 3.5 --light night").unwrap();
+        assert_eq!(a.art_shot, Some(PathBuf::from("a.png")));
+        assert_eq!(a.art_at, Some(3.5));
+        assert_eq!(a.art_light, Some(art::preview::Light::Night));
+        assert!(parse("--light noon").is_err());
+        assert!(parse("--at soon").is_err());
+        assert!(parse("--art-shot").is_err());
     }
 }

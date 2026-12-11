@@ -1,0 +1,16 @@
+// How the real world is drawn with the cozy world kit (W1). Render only:
+// the sim never reads this file, so nothing here changes the world hash.
+(
+    // Elevation cuts where the land steps up one soft ledge. Elevation is
+    // rank-equalized to 0..=255 (see worldgen.ron): sea level is 102, hills
+    // start at 212, and mountains at 240, so the top two steps follow them.
+    levels: [160, 212, 240],
+    // Percent of forest tiles that hold a tree; the rest stay open, so a
+    // wood has clearings.
+    trees_pct: 70,
+    // Search budget (nodes) for each worn path from the camp to a building.
+    path_nodes: 20000,
+    // Seed for the wobble of edges and the tone of the ground: any fixed
+    // value, the same for every chunk so they join without a seam.
+    seed: 7,
+)

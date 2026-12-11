@@ -31,6 +31,8 @@ pub enum Ground {
     Shallow,
     Deep,
     Rock,
+    /// Tilled fields: rows of furrows.
+    Soil,
 }
 
 impl Ground {
@@ -43,6 +45,14 @@ impl Ground {
     }
 }
 
+/// Anything that can say which ground and height level a tile has: a
+/// hand-made [`TileMap`], or the real world (`render::ground`). Tiles
+/// outside the map answer as the nearest edge tile.
+pub trait GroundMap {
+    fn ground(&self, x: i32, y: i32) -> Ground;
+    fn level(&self, x: i32, y: i32) -> u8;
+}
+
 /// A small map of ground tiles, each with a height level.
 pub struct TileMap {
     pub w: i32,
@@ -53,7 +63,8 @@ pub struct TileMap {
 
 impl TileMap {
     /// Ground rows use `.` grass, `,` meadow, `s` sand, `=` path,
-    /// `~` shallow water, `w` deep water, `^` rock; level rows are digits.
+    /// `~` shallow water, `w` deep water, `^` rock, `:` soil; level rows
+    /// are digits.
     pub fn parse(ground: &[&str], levels: &[&str]) -> Result<TileMap, String> {
         let h = ground.len();
         let w = ground.first().map_or(0, |r| r.chars().count());
@@ -78,6 +89,7 @@ impl TileMap {
                     '~' => Ground::Shallow,
                     'w' => Ground::Deep,
                     '^' => Ground::Rock,
+                    ':' => Ground::Soil,
                     other => return Err(format!("row {y}: unknown ground '{other}'")),
                 });
             }
@@ -107,6 +119,16 @@ impl TileMap {
 
     pub fn level(&self, x: i32, y: i32) -> u8 {
         self.level[self.idx(x, y)]
+    }
+}
+
+impl GroundMap for TileMap {
+    fn ground(&self, x: i32, y: i32) -> Ground {
+        TileMap::ground(self, x, y)
+    }
+
+    fn level(&self, x: i32, y: i32) -> u8 {
+        TileMap::level(self, x, y)
     }
 }
 
@@ -155,6 +177,15 @@ pub fn palette(season: Season) -> Palette {
     }
 }
 
+/// The face under a ledge, from its top (lit) to its foot.
+pub const FACE: [Rgb; 5] = [
+    hex(0xa07656),
+    hex(0x8c6448),
+    hex(0x7a5640),
+    hex(0x684838),
+    hex(0x553a34),
+];
+
 /// Colors that do not come from the season's palette.
 struct Extra {
     sand: [Rgb; 2],
@@ -177,13 +208,7 @@ fn extra(season: Season) -> Extra {
         rock: [hex(0xb8aa9c), hex(0xa89a8c), hex(0x968a80)],
         path_edge: if winter { hex(0x9a8a7c) } else { hex(0xc8a474) },
         pebble: if winter { hex(0x8a7a6c) } else { hex(0xc49a68) },
-        face: [
-            hex(0xa07656),
-            hex(0x8c6448),
-            hex(0x7a5640),
-            hex(0x684838),
-            hex(0x553a34),
-        ],
+        face: FACE,
         bank: hex(0x2f4f72),
         foam: hex(0xe8f6f8),
     }
@@ -278,6 +303,22 @@ fn distance(w: i32, h: i32, target: impl Fn(usize) -> bool) -> Vec<f32> {
     d
 }
 
+/// Bakes the `w` x `h` art pixels whose top-left is at (`x0`, `y0`), exactly
+/// as they look in a bake of the whole map, so windows (the world's chunks)
+/// join without a seam.
+pub fn bake_window(
+    map: &impl GroundMap,
+    season: Season,
+    seed: u64,
+    x0: i32,
+    y0: i32,
+    w: i32,
+    h: i32,
+) -> Canvas {
+    let _ = (map, season, seed, x0, y0, w, h);
+    todo!("W1: bake a window of the ground")
+}
+
 /// Bakes the whole map's ground.
 pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
     let (w, h) = (map.w * TILE, map.h * TILE);
@@ -331,6 +372,7 @@ pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
                 Ground::Meadow => tone(&pal.grass, 0.14),
                 Ground::Sand => ex.sand[usize::from(n > 0.62)],
                 Ground::Rock => tone(&ex.rock, 0.0),
+                Ground::Soil => todo!("W1: tilled soil"),
                 Ground::Path => {
                     if near(&|o| o != Ground::Path) {
                         ex.path_edge
@@ -1045,29 +1087,99 @@ mod tests {
     }
 
     #[test]
-    fn ground_is_much_softer_than_todays() {
-        use crate::render::paint::{CHUNK_BYTES, CHUNK_PX, paint_chunk};
-        use terrarium_core::SimConfig;
-        use terrarium_core::worldgen::generate;
+    fn ground_is_much_softer_than_the_old_dither() {
         let rows = vec!["........"; 8];
         let c = bake_ground(&flat(&rows), Season::Summer, 1);
         let soft = speckle(&c, 0, 0, c.w, c.h);
-        // Today's 8 px ground on a central chunk of a real world.
-        let w = generate(3, &SimConfig::embedded().unwrap().worldgen).unwrap();
-        let mut buf = vec![0u8; CHUNK_BYTES];
-        paint_chunk(
-            &w,
-            Season::Summer,
-            w.chunks_x() / 2,
-            w.chunks_y() / 2,
-            &mut buf,
-        );
-        let mut old = Canvas::new(CHUNK_PX as i32, CHUNK_PX as i32);
-        for (i, p) in buf.as_chunks::<4>().0.iter().enumerate() {
-            old.put(i as i32 % old.w, i as i32 / old.w, [p[0], p[1], p[2]]);
+        // The 8 px ground before W1: the grass color plus a per-texel dither
+        // of -6 to +8 (the old `paint.rs` formula), kept here as the bar.
+        let mut old = Canvas::new(c.w, c.h);
+        for y in 0..c.h {
+            for x in 0..c.w {
+                let d = (hash(x, y, 3) & 7) as i32 * 2 - 6;
+                old.put(x, y, shade(palette(Season::Summer).grass[1], d));
+            }
         }
         let today = speckle(&old, 0, 0, old.w, old.h);
-        assert!(soft * 3.0 < today, "soft {soft:.1} vs today {today:.1}");
+        assert!(soft * 3.0 < today, "soft {soft:.1} vs the old {today:.1}");
+    }
+
+    fn sample() -> TileMap {
+        use crate::art::world_sample::{LEVELS, MAP};
+        map(&MAP, &LEVELS)
+    }
+
+    #[test]
+    fn overlapping_windows_agree_pixel_for_pixel() {
+        // Chunks are windows: wherever two overlap they must match, so
+        // neighboring chunks join without a seam. The sample has water,
+        // ledges, sand, paths, and rock.
+        let m = sample();
+        for season in SEASONS {
+            let a = bake_window(&m, season, 9, 0, 0, 200, 150);
+            let (ox, oy) = (73, 41);
+            let b = bake_window(&m, season, 9, ox, oy, 200, 150);
+            assert_eq!((b.w, b.h), (200, 150));
+            for y in oy..150 {
+                for x in ox..200 {
+                    assert_eq!(a.rgb(x, y), b.rgb(x - ox, y - oy), "{season:?} ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_of_the_whole_map_is_the_whole_bake() {
+        let m = sample();
+        let whole = bake_ground(&m, Season::Autumn, 2);
+        let win = bake_window(&m, Season::Autumn, 2, 0, 0, whole.w, whole.h);
+        assert_eq!(whole.rgba(), win.rgba());
+    }
+
+    #[test]
+    fn shores_show_on_exactly_the_sides_that_touch_water_in_all_16_cases() {
+        let (pal, ex) = (palette(Season::Summer), extra(Season::Summer));
+        let wet = |c: Rgb| pal.water.contains(&c) || c == ex.foam || c == ex.bank;
+        // North, east, south, west of the center tile (2, 2).
+        let sides = [(2, 1), (3, 2), (2, 3), (1, 2)];
+        let mid = 2 * TILE + TILE / 2;
+        for mask in 0..16u32 {
+            let mut rows = vec![String::from("....."); 5];
+            for (k, &(x, y)) in sides.iter().enumerate() {
+                if mask >> k & 1 == 1 {
+                    rows[y as usize].replace_range(x as usize..x as usize + 1, "w");
+                }
+            }
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            let c = bake_window(&flat(&rows), Season::Summer, 4, 0, 0, 5 * TILE, 5 * TILE);
+            for (k, &(x, y)) in sides.iter().enumerate() {
+                let (tx, ty) = (x * TILE + TILE / 2, y * TILE + TILE / 2);
+                let touched = (0..=TILE).any(|i| {
+                    let p = c.rgb(mid + (tx - mid) * i / TILE, mid + (ty - mid) * i / TILE);
+                    wet(p)
+                });
+                assert_eq!(touched, mask >> k & 1 == 1, "mask {mask:04b}, side {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn soil_parses_and_is_tilled_in_rows() {
+        let m = flat(&[":::", ":::", ":::"]);
+        assert_eq!(m.ground(1, 1), Ground::Soil);
+        let c = bake_window(&m, Season::Summer, 1, 0, 0, 3 * TILE, 3 * TILE);
+        let row = |y: i32| (TILE..2 * TILE).map(|x| luma(c.rgb(x, y))).sum::<f32>() / TILE as f32;
+        let rows: Vec<f32> = (TILE..2 * TILE).map(row).collect();
+        let spread = rows.iter().cloned().fold(f32::MIN, f32::max)
+            - rows.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(spread > 12.0, "no furrows: {rows:?}");
+        let mid = c.rgb(TILE + 8, TILE + 8);
+        assert!(mid[0] > mid[1] && mid[1] > mid[2], "soil is brown: {mid:?}");
+        assert!(!pal_has(mid), "soil is not a grass color: {mid:?}");
+    }
+
+    fn pal_has(c: Rgb) -> bool {
+        SEASONS.iter().any(|&s| palette(s).grass.contains(&c))
     }
 
     #[test]

@@ -463,6 +463,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut diorama = Diorama::new(random_seed());
     let mut controller = CameraController::default();
     let mut chunks = ChunkCache::new(&sim.world);
+    let mut worn = render::paths::WornPaths::new(&sim.world);
+    let ground_rules = render::ground::GroundRules::embedded();
     let mut map = MapView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut pacer = FramePacer::new();
@@ -866,7 +868,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 BAKES_PER_FRAME
             };
             let cal = sim.calendar(&cfg);
-            chunks.update(&sim.world, cal.season, &view, screen, budget);
+            let built: Vec<u32> = sim.buildings.iter().map(|b| b.tile).collect();
+            worn.update(&sim.world, sim.camp.tile, &built, ground_rules.path_nodes);
+            chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);

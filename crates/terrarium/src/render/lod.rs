@@ -1,7 +1,7 @@
 //! Levels of detail by zoom, so the world stays readable however far out the
 //! camera goes. Close up, everything is drawn in full. In the middle, the
-//! terrain uses a half-size texture so no texture is ever shrunk (shrinking
-//! pixel art without mipmaps is what made it speckle). Far out, a hand-styled
+//! terrain uses a half- or quarter-size texture so no texture is ever
+//! shrunk (shrinking pixel art without mipmaps is what made it speckle). Far out, a hand-styled
 //! map of the whole world fades in over the terrain. Pure math, no GPU.
 
 #[cfg(test)]
@@ -15,8 +15,11 @@ pub const FAR_BELOW: f32 = 5.0;
 pub const FADE_FROM: f32 = 6.0;
 /// ...and is fully shown from here down.
 pub const FADE_TO: f32 = 4.0;
-/// Below this, terrain chunks draw from their half-size texture.
-pub const HALF_BELOW: f32 = 8.0;
+/// Below this, terrain chunks draw from their half-size texture: the full
+/// one has 16 texels per tile.
+pub const HALF_BELOW: f32 = 16.0;
+/// Below this, terrain chunks draw from their quarter-size texture.
+pub const QUARTER_BELOW: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -47,6 +50,7 @@ pub fn map_alpha(scale: f32) -> f32 {
 pub enum Level {
     Full,
     Half,
+    Quarter,
 }
 
 /// Texels per tile in each level.
@@ -55,6 +59,7 @@ pub fn texels_per_tile(level: Level) -> f32 {
     match level {
         Level::Full => TILE_PX as f32,
         Level::Half => TILE_PX as f32 * 0.5,
+        Level::Quarter => TILE_PX as f32 * 0.25,
     }
 }
 
@@ -145,6 +150,19 @@ mod tests {
             texels_per_tile(Level::Half) * 2.0,
             texels_per_tile(Level::Full)
         );
+    }
+
+    #[test]
+    fn each_level_covers_its_band_of_zoom() {
+        assert_eq!(texels_per_tile(Level::Full), 16.0);
+        assert_eq!(chunk_level(48.0), Level::Full);
+        assert_eq!(chunk_level(16.0), Level::Full);
+        assert_eq!(chunk_level(15.9), Level::Half);
+        assert_eq!(chunk_level(8.0), Level::Half);
+        assert_eq!(chunk_level(7.9), Level::Quarter);
+        assert_eq!(chunk_level(FADE_TO), Level::Quarter);
+        // The default zoom of 20 px per tile draws the full texture.
+        assert_eq!(chunk_level(20.0), Level::Full);
     }
 
     #[test]

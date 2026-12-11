@@ -8,9 +8,7 @@ use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, World};
 
 use super::lod::{self, Level};
-use super::paint::{
-    CHUNK_BYTES, CHUNK_PX, MAP_PX, map_side, paint_chunk, paint_map, paint_map_chunk,
-};
+use super::paint::{CHUNK_BYTES, CHUNK_PX, MAP_PX, Painter, map_side, paint_map, paint_map_chunk};
 use crate::camera::Camera;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -30,6 +28,18 @@ pub struct ChunkCache {
     /// Reused for every bake: no per-bake allocation.
     scratch: Vec<u8>,
     pub stats: ChunkStats,
+}
+
+/// Full-size chunk textures (1 MiB each) kept at most, least recently drawn
+/// evicted first: about 24 MiB of terrain (SPEC: under 150 MB in all).
+pub const FULL_CAP: usize = 24;
+
+/// Which full-size textures to drop so at most `cap` stay: the least
+/// recently used first (`last_used`, a frame number per chunk), never one
+/// in `keep` (what is on screen), even if that leaves more than `cap`.
+pub fn evict(last_used: &[u64], resident: &[bool], keep: &[bool], cap: usize) -> Vec<usize> {
+    let _ = (last_used, resident, keep, cap);
+    todo!("W1: LRU eviction")
 }
 
 /// Visible chunk range as (x0, y0, x1, y1), half-open.
@@ -71,6 +81,7 @@ impl ChunkCache {
         &mut self,
         world: &World,
         season: Season,
+        paths: &[bool],
         cam: &Camera,
         screen: Vec2,
         budget: u32,
@@ -92,7 +103,7 @@ impl ChunkCache {
                 if self.textures[i].is_some() && self.baked_rev[i] == rev {
                     continue;
                 }
-                paint_chunk(world, season, cx, cy, &mut self.scratch);
+                Painter::new(season).paint_chunk(world, paths, cx, cy, &mut self.scratch);
                 let half = lod::box_half(&self.scratch, CHUNK_PX, CHUNK_PX);
                 upload(
                     &mut self.textures[i],
@@ -117,7 +128,7 @@ impl ChunkCache {
         }
         let set = match lod::chunk_level(cam.scale) {
             Level::Full => &self.textures,
-            Level::Half => &self.halves,
+            Level::Half | Level::Quarter => &self.halves,
         };
         let (x0, y0, x1, y1) = visible_chunks(cam, screen, self.chunks_x, self.chunks_y);
         let cs = CHUNK_SIZE as f32;
@@ -261,6 +272,32 @@ mod tests {
         let r = visible_chunks(&cam, vec2(1280.0, 720.0), 8, 8);
         assert_eq!((r.0, r.1), (0, 0));
         assert!(r.2 <= 8 && r.3 <= 8);
+    }
+
+    #[test]
+    fn eviction_drops_the_least_recently_used_first() {
+        let used = [5, 1, 9, 3, 7, 2];
+        let resident = [true; 6];
+        let keep = [false; 6];
+        assert_eq!(evict(&used, &resident, &keep, 6), Vec::<usize>::new());
+        assert_eq!(evict(&used, &resident, &keep, 4), vec![1, 5]);
+        assert_eq!(evict(&used, &resident, &keep, 2), vec![1, 5, 3, 0]);
+    }
+
+    #[test]
+    fn eviction_skips_chunks_that_are_not_resident() {
+        let used = [5, 1, 9, 3];
+        let resident = [true, false, true, true];
+        assert_eq!(evict(&used, &resident, &[false; 4], 2), vec![3]);
+    }
+
+    #[test]
+    fn eviction_keeps_the_visible_set_even_over_the_cap() {
+        let used = [5, 1, 9, 3, 7, 2];
+        let resident = [true; 6];
+        let keep = [false, true, true, true, false, false];
+        assert_eq!(evict(&used, &resident, &keep, 2), vec![5, 0, 4]);
+        assert_eq!(evict(&used, &resident, &[true; 6], 2), Vec::<usize>::new());
     }
 
     #[test]

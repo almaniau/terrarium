@@ -1,12 +1,19 @@
 //! Procedural tile art. Pure CPU code (no GPU), so it is unit-testable.
 //! Every pixel is drawn in code: no external or third-party assets.
+//!
+//! Since W1 the terrain is the cozy world kit at 16 px per tile: soft
+//! ground, organic edges, soft ledges where the land steps, worn paths,
+//! and the woods' trees, baked chunk by chunk as windows of one big bake.
 
 use terrarium_core::time::Season;
-use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
+use terrarium_core::{CHUNK_SIZE, Terrain, World};
+
+use super::ground::GroundRules;
+use crate::art::canvas::Canvas;
 
 /// Texels per tile in the baked chunk texture.
-pub const TILE_PX: u32 = 8;
-/// Chunk texture side in texels (256 => 256 KiB RGBA per chunk).
+pub const TILE_PX: u32 = 16;
+/// Chunk texture side in texels (512 => 1 MiB RGBA per chunk).
 pub const CHUNK_PX: u32 = CHUNK_SIZE * TILE_PX;
 pub const CHUNK_BYTES: usize = (CHUNK_PX * CHUNK_PX * 4) as usize;
 
@@ -109,144 +116,41 @@ fn shade(c: Rgb, delta: i32) -> Rgb {
     c.map(|v| (i32::from(v) + delta).clamp(0, 255) as u8)
 }
 
-fn resource_pixel(r: Resource, amount: u8, px: u32, py: u32, th: u32) -> Option<Rgb> {
-    // Small pixel motifs, nudged per tile so deposits do not look stamped.
-    let (ox, oy) = (th % 3, (th >> 3) % 3);
-    let (x, y) = (px.wrapping_sub(ox), py.wrapping_sub(oy));
-    let hit = |pts: &[(u32, u32)]| pts.iter().any(|&(a, b)| a == x && b == y);
-    match r {
-        Resource::None => None,
-        Resource::Stone => hit(&[(2, 3), (3, 3), (4, 4), (2, 4)]).then_some([188, 184, 178]),
-        Resource::CopperOre => hit(&[(3, 3), (4, 3), (3, 4)]).then_some([214, 128, 66]),
-        Resource::IronOre => hit(&[(3, 3), (4, 4), (4, 3)]).then_some([120, 72, 62]),
-        Resource::Clay => hit(&[(2, 4), (3, 4), (4, 4)]).then_some([176, 104, 80]),
-        // A picked-clean bush keeps its leaves until it regrows.
-        Resource::Berries => hit(&[(2, 2), (4, 3), (3, 5)]).then_some(if amount > 0 {
-            [206, 64, 92]
-        } else {
-            [78, 124, 66]
-        }),
-        // Furrow rows: bare soil, green shoots, then a ripe gold crop.
-        Resource::Crop => (py % 3 == 1 && (1..7).contains(&px)).then_some(match amount {
-            0 => [112, 82, 56],
-            1..=3 => [120, 170, 80],
-            _ => [214, 184, 92],
-        }),
-    }
+/// Paints the world's terrain with the cozy world kit, for one season.
+pub struct Painter {
+    season: Season,
+    rules: GroundRules,
 }
 
-/// Paint chunk (`cx`, `cy`) into `out` as RGBA8, `CHUNK_PX` square.
-pub fn paint_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
-    assert_eq!(out.len(), CHUNK_BYTES);
-    let pal = palette(season);
-    let (ww, wh) = (world.width(), world.height());
-    let row_bytes = (CHUNK_PX * 4) as usize;
+impl Painter {
+    pub fn new(season: Season) -> Painter {
+        let _ = season;
+        todo!("W1: the painter")
+    }
 
-    for ty in 0..CHUNK_SIZE {
-        for tx in 0..CHUNK_SIZE {
-            let (wx, wy) = (cx * CHUNK_SIZE + tx, cy * CHUNK_SIZE + ty);
-            let idx = world.idx(wx, wy);
-            let t = world.terrain_at(idx);
-            let e = i32::from(world.elevation_at(idx));
-            let th = hash2(wx, wy);
-            let water = t.is_water();
+    pub fn season(&self) -> Season {
+        self.season
+    }
 
-            // Hillshade, light from the north-west.
-            let nw = i32::from(
-                world.elevation_at(world.idx(wx.saturating_sub(1), wy.saturating_sub(1))),
-            );
-            let light = if water {
-                0
-            } else {
-                ((e - nw) * 4).clamp(-28, 28)
-            };
+    /// The `w` x `h` texels from (`x0`, `y0`) of the whole world's bake,
+    /// with worn paths (`paths`, one flag per world tile).
+    pub fn paint_window(
+        &self,
+        world: &World,
+        paths: &[bool],
+        x0: i32,
+        y0: i32,
+        w: i32,
+        h: i32,
+    ) -> Canvas {
+        let _ = (world, paths, x0, y0, w, h, &self.rules);
+        todo!("W1: paint a window")
+    }
 
-            let mut base = base_color(t, &pal);
-            // Elevation is rank-equalized, so 255 is the top ~0.4% of tiles.
-            if t == Terrain::Mountain && e == 255 {
-                base = SNOW;
-            }
-            if matches!(t, Terrain::DeepWater | Terrain::ShallowWater) {
-                base = shade(base, ((e - 100) / 4).clamp(-20, 2));
-            }
-
-            let land = |x: i64, y: i64| {
-                x >= 0
-                    && y >= 0
-                    && x < i64::from(ww)
-                    && y < i64::from(wh)
-                    && !world.terrain(x as u32, y as u32).is_water()
-            };
-            let (x, y) = (i64::from(wx), i64::from(wy));
-            let shore = if water {
-                [
-                    land(x, y - 1),
-                    land(x + 1, y),
-                    land(x, y + 1),
-                    land(x - 1, y),
-                ]
-            } else {
-                [false; 4]
-            };
-            let resource = world.resource_at(idx);
-            let amount = world.amount_at(idx);
-            let tree = pal.trees[(th >> 5) as usize % 3];
-            let (canopy_x, canopy_y) = (3 + (th & 1) as i32, 3 + ((th >> 1) & 1) as i32);
-
-            for py in 0..TILE_PX {
-                for px in 0..TILE_PX {
-                    let (gx, gy) = (wx * TILE_PX + px, wy * TILE_PX + py);
-                    let n = hash2(gx, gy);
-                    let dither = ((n & 7) as i32 - 3) * 2;
-                    let mut c = shade(base, light + dither);
-
-                    match t {
-                        Terrain::Forest => {
-                            // Round canopy with a top-left highlight and a
-                            // soft shadow cast to the bottom-right.
-                            let (dx, dy) = (px as i32 - canopy_x, py as i32 - canopy_y);
-                            let d2 = dx * dx + dy * dy;
-                            let (sx, sy) = (dx - 1, dy - 1);
-                            if d2 <= 2 && dx <= 0 && dy <= 0 && d2 > 0 {
-                                c = shade(pal.highlight, light + dither);
-                            } else if d2 <= 6 {
-                                c = shade(tree, light + dither);
-                            } else if sx * sx + sy * sy <= 6 {
-                                c = shade(c, -24);
-                            }
-                        }
-                        Terrain::Grass if n.is_multiple_of(29) => c = shade(pal.grass, -22),
-                        Terrain::Grass
-                            if pal.flower_every > 0 && n.is_multiple_of(pal.flower_every) =>
-                        {
-                            c = pal.flower
-                        }
-                        Terrain::Sand if n.is_multiple_of(23) => c = shade(SAND, -18),
-                        Terrain::DeepWater | Terrain::ShallowWater | Terrain::River
-                            if n.is_multiple_of(53) =>
-                        {
-                            c = shade(c, 16)
-                        }
-                        _ => {}
-                    }
-
-                    let edge = (shore[0] && py == 0)
-                        || (shore[1] && px == TILE_PX - 1)
-                        || (shore[2] && py == TILE_PX - 1)
-                        || (shore[3] && px == 0);
-                    if edge {
-                        c = FOAM;
-                    }
-                    if let Some(rc) = resource_pixel(resource, amount, px, py, th) {
-                        c = rc;
-                    }
-
-                    let o = (ty * TILE_PX + py) as usize * row_bytes
-                        + ((tx * TILE_PX + px) * 4) as usize;
-                    out[o..o + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-                }
-            }
-        }
+    /// Paints chunk (`cx`, `cy`) into `out` as RGBA8, `CHUNK_PX` square.
+    pub fn paint_chunk(&self, world: &World, paths: &[bool], cx: u32, cy: u32, out: &mut [u8]) {
+        let _ = (world, paths, cx, cy, out);
+        todo!("W1: paint a chunk")
     }
 }
 
@@ -377,11 +281,27 @@ pub fn icon_rgba<const N: usize>(size: u32) -> [u8; N] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use terrarium_core::SimConfig;
+    use crate::art::kit::{self, FACE, O};
+    use crate::render::ground::level_of;
     use terrarium_core::worldgen::generate;
+    use terrarium_core::{Resource, SimConfig};
 
     fn world() -> World {
         generate(3, &SimConfig::embedded().unwrap().worldgen).unwrap()
+    }
+
+    fn no_paths(w: &World) -> Vec<bool> {
+        vec![false; w.len()]
+    }
+
+    fn paint_chunk(w: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
+        Painter::new(season).paint_chunk(w, &no_paths(w), cx, cy, out);
+    }
+
+    /// A chunk painted with paths, as a canvas.
+    fn chunk(w: &World, season: Season, paths: &[bool], cx: u32, cy: u32) -> Canvas {
+        let side = CHUNK_PX as i32;
+        Painter::new(season).paint_window(w, paths, cx as i32 * side, cy as i32 * side, side, side)
     }
 
     #[test]
@@ -399,6 +319,192 @@ mod tests {
         paint_chunk(&w, Season::Autumn, 4, 4, &mut a);
         paint_chunk(&w, Season::Autumn, 4, 4, &mut b);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_chunk_is_its_window_of_the_world() {
+        let w = world();
+        let (cx, cy) = (w.chunks_x() / 2, w.chunks_y() / 2);
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        paint_chunk(&w, Season::Spring, cx, cy, &mut buf);
+        assert_eq!(buf, chunk(&w, Season::Spring, &no_paths(&w), cx, cy).rgba());
+    }
+
+    #[test]
+    fn neighboring_chunks_join_without_a_seam() {
+        // Two chunks side by side, and two stacked, match one wider window
+        // texel for texel: no seam where they meet.
+        let w = world();
+        let p = Painter::new(Season::Summer);
+        let paths = no_paths(&w);
+        let side = CHUNK_PX as i32;
+        let (cx, cy) = (w.chunks_x() / 2 - 1, w.chunks_y() / 2 - 1);
+        let (x0, y0) = (cx as i32 * side, cy as i32 * side);
+        let wide = p.paint_window(&w, &paths, x0, y0, 2 * side, 2 * side);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let c = p.paint_window(&w, &paths, x0 + dx * side, y0 + dy * side, side, side);
+            for y in 0..side {
+                for x in 0..side {
+                    let at = (x + dx * side, y + dy * side);
+                    assert_eq!(
+                        c.rgb(x, y),
+                        wide.rgb(at.0, at.1),
+                        "chunk +{dx}+{dy} at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Mean color change between side-by-side texels in a square.
+    fn speckle_of(c: &Canvas, x0: i32, y0: i32, n: i32) -> f64 {
+        let mut total = 0u64;
+        for y in y0..y0 + n {
+            for x in x0..x0 + n - 1 {
+                let (a, b) = (c.rgb(x, y), c.rgb(x + 1, y));
+                total += (0..3).map(|i| u64::from(a[i].abs_diff(b[i]))).sum::<u64>();
+            }
+        }
+        total as f64 / (n * (n - 1)) as f64
+    }
+
+    #[test]
+    fn open_grass_is_soft_not_dithered() {
+        let w = world();
+        let paths = no_paths(&w);
+        let rules = GroundRules::embedded();
+        let p = Painter::new(Season::Summer);
+        // Grass tiles whose 5 x 5 block is grass on one level: open fields.
+        let open: Vec<(u32, u32)> = inland(&w, Terrain::Grass)
+            .into_iter()
+            .filter(|&(x, y)| {
+                x > 2
+                    && y > 2
+                    && (0..25).all(|k| {
+                        let (a, b) = (x + k % 5 - 2, y + k / 5 - 2);
+                        w.terrain(a, b) == Terrain::Grass
+                            && level_of(&w, &rules, a, b) == level_of(&w, &rules, x, y)
+                    })
+            })
+            .take(30)
+            .collect();
+        assert!(open.len() >= 10, "too few open fields");
+        let t = TILE_PX as i32;
+        let mean = open
+            .iter()
+            .map(|&(x, y)| {
+                let c = p.paint_window(&w, &paths, x as i32 * t, y as i32 * t, t, t);
+                speckle_of(&c, 0, 0, t)
+            })
+            .sum::<f64>()
+            / open.len() as f64;
+        assert!(mean < 3.0, "open grass speckles: {mean:.2}");
+    }
+
+    fn count(c: &Canvas, f: impl Fn([u8; 3]) -> bool) -> usize {
+        (0..c.h)
+            .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| f(c.rgb(x, y)))
+            .count()
+    }
+
+    /// The chunk with the most tiles matching `f`.
+    fn chunk_with(w: &World, f: impl Fn(u32, u32) -> bool) -> (u32, u32) {
+        let n = |cx: u32, cy: u32| {
+            (0..CHUNK_SIZE * CHUNK_SIZE)
+                .filter(|k| {
+                    f(
+                        cx * CHUNK_SIZE + k % CHUNK_SIZE,
+                        cy * CHUNK_SIZE + k / CHUNK_SIZE,
+                    )
+                })
+                .count()
+        };
+        (0..w.chunks_x() * w.chunks_y())
+            .map(|i| (i % w.chunks_x(), i / w.chunks_x()))
+            .max_by_key(|&(cx, cy)| n(cx, cy))
+            .unwrap()
+    }
+
+    #[test]
+    fn soft_ledges_show_where_the_land_steps() {
+        let w = world();
+        let rules = GroundRules::embedded();
+        let steps = |x: u32, y: u32| {
+            y + 1 < w.height()
+                && !w.terrain(x, y + 1).is_water()
+                && level_of(&w, &rules, x, y) > level_of(&w, &rules, x, y + 1)
+        };
+        let (cx, cy) = chunk_with(&w, steps);
+        let c = chunk(&w, Season::Summer, &no_paths(&w), cx, cy);
+        let faces = count(&c, |p| FACE.contains(&p));
+        assert!(faces > 400, "only {faces} ledge face texels");
+    }
+
+    #[test]
+    fn woods_have_outlined_trees() {
+        let w = world();
+        let (cx, cy) = chunk_with(&w, |x, y| w.terrain(x, y) == Terrain::Forest);
+        let c = chunk(&w, Season::Summer, &no_paths(&w), cx, cy);
+        let outline = count(&c, |p| p == O);
+        assert!(outline > 1500, "only {outline} outline texels in the woods");
+        // Winter woods still have trees (pines keep their needles).
+        let c = chunk(&w, Season::Winter, &no_paths(&w), cx, cy);
+        assert!(count(&c, |p| p == O) > 1000);
+    }
+
+    #[test]
+    fn worn_paths_are_drawn_in_the_path_color() {
+        let w = world();
+        let (x, y) = inland(&w, Terrain::Grass)[40];
+        let mut paths = no_paths(&w);
+        for dx in 0..5 {
+            paths[w.idx(x + dx - 2, y)] = true;
+        }
+        let t = TILE_PX as i32;
+        let p = Painter::new(Season::Summer);
+        let c = p.paint_window(&w, &paths, x as i32 * t, y as i32 * t, t, t);
+        let path = kit::palette(Season::Summer).path;
+        let n = count(&c, |q| q == path);
+        assert!(n > 100, "only {n} path texels on a worn path tile");
+        let bare = p.paint_window(&w, &no_paths(&w), x as i32 * t, y as i32 * t, t, t);
+        assert_eq!(count(&bare, |q| q == path), 0);
+    }
+
+    #[test]
+    fn ripe_berries_are_red_and_picked_bushes_are_green() {
+        let mut w = world();
+        let open = |x: u32, y: u32| {
+            (0..4).all(|dy| (0..3).all(|dx| w.terrain(x + dx - 1, y + dy) != Terrain::Forest))
+        };
+        let i = (0..w.len())
+            .find(|&i| {
+                let (x, y) = w.xy(i);
+                w.resource_at(i) == Resource::Berries
+                    && w.amount_at(i) > 0
+                    && x > 1
+                    && y + 4 < w.height()
+                    && open(x, y)
+            })
+            .expect("a ripe bush in the open");
+        let (x, y) = w.xy(i);
+        let t = TILE_PX as i32;
+        let red = |p: [u8; 3]| p[0] > 170 && p[1] < 110 && p[2] < 130;
+        let tile = |w: &World| {
+            Painter::new(Season::Summer).paint_window(
+                w,
+                &no_paths(w),
+                x as i32 * t,
+                y as i32 * t,
+                t,
+                t,
+            )
+        };
+        assert!(count(&tile(&w), red) >= 3, "no berries on a ripe bush");
+        while w.take_resource(i).is_some() {}
+        let picked = tile(&w);
+        assert_eq!(count(&picked, red), 0, "a picked bush still has berries");
+        assert!(count(&picked, |p| p == O) >= 6, "the bush itself is gone");
     }
 
     #[test]
@@ -564,9 +670,10 @@ mod tests {
         let (cx, cy) = (w.chunks_x() / 2, w.chunks_y() / 2);
         let mut chunk = vec![0u8; CHUNK_BYTES];
         paint_chunk(&w, Season::Summer, cx, cy, &mut chunk);
-        // The old far view: every other texel of the terrain, i.e. what a
-        // shrunk texture without mipmaps shows.
-        let raw = speckle(&chunk, CHUNK_PX, CHUNK_PX, CHUNK_PX, 2);
+        // A far view without the map: the terrain sampled at the map's
+        // resolution, i.e. what a shrunk texture without mipmaps shows.
+        let step = TILE_PX / MAP_PX;
+        let raw = speckle(&chunk, CHUNK_PX, CHUNK_PX, CHUNK_PX, step);
         let (m, side) = map_of(&w, Season::Summer);
         let region = CHUNK_SIZE * MAP_PX;
         let o = ((cy * region * side + cx * region) * 4) as usize;

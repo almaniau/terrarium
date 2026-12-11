@@ -43,10 +43,29 @@ light) or `terrarium --art-shot out.png --at 6.3 --light night`.
 ![Golden hour](sample-gold.png)
 ![Night](sample-night.png)
 
+## The villagers
+
+One hand-placed look per personality, each worn in many colors: skin, hair,
+and clothes are swapped per villager from their id, so the same person always
+looks the same and a town never looks like a row of clones. Mabel keeps her
+white curls (`vary: [Skin, Cloth]`).
+
+![The six looks in five color variants each](villagers.png)
+
+In the world, each villager's parts are baked once into a shared sprite
+sheet and drawn back to front with the buildings, so someone walking behind
+a hut goes behind it. They take a little hop on each stride, blink on their
+own rhythm, breathe when idle, and lie down to sleep.
+
 ## Making a new villager look
 
 Add an entry to `data/art/looks.ron`: a 6-row `top` (hair or hat), a `face`
-(`plain` or `glasses`), an optional 4-row `body`, and `colors` for the
-characters it uses. Every row is 14 characters. `cargo test -p terrarium`
-checks the shape, the colors, the silhouette, and that blinking only touches
-the eyes.
+(`plain`, `glasses`, `beard`, or `sleepy`), an optional 4-row `body`,
+`colors` for the characters it uses, and optionally `vary` to fix a color
+group. Every row is 14 characters. Use `h H j` for hair, `s S b` for skin,
+and `c C` for the main clothes, so the color swaps reach them.
+`cargo test -p terrarium` checks the shape, the colors, the swaps, the
+silhouette, and that blinking only touches the eyes.
+
+To review art in the running game, `terrarium --window --shot out.png --at 4`
+saves a frame and quits.

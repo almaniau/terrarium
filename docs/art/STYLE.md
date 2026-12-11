@@ -92,6 +92,36 @@ The art never shrinks a texture: that is what made it speckle.
 
 ![Before and after at 3 px per tile](zoom.png)
 
+## The cozy world kit
+
+The world is built from one kit, drawn in code at 16 art pixels per tile
+(`art/kit.rs`). `--art-preview --scene world` shows the sample island
+(S changes the season, 1/2/3 or L the light), and `--art-shot PATH --scene
+world --season autumn --light gold` writes it to a PNG.
+
+- **Ground is calm.** Three close tones in large soft patches, sparse tufts
+  and pebbles, and plenty of empty space. No per-pixel dither.
+- **Edges are organic.** Where grass meets path, sand, or water, the border
+  wobbles up to 4 px off the grid, and paths get a darker rim.
+- **Height reads at a glance.** A raised level has a lit lip, an 8 px
+  earthen face that darkens downward with a few cracks, a cast shadow at its
+  foot, and slightly brighter grass on top.
+- **Water has depth.** Light shallows at the shore, darker toward the
+  middle, a dark bank under the near shore, a foam line, and glints that
+  drift across it.
+- **Trees have species, seasons, and ages.** Oak, pine, birch, and fruit
+  trees; spring blossoms, summer fruit, three autumn colors, bare winter
+  branches and snowy pines; sapling, young, full, and stump. Canopies sway
+  one pixel in a gust that rolls across the land, never in step.
+- **Something always moves.** Flowers nod, butterflies and dragonflies
+  wander by day, fireflies glow on summer nights, fish drift under the pond,
+  birds hop and take off when a villager comes close, and petals, leaves, or
+  snow drift by the season.
+- **Night is moonlit, not murky.** A cool blue grade that keeps greens and
+  water apart, with warm light pooled around fires.
+
+![The world sample: spring, summer, autumn, and winter by day; autumn at golden hour; a summer night](world.png)
+
 ## Making a new villager look
 
 Add an entry to `data/art/looks.ron`: a 6-row `top` (hair or hat), a `face`

@@ -150,8 +150,7 @@ mod probe {
         // SAFETY: valid window handles; style bits are plain integers.
         unsafe {
             let style = GetWindowLongPtrW(me, GWL_STYLE);
-            let style =
-                (style & !((WS_OVERLAPPEDWINDOW | WS_POPUP) as isize)) | WS_CHILD as isize;
+            let style = (style & !((WS_OVERLAPPEDWINDOW | WS_POPUP) as isize)) | WS_CHILD as isize;
             SetWindowLongPtrW(me, GWL_STYLE, style);
             if layered {
                 let ex = GetWindowLongPtrW(me, GWL_EXSTYLE) | WS_EX_LAYERED as isize;
@@ -276,7 +275,10 @@ mod probe {
             top.sort_by_key(|c| std::cmp::Reverse(c.1));
             top.truncate(3);
             let top: Vec<String> = top.iter().map(|(c, n)| format!("{c:06X}x{n}")).collect();
-            println!("  render {label}: printwindow={ok} top colors {}", top.join(" "));
+            println!(
+                "  render {label}: printwindow={ok} top colors {}",
+                top.join(" ")
+            );
             SelectObject(mem, old);
             DeleteObject(bmp);
             DeleteDC(mem);
@@ -309,7 +311,13 @@ mod probe {
             draw_rectangle(x, 0.0, 40.0, screen_height(), WHITE);
             let left = secs - t.elapsed().as_secs_f32();
             let text = format!("{label}  ({left:.0} s)");
-            draw_text(&text, screen_width() * 0.3, screen_height() * 0.5, 64.0, BLACK);
+            draw_text(
+                &text,
+                screen_width() * 0.3,
+                screen_height() * 0.5,
+                64.0,
+                BLACK,
+            );
             next_frame().await;
         }
     }
@@ -350,7 +358,12 @@ mod probe {
             attempts.push(("layered, Progman below icons", s.progman, defview, true));
         }
         if !s.child_workerw.is_null() {
-            attempts.push(("layered, WorkerW in Progman", s.child_workerw, null_mut(), true));
+            attempts.push((
+                "layered, WorkerW in Progman",
+                s.child_workerw,
+                null_mut(),
+                true,
+            ));
             attempts.push(("WorkerW in Progman", s.child_workerw, null_mut(), false));
         }
         if !defview.is_null() {

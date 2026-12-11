@@ -48,12 +48,24 @@ pub struct ModeMachine {
     mode: Mode,
     wallpaper_ok: bool,
     rendering_paused: bool,
+    /// Play was opened from the desktop, so Esc and close go back there.
+    from_wallpaper: bool,
 }
 
 impl ModeMachine {
     /// The machine and the effect to apply at startup.
-    pub fn new(_start: StartMode) -> (Self, Effect) {
-        todo!()
+    pub fn new(start: StartMode) -> (Self, Effect) {
+        let (mode, effect) = match start {
+            StartMode::Wallpaper => (Mode::Wallpaper, Effect::Attach),
+            StartMode::Window => (Mode::Play, Effect::None),
+        };
+        let m = Self {
+            mode,
+            wallpaper_ok: true,
+            rendering_paused: false,
+            from_wallpaper: false,
+        };
+        (m, effect)
     }
 
     pub fn mode(&self) -> Mode {
@@ -70,8 +82,44 @@ impl ModeMachine {
         self.rendering_paused
     }
 
-    pub fn handle(&mut self, _event: Event) -> Effect {
-        todo!()
+    pub fn handle(&mut self, event: Event) -> Effect {
+        use Event as E;
+        match (self.mode, event) {
+            (_, E::TrayQuit) => Effect::Quit,
+            (_, E::AttachFailed) => {
+                self.wallpaper_ok = false;
+                self.rendering_paused = false;
+                self.mode = Mode::Play;
+                Effect::Raise
+            }
+            (Mode::Wallpaper, E::Hotkey | E::TrayPlay) => {
+                self.mode = Mode::Play;
+                self.rendering_paused = false;
+                self.from_wallpaper = true;
+                Effect::Detach
+            }
+            (Mode::Wallpaper, E::TrayToggleRendering) => {
+                self.rendering_paused = !self.rendering_paused;
+                Effect::None
+            }
+            (Mode::Wallpaper, E::Escape) => Effect::None,
+            // The desktop has no close button; treat a stray request as quit.
+            (Mode::Wallpaper, E::CloseRequested) => Effect::Quit,
+            (Mode::Play, E::Hotkey) if self.wallpaper_ok => self.to_wallpaper(),
+            (Mode::Play, E::Escape | E::CloseRequested)
+                if self.wallpaper_ok && self.from_wallpaper =>
+            {
+                self.to_wallpaper()
+            }
+            (Mode::Play, E::CloseRequested) => Effect::Quit,
+            (Mode::Play, E::Hotkey | E::TrayPlay) => Effect::Raise,
+            (Mode::Play, E::Escape | E::TrayToggleRendering) => Effect::None,
+        }
+    }
+
+    fn to_wallpaper(&mut self) -> Effect {
+        self.mode = Mode::Wallpaper;
+        Effect::Attach
     }
 }
 
@@ -103,8 +151,18 @@ pub const COVERED_SHARE: f64 = 0.95;
 
 /// True when the front window hides (nearly) all of `monitor`, so drawing
 /// the wallpaper would be wasted.
-pub fn desktop_covered(_front: Option<Foreground>, _monitor: Rect) -> bool {
-    todo!()
+pub fn desktop_covered(front: Option<Foreground>, monitor: Rect) -> bool {
+    let Some(f) = front.filter(|f| !f.shell) else {
+        return false;
+    };
+    let overlap = Rect {
+        left: f.rect.left.max(monitor.left),
+        top: f.rect.top.max(monitor.top),
+        right: f.rect.right.min(monitor.right),
+        bottom: f.rect.bottom.min(monitor.bottom),
+    };
+    let share = overlap.area() as f64 / monitor.area().max(1) as f64;
+    share >= COVERED_SHARE || (f.maximized && share >= 0.5)
 }
 
 #[cfg(test)]
@@ -171,12 +229,20 @@ mod tests {
     #[test]
     fn window_start_still_lets_the_hotkey_go_to_the_desktop() {
         let mut m = machine(StartMode::Window);
-        assert_eq!(m.handle(Event::Escape), Effect::None, "Esc does not hide a window start");
+        assert_eq!(
+            m.handle(Event::Escape),
+            Effect::None,
+            "Esc does not hide a window start"
+        );
         assert_eq!(m.handle(Event::Hotkey), Effect::Attach);
         assert_eq!(m.mode(), Mode::Wallpaper);
         assert_eq!(m.handle(Event::Escape), Effect::None);
         assert_eq!(m.handle(Event::Hotkey), Effect::Detach);
-        assert_eq!(m.handle(Event::Escape), Effect::Attach, "back where it came from");
+        assert_eq!(
+            m.handle(Event::Escape),
+            Effect::Attach,
+            "back where it came from"
+        );
     }
 
     #[test]
@@ -206,7 +272,10 @@ mod tests {
         m.handle(Event::Hotkey);
         assert!(!m.rendering_paused());
         m.handle(Event::TrayToggleRendering);
-        assert!(!m.rendering_paused(), "a window you are playing in always draws");
+        assert!(
+            !m.rendering_paused(),
+            "a window you are playing in always draws"
+        );
         m.handle(Event::Hotkey);
         m.handle(Event::TrayToggleRendering);
         m.handle(Event::TrayToggleRendering);

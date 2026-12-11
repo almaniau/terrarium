@@ -35,45 +35,83 @@ pub struct Settings {
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+T";
 pub const MAX_FPS: u32 = 60;
+const UNREADABLE: &str = "Your settings file could not be read, so defaults are in use.";
 
 impl Default for Settings {
     fn default() -> Self {
-        todo!()
+        Self {
+            start_in: StartMode::Wallpaper,
+            hotkey: DEFAULT_HOTKEY.into(),
+            wallpaper_fps: 15,
+            battery_fps: 5,
+            autostart: false,
+        }
     }
 }
 
 impl Settings {
     /// Clamp rates into range and replace an unusable hotkey with the
     /// default.
-    pub fn sanitized(self) -> Self {
-        todo!()
+    pub fn sanitized(mut self) -> Self {
+        self.wallpaper_fps = self.wallpaper_fps.clamp(1, MAX_FPS);
+        self.battery_fps = self.battery_fps.clamp(1, self.wallpaper_fps);
+        if Hotkey::parse(&self.hotkey).is_err() {
+            self.hotkey = DEFAULT_HOTKEY.into();
+        }
+        self
     }
 
-    pub fn from_ron(_text: &str) -> Result<Self, String> {
-        todo!()
+    pub fn from_ron(text: &str) -> Result<Self, String> {
+        ron::from_str(text).map_err(|e| e.to_string())
     }
 
     pub fn to_ron(&self) -> String {
-        todo!()
+        let pretty = ron::ser::PrettyConfig::new();
+        ron::ser::to_string_pretty(self, pretty).expect("settings always serialize")
     }
 
     /// The settings at `path`, plus a note for the player when the file was
     /// there but could not be used.
-    pub fn load(_path: &Path) -> (Self, Option<String>) {
-        todo!()
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => {
+                eprintln!("settings: could not read {}: {e}", path.display());
+                return (Self::default(), Some(UNREADABLE.into()));
+            }
+        };
+        match Self::from_ron(&text) {
+            Ok(s) => (s.sanitized(), None),
+            Err(e) => {
+                eprintln!("settings: {} is not valid: {e}", path.display());
+                (Self::default(), Some(UNREADABLE.into()))
+            }
+        }
     }
 
-    pub fn save(&self, _path: &Path) -> std::io::Result<()> {
-        todo!()
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("ron.tmp");
+        std::fs::write(&tmp, self.to_ron())?;
+        std::fs::rename(&tmp, path)
     }
 
     /// Desktop frame rate, lower on battery.
-    pub fn wallpaper_rate(&self, _on_battery: bool) -> u32 {
-        todo!()
+    pub fn wallpaper_rate(&self, on_battery: bool) -> u32 {
+        if on_battery {
+            self.battery_fps.min(self.wallpaper_fps)
+        } else {
+            self.wallpaper_fps
+        }
     }
 
     pub fn parsed_hotkey(&self) -> Hotkey {
-        todo!()
+        Hotkey::parse(&self.hotkey)
+            .or_else(|_| Hotkey::parse(DEFAULT_HOTKEY))
+            .expect("the default hotkey parses")
     }
 }
 
@@ -104,24 +142,103 @@ pub struct Hotkey {
 impl Hotkey {
     /// Parse `Ctrl+Alt+T` style text, any case, spaces allowed around `+`.
     /// Needs Ctrl, Alt, or Win, so plain typing is never captured.
-    pub fn parse(_text: &str) -> Result<Self, String> {
-        todo!()
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let (mut ctrl, mut alt, mut shift, mut win) = (false, false, false, false);
+        let mut key = None;
+        for part in text.split('+') {
+            let p = part.trim().to_ascii_lowercase();
+            let flag = match p.as_str() {
+                "ctrl" | "control" => &mut ctrl,
+                "alt" => &mut alt,
+                "shift" => &mut shift,
+                "win" | "super" | "meta" => &mut win,
+                _ => {
+                    let k =
+                        Key::parse(&p).ok_or_else(|| format!("unknown key: {:?}", part.trim()))?;
+                    if key.replace(k).is_some() {
+                        return Err("a hotkey has one key besides the modifiers".into());
+                    }
+                    continue;
+                }
+            };
+            if std::mem::replace(flag, true) {
+                return Err(format!("{:?} appears twice", part.trim()));
+            }
+        }
+        let key = key.ok_or("a hotkey needs a key, such as T")?;
+        if !(ctrl || alt || win) {
+            return Err("a hotkey needs Ctrl, Alt, or Win".into());
+        }
+        Ok(Self {
+            ctrl,
+            alt,
+            shift,
+            win,
+            key,
+        })
     }
 
     /// Win32 `RegisterHotKey` modifier bits, with no-repeat set.
     pub fn modifiers(&self) -> u32 {
-        todo!()
+        const ALT: u32 = 0x1;
+        const CONTROL: u32 = 0x2;
+        const SHIFT: u32 = 0x4;
+        const WIN: u32 = 0x8;
+        const NOREPEAT: u32 = 0x4000;
+        [
+            (self.alt, ALT),
+            (self.ctrl, CONTROL),
+            (self.shift, SHIFT),
+            (self.win, WIN),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .fold(NOREPEAT, |m, (_, bit)| m | bit)
     }
 
     /// Win32 virtual-key code.
     pub fn vk(&self) -> u32 {
-        todo!()
+        match self.key {
+            Key::Letter(c) => c as u32,
+            Key::Digit(d) => u32::from(b'0' + d),
+            Key::F(n) => 0x70 + u32::from(n) - 1,
+        }
+    }
+}
+
+impl Key {
+    /// A lowercase key name: one letter, one digit, or f1 to f24.
+    fn parse(p: &str) -> Option<Self> {
+        let mut chars = p.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if c.is_ascii_lowercase() => Some(Key::Letter(c.to_ascii_uppercase())),
+            (Some(c), None) if c.is_ascii_digit() => Some(Key::Digit(c as u8 - b'0')),
+            (Some('f'), Some(_)) => {
+                let n: u8 = p[1..].parse().ok()?;
+                (1..=24).contains(&n).then_some(Key::F(n))
+            }
+            _ => None,
+        }
     }
 }
 
 impl std::fmt::Display for Hotkey {
-    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        todo!()
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (on, name) in [
+            (self.ctrl, "Ctrl+"),
+            (self.alt, "Alt+"),
+            (self.shift, "Shift+"),
+            (self.win, "Win+"),
+        ] {
+            if on {
+                f.write_str(name)?;
+            }
+        }
+        match self.key {
+            Key::Letter(c) => write!(f, "{c}"),
+            Key::Digit(d) => write!(f, "{d}"),
+            Key::F(n) => write!(f, "F{n}"),
+        }
     }
 }
 
@@ -130,10 +247,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "terrarium-settings-{name}-{}",
-            std::process::id()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("terrarium-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -257,8 +372,16 @@ mod tests {
     #[test]
     fn rejects_bad_hotkeys() {
         for bad in [
-            "", "T", "Shift+T", "Ctrl+Alt", "Ctrl+T+U", "Ctrl+Ctrl+T", "Ctrl+F25", "Ctrl+F0",
-            "Ctrl+Space", "Ctrl++T",
+            "",
+            "T",
+            "Shift+T",
+            "Ctrl+Alt",
+            "Ctrl+T+U",
+            "Ctrl+Ctrl+T",
+            "Ctrl+F25",
+            "Ctrl+F0",
+            "Ctrl+Space",
+            "Ctrl++T",
         ] {
             assert!(Hotkey::parse(bad).is_err(), "{bad:?} should be rejected");
         }

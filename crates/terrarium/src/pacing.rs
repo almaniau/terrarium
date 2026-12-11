@@ -28,12 +28,13 @@ impl WindowState {
         match self {
             WindowState::Focused => Duration::from_micros(1_000_000 / 60),
             WindowState::Unfocused | WindowState::Minimized => Duration::from_millis(200),
-            WindowState::Wallpaper(_) | WindowState::Hidden => todo!(),
+            WindowState::Wallpaper(fps) => Duration::from_micros(1_000_000 / u64::from(fps.max(1))),
+            WindowState::Hidden => Duration::from_millis(200),
         }
     }
 
     pub fn renders(self) -> bool {
-        self != WindowState::Minimized
+        !matches!(self, WindowState::Minimized | WindowState::Hidden)
     }
 }
 
@@ -131,7 +132,10 @@ mod tests {
     #[test]
     fn hidden_keeps_the_world_ticking_without_drawing() {
         assert!(!WindowState::Hidden.renders());
-        assert_eq!(WindowState::Hidden.frame_interval(), Duration::from_millis(200));
+        assert_eq!(
+            WindowState::Hidden.frame_interval(),
+            Duration::from_millis(200)
+        );
     }
 
     #[test]

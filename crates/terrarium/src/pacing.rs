@@ -48,11 +48,17 @@ pub struct WallpaperView {
 
 /// The frame state from what the OS reports. `wallpaper` wins when set.
 pub fn choose_state(
-    _wallpaper: Option<WallpaperView>,
-    _minimized: bool,
-    _focused: bool,
+    wallpaper: Option<WallpaperView>,
+    minimized: bool,
+    focused: bool,
 ) -> WindowState {
-    todo!()
+    match wallpaper {
+        Some(WallpaperView { hidden: true, .. }) => WindowState::Hidden,
+        Some(WallpaperView { fps, .. }) => WindowState::Wallpaper(fps),
+        None if minimized => WindowState::Minimized,
+        None if focused => WindowState::Focused,
+        None => WindowState::Unfocused,
+    }
 }
 
 /// Receives miniquad's window events. On every desktop backend miniquad
@@ -90,17 +96,16 @@ impl FramePacer {
         }
     }
 
-    /// Call once at the top of each frame, before drawing.
-    pub fn begin_frame(&mut self) -> WindowState {
+    /// Call once at the top of each frame, before drawing. `wallpaper` is
+    /// set while the game lives on the desktop.
+    pub fn begin_frame(&mut self, wallpaper: Option<WallpaperView>) -> WindowState {
         self.frame_start = Instant::now();
         repeat_all_miniquad_input(&mut self.tracker, self.subscriber);
-        self.state = if platform::is_minimized() {
-            WindowState::Minimized
-        } else if platform::is_focused().unwrap_or(self.tracker.focused) {
-            WindowState::Focused
-        } else {
-            WindowState::Unfocused
-        };
+        self.state = choose_state(
+            wallpaper,
+            platform::is_minimized(),
+            platform::is_focused().unwrap_or(self.tracker.focused),
+        );
         self.state
     }
 

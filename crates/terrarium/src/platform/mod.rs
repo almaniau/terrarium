@@ -1,7 +1,113 @@
 //! Thin OS-specific helpers that macroquad does not expose.
 
 #[cfg(windows)]
+mod tray;
+#[cfg(windows)]
 mod windows;
+
+use crate::desktop::Event;
+use crate::settings::Hotkey;
+
+/// What the tray and the hotkey tell the game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the Windows tray sends signals")
+)]
+pub enum Signal {
+    Desktop(Event),
+    /// Another program already owns this hotkey.
+    HotkeyTaken(String),
+}
+
+/// The tray icon and global hotkey. Inert where not supported.
+pub struct DesktopLink {
+    #[cfg(windows)]
+    tray: tray::Tray,
+}
+
+impl DesktopLink {
+    pub fn start(hotkey: Hotkey, icon_rgba: Vec<u8>) -> Self {
+        #[cfg(windows)]
+        {
+            Self {
+                tray: tray::Tray::start(hotkey, icon_rgba),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (hotkey, icon_rgba);
+            Self {}
+        }
+    }
+
+    pub fn poll(&self) -> Vec<Signal> {
+        #[cfg(windows)]
+        {
+            self.tray.poll()
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
+    /// Keeps the tray menu's pause entry in step.
+    pub fn set_rendering_paused(&self, paused: bool) {
+        #[cfg(windows)]
+        self.tray.set_rendering_paused(paused);
+        #[cfg(not(windows))]
+        let _ = paused;
+    }
+}
+
+/// Move the game window into the desktop. False where unsupported or when
+/// the desktop refuses it.
+pub fn attach_to_desktop() -> bool {
+    #[cfg(windows)]
+    {
+        windows::attach_to_desktop()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Bring the game window back as a normal, focused window.
+pub fn detach_from_desktop() {
+    #[cfg(windows)]
+    windows::detach_from_desktop();
+}
+
+/// Restore and focus the game window.
+pub fn raise_window() {
+    #[cfg(windows)]
+    windows::raise_window();
+}
+
+/// True when another window hides the desktop the game lives on.
+pub fn desktop_covered() -> bool {
+    #[cfg(windows)]
+    {
+        crate::desktop::desktop_covered(windows::foreground(), windows::monitor_rect())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn on_battery() -> bool {
+    #[cfg(windows)]
+    {
+        windows::on_battery()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 /// True when the game window is iconified (minimized to the taskbar/dock).
 ///

@@ -1,5 +1,12 @@
 //! The living desktop: whether the world is the wallpaper or a window you
 //! play in, and when the wallpaper is hidden behind other windows.
+#![cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "the tray, hotkey, and cover checks are Windows-only for now"
+    )
+)]
 
 use crate::settings::StartMode;
 
@@ -74,6 +81,7 @@ impl ModeMachine {
 
     /// False once the desktop refused the window; then the game stays a
     /// window and the hotkey only raises it.
+    #[cfg(test)]
     pub fn wallpaper_ok(&self) -> bool {
         self.wallpaper_ok
     }
@@ -105,11 +113,11 @@ impl ModeMachine {
             (Mode::Wallpaper, E::Escape) => Effect::None,
             // The desktop has no close button; treat a stray request as quit.
             (Mode::Wallpaper, E::CloseRequested) => Effect::Quit,
-            (Mode::Play, E::Hotkey) if self.wallpaper_ok => self.to_wallpaper(),
+            (Mode::Play, E::Hotkey) if self.wallpaper_ok => self.go_to_wallpaper(),
             (Mode::Play, E::Escape | E::CloseRequested)
                 if self.wallpaper_ok && self.from_wallpaper =>
             {
-                self.to_wallpaper()
+                self.go_to_wallpaper()
             }
             (Mode::Play, E::CloseRequested) => Effect::Quit,
             (Mode::Play, E::Hotkey | E::TrayPlay) => Effect::Raise,
@@ -117,15 +125,24 @@ impl ModeMachine {
         }
     }
 
-    fn to_wallpaper(&mut self) -> Effect {
+    fn go_to_wallpaper(&mut self) -> Effect {
         self.mode = Mode::Wallpaper;
         Effect::Attach
     }
 }
 
 /// Tray menu entries, top to bottom, for the current state.
-pub fn tray_menu(_rendering_paused: bool) -> [(&'static str, Event); 3] {
-    todo!()
+pub fn tray_menu(rendering_paused: bool) -> [(&'static str, Event); 3] {
+    let pause = if rendering_paused {
+        "Resume drawing"
+    } else {
+        "Pause drawing"
+    };
+    [
+        ("Play", Event::TrayPlay),
+        (pause, Event::TrayToggleRendering),
+        ("Quit", Event::TrayQuit),
+    ]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

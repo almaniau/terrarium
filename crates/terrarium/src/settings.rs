@@ -179,6 +179,7 @@ impl Hotkey {
     }
 
     /// Win32 `RegisterHotKey` modifier bits, with no-repeat set.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "Windows hotkey only"))]
     pub fn modifiers(&self) -> u32 {
         const ALT: u32 = 0x1;
         const CONTROL: u32 = 0x2;
@@ -197,6 +198,7 @@ impl Hotkey {
     }
 
     /// Win32 virtual-key code.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "Windows hotkey only"))]
     pub fn vk(&self) -> u32 {
         match self.key {
             Key::Letter(c) => c as u32,

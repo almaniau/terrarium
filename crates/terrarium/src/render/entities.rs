@@ -7,8 +7,11 @@ use terrarium_core::camp::{Building, BuildingKind};
 use terrarium_core::villager::{Good, STEP, Villager};
 use terrarium_core::{SimConfig, SimState};
 
+use crate::art::book::{HEIGHT, Pose, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
+use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
+use terrarium_core::neighbors::personality;
 
 /// Sprite units per tile (sprites are designed on an 8x8 grid).
 const UNITS: f32 = 8.0;
@@ -25,13 +28,6 @@ const SHIRTS: [Color; 8] = [
     Color::new(0.24, 0.62, 0.64, 1.0),
     Color::new(0.86, 0.86, 0.82, 1.0),
 ];
-const SKINS: [Color; 4] = [
-    Color::new(0.96, 0.80, 0.66, 1.0),
-    Color::new(0.84, 0.64, 0.48, 1.0),
-    Color::new(0.62, 0.44, 0.30, 1.0),
-    Color::new(0.42, 0.28, 0.20, 1.0),
-];
-const PANTS: Color = Color::new(0.26, 0.22, 0.20, 1.0);
 const ROOF: Color = Color::new(0.60, 0.32, 0.20, 1.0);
 const ROOF_DARK: Color = Color::new(0.48, 0.24, 0.16, 1.0);
 const WALL: Color = Color::new(0.88, 0.78, 0.60, 1.0);
@@ -58,10 +54,6 @@ pub struct Selection {
 
 pub fn shirt(id: u32) -> Color {
     SHIRTS[(id % 8) as usize]
-}
-
-fn skin(id: u32) -> Color {
-    SKINS[(id.wrapping_mul(2_654_435_761) >> 30) as usize]
 }
 
 pub fn good_color(g: Good) -> Color {
@@ -172,14 +164,14 @@ pub struct Drawn {
 /// first, so a villager walking behind a hut goes behind it. Ties run left
 /// to right.
 pub fn depth_sort(items: &mut [Drawn]) {
-    let _ = items;
-    todo!()
+    items.sort_by(|a, b| a.base.total_cmp(&b.base).then(a.x.total_cmp(&b.x)));
 }
 
 fn visible(p: Vec2, min: Vec2, max: Vec2) -> bool {
     p.x >= min.x - 2.0 && p.y >= min.y - 2.0 && p.x <= max.x + 2.0 && p.y <= max.y + 2.0
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     sim: &SimState,
     cfg: &SimConfig,
@@ -188,50 +180,109 @@ pub fn draw(
     alpha: f32,
     selected: Selection,
     t: f64,
+    folk: &mut Folk,
 ) {
     let w = sim.world.width();
     let (min, max) = cam.visible_world(screen);
 
+    // Everything standing in view, back to front.
+    let mut items = Vec::with_capacity(sim.villagers.len() + sim.buildings.len() + 1);
     let camp = tile_center(sim.camp.tile, w);
     if visible(camp, min, max) {
-        draw_camp(sim, &Sprite::at(camp - 0.5, cam, screen), t);
+        items.push(Drawn {
+            base: camp.y + 0.5,
+            x: camp.x,
+            thing: Thing::Camp,
+        });
     }
-    for b in &sim.buildings {
+    for (i, b) in sim.buildings.iter().enumerate() {
         let c = tile_center(b.tile, w);
         if visible(c, min, max) {
-            draw_building(b, &Sprite::at(c - 0.5, cam, screen));
-            if selected.building == Some(b.id) {
-                let s = cam.world_to_screen(c, screen);
-                let r = (cam.scale * 0.6).max(5.0);
-                draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
-            }
+            items.push(Drawn {
+                base: c.y + 0.5,
+                x: c.x,
+                thing: Thing::Building(i),
+            });
         }
     }
-
     let detail = cam.scale >= DETAIL_SCALE;
-    for v in &sim.villagers {
+    let mut variants = vec![None; sim.villagers.len()];
+    for (i, v) in sim.villagers.iter().enumerate() {
         let p = villager_pos(v, w, alpha);
         if !visible(p, min, max) {
             continue;
         }
         if detail {
-            let sprite = if v.is_child(sim.tick, cfg) {
-                Sprite::scaled(p - 0.5, CHILD_SIZE, cam, screen)
-            } else {
-                Sprite::at(p - 0.5, cam, screen)
-            };
-            draw_villager(v, &sprite, t);
-            if sim.neighbors.request_of(v.id).is_some() {
-                draw_wish(&sprite, v.id, t);
+            let who = personality(sim.seed, v.id);
+            let var = folk.variant(who.name(), v.id);
+            if folk.prepare(var) {
+                variants[i] = Some(var);
             }
-        } else {
-            let s = cam.world_to_screen(p, screen);
-            draw_rectangle(s.x - 1.5, s.y - 1.5, 3.0, 3.0, shirt(v.id));
         }
-        if selected.villager == Some(v.id) {
-            let s = cam.world_to_screen(p, screen);
-            let r = (cam.scale * 0.6).max(5.0);
-            draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
+        items.push(Drawn {
+            base: p.y + FEET,
+            x: p.x,
+            thing: Thing::Villager(i),
+        });
+    }
+    folk.upload();
+    depth_sort(&mut items);
+
+    for item in &items {
+        match item.thing {
+            Thing::Camp => draw_camp(sim, &Sprite::at(camp - 0.5, cam, screen), t),
+            Thing::Building(i) => {
+                let b = &sim.buildings[i];
+                let c = tile_center(b.tile, w);
+                draw_building(b, &Sprite::at(c - 0.5, cam, screen));
+                if selected.building == Some(b.id) {
+                    let s = cam.world_to_screen(c, screen);
+                    let r = (cam.scale * 0.6).max(5.0);
+                    draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
+                }
+            }
+            Thing::Villager(i) => {
+                let v = &sim.villagers[i];
+                let p = villager_pos(v, w, alpha);
+                let child = v.is_child(sim.tick, cfg);
+                let k = if child { CHILD_SIZE } else { 1.0 };
+                match variants[i] {
+                    Some(var) => {
+                        let unit = cam.scale * k / ART_PER_TILE;
+                        let mut feet = cam.world_to_screen(p + vec2(0.0, FEET), screen);
+                        let mut pose = folk::pose(v.id, v.is_moving(), t);
+                        if v.sleeping {
+                            pose = Pose {
+                                blink: true,
+                                ..Pose::default()
+                            };
+                        } else if v.is_moving() && pose.leg != 0 {
+                            // A little hop on each stride.
+                            feet.y -= unit;
+                        }
+                        folk.draw(var, pose, feet, unit, v.sleeping);
+                        let sprite = Sprite::scaled(p - 0.5, k, cam, screen);
+                        draw_extras(v, &sprite, t);
+                        if sim.neighbors.request_of(v.id).is_some() {
+                            draw_wish(&sprite, v.id, t);
+                        }
+                        if selected.villager == Some(v.id) {
+                            let half = WIDTH as f32 * unit * 0.5 + 2.0;
+                            let top = feet.y - HEIGHT as f32 * unit - 2.0;
+                            let h = feet.y + 2.0 - top;
+                            draw_rectangle_lines(feet.x - half, top, 2.0 * half, h, 2.0, SELECT);
+                        }
+                    }
+                    None => {
+                        let s = cam.world_to_screen(p, screen);
+                        draw_rectangle(s.x - 1.5, s.y - 1.5, 3.0, 3.0, shirt(v.id));
+                        if selected.villager == Some(v.id) {
+                            let r = (cam.scale * 0.6).max(5.0);
+                            draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -329,38 +380,25 @@ fn draw_wish(s: &Sprite, id: u32, t: f64) {
     let bob = ((t * 2.0 + f64::from(id) * 0.61).sin() * 0.3) as f32;
     let paper = Color::new(1.0, 0.98, 0.92, 0.95);
     let ink = Color::new(0.85, 0.35, 0.30, 1.0);
-    s.rect(5.0, -3.5 + bob, 3.5, 3.0, paper);
-    s.rect(5.5, -1.0 + bob, 1.0, 1.0, paper);
-    s.rect(6.5, -3.0 + bob, 0.6, 1.3, ink);
-    s.rect(6.5, -1.4 + bob, 0.6, 0.5, ink);
+    s.rect(5.0, -5.5 + bob, 3.5, 3.0, paper);
+    s.rect(5.5, -3.0 + bob, 1.0, 1.0, paper);
+    s.rect(6.5, -5.0 + bob, 0.6, 1.3, ink);
+    s.rect(6.5, -3.4 + bob, 0.6, 0.5, ink);
 }
 
-fn draw_villager(v: &Villager, s: &Sprite, t: f64) {
-    let (sh, sk) = (shirt(v.id), skin(v.id));
+/// What a villager carries, and the "z" rising over a sleeper. The sprite
+/// itself comes from [`Folk`].
+fn draw_extras(v: &Villager, s: &Sprite, t: f64) {
     if v.sleeping {
-        s.rect(1.0, 5.0, 2.0, 2.0, sk);
-        s.rect(3.0, 5.0, 4.0, 2.0, sh);
-        // A small "z" floating up.
         let rise = ((t * 0.8 + f64::from(v.id) * 0.37).fract() * 3.0) as f32;
         let zc = Color::new(1.0, 1.0, 1.0, 0.85);
-        s.rect(4.0, 2.0 - rise, 2.0, 0.5, zc);
-        s.rect(4.75, 2.5 - rise, 0.5, 0.5, zc);
-        s.rect(4.0, 3.0 - rise, 2.0, 0.5, zc);
+        s.rect(4.0, -1.0 - rise, 2.0, 0.5, zc);
+        s.rect(4.75, -0.5 - rise, 0.5, 0.5, zc);
+        s.rect(4.0, 0.0 - rise, 2.0, 0.5, zc);
         return;
     }
-    // Legs alternate while walking.
-    let step = ((t * 6.0) as u64).wrapping_add(u64::from(v.id));
-    let stride = if v.is_moving() && step.is_multiple_of(2) {
-        1.0
-    } else {
-        0.0
-    };
-    s.rect(3.0, 6.0, 1.0, 2.0 - stride, PANTS);
-    s.rect(4.0, 6.0, 1.0, 1.0 + stride, PANTS);
-    s.rect(2.75, 3.0, 2.5, 3.0, sh);
-    s.rect(3.0, 1.0, 2.0, 2.0, sk);
     if let Some((g, _)) = v.carrying {
-        s.rect(5.0, 3.0, 1.5, 1.5, good_color(g));
+        s.rect(6.5, 3.6, 1.5, 1.5, good_color(g));
     }
 }
 

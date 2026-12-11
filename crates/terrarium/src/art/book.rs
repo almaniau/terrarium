@@ -26,6 +26,18 @@ struct BookFile {
     body: Vec<String>,
     legs: Vec<Vec<String>>,
     villagers: Vec<VillagerFile>,
+    variants: VariantsFile,
+}
+
+#[derive(Deserialize)]
+struct VariantsFile {
+    skin: Vec<HashMap<char, String>>,
+    hair: Vec<HashMap<char, String>>,
+    cloth: Vec<HashMap<char, String>>,
+}
+
+fn every_group() -> Vec<Group> {
+    GROUPS.to_vec()
 }
 
 #[derive(Deserialize)]
@@ -42,6 +54,8 @@ struct VillagerFile {
     face: String,
     #[serde(default)]
     body: Option<Vec<String>>,
+    #[serde(default = "every_group")]
+    vary: Vec<Group>,
     colors: HashMap<char, String>,
 }
 
@@ -67,6 +81,7 @@ pub struct Look {
     body: Grid,
     legs: Vec<Grid>,
     pal: HashMap<char, Rgb>,
+    vary: Vec<Group>,
 }
 
 impl Look {
@@ -132,7 +147,19 @@ pub const GROUPS: [Group; 3] = [Group::Skin, Group::Hair, Group::Cloth];
 impl Group {
     /// The characters every swap in this group must color.
     pub fn chars(self) -> &'static [char] {
-        todo!()
+        match self {
+            Group::Skin => &['s', 'S', 'b'],
+            Group::Hair => &['h', 'H', 'j'],
+            Group::Cloth => &['c', 'C'],
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Group::Skin => "skin",
+            Group::Hair => "hair",
+            Group::Cloth => "cloth",
+        }
     }
 }
 
@@ -155,27 +182,70 @@ impl Book {
     /// The look for a personality (case ignored) and colors picked from `id`:
     /// the same villager always wears the same thing.
     pub fn variant(&self, personality: &str, id: u32) -> Variant {
-        let _ = (personality, id, &self.swaps);
-        todo!()
+        let wanted = personality.to_lowercase();
+        let mut h = u64::from(id)
+            .wrapping_add(0x9E37_79B9_7F4A_7C15)
+            .wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+        h ^= h >> 32;
+        let look = self
+            .looks
+            .iter()
+            .position(|l| l.personality == wanted)
+            .unwrap_or(id as usize % self.looks.len());
+        let mut swaps = [0u8; 3];
+        for (g, group) in GROUPS.iter().enumerate() {
+            let n = self.swaps[g].len() as u64;
+            if n > 0 && self.looks[look].vary.contains(group) {
+                swaps[g] = ((h >> (g * 16)) % n) as u8;
+            }
+        }
+        Variant {
+            look: look as u8,
+            swaps,
+        }
     }
 
     /// The look with this variant's colors swapped in.
     pub fn dressed(&self, v: Variant) -> Look {
-        let _ = v;
-        todo!()
+        let mut look = self.looks[v.look as usize].clone();
+        for (g, group) in GROUPS.iter().enumerate() {
+            if look.vary.contains(group)
+                && let Some(swap) = self.swaps[g].get(v.swaps[g] as usize)
+            {
+                look.pal.extend(swap.iter().map(|(k, c)| (*k, *c)));
+            }
+        }
+        look
     }
 
     /// The color a swap gives a character.
+    #[cfg(test)]
     pub fn swap_color(&self, g: Group, i: usize, ch: char) -> Option<Rgb> {
-        let _ = (g, i, ch);
-        todo!()
+        let g = GROUPS.iter().position(|x| *x == g)?;
+        self.swaps[g].get(i)?.get(&ch).copied()
     }
 }
 
 /// Reads and checks a look book with its color swaps.
 pub fn load_book(text: &str) -> Result<Book, String> {
-    let _ = text;
-    todo!()
+    let f: BookFile = ron::from_str(text).map_err(|e| format!("looks.ron: {e}"))?;
+    let looks = looks(&f)?;
+    let groups = [&f.variants.skin, &f.variants.hair, &f.variants.cloth];
+    let mut swaps: [Vec<HashMap<char, Rgb>>; 3] = Default::default();
+    for (g, group) in GROUPS.iter().enumerate() {
+        for (i, swap) in groups[g].iter().enumerate() {
+            let what = format!("{} swap {i}", group.name());
+            for ch in group.chars() {
+                if !swap.contains_key(ch) {
+                    return Err(format!("{what}: no color for '{ch}'"));
+                }
+            }
+            swaps[g].push(colors(&what, swap)?);
+        }
+    }
+    Ok(Book { looks, swaps })
 }
 
 /// The built-in look book with its swaps.
@@ -206,7 +276,10 @@ fn grid(what: &str, rows: &[String], n: i32) -> Result<Grid, String> {
 
 /// Reads and checks a look book.
 pub fn load(text: &str) -> Result<Vec<Look>, String> {
-    let f: BookFile = ron::from_str(text).map_err(|e| format!("looks.ron: {e}"))?;
+    load_book(text).map(|b| b.looks)
+}
+
+fn looks(f: &BookFile) -> Result<Vec<Look>, String> {
     let base = colors("looks.ron", &f.colors)?;
     if f.legs.len() != 3 {
         return Err(format!(
@@ -251,6 +324,7 @@ pub fn load(text: &str) -> Result<Vec<Look>, String> {
             )?,
             legs,
             pal,
+            vary: v.vary.clone(),
         };
         for g in [&look.head_open, &look.head_blink, &look.body]
             .into_iter()

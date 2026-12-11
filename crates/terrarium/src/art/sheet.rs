@@ -30,13 +30,17 @@ pub struct Sheet<K> {
 
 impl<K: Hash + Eq> Sheet<K> {
     pub fn new(w: i32, h: i32) -> Self {
-        let _ = (w, h);
-        todo!()
+        Self {
+            canvas: Canvas::new(w, h),
+            slots: HashMap::new(),
+            cursor: (0, 0),
+            shelf_h: 0,
+            dirty: false,
+        }
     }
 
     pub fn get(&self, key: &K) -> Option<Slot> {
-        let _ = key;
-        todo!()
+        self.slots.get(key).copied()
     }
 
     /// The slot for `key`, painting it with `paint(canvas, x, y)` the first
@@ -48,22 +52,47 @@ impl<K: Hash + Eq> Sheet<K> {
         h: i32,
         paint: impl FnOnce(&mut Canvas, i32, i32),
     ) -> Option<Slot> {
-        let _ = (key, w, h, paint, &self.slots, self.cursor, self.shelf_h);
-        todo!()
+        if let Some(slot) = self.slots.get(&key) {
+            return Some(*slot);
+        }
+        let (sw, sh) = (self.canvas.w, self.canvas.h);
+        if w <= 0 || h <= 0 || w > sw || h > sh {
+            return None;
+        }
+        let (mut x, mut y) = self.cursor;
+        let mut shelf_h = self.shelf_h;
+        if x + w > sw {
+            // Start a new shelf below the tallest sprite on this one.
+            x = 0;
+            y += shelf_h + GAP;
+            shelf_h = 0;
+        }
+        if y + h > sh {
+            // Full: leave the sheet as it was, so a later, smaller sprite
+            // can never land on top of one already placed.
+            return None;
+        }
+        paint(&mut self.canvas, x, y);
+        let slot = Slot { x, y, w, h };
+        self.slots.insert(key, slot);
+        self.cursor = (x + w + GAP, y);
+        self.shelf_h = shelf_h.max(h);
+        self.dirty = true;
+        Some(slot)
     }
 
     /// True once after anything new was painted: time to upload the sheet.
     pub fn take_dirty(&mut self) -> bool {
-        let _ = self.dirty;
-        todo!()
+        std::mem::take(&mut self.dirty)
     }
 
     pub fn canvas(&self) -> &Canvas {
         &self.canvas
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
-        todo!()
+        self.slots.len()
     }
 }
 

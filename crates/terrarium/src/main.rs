@@ -100,6 +100,7 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --art-preview   show the art style sample (1/2/3 or L change the light, Esc quits)
   --art-shot PATH write the art style sample to a PNG and exit; --at SECONDS
                   picks the moment and --light day|gold|night the light
+  --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
 controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
@@ -126,6 +127,8 @@ struct Args {
     art_preview: bool,
     /// `--art-shot PATH`: write the style sample to a PNG and exit.
     art_shot: Option<PathBuf>,
+    /// Save a frame of the running game to this PNG, then quit.
+    shot: Option<PathBuf>,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
     /// `--light day|gold|night` for the style sample.
@@ -163,6 +166,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--art-preview" => a.art_preview = true,
             "--art-shot" => a.art_shot = Some(it.next().ok_or("--art-shot needs a path")?.into()),
+            "--shot" => a.shot = Some(it.next().ok_or("--shot needs a path")?.into()),
             "--at" => {
                 let v = it.next().ok_or("--at needs a number of seconds")?;
                 let t = v.parse::<f32>().ok().filter(|t| t.is_finite() && *t >= 0.0);
@@ -431,6 +435,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut diorama = Diorama::new(random_seed());
     let mut controller = CameraController::default();
     let mut chunks = ChunkCache::new(&sim.world);
+    let mut folk = render::folk::Folk::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
     let mut overlay = DebugOverlay::new(0.0);
@@ -838,7 +843,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 villager: selected,
                 building: selected_building,
             };
-            entities::draw(&sim, &cfg, &view, screen, alpha, selection, t);
+            entities::draw(&sim, &cfg, &view, screen, alpha, selection, t, &mut folk);
             targeting::draw_effects(&sim, &view, screen);
 
             let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
@@ -912,6 +917,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
         }
 
+        if let Some(path) = &args.shot
+            && get_time() >= f64::from(args.art_at.unwrap_or(3.0))
+        {
+            // Screen rows come bottom-up, which is what export_png expects.
+            get_screen_data().export_png(&path.to_string_lossy());
+            println!("wrote {}", path.display());
+            std::process::exit(0);
+        }
         pacer.end_frame();
         next_frame().await;
     }
@@ -1038,5 +1051,14 @@ mod tests {
         assert!(parse("--light noon").is_err());
         assert!(parse("--at soon").is_err());
         assert!(parse("--art-shot").is_err());
+    }
+
+    #[test]
+    fn game_shot_flag() {
+        let a = parse("--shot w.png --at 4").unwrap();
+        assert_eq!(a.shot, Some(PathBuf::from("w.png")));
+        assert_eq!(a.art_at, Some(4.0));
+        assert_eq!(parse("").unwrap().shot, None);
+        assert!(parse("--shot").is_err());
     }
 }

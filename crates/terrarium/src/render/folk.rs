@@ -4,11 +4,13 @@
 //! texture. Poses are pure functions of id and time, so every villager
 //! blinks and breathes on their own rhythm.
 
+use std::f32::consts::FRAC_PI_2;
+
 use macroquad::prelude::*;
 
 use crate::art::anim;
-use crate::art::book::{self, Book, HEAD_ROWS, HEIGHT, Pose, Variant, WIDTH};
-use crate::art::sheet::Sheet;
+use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, Pose, Variant, WIDTH};
+use crate::art::sheet::{Sheet, Slot};
 
 /// Art pixels per world tile: a villager is a little over a tile tall.
 pub const ART_PER_TILE: f32 = 16.0;
@@ -28,8 +30,24 @@ pub enum Part {
 /// How a villager stands this frame: a pure function of who they are,
 /// whether they walk, and the time.
 pub fn pose(id: u32, moving: bool, t: f64) -> Pose {
-    let _ = (id, moving, t);
-    todo!()
+    // Each villager runs a little ahead or behind the clock, so a crowd
+    // never blinks or breathes in step.
+    let phase = f64::from(id.wrapping_mul(2_654_435_761) >> 16) / 65_536.0;
+    let tt = (t + phase * 10.0) as f32;
+    let blink = anim::blink(tt, 3_000 + (id % 7) * 300, 130);
+    if moving {
+        Pose {
+            leg: anim::walk_leg(tt),
+            blink,
+            ..Pose::default()
+        }
+    } else {
+        Pose {
+            blink,
+            breath: anim::breath(tt, 0.55 + phase as f32 * 0.3),
+            ..Pose::default()
+        }
+    }
 }
 
 pub struct Folk {
@@ -40,38 +58,119 @@ pub struct Folk {
 
 impl Folk {
     pub fn new() -> Self {
-        todo!()
+        Self {
+            book: book::embedded_book(),
+            sheet: Sheet::new(SHEET_SIZE, SHEET_SIZE),
+            texture: None,
+        }
     }
 
     /// The variant a villager wears.
     pub fn variant(&self, personality: &str, id: u32) -> Variant {
-        let _ = (personality, id, &self.book);
-        todo!()
+        self.book.variant(personality, id)
     }
 
     /// Bakes every part of `v` onto the sheet; false when the sheet is full
     /// (the villager then draws as a dot).
     pub fn prepare(&mut self, v: Variant) -> bool {
-        let _ = (v, &mut self.sheet);
-        todo!()
+        // Parts go on in order, so the last one says they all did.
+        if self.sheet.get(&(v, Part::Lower { leg: 2 })).is_some() {
+            return true;
+        }
+        let look = self.book.dressed(v);
+        let pal = |ch| look.color(ch);
+        for blink in [false, true] {
+            let key = (v, Part::Head { blink });
+            let head = look.head(blink);
+            if self
+                .sheet
+                .insert_with(key, WIDTH, HEAD_ROWS, |c, x, y| head.draw(c, x, y, &pal))
+                .is_none()
+            {
+                return false;
+            }
+        }
+        for (leg, legs) in look.legs().iter().enumerate() {
+            let key = (v, Part::Lower { leg: leg as u8 });
+            let body = look.body();
+            let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
+                body.draw(c, x, y, &pal);
+                legs.draw(c, x, y + BODY_ROWS, &pal);
+            });
+            if placed.is_none() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Parts on the sheet.
+    #[cfg(test)]
     pub fn baked(&self) -> usize {
-        todo!()
+        self.sheet.len()
     }
 
     /// Sends newly baked parts to the GPU.
     pub fn upload(&mut self) {
-        let _ = &mut self.texture;
-        todo!()
+        if !self.sheet.take_dirty() {
+            return;
+        }
+        let c = self.sheet.canvas();
+        let bytes = c.rgba();
+        match &self.texture {
+            Some(t) => t.update_from_bytes(c.w as u32, c.h as u32, &bytes),
+            None => {
+                let t = Texture2D::from_rgba8(c.w as u16, c.h as u16, &bytes);
+                t.set_filter(FilterMode::Nearest);
+                self.texture = Some(t);
+            }
+        }
     }
 
     /// Draws a villager with feet at screen point `feet`, `unit` screen
     /// pixels per art pixel. Asleep, they lie on their side.
     pub fn draw(&self, v: Variant, pose: Pose, feet: Vec2, unit: f32, asleep: bool) {
-        let _ = (v, pose, feet, unit, asleep, WIDTH, anim::WALK_FPS);
-        todo!()
+        let Some(tex) = &self.texture else {
+            return;
+        };
+        let head = self.sheet.get(&(v, Part::Head { blink: pose.blink }));
+        let lower = self.sheet.get(&(
+            v,
+            Part::Lower {
+                leg: pose.leg as u8,
+            },
+        ));
+        let (Some(head), Some(lower)) = (head, lower) else {
+            return;
+        };
+        let left = feet.x - WIDTH as f32 * unit * 0.5;
+        let (rotation, pivot) = if asleep {
+            (-FRAC_PI_2, Some(feet))
+        } else {
+            (0.0, None)
+        };
+        let part = |slot: Slot, top: f32| {
+            draw_texture_ex(
+                tex,
+                left,
+                top,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(slot.w as f32 * unit, slot.h as f32 * unit)),
+                    source: Some(Rect::new(
+                        slot.x as f32,
+                        slot.y as f32,
+                        slot.w as f32,
+                        slot.h as f32,
+                    )),
+                    rotation,
+                    pivot,
+                    ..Default::default()
+                },
+            );
+        };
+        part(lower, feet.y - LOWER_ROWS as f32 * unit);
+        part(head, feet.y - (HEIGHT - pose.breath) as f32 * unit);
     }
 }
 

@@ -152,6 +152,30 @@ impl Sprite {
     }
 }
 
+/// Something drawn standing in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Thing {
+    Camp,
+    Building(usize),
+    Villager(usize),
+}
+
+/// A thing and where it touches the ground, in tiles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drawn {
+    pub base: f32,
+    pub x: f32,
+    pub thing: Thing,
+}
+
+/// Back to front: whatever stands further north (smaller base) is drawn
+/// first, so a villager walking behind a hut goes behind it. Ties run left
+/// to right.
+pub fn depth_sort(items: &mut [Drawn]) {
+    let _ = items;
+    todo!()
+}
+
 fn visible(p: Vec2, min: Vec2, max: Vec2) -> bool {
     p.x >= min.x - 2.0 && p.y >= min.y - 2.0 && p.x <= max.x + 2.0 && p.y <= max.y + 2.0
 }
@@ -436,6 +460,27 @@ mod tests {
             }
         }
         panic!("no villager moved in 2000 ticks");
+    }
+
+    #[test]
+    fn things_further_back_are_drawn_first() {
+        let d = |base, x, thing| Drawn { base, x, thing };
+        let hut = d(10.5, 4.5, Thing::Building(0));
+        let behind = d(10.35, 4.6, Thing::Villager(0));
+        let front = d(11.35, 4.4, Thing::Villager(1));
+        let beside = d(10.5, 2.0, Thing::Villager(2));
+        let mut v = vec![front, hut, behind, beside];
+        depth_sort(&mut v);
+        let order: Vec<Thing> = v.iter().map(|d| d.thing).collect();
+        assert_eq!(
+            order,
+            [
+                Thing::Villager(0),
+                Thing::Villager(2),
+                Thing::Building(0),
+                Thing::Villager(1)
+            ]
+        );
     }
 
     #[test]

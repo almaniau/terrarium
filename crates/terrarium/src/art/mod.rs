@@ -6,4 +6,5 @@ pub mod anim;
 pub mod book;
 pub mod canvas;
 pub mod preview;
+pub mod sheet;
 pub mod sprite;

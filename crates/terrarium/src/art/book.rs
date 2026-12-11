@@ -118,6 +118,71 @@ impl Look {
     }
 }
 
+/// Color groups a look may vary in, so a town of many villagers shares a few
+/// hand-placed looks without turning into a row of clones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+pub enum Group {
+    Skin,
+    Hair,
+    Cloth,
+}
+
+pub const GROUPS: [Group; 3] = [Group::Skin, Group::Hair, Group::Cloth];
+
+impl Group {
+    /// The characters every swap in this group must color.
+    pub fn chars(self) -> &'static [char] {
+        todo!()
+    }
+}
+
+/// Which look and which color swaps one villager wears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Variant {
+    pub look: u8,
+    /// One swap index per group, in `GROUPS` order; 0 for a group the look
+    /// keeps fixed (Mabel's white hair).
+    pub swaps: [u8; 3],
+}
+
+/// The looks plus the color swaps they can wear.
+pub struct Book {
+    pub looks: Vec<Look>,
+    swaps: [Vec<HashMap<char, Rgb>>; 3],
+}
+
+impl Book {
+    /// The look for a personality (case ignored) and colors picked from `id`:
+    /// the same villager always wears the same thing.
+    pub fn variant(&self, personality: &str, id: u32) -> Variant {
+        let _ = (personality, id, &self.swaps);
+        todo!()
+    }
+
+    /// The look with this variant's colors swapped in.
+    pub fn dressed(&self, v: Variant) -> Look {
+        let _ = v;
+        todo!()
+    }
+
+    /// The color a swap gives a character.
+    pub fn swap_color(&self, g: Group, i: usize, ch: char) -> Option<Rgb> {
+        let _ = (g, i, ch);
+        todo!()
+    }
+}
+
+/// Reads and checks a look book with its color swaps.
+pub fn load_book(text: &str) -> Result<Book, String> {
+    let _ = text;
+    todo!()
+}
+
+/// The built-in look book with its swaps.
+pub fn embedded_book() -> Book {
+    load_book(LOOKS_RON).expect("data/art/looks.ron is checked by the tests")
+}
+
 fn colors(name: &str, m: &HashMap<char, String>) -> Result<HashMap<char, Rgb>, String> {
     m.iter()
         .map(|(ch, s)| {
@@ -210,9 +275,85 @@ mod tests {
     use crate::art::canvas::luma;
 
     #[test]
-    fn the_book_has_its_three_villagers() {
+    fn the_book_has_a_villager_per_personality() {
         let names: Vec<String> = embedded().into_iter().map(|l| l.name).collect();
-        assert_eq!(names, ["Pip", "Rook", "Mabel"]);
+        assert_eq!(names, ["Pip", "Rook", "Mabel", "Bram", "Juniper", "Tove"]);
+    }
+
+    #[test]
+    fn every_personality_has_a_look() {
+        let book = embedded_book();
+        for p in terrarium_core::neighbors::PERSONALITIES {
+            for id in [0, 7, 1234] {
+                let v = book.variant(p.name(), id);
+                assert_eq!(
+                    book.looks[v.look as usize].personality,
+                    p.name().to_lowercase()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_villager_always_wears_the_same_variant() {
+        let book = embedded_book();
+        for id in 0..50 {
+            assert_eq!(book.variant("Cheery", id), book.variant("cheery", id));
+        }
+    }
+
+    #[test]
+    fn a_town_is_not_a_row_of_clones() {
+        let book = embedded_book();
+        let vs: Vec<Variant> = (0..120).map(|id| book.variant("cheery", id)).collect();
+        for (g, group) in GROUPS.iter().enumerate() {
+            let mut seen: Vec<u8> = vs.iter().map(|v| v.swaps[g]).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            assert!(seen.len() >= 4, "{group:?} only has {} choices", seen.len());
+        }
+        let mut all = vs.clone();
+        all.sort_by_key(|v| v.swaps);
+        all.dedup();
+        assert!(all.len() >= 60, "only {} different villagers", all.len());
+    }
+
+    #[test]
+    fn dressing_swaps_only_the_groups_a_look_varies() {
+        let book = embedded_book();
+        let find = |n: &str| book.looks.iter().position(|l| l.name == n).unwrap();
+        let (mabel, pip) = (find("Mabel"), find("Pip"));
+        for id in 0..50 {
+            let v = book.variant("bookish", id);
+            assert_eq!(v.swaps[1], 0, "Mabel keeps her white hair");
+            let d = book.dressed(v);
+            assert_eq!(d.color('h'), book.looks[mabel].color('h'));
+            assert_eq!(
+                d.color('s'),
+                book.swap_color(Group::Skin, v.swaps[0] as usize, 's')
+            );
+        }
+        let v = Variant {
+            look: pip as u8,
+            swaps: [0, 2, 3],
+        };
+        let d = book.dressed(v);
+        assert_eq!(d.color('h'), book.swap_color(Group::Hair, 2, 'h'));
+        assert_eq!(d.color('C'), book.swap_color(Group::Cloth, 3, 'C'));
+        assert_eq!(
+            d.color('o'),
+            book.looks[pip].color('o'),
+            "outlines never swap"
+        );
+    }
+
+    #[test]
+    fn a_swap_missing_a_color_is_reported() {
+        let bad = LOOKS_RON.replacen("cloth: [", "cloth: [ {'c': \"#ffffff\"},", 1);
+        let err = load_book(&bad)
+            .err()
+            .expect("a cloth swap without 'C' is an error");
+        assert!(err.contains("cloth") && err.contains('C'), "{err}");
     }
 
     #[test]

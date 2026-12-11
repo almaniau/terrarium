@@ -100,6 +100,8 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --art-preview   show the art style sample (1/2/3 or L change the light, Esc quits)
   --art-shot PATH write the art style sample to a PNG and exit; --at SECONDS
                   picks the moment and --light day|gold|night the light
+  --scene NAME    which art sample: cottage (default) or world (the cozy world kit;
+                  --season spring|summer|autumn|winter, S cycles it in the preview)
   --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
 controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to center,
@@ -183,6 +185,20 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--zoom needs pixels per tile")?;
                 let z = v.parse::<f32>().ok().filter(|z| z.is_finite() && *z > 0.0);
                 a.zoom = Some(z.ok_or_else(|| format!("bad zoom: {v}"))?);
+            }
+            "--scene" => {
+                let v = it.next().ok_or("--scene needs cottage or world")?;
+                let s = art::world_sample::SampleScene::parse(&v);
+                a.art_scene = Some(s.ok_or_else(|| format!("bad scene: {v} (cottage or world)"))?);
+            }
+            "--season" => {
+                let v = it
+                    .next()
+                    .ok_or("--season needs spring, summer, autumn, or winter")?;
+                let s = art::world_sample::parse_season(&v);
+                a.art_season = Some(s.ok_or_else(|| {
+                    format!("bad season: {v} (spring, summer, autumn, or winter)")
+                })?);
             }
             "--light" => {
                 let v = it.next().ok_or("--light needs day, gold, or night")?;
@@ -970,8 +986,18 @@ fn main() -> ExitCode {
         }
     };
     let light = args.art_light.unwrap_or(art::preview::Light::Day);
+    let world = args.art_scene == Some(art::world_sample::SampleScene::World);
+    let season = args
+        .art_season
+        .unwrap_or(terrarium_core::time::Season::Summer);
     if let Some(path) = &args.art_shot {
-        return match art::preview::shot(path, args.art_at.unwrap_or(2.0), light, 4) {
+        let at = args.art_at.unwrap_or(2.0);
+        let written = if world {
+            art::world_sample::shot(path, at, light, season, 3)
+        } else {
+            art::preview::shot(path, at, light, 4)
+        };
+        return match written {
             Ok(()) => {
                 println!("wrote {}", path.display());
                 ExitCode::SUCCESS
@@ -983,7 +1009,11 @@ fn main() -> ExitCode {
         };
     }
     if args.art_preview {
-        macroquad::Window::from_config(window_conf(), art::preview::run(light));
+        if world {
+            macroquad::Window::from_config(window_conf(), art::world_sample::run(light, season));
+        } else {
+            macroquad::Window::from_config(window_conf(), art::preview::run(light));
+        }
         return ExitCode::SUCCESS;
     }
     if let Some(ticks) = args.bench_ticks {

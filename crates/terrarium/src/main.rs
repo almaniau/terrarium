@@ -5,6 +5,7 @@ mod camera;
 mod clock;
 mod debug;
 mod desktop;
+mod diorama;
 mod font;
 mod naming;
 mod pacing;

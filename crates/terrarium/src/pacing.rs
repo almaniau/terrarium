@@ -16,6 +16,11 @@ pub enum WindowState {
     Focused,
     Unfocused,
     Minimized,
+    /// Living on the desktop at this many frames per second.
+    Wallpaper(u32),
+    /// On the desktop but hidden behind a window, or drawing paused from
+    /// the tray: the world keeps living, nothing is drawn.
+    Hidden,
 }
 
 impl WindowState {
@@ -23,6 +28,7 @@ impl WindowState {
         match self {
             WindowState::Focused => Duration::from_micros(1_000_000 / 60),
             WindowState::Unfocused | WindowState::Minimized => Duration::from_millis(200),
+            WindowState::Wallpaper(_) | WindowState::Hidden => todo!(),
         }
     }
 
@@ -97,5 +103,44 @@ impl FramePacer {
                 std::thread::sleep(rest);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wallpaper_runs_at_its_own_rate() {
+        assert_eq!(
+            WindowState::Wallpaper(15).frame_interval(),
+            Duration::from_micros(66_666)
+        );
+        assert_eq!(
+            WindowState::Wallpaper(5).frame_interval(),
+            Duration::from_millis(200)
+        );
+        // Zero would spin; treat it as one frame a second.
+        assert_eq!(
+            WindowState::Wallpaper(0).frame_interval(),
+            Duration::from_secs(1)
+        );
+        assert!(WindowState::Wallpaper(15).renders());
+    }
+
+    #[test]
+    fn hidden_keeps_the_world_ticking_without_drawing() {
+        assert!(!WindowState::Hidden.renders());
+        assert_eq!(WindowState::Hidden.frame_interval(), Duration::from_millis(200));
+    }
+
+    #[test]
+    fn existing_rates_are_unchanged() {
+        assert_eq!(
+            WindowState::Focused.frame_interval(),
+            Duration::from_micros(16_666)
+        );
+        assert!(WindowState::Unfocused.renders());
+        assert!(!WindowState::Minimized.renders());
     }
 }

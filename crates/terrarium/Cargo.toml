@@ -9,6 +9,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 macroquad = { version = "0.4.16", default-features = false }
 memory-stats = "1.2.0"
+ron = "0.12"
+serde = { version = "1.0.230", features = ["derive"] }
 terrarium-core = { version = "0.1.0", path = "../terrarium-core" }
 
 [target.'cfg(windows)'.dependencies]

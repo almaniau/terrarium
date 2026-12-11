@@ -33,7 +33,10 @@ pub fn event_text(e: &Event) -> String {
         Event::SettlementRenamed { old, new } => format!("{old} was renamed {new}"),
         Event::CameOfAge { name, .. } => format!("{name} came of age"),
         Event::BecameElder { name, .. } => format!("{name} became an elder"),
-        Event::Retired { .. } | Event::Helped { .. } => todo!("M7 app: event text"),
+        Event::Retired { name, age, .. } => format!("{name} retired at {age}"),
+        Event::Helped { name, kind, .. } => {
+            format!("You granted {name}'s wish for {}", request_text(*kind))
+        }
     }
 }
 
@@ -121,8 +124,44 @@ pub fn duration_text(ticks: u64, t: &TimeConfig) -> String {
 /// A letter as lines: what changed, what happened, how the time passed,
 /// then the latest notable events, dated.
 pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<String> {
-    let LetterBody::Away(r) = &letter.body else {
-        todo!("M7 app: villager letters")
+    let r = match &letter.body {
+        LetterBody::Away(r) => r,
+        LetterBody::Thanks { name, kind, .. } => {
+            let mut lines = vec![format!("A thank-you from {name}")];
+            lines.extend(wrap(
+                &format!(
+                    "Thank you for {}! It means more than you know. {name}",
+                    request_text(*kind)
+                ),
+                LETTER_CHARS,
+            ));
+            return lines;
+        }
+        LetterBody::Note { name, text, .. } => {
+            let mut lines = vec![format!("A note from {name}")];
+            lines.extend(wrap(text, LETTER_CHARS));
+            return lines;
+        }
+        LetterBody::Farewell {
+            name, age, hearts, ..
+        } => {
+            let mut lines = vec![format!("Farewell from {name}")];
+            lines.extend(wrap(
+                &format!(
+                    "After {age} good years I am retiring to a quiet cottage over the \
+                     hills. Thank you for watching over us."
+                ),
+                LETTER_CHARS,
+            ));
+            if *hearts > 0 {
+                lines.push(format!(
+                    "We were friends: {}",
+                    counted(u64::from(*hearts), "heart")
+                ));
+            }
+            lines.push(name.clone());
+            return lines;
+        }
     };
     let mut lines = vec![
         format!(
@@ -142,7 +181,8 @@ pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<
     }
     let happened: Vec<String> = [
         (r.born, "{} born"),
-        (r.died, "{} died"),
+        // Elders retire since M7; older saves counted deaths here.
+        (r.died, "{} said goodbye"),
         (r.left, "{} left"),
         (r.arrived, "{} arrived"),
     ]
@@ -222,7 +262,14 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         ),
     ];
     let n = sim.villagers.len() as i64;
-    lines.push(if n == 0 {
+    let wish = sim
+        .neighbors
+        .requests()
+        .iter()
+        .find_map(|r| sim.villager(r.villager).map(|v| (v, r.kind)));
+    lines.push(if let Some((v, kind)) = wish {
+        format!("{} wishes for {}", v.name, request_text(kind))
+    } else if n == 0 {
         "Nobody lives here yet".into()
     } else {
         let v = &sim.villagers[cal.day.rem_euclid(n) as usize];
@@ -244,28 +291,77 @@ pub const LETTER_CHARS: usize = 54;
 
 /// What a request asks for, to follow "wishes for".
 pub fn request_text(kind: RequestKind) -> &'static str {
-    todo!("M7 app: request text {kind:?}")
+    match kind {
+        RequestKind::Trees => "a few trees near home",
+        RequestKind::Food => "a fuller larder",
+        RequestKind::Land => "the ground near home reshaped",
+        RequestKind::Company => "a new face in town",
+    }
 }
 
 /// Which power answers a request, and where.
 pub fn request_hint(kind: RequestKind) -> &'static str {
-    todo!("M7 app: request hint {kind:?}")
+    match kind {
+        RequestKind::Trees => "Plant forest near their home",
+        RequestKind::Food => "Drop cache or Bless harvest",
+        RequestKind::Land => "Terraform near their home",
+        RequestKind::Company => "Send traveler",
+    }
 }
 
 /// `text` broken at spaces into lines of at most `width` characters. A word
 /// longer than `width` is cut.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    todo!("M7 app: wrap {text} at {width}")
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        // Cut words that can never fit.
+        while word.len() > width {
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            lines.push(word.drain(..width).collect());
+        }
+        if word.is_empty() {
+            continue;
+        }
+        let used = line.chars().count();
+        if used > 0 && used + 1 + word.len() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.extend(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// The neighbor part of the inspect panel, wrapped to `width`: personality
 /// and hearts, today's chatter in quotes, and any open wish with its hint.
 pub fn neighbor_lines(sim: &SimState, v: &Villager, cfg: &SimConfig, width: usize) -> Vec<String> {
-    todo!(
-        "M7 app: neighbor lines for {} {} {width}",
-        v.id,
-        sim.tick + u64::from(cfg.neighbors.town_cap)
-    )
+    let mut lines = wrap(
+        &format!(
+            "{}, {} of {} hearts",
+            sim.personality(v.id).name(),
+            sim.hearts(v.id, cfg),
+            cfg.neighbors.max_hearts
+        ),
+        width,
+    );
+    if let Some(said) = terrarium_core::neighbors::chatter(sim, v.id, cfg) {
+        lines.extend(wrap(&format!("\"{said}\""), width));
+    }
+    if let Some(r) = sim.neighbors.request_of(v.id) {
+        lines.extend(wrap(&format!("Wishes for {}", request_text(r.kind)), width));
+        lines.extend(wrap(&format!("({})", request_hint(r.kind)), width));
+    }
+    lines
 }
 
 /// The catch-up screen's line.

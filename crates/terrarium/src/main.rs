@@ -519,6 +519,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 }
             }
         }
+        // Looking in on a villager is a visit (counted once per game day).
+        if catch_up.is_none()
+            && let Some(id) = selected
+        {
+            sim.visit(id, &cfg);
+        }
 
         if catch_up.is_none() && last_save.elapsed() >= AUTOSAVE_EVERY {
             if write_save(&save_path, &sim).is_err() {

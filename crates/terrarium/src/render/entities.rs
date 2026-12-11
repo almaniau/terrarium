@@ -197,6 +197,9 @@ pub fn draw(
                 Sprite::at(p - 0.5, cam, screen)
             };
             draw_villager(v, &sprite, t);
+            if sim.neighbors.request_of(v.id).is_some() {
+                draw_wish(&sprite, v.id, t);
+            }
         } else {
             let s = cam.world_to_screen(p, screen);
             draw_rectangle(s.x - 1.5, s.y - 1.5, 3.0, 3.0, shirt(v.id));
@@ -295,6 +298,17 @@ fn draw_building(b: &Building, s: &Sprite) {
             Color::new(0.50, 0.86, 0.40, 1.0),
         );
     }
+}
+
+/// A small speech bubble with "!" over a villager who wishes for something.
+fn draw_wish(s: &Sprite, id: u32, t: f64) {
+    let bob = ((t * 2.0 + f64::from(id) * 0.61).sin() * 0.3) as f32;
+    let paper = Color::new(1.0, 0.98, 0.92, 0.95);
+    let ink = Color::new(0.85, 0.35, 0.30, 1.0);
+    s.rect(5.0, -3.5 + bob, 3.5, 3.0, paper);
+    s.rect(5.5, -1.0 + bob, 1.0, 1.0, paper);
+    s.rect(6.5, -3.0 + bob, 0.6, 1.3, ink);
+    s.rect(6.5, -1.4 + bob, 0.6, 0.5, ink);
 }
 
 fn draw_villager(v: &Villager, s: &Sprite, t: f64) {

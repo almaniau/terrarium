@@ -2,9 +2,11 @@
 //! [`canvas::Canvas`], so the art is unit-testable and can be exported to PNG
 //! without a window. Sprites are hand-authored pixel grids in `data/art/`.
 
+pub mod acts;
 pub mod anim;
 pub mod book;
 pub mod canvas;
 pub mod preview;
+pub mod props;
 pub mod sheet;
 pub mod sprite;

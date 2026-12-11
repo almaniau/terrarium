@@ -17,8 +17,8 @@ pub const MARGIN: u32 = 3;
 /// How the world is drawn, from `data/art/ground.ron`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct GroundRules {
-    /// Elevation cuts where the land steps up one ledge, rising.
-    pub levels: [u8; 3],
+    /// Elevation cuts where the land steps up one ledge: three, rising.
+    pub levels: Vec<u8>,
     /// Percent of forest tiles that hold a tree.
     pub trees_pct: u8,
     /// Search budget for each worn path.
@@ -29,8 +29,20 @@ pub struct GroundRules {
 
 impl GroundRules {
     pub fn parse(text: &str) -> Result<GroundRules, String> {
-        let _ = text;
-        todo!("W1: parse and check the ground rules")
+        let r: GroundRules = ron::from_str(text).map_err(|e| format!("ground.ron: {e}"))?;
+        if r.levels.len() != 3 || !r.levels.is_sorted_by(|a, b| a < b) {
+            return Err(format!(
+                "ground.ron: levels must be 3 rising cuts: {:?}",
+                r.levels
+            ));
+        }
+        if r.trees_pct > 100 {
+            return Err(format!("ground.ron: trees_pct {} is over 100", r.trees_pct));
+        }
+        if r.path_nodes == 0 {
+            return Err("ground.ron: path_nodes must be above 0".into());
+        }
+        Ok(r)
     }
 
     pub fn embedded() -> GroundRules {
@@ -40,15 +52,37 @@ impl GroundRules {
 
 /// The kit ground a terrain is drawn as (before worn paths).
 pub fn ground_of(t: Terrain) -> Ground {
-    let _ = t;
-    todo!("W1: terrain to kit ground")
+    match t {
+        Terrain::DeepWater => Ground::Deep,
+        Terrain::ShallowWater | Terrain::River => Ground::Shallow,
+        Terrain::Sand => Ground::Sand,
+        Terrain::Grass | Terrain::Forest | Terrain::Hills => Ground::Grass,
+        Terrain::Mountain => Ground::Rock,
+        Terrain::Farmland => Ground::Soil,
+    }
 }
 
 /// The ledge level of a tile: 0 for water, else how many of the rules'
 /// cuts the tile's smoothed elevation (the mean of its 3 x 3 block) reaches.
 pub fn level_of(world: &World, rules: &GroundRules, x: u32, y: u32) -> u8 {
-    let _ = (world, rules, x, y);
-    todo!("W1: ledge levels")
+    if world.terrain(x, y).is_water() {
+        return 0;
+    }
+    let (w, h) = (world.width() as i64, world.height() as i64);
+    let mut sum = 0u32;
+    for k in 0..9i64 {
+        let (a, b) = (
+            (i64::from(x) + k % 3 - 1).clamp(0, w - 1),
+            (i64::from(y) + k / 3 - 1).clamp(0, h - 1),
+        );
+        sum += u32::from(world.elevation_at(world.idx(a as u32, b as u32)));
+    }
+    let mean = sum / 9;
+    rules
+        .levels
+        .iter()
+        .filter(|&&cut| mean >= u32::from(cut))
+        .count() as u8
 }
 
 /// A block of the world's tiles as kit ground. Tiles outside the block
@@ -74,14 +108,26 @@ impl WorldGround {
         w: i32,
         h: i32,
     ) -> WorldGround {
-        let _ = (world, rules, paths);
+        let (ww, wh) = (world.width() as i32, world.height() as i32);
+        let mut ground = Vec::with_capacity((w * h) as usize);
+        let mut level = Vec::with_capacity((w * h) as usize);
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                let (tx, ty) = (x.clamp(0, ww - 1) as u32, y.clamp(0, wh - 1) as u32);
+                let i = world.idx(tx, ty);
+                let t = world.terrain_at(i);
+                let worn = paths[i] && !t.is_water() && t != Terrain::Farmland;
+                ground.push(if worn { Ground::Path } else { ground_of(t) });
+                level.push(level_of(world, rules, tx, ty));
+            }
+        }
         WorldGround {
             x0,
             y0,
             w,
             h,
-            ground: Vec::new(),
-            level: Vec::new(),
+            ground,
+            level,
         }
     }
 
@@ -96,13 +142,11 @@ impl WorldGround {
 
 impl GroundMap for WorldGround {
     fn ground(&self, x: i32, y: i32) -> Ground {
-        let _ = self.idx(x, y);
-        todo!("W1: world ground")
+        self.ground[self.idx(x, y)]
     }
 
     fn level(&self, x: i32, y: i32) -> u8 {
-        let _ = self.idx(x, y);
-        todo!("W1: world levels")
+        self.level[self.idx(x, y)]
     }
 }
 
@@ -111,8 +155,23 @@ impl GroundMap for WorldGround {
 /// the worn paths on and around it. A crop growing inside a
 /// neighbor does not change it; the land rising at its border does.
 pub fn margin_key(world: &World, paths: &[bool], cx: u32, cy: u32) -> u64 {
-    let _ = (world, paths, cx, cy, CHUNK_SIZE);
-    todo!("W1: the margin key")
+    let (x0, y0) = (cx * CHUNK_SIZE, cy * CHUNK_SIZE);
+    let (x1, y1) = (x0 + CHUNK_SIZE, y0 + CHUNK_SIZE);
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+    for y in y0.saturating_sub(MARGIN)..(y1 + MARGIN).min(world.height()) {
+        for x in x0.saturating_sub(MARGIN)..(x1 + MARGIN).min(world.width()) {
+            let i = world.idx(x, y);
+            let inside = (x0..x1).contains(&x) && (y0..y1).contains(&y);
+            // Inside, the world's own revision covers terrain and height.
+            if !inside {
+                mix(world.terrain_at(i) as u64);
+                mix(u64::from(world.elevation_at(i)));
+            }
+            mix(u64::from(paths[i]));
+        }
+    }
+    h
 }
 
 #[cfg(test)]

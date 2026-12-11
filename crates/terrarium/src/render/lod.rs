@@ -66,8 +66,10 @@ pub fn texels_per_tile(level: Level) -> f32 {
 pub fn chunk_level(scale: f32) -> Level {
     if scale >= HALF_BELOW {
         Level::Full
-    } else {
+    } else if scale >= QUARTER_BELOW {
         Level::Half
+    } else {
+        Level::Quarter
     }
 }
 

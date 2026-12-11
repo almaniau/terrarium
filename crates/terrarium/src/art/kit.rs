@@ -195,6 +195,8 @@ struct Extra {
     face: [Rgb; 5],
     bank: Rgb,
     foam: Rgb,
+    /// Tilled soil: the ridge, then the furrow.
+    soil: [Rgb; 2],
 }
 
 fn extra(season: Season) -> Extra {
@@ -211,6 +213,11 @@ fn extra(season: Season) -> Extra {
         face: FACE,
         bank: hex(0x2f4f72),
         foam: hex(0xe8f6f8),
+        soil: if winter {
+            [hex(0xb3a090), hex(0x9c8a7c)]
+        } else {
+            [hex(0xa8754e), hex(0x8a5c3e)]
+        },
     }
 }
 
@@ -229,13 +236,55 @@ fn unit_at(x: i32, y: i32, seed: u64) -> f32 {
 }
 
 /// Smooth value noise, seamless everywhere: one lattice point per unit.
+/// (Bakes read it through a [`Lattice`]; this is the reference.)
+#[cfg(test)]
 fn noise(x: f32, y: f32, seed: u64) -> f32 {
+    noise_with(x, y, |i, j| unit_at(i, j, seed))
+}
+
+/// Value noise over lattice values from `unit`: the one formula that both
+/// [`noise`] and [`Lattice`] use, so they agree exactly.
+#[inline]
+fn noise_with(x: f32, y: f32, unit: impl Fn(i32, i32) -> f32) -> f32 {
     let (i, j) = (x.floor() as i32, y.floor() as i32);
     let s = |f: f32| f * f * (3.0 - 2.0 * f);
     let (u, v) = (s(x - i as f32), s(y - j as f32));
-    let (p, q) = (unit_at(i, j, seed), unit_at(i + 1, j, seed));
-    let (r, t) = (unit_at(i, j + 1, seed), unit_at(i + 1, j + 1, seed));
+    let (p, q) = (unit(i, j), unit(i + 1, j));
+    let (r, t) = (unit(i, j + 1), unit(i + 1, j + 1));
     p + (q - p) * u + (r - p) * v + (p - q - r + t) * u * v
+}
+
+/// The lattice values of one noise field, hashed once for a block of
+/// pixels read at `pixel / scale`, instead of four hashes per pixel.
+struct Lattice {
+    i0: i32,
+    j0: i32,
+    w: i32,
+    vals: Vec<f32>,
+}
+
+impl Lattice {
+    fn cover(seed: u64, scale: f32, x0: i32, y0: i32, w: i32, h: i32) -> Lattice {
+        let at = |p: i32| (p as f32 / scale).floor() as i32;
+        let (i0, j0) = (at(x0), at(y0));
+        let (i1, j1) = (at(x0 + w - 1) + 1, at(y0 + h - 1) + 1);
+        let lw = i1 - i0 + 1;
+        let vals = (j0..=j1)
+            .flat_map(|j| (i0..=i1).map(move |i| unit_at(i, j, seed)))
+            .collect();
+        Lattice {
+            i0,
+            j0,
+            w: lw,
+            vals,
+        }
+    }
+
+    fn noise(&self, x: f32, y: f32) -> f32 {
+        noise_with(x, y, |i, j| {
+            self.vals[((j - self.j0) * self.w + (i - self.i0)) as usize]
+        })
+    }
 }
 
 fn unit(r: &mut SplitMix64) -> f32 {
@@ -247,10 +296,22 @@ fn shade(c: Rgb, d: i32) -> Rgb {
 }
 
 /// Which ground owns an art pixel once the edges between tiles wobble.
-pub fn owner(map: &TileMap, seed: u64, px: i32, py: i32) -> Ground {
+#[cfg(test)]
+pub fn owner(map: &impl GroundMap, seed: u64, px: i32, py: i32) -> Ground {
     let (fx, fy) = (px as f32 / 9.0, py as f32 / 9.0);
-    let dx = (noise(fx, fy, seed) - 0.5) * 2.0 * WOBBLE;
-    let dy = (noise(fx, fy, seed ^ 0xA5A5) - 0.5) * 2.0 * WOBBLE;
+    wobbled(
+        map,
+        px,
+        py,
+        noise(fx, fy, seed),
+        noise(fx, fy, seed ^ 0xA5A5),
+    )
+}
+
+/// The ground at an art pixel moved by the two wobble noises `na`, `nb`.
+fn wobbled(map: &impl GroundMap, px: i32, py: i32, na: f32, nb: f32) -> Ground {
+    let dx = (na - 0.5) * 2.0 * WOBBLE;
+    let dy = (nb - 0.5) * 2.0 * WOBBLE;
     let (x, y) = (px as f32 + 0.5 + dx, py as f32 + 0.5 + dy);
     map.ground(
         (x / TILE as f32).floor() as i32,
@@ -259,8 +320,9 @@ pub fn owner(map: &TileMap, seed: u64, px: i32, py: i32) -> Ground {
 }
 
 /// The height level at an art pixel; ledges wobble a little less.
-fn level_at(map: &TileMap, seed: u64, px: i32, py: i32) -> u8 {
-    let dx = (noise(px as f32 / 9.0, py as f32 / 9.0, seed ^ 0x5151) - 0.5) * 4.0;
+/// The height level at an art pixel moved sideways by the noise `n`.
+fn leveled(map: &impl GroundMap, px: i32, py: i32, n: f32) -> u8 {
+    let dx = (n - 0.5) * 4.0;
     let x = px as f32 + 0.5 + dx;
     map.level(
         (x / TILE as f32).floor() as i32,
@@ -303,6 +365,11 @@ fn distance(w: i32, h: i32, target: impl Fn(usize) -> bool) -> Vec<f32> {
     d
 }
 
+/// Art pixels baked around a window and then dropped, so everything a
+/// window's pixels look at (ledges up to 10 px above, the shore's depth
+/// bands up to 16 px away, wobbly edges) is the same as in a bigger bake.
+const APRON: i32 = 20;
+
 /// Bakes the `w` x `h` art pixels whose top-left is at (`x0`, `y0`), exactly
 /// as they look in a bake of the whole map, so windows (the world's chunks)
 /// join without a seam.
@@ -315,31 +382,94 @@ pub fn bake_window(
     w: i32,
     h: i32,
 ) -> Canvas {
-    let _ = (map, season, seed, x0, y0, w, h);
-    todo!("W1: bake a window of the ground")
-}
-
-/// Bakes the whole map's ground.
-pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
-    let (w, h) = (map.w * TILE, map.h * TILE);
     let pal = palette(season);
     let ex = extra(season);
-    let own: Vec<Ground> = (0..w * h).map(|i| owner(map, seed, i % w, i / w)).collect();
-    let lvl: Vec<u8> = (0..w * h)
-        .map(|i| level_at(map, seed, i % w, i / w))
+    // Everything below works in absolute art pixels; the apron block holds
+    // the window and its apron.
+    let (ax, ay) = (x0 - APRON, y0 - APRON);
+    let (aw, ah) = (w + 2 * APRON, h + 2 * APRON);
+    // Edges wobble at most WOBBLE (ground) or 2 px (levels, sideways only),
+    // so a pixel whose tile matches all its neighbors needs no noise: the
+    // wobbled point cannot leave that block. Most pixels are like that.
+    let (tx0, ty0) = (ax.div_euclid(TILE), ay.div_euclid(TILE));
+    let (tw, th) = (
+        (ax + aw - 1).div_euclid(TILE) - tx0 + 1,
+        (ay + ah - 1).div_euclid(TILE) - ty0 + 1,
+    );
+    // Per tile: its 3 x 3 block has one ground; its row of 3 has one level;
+    // its 3 x 3 block has one level (then no ledge, lip, side, or shadow can
+    // reach its pixels: those look at most 10 px up and 3 px across).
+    let mut calm = vec![(false, false, false); (tw * th) as usize];
+    for ty in 0..th {
+        for tx in 0..tw {
+            let (x, y) = (tx0 + tx, ty0 + ty);
+            let g = map.ground(x, y);
+            let same = (0..9).all(|k| map.ground(x + k % 3 - 1, y + k / 3 - 1) == g);
+            let l = map.level(x, y);
+            let flat = map.level(x - 1, y) == l && map.level(x + 1, y) == l;
+            let level = (0..9).all(|k| map.level(x + k % 3 - 1, y + k / 3 - 1) == l);
+            calm[(ty * tw + tx) as usize] = (same, flat, level);
+        }
+    }
+    let calm_at = |x: i32, y: i32| {
+        let (tx, ty) = (x.div_euclid(TILE) - tx0, y.div_euclid(TILE) - ty0);
+        (
+            calm[(ty * tw + tx) as usize],
+            (x.div_euclid(TILE), y.div_euclid(TILE)),
+        )
+    };
+    let wob_a = Lattice::cover(seed, 9.0, ax, ay, aw, ah);
+    let wob_b = Lattice::cover(seed ^ 0xA5A5, 9.0, ax, ay, aw, ah);
+    let wob_l = Lattice::cover(seed ^ 0x5151, 9.0, ax, ay, aw, ah);
+    let tones = Lattice::cover(seed ^ 0x77, 15.0, x0, y0, w, h);
+    let own: Vec<Ground> = (0..aw * ah)
+        .map(|i| {
+            let (x, y) = (ax + i % aw, ay + i / aw);
+            match calm_at(x, y) {
+                ((true, _, _), (tx, ty)) => map.ground(tx, ty),
+                _ => {
+                    let (fx, fy) = (x as f32 / 9.0, y as f32 / 9.0);
+                    wobbled(map, x, y, wob_a.noise(fx, fy), wob_b.noise(fx, fy))
+                }
+            }
+        })
         .collect();
-    let at = |x: i32, y: i32| own[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
-    let lv = |x: i32, y: i32| lvl[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
-    let shore = distance(w, h, |i| !own[i].is_water());
+    let lvl: Vec<u8> = (0..aw * ah)
+        .map(|i| {
+            let (x, y) = (ax + i % aw, ay + i / aw);
+            match calm_at(x, y) {
+                ((_, true, _), (tx, ty)) => map.level(tx, ty),
+                _ => leveled(map, x, y, wob_l.noise(x as f32 / 9.0, y as f32 / 9.0)),
+            }
+        })
+        .collect();
+    let block =
+        |x: i32, y: i32| ((y - ay).clamp(0, ah - 1) * aw + (x - ax).clamp(0, aw - 1)) as usize;
+    let at = |x: i32, y: i32| own[block(x, y)];
+    let lv = |x: i32, y: i32| lvl[block(x, y)];
+    // Only water reads the distance to the shore.
+    let shore = if own.iter().any(|g| g.is_water()) {
+        distance(aw, ah, |i| !own[i].is_water())
+    } else {
+        Vec::new()
+    };
     let mut c = Canvas::filled(w, h, pal.grass[1]);
 
-    for y in 0..h {
-        for x in 0..w {
+    for y in y0..y0 + h {
+        for x in x0..x0 + w {
             let g = at(x, y);
             let here = lv(x, y);
+            // In a calm block every neighbor this pixel looks at (at most 3
+            // px across or 10 px up) has its tile's ground and level.
+            let ((ground_calm, _, level_calm), _) = calm_at(x, y);
             // The face of a ledge, hanging below higher ground: earth that
             // darkens downward, with roots of the lit lip and a few cracks.
-            if let Some(k) = (1..=LEDGE_FACE).find(|&k| y - k >= 0 && lv(x, y - k) > here) {
+            let face = if level_calm {
+                None
+            } else {
+                (1..=LEDGE_FACE).find(|&k| lv(x, y - k) > here)
+            };
+            if let Some(k) = face {
                 let drip = hash(x, 0, seed ^ 0xd1).is_multiple_of(4);
                 let col = if k == 1 && drip {
                     shade(pal.grass[2], 12)
@@ -350,10 +480,10 @@ pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
                         hash(x, 1, seed ^ 0x5e).is_multiple_of(7) && (3..LEDGE_FACE).contains(&k);
                     if crack { shade(base, -16) } else { base }
                 };
-                c.put(x, y, col);
+                c.put(x - x0, y - y0, col);
                 continue;
             }
-            let n = noise(x as f32 / 15.0, y as f32 / 15.0, seed ^ 0x77);
+            let n = tones.noise(x as f32 / 15.0, y as f32 / 15.0);
             let tone = |cols: &[Rgb; 3], bias: f32| {
                 let v = n + bias;
                 if v < 0.3 {
@@ -365,14 +495,16 @@ pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
                 }
             };
             let near = |f: &dyn Fn(Ground) -> bool| {
-                f(at(x - 1, y)) || f(at(x + 1, y)) || f(at(x, y - 1)) || f(at(x, y + 1))
+                !ground_calm
+                    && (f(at(x - 1, y)) || f(at(x + 1, y)) || f(at(x, y - 1)) || f(at(x, y + 1)))
             };
             let mut col = match g {
                 Ground::Grass => tone(&pal.grass, 0.0),
                 Ground::Meadow => tone(&pal.grass, 0.14),
                 Ground::Sand => ex.sand[usize::from(n > 0.62)],
                 Ground::Rock => tone(&ex.rock, 0.0),
-                Ground::Soil => todo!("W1: tilled soil"),
+                // Rows of ridges and furrows, one furrow every 4 px.
+                Ground::Soil => ex.soil[usize::from(y.rem_euclid(4) == 3)],
                 Ground::Path => {
                     if near(&|o| o != Ground::Path) {
                         ex.path_edge
@@ -381,8 +513,12 @@ pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
                     }
                 }
                 Ground::Shallow | Ground::Deep => {
-                    let d = shore[(y * w + x) as usize];
-                    let north = (1..=3).find(|&k| y - k >= 0 && !at(x, y - k).is_water());
+                    let d = shore[block(x, y)];
+                    let north = if ground_calm {
+                        None
+                    } else {
+                        (1..=3).find(|&k| !at(x, y - k).is_water())
+                    };
                     match north {
                         Some(1 | 2) => ex.bank,
                         Some(_) => ex.foam,
@@ -393,57 +529,71 @@ pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
                     }
                 }
             };
-            if g.green() && near(&|o| matches!(o, Ground::Sand | Ground::Path)) {
+            if g.green() && near(&|o| matches!(o, Ground::Sand | Ground::Path | Ground::Soil)) {
                 col = shade(pal.grass[0], -10);
             }
+            let steps = !g.is_water() && !level_calm;
             // The lit lip on top of a ledge.
-            if !g.is_water() && y + 1 < h && lv(x, y + 1) < here {
+            if steps && lv(x, y + 1) < here {
                 col = shade(pal.grass[2], 25);
             }
-            // The side of a raised step: a thin shaded edge on the low side.
-            if !g.is_water() && (lv(x - 1, y) > here || lv(x + 1, y) > here) {
+            // The side of a raised step: a thin shaded edge on the low side,
+            // and the same lit lip as on top on the high side, so it reads
+            // as the rim of higher ground rather than a crack.
+            if steps && (lv(x - 1, y) > here || lv(x + 1, y) > here) {
                 col = ex.face[3];
+            } else if steps && (lv(x - 1, y) < here || lv(x + 1, y) < here) {
+                col = shade(pal.grass[2], 25);
             }
             // Higher ground is a touch brighter, and casts a soft shadow
             // at the foot of its face.
             if !g.is_water() {
                 col = shade(col, 5 * i32::from(here));
+            }
+            if steps {
                 if lv(x, y - LEDGE_FACE - 1) > here {
                     col = shade(col, -18);
                 } else if lv(x, y - LEDGE_FACE - 2) > here {
                     col = shade(col, -9);
                 }
             }
-            c.put(x, y, col);
+            c.put(x - x0, y - y0, col);
         }
     }
 
-    // Sparse grass tufts and path pebbles, one chance per small cell, so the
-    // ground keeps plenty of calm space.
-    for cy in 0..h / 9 {
-        for cx in 0..w / 9 {
+    // Sparse grass tufts and path pebbles, one chance per small cell (fixed
+    // to the map, not the window), so the ground keeps plenty of calm space.
+    const CELL: i32 = 9;
+    for cy in (y0 - CELL).div_euclid(CELL)..=(y0 + h + CELL).div_euclid(CELL) {
+        for cx in (x0 - CELL).div_euclid(CELL)..=(x0 + w + CELL).div_euclid(CELL) {
             let r = hash(cx, cy, seed ^ 0x7f7f);
             let (x, y) = (
-                cx * 9 + 1 + (r % 7) as i32,
-                cy * 9 + 2 + ((r >> 4) % 6) as i32,
+                cx * CELL + 1 + (r % 7) as i32,
+                cy * CELL + 2 + ((r >> 4) % 6) as i32,
             );
             let g = at(x, y);
             let flat = (-1..=1).all(|dx| at(x + dx, y) == g && at(x + dx, y - 1) == g);
             if !flat || lv(x, y) != lv(x, y - 2) {
                 continue;
             }
+            let (px, py) = (x - x0, y - y0);
             if g.green() && (r >> 12) % 100 < 22 {
-                c.put(x - 1, y - 1, pal.tuft);
-                c.put(x + 1, y - 1, pal.tuft);
-                c.put(x, y, pal.tuft);
+                c.put(px - 1, py - 1, pal.tuft);
+                c.put(px + 1, py - 1, pal.tuft);
+                c.put(px, py, pal.tuft);
             } else if g == Ground::Path && (r >> 12) % 100 < 30 {
-                c.put(x, y, ex.pebble);
+                c.put(px, py, ex.pebble);
             } else if g == Ground::Rock && (r >> 12) % 100 < 30 {
-                c.rect(x - 1, y, 3, 1, shade(ex.rock[2], -26));
+                c.rect(px - 1, py, 3, 1, shade(ex.rock[2], -26));
             }
         }
     }
     c
+}
+
+/// Bakes the whole map's ground.
+pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
+    bake_window(map, season, seed, 0, 0, map.w * TILE, map.h * TILE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1107,6 +1257,21 @@ mod tests {
     fn sample() -> TileMap {
         use crate::art::world_sample::{LEVELS, MAP};
         map(&MAP, &LEVELS)
+    }
+
+    #[test]
+    fn lattice_noise_is_exactly_the_reference_noise() {
+        // Bakes read noise from a precomputed lattice for speed; it must be
+        // the same noise, bit for bit, wherever the block lies.
+        for (scale, x0, y0) in [(9.0, -37, -20), (15.0, 500, 1023), (9.0, 4096, 77)] {
+            let lat = Lattice::cover(42, scale, x0, y0, 120, 90);
+            for y in y0..y0 + 90 {
+                for x in x0..x0 + 120 {
+                    let (fx, fy) = (x as f32 / scale, y as f32 / scale);
+                    assert_eq!(lat.noise(fx, fy).to_bits(), noise(fx, fy, 42).to_bits());
+                }
+            }
+        }
     }
 
     #[test]

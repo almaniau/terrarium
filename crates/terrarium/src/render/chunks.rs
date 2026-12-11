@@ -1,12 +1,15 @@
-//! Chunk texture cache: bake each 32x32-tile chunk once, re-bake only when the
-//! world bumps that chunk's revision, draw only chunks on screen. Each chunk
-//! has a full and a half-size texture so it is never shrunk on screen; far
-//! out, [`MapView`] draws the whole world instead.
+//! Chunk texture cache: bake each 32x32-tile chunk once, re-bake only when
+//! its look changes (its revision, the season, or the land and worn paths
+//! around it), draw only chunks on screen. Each chunk has a full, a half,
+//! and a quarter-size texture so it is never shrunk on screen; far out,
+//! [`MapView`] draws the whole world instead. Full-size textures (1 MiB
+//! each) are capped, least recently drawn dropped first.
 
 use macroquad::prelude::*;
 use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, World};
 
+use super::ground::margin_key;
 use super::lod::{self, Level};
 use super::paint::{CHUNK_BYTES, CHUNK_PX, MAP_PX, Painter, map_side, paint_map, paint_map_chunk};
 use crate::camera::Camera;
@@ -18,13 +21,27 @@ pub struct ChunkStats {
     pub resident: u32,
 }
 
+/// Everything a baked chunk's look depends on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BakeKey {
+    rev: u32,
+    season: Season,
+    margin: u64,
+}
+
 pub struct ChunkCache {
     chunks_x: u32,
     chunks_y: u32,
-    textures: Vec<Option<Texture2D>>,
-    /// The same chunks at half size, box-filtered.
+    /// Full size, 16 texels per tile; capped at [`FULL_CAP`].
+    fulls: Vec<Option<Texture2D>>,
+    /// The same chunks at half and quarter size, box-filtered.
     halves: Vec<Option<Texture2D>>,
-    baked_rev: Vec<u32>,
+    quarters: Vec<Option<Texture2D>>,
+    baked: Vec<Option<BakeKey>>,
+    /// The frame each chunk was last on screen, for eviction.
+    last_used: Vec<u64>,
+    frame: u64,
+    painter: Option<Painter>,
     /// Reused for every bake: no per-bake allocation.
     scratch: Vec<u8>,
     pub stats: ChunkStats,
@@ -38,8 +55,12 @@ pub const FULL_CAP: usize = 24;
 /// recently used first (`last_used`, a frame number per chunk), never one
 /// in `keep` (what is on screen), even if that leaves more than `cap`.
 pub fn evict(last_used: &[u64], resident: &[bool], keep: &[bool], cap: usize) -> Vec<usize> {
-    let _ = (last_used, resident, keep, cap);
-    todo!("W1: LRU eviction")
+    let mut held: Vec<usize> = (0..resident.len()).filter(|&i| resident[i]).collect();
+    let over = held.len().saturating_sub(cap);
+    held.retain(|&i| !keep[i]);
+    held.sort_by_key(|&i| (last_used[i], i));
+    held.truncate(over);
+    held
 }
 
 /// Visible chunk range as (x0, y0, x1, y1), half-open.
@@ -67,9 +88,13 @@ impl ChunkCache {
         Self {
             chunks_x: world.chunks_x(),
             chunks_y: world.chunks_y(),
-            textures: vec![None; n],
+            fulls: vec![None; n],
             halves: vec![None; n],
-            baked_rev: vec![0; n],
+            quarters: vec![None; n],
+            baked: vec![None; n],
+            last_used: vec![0; n],
+            frame: 0,
+            painter: None,
             scratch: vec![0; CHUNK_BYTES],
             stats: ChunkStats::default(),
         }
@@ -86,39 +111,69 @@ impl ChunkCache {
         screen: Vec2,
         budget: u32,
     ) {
-        let mut baked = 0;
+        self.frame += 1;
+        self.stats.baked_this_frame = 0;
         // Far out the map covers the terrain: nothing to bake.
         if lod::map_alpha(cam.scale) >= 1.0 {
-            self.stats.baked_this_frame = 0;
             return;
         }
+        if self.painter.as_ref().is_none_or(|p| p.season() != season) {
+            self.painter = Some(Painter::new(season));
+        }
+        let Some(painter) = &self.painter else {
+            return;
+        };
+        let level = lod::chunk_level(cam.scale);
+        let mut baked = 0;
+        let mut keep = vec![false; self.fulls.len()];
         let (x0, y0, x1, y1) = visible_chunks(cam, screen, self.chunks_x, self.chunks_y);
-        'outer: for cy in y0..y1 {
+        for cy in y0..y1 {
             for cx in x0..x1 {
-                if baked >= budget {
-                    break 'outer;
-                }
                 let i = (cy * self.chunks_x + cx) as usize;
-                let rev = world.chunk_revision(cx, cy);
-                if self.textures[i].is_some() && self.baked_rev[i] == rev {
+                self.last_used[i] = self.frame;
+                keep[i] = level == Level::Full;
+                let key = BakeKey {
+                    rev: world.chunk_revision(cx, cy),
+                    season,
+                    margin: margin_key(world, paths, cx, cy),
+                };
+                let stale = self.baked[i] != Some(key);
+                let wants_full = level == Level::Full && self.fulls[i].is_none();
+                if !(stale || wants_full) || baked >= budget {
                     continue;
                 }
-                Painter::new(season).paint_chunk(world, paths, cx, cy, &mut self.scratch);
+                painter.paint_chunk(world, paths, cx, cy, &mut self.scratch);
                 let half = lod::box_half(&self.scratch, CHUNK_PX, CHUNK_PX);
-                upload(
-                    &mut self.textures[i],
-                    CHUNK_PX,
-                    &self.scratch,
-                    FilterMode::Nearest,
-                );
-                // The half size is drawn magnified up to 2x: smooth it.
+                let quarter = lod::box_half(&half, CHUNK_PX / 2, CHUNK_PX / 2);
+                if level == Level::Full {
+                    upload(
+                        &mut self.fulls[i],
+                        CHUNK_PX,
+                        &self.scratch,
+                        FilterMode::Nearest,
+                    );
+                } else {
+                    // Not drawn at this zoom: drop it rather than keep it stale.
+                    self.fulls[i] = None;
+                }
+                // The smaller sizes are drawn magnified up to 2x: smooth them.
                 upload(&mut self.halves[i], CHUNK_PX / 2, &half, FilterMode::Linear);
-                self.baked_rev[i] = rev;
+                upload(
+                    &mut self.quarters[i],
+                    CHUNK_PX / 4,
+                    &quarter,
+                    FilterMode::Linear,
+                );
+                self.baked[i] = Some(key);
                 baked += 1;
             }
         }
+        let resident: Vec<bool> = self.fulls.iter().map(Option::is_some).collect();
+        for i in evict(&self.last_used, &resident, &keep, FULL_CAP) {
+            self.fulls[i] = None;
+        }
         self.stats.baked_this_frame = baked;
-        self.stats.resident = self.textures.iter().flatten().count() as u32;
+        self.stats.resident = self.fulls.iter().flatten().count() as u32;
     }
 
     pub fn draw(&mut self, cam: &Camera, screen: Vec2) {
@@ -126,16 +181,21 @@ impl ChunkCache {
         if lod::map_alpha(cam.scale) >= 1.0 {
             return;
         }
-        let set = match lod::chunk_level(cam.scale) {
-            Level::Full => &self.textures,
-            Level::Half | Level::Quarter => &self.halves,
-        };
+        let level = lod::chunk_level(cam.scale);
         let (x0, y0, x1, y1) = visible_chunks(cam, screen, self.chunks_x, self.chunks_y);
         let cs = CHUNK_SIZE as f32;
         let mut drawn = 0;
         for cy in y0..y1 {
             for cx in x0..x1 {
-                let Some(tex) = &set[(cy * self.chunks_x + cx) as usize] else {
+                let i = (cy * self.chunks_x + cx) as usize;
+                // The size for this zoom; while it waits to be baked, a
+                // smaller one stands in rather than a hole.
+                let tex = match level {
+                    Level::Full => self.fulls[i].as_ref().or(self.halves[i].as_ref()),
+                    Level::Half => self.halves[i].as_ref(),
+                    Level::Quarter => self.quarters[i].as_ref(),
+                };
+                let Some(tex) = tex.or(self.quarters[i].as_ref()) else {
                     continue;
                 };
                 // Round both edges to whole pixels so neighbors share a seam

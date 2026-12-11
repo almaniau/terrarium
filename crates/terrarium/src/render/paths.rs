@@ -1,17 +1,109 @@
-//! Worn paths (W1): desire lines from the camp to every building, the
-//! shortest walkable route each, drawn as path ground. Cosmetic only: they
-//! are found with a render-side pathfinder and never touch the sim.
+//! Worn paths (W1): desire lines from the camp to every building, drawn as
+//! path ground. Cosmetic only: they are found by a render-side search and
+//! never touch the sim or its hash.
+//!
+//! Each route is the cheapest walk over land (never through water, so a
+//! path does not stop at a river), stepping edge to edge. Buildings are
+//! joined nearest-first, in tile order on ties, and tiles already worn cost
+//! less, so later routes merge into earlier ones like real desire lines.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use terrarium_core::World;
-use terrarium_core::path::Pathfinder;
+use terrarium_core::path::tile_cost;
+
+/// Walking a worn tile costs this many tenths of walking it fresh.
+const WORN_TENTHS: u32 = 6;
 
 /// The worn path tiles (one flag per world tile) joining `camp` to each of
-/// `buildings`. Diagonal steps are filled in so a path is joined edge to
-/// edge, and no path tile lies on water. A building no route reaches gets
-/// no path.
+/// `buildings`, edge to edge and never on water. A building no route
+/// reaches (or none within `max_nodes` searched tiles) gets no path.
 pub fn worn_paths(world: &World, camp: u32, buildings: &[u32], max_nodes: u32) -> Vec<bool> {
-    let _ = (world, camp, buildings, max_nodes, Pathfinder::new(0, 0));
-    todo!("W1: worn paths")
+    let mut on = vec![false; world.len()];
+    let w = world.width();
+    let dist = |t: u32| (t % w).abs_diff(camp % w) + (t / w).abs_diff(camp / w);
+    let mut order: Vec<u32> = buildings.to_vec();
+    order.sort_by_key(|&t| (dist(t), t));
+    order.dedup();
+    for b in order {
+        if let Some(route) = route(world, &on, camp, b, max_nodes) {
+            for t in route {
+                on[t as usize] = true;
+            }
+        }
+    }
+    on
+}
+
+/// What it costs to step onto a tile, or None for water and the impassable.
+fn cost(world: &World, worn: &[bool], i: usize) -> Option<u32> {
+    let t = world.terrain_at(i);
+    if t.is_water() {
+        return None;
+    }
+    let c = tile_cost(t)?;
+    Some(if worn[i] { c * WORN_TENTHS / 10 } else { c })
+}
+
+/// The cheapest 4-connected walk from `from` to `to` over land, both ends
+/// included (A* with a Manhattan bound). Among equally cheap walks it
+/// keeps nearest the straight line, so a path steps diagonally like a
+/// trodden line rather than turning one sharp corner; then by tile index.
+fn route(world: &World, worn: &[bool], from: u32, to: u32, max_nodes: u32) -> Option<Vec<u32>> {
+    let (fi, ti) = (from as usize, to as usize);
+    cost(world, worn, fi)?;
+    cost(world, worn, ti)?;
+    let w = world.width();
+    // The cheapest step anywhere is a worn grass tile.
+    let floor = tile_cost(terrarium_core::Terrain::Grass)? * WORN_TENTHS / 10;
+    let bound = |i: u32| floor * ((i % w).abs_diff(to % w) + (i / w).abs_diff(to / w));
+    let xy = |i: u32| (i64::from(i % w), i64::from(i / w));
+    let ((fx, fy), (tx, ty)) = (xy(from), xy(to));
+    let off_line = |i: u32| {
+        let (x, y) = xy(i);
+        ((x - tx) * (fy - ty) - (fx - tx) * (y - ty)).unsigned_abs()
+    };
+    let mut g = vec![u32::MAX; world.len()];
+    let mut parent = vec![u32::MAX; world.len()];
+    let mut heap = BinaryHeap::new();
+    g[fi] = 0;
+    heap.push(Reverse((bound(from), 0, from)));
+    let mut expanded = 0;
+    while let Some(Reverse((f, _, i))) = heap.pop() {
+        if i == to {
+            let mut path = vec![to];
+            let mut at = to;
+            while at != from {
+                at = parent[at as usize];
+                path.push(at);
+            }
+            return Some(path);
+        }
+        if f > g[i as usize].saturating_add(bound(i)) {
+            continue;
+        }
+        expanded += 1;
+        if expanded > max_nodes {
+            return None;
+        }
+        for n in world.neighbors4(i as usize) {
+            let Some(c) = cost(world, worn, n) else {
+                continue;
+            };
+            let ng = g[i as usize] + c;
+            if ng < g[n] {
+                g[n] = ng;
+                parent[n] = i;
+                heap.push(Reverse((
+                    ng + bound(n as u32),
+                    off_line(n as u32),
+                    n as u32,
+                )));
+            }
+        }
+    }
+    None
 }
 
 /// The worn paths for the town as it is now, found again only when the
@@ -32,8 +124,19 @@ impl WornPaths {
 
     /// Finds the paths again if the town changed; true if it did.
     pub fn update(&mut self, world: &World, camp: u32, buildings: &[u32], max_nodes: u32) -> bool {
-        let _ = (world, camp, buildings, max_nodes, &mut self.key);
-        todo!("W1: refresh the worn paths")
+        let mut tiles = buildings.to_vec();
+        tiles.sort_unstable();
+        tiles.dedup();
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for v in std::iter::once(camp).chain(tiles) {
+            h = (h ^ u64::from(v)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        if self.key == Some(h) {
+            return false;
+        }
+        self.key = Some(h);
+        self.on = worn_paths(world, camp, buildings, max_nodes);
+        true
     }
 }
 

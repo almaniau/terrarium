@@ -31,6 +31,7 @@ struct BookFile {
 
 #[derive(Deserialize)]
 struct VariantsFile {
+    elder_hair: HashMap<char, String>,
     skin: Vec<HashMap<char, String>>,
     hair: Vec<HashMap<char, String>>,
     cloth: Vec<HashMap<char, String>>,
@@ -178,6 +179,7 @@ pub struct Variant {
 pub struct Book {
     pub looks: Vec<Look>,
     swaps: [Vec<HashMap<char, Rgb>>; 3],
+    elder: HashMap<char, Rgb>,
 }
 
 impl Book {
@@ -220,13 +222,16 @@ impl Book {
                 look.pal.extend(swap.iter().map(|(k, c)| (*k, *c)));
             }
         }
+        if v.elder && look.vary.contains(&Group::Hair) {
+            look.pal.extend(self.elder.iter().map(|(k, c)| (*k, *c)));
+        }
         look
     }
 
     /// The gray an elder's hair turns.
+    #[cfg(test)]
     pub fn elder_hair(&self, ch: char) -> Option<Rgb> {
-        let _ = ch;
-        todo!()
+        self.elder.get(&ch).copied()
     }
 
     /// The color a swap gives a character.
@@ -254,7 +259,17 @@ pub fn load_book(text: &str) -> Result<Book, String> {
             swaps[g].push(colors(&what, swap)?);
         }
     }
-    Ok(Book { looks, swaps })
+    for ch in Group::Hair.chars() {
+        if !f.variants.elder_hair.contains_key(ch) {
+            return Err(format!("elder_hair: no color for '{ch}'"));
+        }
+    }
+    let elder = colors("elder_hair", &f.variants.elder_hair)?;
+    Ok(Book {
+        looks,
+        swaps,
+        elder,
+    })
 }
 
 /// The built-in look book with its swaps.

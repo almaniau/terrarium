@@ -7,10 +7,12 @@ use terrarium_core::camp::{Building, BuildingKind};
 use terrarium_core::villager::{Good, STEP, Villager};
 use terrarium_core::{SimConfig, SimState};
 
-use crate::art::book::{HEIGHT, Pose, WIDTH};
+use crate::art::acts::{self, Age};
+use crate::art::book::{HEIGHT, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
-use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
+use crate::render::folk::{ART_PER_TILE, FEET, Folk};
+use terrarium_core::ai::Stage;
 use terrarium_core::neighbors::personality;
 
 /// Sprite units per tile (sprites are designed on an 8x8 grid).
@@ -214,9 +216,17 @@ pub fn draw(
         }
         if detail {
             let who = personality(sim.seed, v.id);
-            let var = folk.variant(who.name(), v.id);
+            let age = if v.is_child(sim.tick, cfg) {
+                Age::Child
+            } else if v.age_years(sim.tick, &cfg.time) >= cfg.life.elder_age {
+                Age::Elder
+            } else {
+                Age::Adult
+            };
+            let mut var = folk.variant(who.name(), v.id);
+            var.elder = age == Age::Elder;
             if folk.prepare(var) {
-                variants[i] = Some(var);
+                variants[i] = Some((var, who, age));
             }
         }
         items.push(Drawn {
@@ -247,22 +257,15 @@ pub fn draw(
                 let child = v.is_child(sim.tick, cfg);
                 let k = if child { CHILD_SIZE } else { 1.0 };
                 match variants[i] {
-                    Some(var) => {
+                    Some((var, who, age)) => {
                         let unit = cam.scale * k / ART_PER_TILE;
-                        let mut feet = cam.world_to_screen(p + vec2(0.0, FEET), screen);
-                        let mut pose = folk::pose(v.id, v.is_moving(), t);
-                        if v.sleeping {
-                            pose = Pose {
-                                blink: true,
-                                ..Pose::default()
-                            };
-                        } else if v.is_moving() && pose.leg != 0 {
-                            // A little hop on each stride.
-                            feet.y -= unit;
-                        }
-                        folk.draw(var, pose, feet, unit, v.sleeping);
+                        let feet = cam.world_to_screen(p + vec2(0.0, FEET), screen);
+                        let working = matches!(v.task.stage, Stage::Work);
+                        let act = acts::act(v.task.action, working, v.is_moving(), v.sleeping);
+                        let frame = acts::frame(act, who, v.id, age, t);
+                        folk.draw(var, frame, feet, unit, v.sleeping);
                         let sprite = Sprite::scaled(p - 0.5, k, cam, screen);
-                        draw_extras(v, &sprite, t);
+                        draw_carried(v, &sprite);
                         if sim.neighbors.request_of(v.id).is_some() {
                             draw_wish(&sprite, v.id, t);
                         }
@@ -386,17 +389,8 @@ fn draw_wish(s: &Sprite, id: u32, t: f64) {
     s.rect(6.5, -3.4 + bob, 0.6, 0.5, ink);
 }
 
-/// What a villager carries, and the "z" rising over a sleeper. The sprite
-/// itself comes from [`Folk`].
-fn draw_extras(v: &Villager, s: &Sprite, t: f64) {
-    if v.sleeping {
-        let rise = ((t * 0.8 + f64::from(v.id) * 0.37).fract() * 3.0) as f32;
-        let zc = Color::new(1.0, 1.0, 1.0, 0.85);
-        s.rect(4.0, -1.0 - rise, 2.0, 0.5, zc);
-        s.rect(4.75, -0.5 - rise, 0.5, 0.5, zc);
-        s.rect(4.0, 0.0 - rise, 2.0, 0.5, zc);
-        return;
-    }
+/// What a villager carries home. The villager itself comes from [`Folk`].
+fn draw_carried(v: &Villager, s: &Sprite) {
     if let Some((g, _)) = v.carrying {
         s.rect(6.5, 3.6, 1.5, 1.5, good_color(g));
     }

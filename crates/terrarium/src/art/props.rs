@@ -43,37 +43,79 @@ pub struct Props {
 
 impl Props {
     pub fn frames(&self, p: Prop) -> &[PropFrame] {
-        let _ = (p, &self.props);
-        todo!()
+        self.props.get(&p).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub fn emote(&self, e: Emote) -> &Grid {
-        let _ = (e, &self.emotes);
-        todo!()
+        &self.emotes[&e]
     }
 
     pub fn color(&self, ch: char) -> Option<Rgb> {
-        let _ = (ch, &self.pal);
-        todo!()
+        self.pal.get(&ch).copied()
     }
 }
 
 pub fn prop_name(p: Prop) -> &'static str {
-    let _ = p;
-    todo!()
+    match p {
+        Prop::Axe => "axe",
+        Prop::Pick => "pick",
+        Prop::Hammer => "hammer",
+        Prop::Basket => "basket",
+        Prop::Book => "book",
+        Prop::Food => "food",
+        Prop::Cane => "cane",
+    }
 }
 
 pub fn emote_name(e: Emote) -> &'static str {
-    let _ = e;
-    todo!()
+    match e {
+        Emote::Heart => "heart",
+        Emote::Note => "note",
+        Emote::Dots => "dots",
+        Emote::Star => "star",
+        Emote::Sleep => "sleep",
+    }
 }
 
 /// Reads and checks the props file.
 pub fn load(text: &str) -> Result<Props, String> {
-    let _ = (text, parse_hex, PROPS, EMOTES);
-    let _: Option<PropsFile> = None;
-    let _: Option<FrameFile> = None;
-    todo!()
+    let f: PropsFile = ron::from_str(text).map_err(|e| format!("props.ron: {e}"))?;
+    let mut pal = HashMap::new();
+    for (ch, hex) in &f.colors {
+        let c = parse_hex(hex).ok_or_else(|| format!("props.ron: '{ch}' has a bad color"))?;
+        pal.insert(*ch, c);
+    }
+    let check = |what: &str, g: &Grid| {
+        g.check(&|ch| pal.get(&ch).copied())
+            .map_err(|e| format!("props.ron {what}: {e}"))
+    };
+    let mut props = HashMap::new();
+    for p in PROPS {
+        let name = prop_name(p);
+        let frames = f
+            .props
+            .get(name)
+            .ok_or_else(|| format!("props.ron: no prop \"{name}\""))?;
+        let mut out = Vec::with_capacity(frames.len());
+        for (i, fr) in frames.iter().enumerate() {
+            let grid = Grid::parse(&fr.rows).map_err(|e| format!("props.ron {name} {i}: {e}"))?;
+            check(name, &grid)?;
+            out.push(PropFrame { at: fr.at, grid });
+        }
+        props.insert(p, out);
+    }
+    let mut emotes = HashMap::new();
+    for e in EMOTES {
+        let name = emote_name(e);
+        let rows = f
+            .emotes
+            .get(name)
+            .ok_or_else(|| format!("props.ron: no emote \"{name}\""))?;
+        let grid = Grid::parse(rows).map_err(|e| format!("props.ron {name}: {e}"))?;
+        check(name, &grid)?;
+        emotes.insert(e, grid);
+    }
+    Ok(Props { props, emotes, pal })
 }
 
 pub fn embedded() -> Props {

@@ -64,7 +64,6 @@ impl Grid {
         self.w
     }
 
-    #[cfg(test)]
     pub fn h(&self) -> i32 {
         self.rows.len() as i32
     }

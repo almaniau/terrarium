@@ -85,14 +85,154 @@ pub struct Frame {
 /// The activity for a task: `working` is true once the villager has reached
 /// the job and is doing it.
 pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
-    let _ = (action, working, moving, sleeping);
-    todo!()
+    if sleeping {
+        return Act::Sleep;
+    }
+    if moving {
+        return Act::Walk;
+    }
+    if !working {
+        return Act::Idle;
+    }
+    match action {
+        Action::Chop => Act::Chop,
+        Action::Quarry => Act::Mine,
+        Action::Build => Act::Hammer,
+        Action::Forage => Act::Gather,
+        Action::Eat => Act::Eat,
+        Action::Socialize => Act::Chat,
+        Action::Sleep => Act::Sleep,
+        Action::Idle | Action::Deliver | Action::Wander => Act::Idle,
+    }
 }
 
 /// The frame for a villager doing `act` at time `t`.
 pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
-    let _ = (act, who, id, age, t, anim::WALK_FPS);
-    todo!()
+    // Each villager runs a little ahead or behind the clock, so a crowd
+    // never moves in step.
+    let phase = f64::from(id.wrapping_mul(2_654_435_761) >> 16) / 65_536.0;
+    let tt = (t + phase * 10.0) as f32;
+    let blink = anim::blink(tt, 3_000 + (id % 7) * 300, 130);
+    let breath = anim::breath(tt, 0.55 + phase as f32 * 0.3);
+    let mut f = Frame {
+        pose: Pose {
+            blink,
+            ..Pose::default()
+        },
+        ..Frame::default()
+    };
+    let child = age == Age::Child;
+    let act = match act {
+        // Children never work; they play instead.
+        Act::Chop | Act::Mine | Act::Hammer if child => Act::Idle,
+        a => a,
+    };
+    match act {
+        Act::Sleep => {
+            f.pose.blink = true;
+            if tt.rem_euclid(6.0) < 2.5 {
+                f.emote = Some(Emote::Sleep);
+            }
+        }
+        Act::Walk => {
+            let pace = match age {
+                Age::Elder => 0.6,
+                Age::Child => 1.2,
+                Age::Adult => 1.0,
+            };
+            f.pose.leg = anim::walk_leg(tt * pace);
+            if age == Age::Elder {
+                f.prop = Some((Prop::Cane, 0));
+            } else if f.pose.leg != 0 {
+                // A little hop on each stride.
+                f.lift = -1;
+            }
+        }
+        Act::Chop | Act::Mine | Act::Hammer => {
+            let tool = match act {
+                Act::Chop => Prop::Axe,
+                Act::Mine => Prop::Pick,
+                _ => Prop::Hammer,
+            };
+            // Raise slowly, strike quickly; the head dips on the blow.
+            let strike = (tt * 2.5).fract() >= 0.7;
+            f.prop = Some((tool, usize::from(strike)));
+            f.pose.breath = i32::from(strike);
+        }
+        Act::Gather => {
+            f.prop = Some((Prop::Basket, 0));
+            f.lift = i32::from((tt * 1.5).fract() < 0.5);
+        }
+        Act::Eat => {
+            f.prop = Some((Prop::Food, usize::from((tt * 0.8).fract() >= 0.35)));
+            f.pose.breath = breath;
+        }
+        Act::Chat => {
+            f.pose.breath = breath;
+            let cycle = (tt / 4.0).floor() as i64 + i64::from(id);
+            if tt.rem_euclid(4.0) < 1.6 {
+                f.emote =
+                    Some([Emote::Heart, Emote::Note, Emote::Dots][cycle.rem_euclid(3) as usize]);
+            }
+        }
+        Act::Idle if child => f.lift = hop(tt * 0.83),
+        Act::Idle => {
+            f.pose.breath = breath;
+            if age == Age::Elder {
+                f.prop = Some((Prop::Cane, 0));
+            }
+            idle(&mut f, who, tt);
+        }
+    }
+    f
+}
+
+/// A small hop at the start of every cycle of `x`: up 1, up 2, up 1, down.
+fn hop(x: f32) -> i32 {
+    match x.fract() {
+        p if p < 0.04 => -1,
+        p if p < 0.08 => -2,
+        p if p < 0.12 => -1,
+        _ => 0,
+    }
+}
+
+/// How each personality passes the time.
+fn idle(f: &mut Frame, who: Personality, tt: f32) {
+    match who {
+        // Bounces on the spot now and then.
+        Personality::Cheery => f.lift = hop(tt / 3.0),
+        // Stretches side to side, then a hop.
+        Personality::Sporty => {
+            let p = (tt / 5.0).fract();
+            if p < 0.4 {
+                f.shift = if (tt * 2.0).fract() < 0.5 { -1 } else { 1 };
+            } else {
+                f.lift = hop(tt / 5.0 - 0.4);
+            }
+        }
+        // Always reading.
+        Personality::Bookish => f.prop = Some((Prop::Book, 0)),
+        // Taps a foot.
+        Personality::Gruff => {
+            if (tt * 2.0).fract() < 0.25 && (tt / 4.0).fract() < 0.5 {
+                f.pose.leg = 1;
+            }
+        }
+        // Sways and daydreams.
+        Personality::Dreamy => {
+            f.shift = anim::sway(tt * 0.7, 0.0).clamp(-1, 1);
+            if (tt / 7.0).fract() < 0.22 {
+                f.emote = Some(Emote::Star);
+            }
+        }
+        // Thinks warm thoughts.
+        Personality::Gentle => {
+            if (tt / 8.0).fract() < 0.15 {
+                f.emote = Some(Emote::Heart);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -226,6 +366,49 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), PERSONALITIES.len(), "{all:?}");
+    }
+
+    #[test]
+    fn blinks_are_brief_and_not_in_unison() {
+        let one = |id| -> Vec<bool> {
+            (0..1000)
+                .map(|i| {
+                    frame(
+                        Act::Idle,
+                        Personality::Gruff,
+                        id,
+                        Age::Adult,
+                        f64::from(i) * 0.02,
+                    )
+                    .pose
+                    .blink
+                })
+                .collect()
+        };
+        let (a, b) = (one(1), one(2));
+        let blinking = a.iter().filter(|&&x| x).count();
+        assert!(
+            blinking > 0 && blinking * 10 < a.len(),
+            "{blinking} of {}",
+            a.len()
+        );
+        assert!(
+            a.iter().zip(&b).any(|(x, y)| x != y),
+            "two villagers blink in unison"
+        );
+    }
+
+    #[test]
+    fn idlers_breathe_and_walkers_stride() {
+        let idle = run(Act::Idle, Personality::Gentle, Age::Adult, 6.0);
+        assert!(idle.iter().any(|f| f.pose.breath == 0) && idle.iter().any(|f| f.pose.breath == 1));
+        assert!(idle.iter().all(|f| f.pose.leg == 0));
+        let walk = run(Act::Walk, Personality::Gentle, Age::Adult, 1.0);
+        assert!(walk.iter().any(|f| f.pose.leg == 1) && walk.iter().any(|f| f.pose.leg == 2));
+        assert!(
+            walk.iter().all(|f| f.pose.breath == 0),
+            "no breath mid-stride"
+        );
     }
 
     #[test]

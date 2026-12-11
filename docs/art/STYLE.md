@@ -141,14 +141,44 @@ The running world is now drawn with the kit at 16 px per tile
   shortest route over land; earlier paths are reused, and ties lean toward
   the straight line. Paths are drawn only; the sim never sees them.
 - **Woods have trees.** Oaks, birches, and pines (pines on high ground and
-  a quarter of the lowland), each with an oval shadow. They stay baked in
-  the ground until W2 makes them sprites.
+  a quarter of the lowland), each with an oval shadow. From W1b they are
+  sprites at full size; the half and quarter bakes keep them in the ground.
 - **One sea.** The open sea, the map, and the background share one
   seasonal color.
 - **Zoom.** Full chunks from 16 px per tile, a half-size bake from 8, a
   quarter-size bake below 8; at most 24 full chunks stay in memory.
 
 ![W1 in the game: summer and winter close up, the far view, and worn paths](w1.png)
+
+## Villagers respect the world (W1b)
+
+What is drawn is what blocks. The sim decides it (`terrarium-core`
+`passage.rs`), and the render draws the same answers.
+
+- **Things stand in the way.** Trees, boulders (stone and ore), berry
+  bushes (picked or not), buildings, building sites, and the campfire block
+  their tile. Crops, clay, and open forest floor do not. Villagers go
+  around, and they stand beside what they chop, quarry, pick, build, or
+  sleep in, never on it.
+- **Ledges have ramps.** The levels drawn in W1 now block: a villager
+  climbs only where a ramp is cut, drawn as stone steps (`STAIR`
+  `#d9b98a`) on the low side. There is a ramp between every two joined
+  levels, and more about every 8 to 24 tiles along each ledge.
+- **Rivers have bridges.** Rivers are crossed only on wooden plank bridges
+  (`PLANK` `#b98a5e`) of up to three tiles, joining banks on one level.
+- **The woods have ways through.** About 70% of a wood's tiles hold a
+  tree. Where trees would wall a meadow or a crossing off, the fewest trees
+  are cut to join it up, and a cut never closes again, so felling one tree
+  never makes another spring up.
+- **Trees are sprites.** At full size each tree is drawn upright in the
+  depth order, so a villager walks behind a trunk and in front of the next;
+  its shadow stays in the ground.
+- **Worn paths keep to the way.** They go around what stands, up ramps,
+  and over bridges, like the villagers.
+- **Home.** Someone asleep beside their own hut is indoors: hidden, and
+  resting as in a bed.
+
+![W1b in the game: a winter camp with bridges, worn paths around the huts, and woods drawn as sprites, close up and at 20 px per tile](w1b.png)
 
 ## Making a new villager look
 

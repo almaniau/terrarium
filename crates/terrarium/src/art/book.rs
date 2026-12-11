@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 
-use super::canvas::{Canvas, Rgb};
+use super::canvas::{Canvas, Rgb, parse_hex};
 use super::sprite::Grid;
 
 pub const LOOKS_RON: &str = include_str!("../../../../data/art/looks.ron");
@@ -71,8 +71,7 @@ pub struct Look {
 
 impl Look {
     pub fn color(&self, ch: char) -> Option<Rgb> {
-        let _ = ch;
-        todo!()
+        self.pal.get(&ch).copied()
     }
 
     pub fn head(&self, blink: bool) -> &Grid {
@@ -92,26 +91,112 @@ impl Look {
     }
 
     /// Every color this look uses.
+    #[cfg(test)]
     pub fn colors(&self) -> Vec<Rgb> {
-        todo!()
+        self.pal.values().copied().collect()
     }
 
     /// Draws the villager with the top-left of the head at (x, y).
     pub fn draw(&self, c: &mut Canvas, x: i32, y: i32, pose: Pose) {
-        let _ = (c, x, y, pose);
-        todo!()
+        let pal = |ch| self.color(ch);
+        if !pose.seated {
+            let legs = self.legs();
+            let leg = legs.get(pose.leg).unwrap_or(&legs[0]);
+            leg.draw(c, x, y + HEAD_ROWS + BODY_ROWS, &pal);
+        }
+        self.body().draw(c, x, y + HEAD_ROWS, &pal);
+        self.head(pose.blink).draw(c, x, y + pose.breath, &pal);
     }
 
     /// Where a standing villager has pixels, for comparing silhouettes.
+    #[cfg(test)]
     pub fn silhouette(&self) -> Vec<bool> {
-        todo!()
+        let mut m = self.head_open.mask();
+        m.extend(self.body.mask());
+        m.extend(self.legs[0].mask());
+        m
     }
+}
+
+fn colors(name: &str, m: &HashMap<char, String>) -> Result<HashMap<char, Rgb>, String> {
+    m.iter()
+        .map(|(ch, s)| {
+            parse_hex(s)
+                .map(|c| (*ch, c))
+                .ok_or_else(|| format!("{name}: '{ch}' has a bad color \"{s}\""))
+        })
+        .collect()
+}
+
+fn grid(what: &str, rows: &[String], n: i32) -> Result<Grid, String> {
+    if rows.len() != n as usize {
+        return Err(format!("{what}: {} rows, expected {n}", rows.len()));
+    }
+    let g = Grid::parse(rows).map_err(|e| format!("{what}: {e}"))?;
+    if g.w() != WIDTH {
+        return Err(format!("{what}: {} wide, expected {WIDTH}", g.w()));
+    }
+    Ok(g)
 }
 
 /// Reads and checks a look book.
 pub fn load(text: &str) -> Result<Vec<Look>, String> {
-    let _ = text;
-    todo!()
+    let f: BookFile = ron::from_str(text).map_err(|e| format!("looks.ron: {e}"))?;
+    let base = colors("looks.ron", &f.colors)?;
+    if f.legs.len() != 3 {
+        return Err(format!(
+            "looks.ron: {} leg frames, expected 3",
+            f.legs.len()
+        ));
+    }
+    let mut looks = Vec::with_capacity(f.villagers.len());
+    for v in &f.villagers {
+        let mut pal = base.clone();
+        pal.extend(colors(&v.name, &v.colors)?);
+        let face = f
+            .faces
+            .get(&v.face)
+            .ok_or_else(|| format!("{}: unknown face \"{}\"", v.name, v.face))?;
+        if v.top.len() != TOP_ROWS || face.open.len() != FACE_ROWS || face.blink.len() != FACE_ROWS
+        {
+            return Err(format!(
+                "{}: a head is {TOP_ROWS} rows of top and {FACE_ROWS} of face",
+                v.name
+            ));
+        }
+        let head = |face_rows: &[String]| {
+            let rows: Vec<String> = v.top.iter().chain(face_rows).cloned().collect();
+            grid(&format!("{} head", v.name), &rows, HEAD_ROWS)
+        };
+        let legs = f
+            .legs
+            .iter()
+            .enumerate()
+            .map(|(i, l)| grid(&format!("{} legs {i}", v.name), l, LEG_ROWS))
+            .collect::<Result<Vec<_>, _>>()?;
+        let look = Look {
+            name: v.name.clone(),
+            personality: v.personality.clone(),
+            head_open: head(&face.open)?,
+            head_blink: head(&face.blink)?,
+            body: grid(
+                &format!("{} body", v.name),
+                v.body.as_deref().unwrap_or(&f.body),
+                BODY_ROWS,
+            )?,
+            legs,
+            pal,
+        };
+        for g in [&look.head_open, &look.head_blink, &look.body]
+            .into_iter()
+            .chain(&look.legs)
+        {
+            g.check(&|ch| look.color(ch))
+                .map_err(|e| format!("{}: {e}", look.name))?;
+        }
+        looks.push(look);
+    }
+    Ok(looks)
 }
 
 /// The built-in look book (checked by the tests below).

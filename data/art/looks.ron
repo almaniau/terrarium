@@ -38,21 +38,23 @@
             ],
         ),
         "glasses": (
+            // Thin round frames: a ring of 'g' around each eye, joined by a
+            // short bridge. Closed eyes show as a soft crease in the lens.
             open: [
                 "ohhssssssssHho",
                 "ohssssssssssHo",
-                "ohgggssssgggHo",
-                "osgegssssgegSo",
-                "osgggssssgggSo",
+                "ohsgssssssgsHo",
+                "osgegsggsgegSo",
+                "osbgssssssgbSo",
                 ".ossssmmsssSo.",
                 "..ossssssSSo..",
             ],
             blink: [
                 "ohhssssssssHho",
                 "ohssssssssssHo",
-                "ohgggssssgggHo",
-                "osgLgssssgLgSo",
-                "osgggssssgggSo",
+                "ohsgssssssgsHo",
+                "osgSgsggsgSgSo",
+                "osbgssssssgbSo",
                 ".ossssmmsssSo.",
                 "..ossssssSSo..",
             ],
@@ -142,14 +144,15 @@
         (
             name: "Mabel",
             personality: "bookish",
-            // White side puffs, round glasses, a cardigan with gold buttons.
+            // A cloud of white curls, round glasses, a cardigan with gold
+            // buttons.
             top: [
                 "..............",
-                "..............",
-                "....oooooo....",
-                "..ohsssssSho..",
-                ".ohhssssssHho.",
-                "ohhhssssssHhho",
+                "....oo..oo....",
+                "..oohhoohhoo..",
+                ".ohjjhhhhhhHo.",
+                "ohjhhhhhhhhhHo",
+                "ohhhhhhhhhhhHo",
             ],
             face: "glasses",
             body: Some([
@@ -161,6 +164,7 @@
             colors: {
                 'h': "#eef0f4",
                 'H': "#b9bfd0",
+                'j': "#ffffff",
                 's': "#f3d2b8",
                 'S': "#d9ad92",
                 'c': "#a77bc9",

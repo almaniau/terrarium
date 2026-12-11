@@ -42,33 +42,62 @@ impl std::fmt::Display for SpriteError {
 
 impl Grid {
     pub fn parse<S: AsRef<str>>(rows: &[S]) -> Result<Grid, SpriteError> {
-        let _ = rows;
-        todo!()
+        let rows: Vec<Vec<char>> = rows.iter().map(|r| r.as_ref().chars().collect()).collect();
+        let expected = rows.first().map_or(0, Vec::len);
+        if expected == 0 {
+            return Err(SpriteError::Empty);
+        }
+        if let Some((row, r)) = rows.iter().enumerate().find(|(_, r)| r.len() != expected) {
+            return Err(SpriteError::Ragged {
+                row,
+                width: r.len(),
+                expected,
+            });
+        }
+        Ok(Grid {
+            w: expected as i32,
+            rows,
+        })
     }
 
     pub fn w(&self) -> i32 {
         self.w
     }
 
+    #[cfg(test)]
     pub fn h(&self) -> i32 {
         self.rows.len() as i32
     }
 
+    fn pixels(&self) -> impl Iterator<Item = (usize, usize, char)> + '_ {
+        self.rows.iter().enumerate().flat_map(|(row, r)| {
+            r.iter()
+                .enumerate()
+                .filter(|(_, ch)| **ch != '.')
+                .map(move |(col, ch)| (row, col, *ch))
+        })
+    }
+
     /// Fails on the first character `pal` has no color for.
     pub fn check(&self, pal: &dyn Fn(char) -> Option<Rgb>) -> Result<(), SpriteError> {
-        let _ = pal;
-        todo!()
+        match self.pixels().find(|&(_, _, ch)| pal(ch).is_none()) {
+            Some((row, col, ch)) => Err(SpriteError::Unknown { ch, row, col }),
+            None => Ok(()),
+        }
     }
 
     /// Draws with the top-left at (x, y); unknown characters are skipped.
     pub fn draw(&self, c: &mut Canvas, x: i32, y: i32, pal: &dyn Fn(char) -> Option<Rgb>) {
-        let _ = (c, x, y, pal);
-        todo!()
+        for (row, col, ch) in self.pixels() {
+            if let Some(rgb) = pal(ch) {
+                c.put(x + col as i32, y + row as i32, rgb);
+            }
+        }
     }
 
     /// True where the sprite has a pixel, row by row.
     pub fn mask(&self) -> Vec<bool> {
-        todo!()
+        self.rows.iter().flatten().map(|ch| *ch != '.').collect()
     }
 }
 

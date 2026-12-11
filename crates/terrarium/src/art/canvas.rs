@@ -9,73 +9,126 @@ pub struct Canvas {
     px: Vec<[u8; 4]>,
 }
 
+fn mix(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t).round() as u8
+}
+
 impl Canvas {
     /// A fully transparent canvas.
     pub fn new(w: i32, h: i32) -> Self {
-        let _ = (w, h);
-        todo!()
+        Canvas {
+            w,
+            h,
+            px: vec![[0; 4]; (w.max(0) * h.max(0)) as usize],
+        }
     }
 
     /// An opaque canvas of one color.
     pub fn filled(w: i32, h: i32, c: Rgb) -> Self {
-        let _ = (w, h, c);
-        todo!()
+        Canvas {
+            w,
+            h,
+            px: vec![[c[0], c[1], c[2], 255]; (w.max(0) * h.max(0)) as usize],
+        }
+    }
+
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        (x >= 0 && y >= 0 && x < self.w && y < self.h).then(|| (y * self.w + x) as usize)
     }
 
     pub fn get(&self, x: i32, y: i32) -> Option<[u8; 4]> {
-        let _ = (x, y);
-        todo!()
+        self.index(x, y).map(|i| self.px[i])
     }
 
     /// The color at a point, ignoring alpha (black outside the canvas).
+    #[cfg(test)]
     pub fn rgb(&self, x: i32, y: i32) -> Rgb {
-        let _ = (x, y);
-        todo!()
+        self.get(x, y).map_or([0, 0, 0], |p| [p[0], p[1], p[2]])
     }
 
     /// Sets one opaque pixel; points outside are ignored.
     pub fn put(&mut self, x: i32, y: i32, c: Rgb) {
-        let _ = (x, y, c);
-        todo!()
+        if let Some(i) = self.index(x, y) {
+            self.px[i] = [c[0], c[1], c[2], 255];
+        }
     }
 
     /// Mixes `c` over the pixel with opacity `a` (0 to 1).
     pub fn blend(&mut self, x: i32, y: i32, c: Rgb, a: f32) {
-        let _ = (x, y, c, a);
-        todo!()
+        let Some(i) = self.index(x, y) else {
+            return;
+        };
+        let a = a.clamp(0.0, 1.0);
+        let p = &mut self.px[i];
+        if p[3] == 0 {
+            *p = [c[0], c[1], c[2], (a * 255.0).round() as u8];
+            return;
+        }
+        for k in 0..3 {
+            p[k] = mix(p[k], c[k], a);
+        }
+        p[3] = mix(p[3], 255, a);
     }
 
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
-        let _ = (x, y, w, h, c);
-        todo!()
+        for yy in y.max(0)..(y + h).min(self.h) {
+            for xx in x.max(0)..(x + w).min(self.w) {
+                self.put(xx, yy, c);
+            }
+        }
     }
 
     pub fn rect_a(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb, a: f32) {
-        let _ = (x, y, w, h, c, a);
-        todo!()
+        for yy in y.max(0)..(y + h).min(self.h) {
+            for xx in x.max(0)..(x + w).min(self.w) {
+                self.blend(xx, yy, c, a);
+            }
+        }
+    }
+
+    fn in_disc(dx: i32, dy: i32, r: i32) -> bool {
+        (dx * dx + dy * dy) as f32 <= (r * r) as f32 + r as f32 * 0.6
     }
 
     /// A filled pixel disc, slightly plump so small discs read as round.
     pub fn disc(&mut self, cx: i32, cy: i32, r: i32, c: Rgb) {
-        let _ = (cx, cy, r, c);
-        todo!()
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if Self::in_disc(dx, dy, r) {
+                    self.put(cx + dx, cy + dy, c);
+                }
+            }
+        }
     }
 
     pub fn disc_a(&mut self, cx: i32, cy: i32, r: i32, c: Rgb, a: f32) {
-        let _ = (cx, cy, r, c, a);
-        todo!()
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if Self::in_disc(dx, dy, r) {
+                    self.blend(cx + dx, cy + dy, c, a);
+                }
+            }
+        }
     }
 
     /// A filled ellipse at opacity `a`.
     pub fn oval_a(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, c: Rgb, a: f32) {
-        let _ = (cx, cy, rx, ry, c, a);
-        todo!()
+        if rx <= 0 || ry <= 0 {
+            return;
+        }
+        let (fx, fy) = ((rx * rx) as f32, (ry * ry) as f32);
+        for dy in -ry..=ry {
+            for dx in -rx..=rx {
+                if (dx * dx) as f32 / fx + (dy * dy) as f32 / fy <= 1.0 {
+                    self.blend(cx + dx, cy + dy, c, a);
+                }
+            }
+        }
     }
 
     /// Draws `src` with its top-left at (x, y), skipping transparent texels.
     pub fn draw(&mut self, src: &Canvas, x: i32, y: i32) {
-        let _ = (src, x, y);
-        todo!()
+        self.draw_region(src, 0, 0, src.w, src.h, x, y);
     }
 
     /// Draws the `w`x`h` region of `src` at (sx, sy) to (dx, dy).
@@ -90,60 +143,111 @@ impl Canvas {
         dx: i32,
         dy: i32,
     ) {
-        let _ = (src, sx, sy, w, h, dx, dy);
-        todo!()
+        for y in 0..h {
+            for x in 0..w {
+                let Some(p) = src.get(sx + x, sy + y) else {
+                    continue;
+                };
+                match p[3] {
+                    0 => {}
+                    255 => self.put(dx + x, dy + y, [p[0], p[1], p[2]]),
+                    a => self.blend(dx + x, dy + y, [p[0], p[1], p[2]], a as f32 / 255.0),
+                }
+            }
+        }
     }
 
     /// Multiplies every pixel by `c` (a light tint).
     pub fn multiply(&mut self, c: Rgb) {
-        let _ = c;
-        todo!()
+        for p in &mut self.px {
+            for k in 0..3 {
+                p[k] = (p[k] as u32 * c[k] as u32 / 255) as u8;
+            }
+        }
     }
 
     /// Adds `c` scaled by `a` to every pixel.
     pub fn add(&mut self, c: Rgb, a: f32) {
-        let _ = (c, a);
-        todo!()
+        for p in &mut self.px {
+            for k in 0..3 {
+                p[k] = (p[k] as f32 + c[k] as f32 * a).round().min(255.0) as u8;
+            }
+        }
     }
 
     /// Adds a soft round light: `strength` at the center, fading to 0 at `r`.
     pub fn glow(&mut self, cx: i32, cy: i32, r: i32, c: Rgb, strength: f32) {
-        let _ = (cx, cy, r, c, strength);
-        todo!()
+        for dy in -r..=r {
+            for dx in -r..=r {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                let Some(i) = self.index(cx + dx, cy + dy) else {
+                    continue;
+                };
+                if d >= r as f32 {
+                    continue;
+                }
+                let f = (1.0 - d / r as f32) * strength;
+                let p = &mut self.px[i];
+                for k in 0..3 {
+                    p[k] = (p[k] as f32 + c[k] as f32 * f).round().min(255.0) as u8;
+                }
+            }
+        }
     }
 
     /// The canvas grown `k` times with no smoothing.
     pub fn scaled(&self, k: i32) -> Canvas {
-        let _ = k;
-        todo!()
+        let k = k.max(1);
+        let mut out = Canvas::new(self.w * k, self.h * k);
+        for y in 0..out.h {
+            for x in 0..out.w {
+                out.px[(y * out.w + x) as usize] = self.px[((y / k) * self.w + x / k) as usize];
+            }
+        }
+        out
     }
 
     /// RGBA bytes, rows top to bottom.
     pub fn rgba(&self) -> Vec<u8> {
-        todo!()
+        self.px.iter().flatten().copied().collect()
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn luma(c: Rgb) -> f32 {
-    let _ = c;
-    todo!()
+    0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32
 }
 
 /// Hue in degrees (0 to 360).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn hue(c: Rgb) -> f32 {
-    let _ = c;
-    todo!()
+    let [r, g, b] = c.map(|v| v as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    if d == 0.0 {
+        return 0.0;
+    }
+    let h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h * 60.0
 }
 
 pub const fn hex(v: u32) -> Rgb {
-    let _ = v;
-    [0, 0, 0]
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
 /// Parses "#rrggbb".
 pub fn parse_hex(s: &str) -> Option<Rgb> {
-    let _ = s;
-    todo!()
+    let d = s.strip_prefix('#')?;
+    if d.len() != 6 || !d.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(d, 16).ok().map(hex)
 }
 
 #[cfg(test)]

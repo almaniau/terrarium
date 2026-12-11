@@ -6,52 +6,56 @@ pub const WALK_FPS: f32 = 8.0;
 
 /// The leg frame of the walk cycle: stride, together, other stride, together.
 pub fn walk_leg(t: f32) -> usize {
-    let _ = t;
-    todo!()
+    let frame = (t * WALK_FPS).floor() as i64;
+    [1, 0, 2, 0][frame.rem_euclid(4) as usize]
 }
 
 /// Rows the body lifts during a stride (squash and stretch in pixels).
 pub fn step_bob(t: f32) -> i32 {
-    let _ = t;
-    todo!()
+    if walk_leg(t) == 0 { 0 } else { -1 }
 }
 
 /// True while the eyes are shut: `len_ms` out of every `period_ms`.
 pub fn blink(t: f32, period_ms: u32, len_ms: u32) -> bool {
-    let _ = (t, period_ms, len_ms);
-    todo!()
+    let ms = (t.max(0.0) * 1000.0) as u64;
+    ms % u64::from(period_ms.max(1)) < u64::from(len_ms)
 }
 
 /// Sideways lean of grass and flowers at column `x`: a wave that rolls
 /// across the field, -1, 0, or 1 pixel.
 pub fn wind(x: i32, t: f32) -> i32 {
-    let _ = (x, t);
-    todo!()
+    ((t * 1.7 - x as f32 * 0.06).sin() * 0.9).round() as i32
 }
 
 /// Sideways sway of a tree crown with its own `phase`.
 pub fn sway(t: f32, phase: f32) -> i32 {
-    let _ = (t, phase);
-    todo!()
+    (((t * 1.3 + phase).sin() * 1.1).round() as i32).clamp(-1, 1)
 }
 
 /// A slow breath: 0 or 1 row, `rate` breaths per second.
 pub fn breath(t: f32, rate: f32) -> i32 {
-    let _ = (t, rate);
-    todo!()
+    ((t * rate).floor() as i64).rem_euclid(2) as i32
 }
 
 /// Vertical offset of a speech bubble `age` seconds after it appears:
 /// it pops in low, overshoots, then settles.
 pub fn pop(age: f32) -> i32 {
-    let _ = age;
-    todo!()
+    if age < 0.12 {
+        2
+    } else if age < 0.22 {
+        -1
+    } else {
+        0
+    }
 }
 
 /// Back and forth along `0..=len` at `speed` per second.
 pub fn ping_pong(t: f32, speed: f32, len: f32) -> f32 {
-    let _ = (t, speed, len);
-    todo!()
+    if len <= 0.0 {
+        return 0.0;
+    }
+    let d = (t * speed).rem_euclid(2.0 * len);
+    if d <= len { d } else { 2.0 * len - d }
 }
 
 #[cfg(test)]

@@ -1,0 +1,9 @@
+//! Hand-placed art (the "pocket diorama" style). Everything draws into a CPU
+//! [`canvas::Canvas`], so the art is unit-testable and can be exported to PNG
+//! without a window. Sprites are hand-authored pixel grids in `data/art/`.
+
+pub mod anim;
+pub mod book;
+pub mod canvas;
+pub mod preview;
+pub mod sprite;

@@ -1,5 +1,6 @@
 //! Terrarium: window, main loop, frame pacing, autosave.
 
+mod art;
 mod bench;
 mod camera;
 mod clock;
@@ -96,6 +97,9 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --wallpaper     start on the desktop this time (Windows)
   --bench [TICKS] headless benchmark, default 36000 ticks; prints timings and exits
   --villagers N   population for --bench (default 500)
+  --art-preview   show the art style sample (1/2/3 or L change the light, Esc quits)
+  --art-shot PATH write the art style sample to a PNG and exit; --at SECONDS
+                  picks the moment and --light day|gold|night the light
 controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
@@ -118,6 +122,14 @@ struct Args {
     dev: bool,
     /// `--window` or `--wallpaper`: overrides the settings for this run.
     start_in: Option<settings::StartMode>,
+    /// `--art-preview`: show the art style sample instead of the world.
+    art_preview: bool,
+    /// `--art-shot PATH`: write the style sample to a PNG and exit.
+    art_shot: Option<PathBuf>,
+    /// `--at SECONDS`: the moment of the style sample to capture.
+    art_at: Option<f32>,
+    /// `--light day|gold|night` for the style sample.
+    art_light: Option<art::preview::Light>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -148,6 +160,19 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--villagers needs a value")?;
                 a.bench_villagers =
                     Some(v.parse().map_err(|_| format!("bad villager count: {v}"))?);
+            }
+            "--art-preview" => a.art_preview = true,
+            "--art-shot" => a.art_shot = Some(it.next().ok_or("--art-shot needs a path")?.into()),
+            "--at" => {
+                let v = it.next().ok_or("--at needs a number of seconds")?;
+                let t = v.parse::<f32>().ok().filter(|t| t.is_finite() && *t >= 0.0);
+                a.art_at = Some(t.ok_or_else(|| format!("bad time: {v}"))?);
+            }
+            "--light" => {
+                let v = it.next().ok_or("--light needs day, gold, or night")?;
+                let l = art::preview::Light::parse(&v);
+                a.art_light =
+                    Some(l.ok_or_else(|| format!("bad light: {v} (day, gold, or night)"))?);
             }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument: {other}")),
@@ -915,6 +940,23 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let light = args.art_light.unwrap_or(art::preview::Light::Day);
+    if let Some(path) = &args.art_shot {
+        return match art::preview::shot(path, args.art_at.unwrap_or(2.0), light, 4) {
+            Ok(()) => {
+                println!("wrote {}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("art shot: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.art_preview {
+        macroquad::Window::from_config(window_conf(), art::preview::run(light));
+        return ExitCode::SUCCESS;
+    }
     if let Some(ticks) = args.bench_ticks {
         let villagers = args.bench_villagers.unwrap_or(DEFAULT_BENCH_VILLAGERS);
         bench::run(&cfg, args.seed.unwrap_or(42), ticks, villagers);
@@ -983,5 +1025,18 @@ mod tests {
         assert!(parse("--seed abc").is_err());
         assert!(parse("--seed").is_err());
         assert!(parse("--villagers many").is_err());
+    }
+
+    #[test]
+    fn art_sample_flags() {
+        assert!(parse("--art-preview").unwrap().art_preview);
+        assert!(!parse("").unwrap().art_preview);
+        let a = parse("--art-shot a.png --at 3.5 --light night").unwrap();
+        assert_eq!(a.art_shot, Some(PathBuf::from("a.png")));
+        assert_eq!(a.art_at, Some(3.5));
+        assert_eq!(a.art_light, Some(art::preview::Light::Night));
+        assert!(parse("--light noon").is_err());
+        assert!(parse("--at soon").is_err());
+        assert!(parse("--art-shot").is_err());
     }
 }

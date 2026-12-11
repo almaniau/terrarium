@@ -1,0 +1,178 @@
+// Villager looks: hand-placed pixel grids, one character per pixel.
+// '.' is transparent; every other character is a color from `colors`,
+// which each villager may override. A full villager is 14 wide and 19 tall:
+// 6 rows of hair or hat (`top`), 7 rows of face, 4 of body, 2 of legs.
+// Style rules (docs/art/STYLE.md): warm plum outlines, never black; light
+// from the top left, so the right edge of each part takes the shade color.
+(
+    colors: {
+        'o': "#3b2a35", // outline
+        'e': "#3b2a35", // eye
+        'g': "#3b2a35", // glasses frame
+        'w': "#ffffff", // eye highlight
+        's': "#f7cfae", // skin
+        'S': "#e3a98a", // skin shade
+        'b': "#f2939a", // blush
+        'm': "#c0505e", // mouth
+        'L': "#d8eef5", // lens glare
+    },
+    faces: {
+        "plain": (
+            open: [
+                "ohhssssssssHho",
+                "ohssssssssssHo",
+                "ohsewssssewsHo",
+                "ohseesssseesSo",
+                "osbssssssssbSo",
+                ".ossssmmsssSo.",
+                "..ossssssSSo..",
+            ],
+            blink: [
+                "ohhssssssssHho",
+                "ohssssssssssHo",
+                "ohssssssssssHo",
+                "ohseesssseesSo",
+                "osbssssssssbSo",
+                ".ossssmmsssSo.",
+                "..ossssssSSo..",
+            ],
+        ),
+        "glasses": (
+            // Thin round frames: a ring of 'g' around each eye, joined by a
+            // short bridge. Closed eyes show as a soft crease in the lens.
+            open: [
+                "ohhssssssssHho",
+                "ohssssssssssHo",
+                "ohsgssssssgsHo",
+                "osgegsggsgegSo",
+                "osbgssssssgbSo",
+                ".ossssmmsssSo.",
+                "..ossssssSSo..",
+            ],
+            blink: [
+                "ohhssssssssHho",
+                "ohssssssssssHo",
+                "ohsgssssssgsHo",
+                "osgSgsggsgSgSo",
+                "osbgssssssgbSo",
+                ".ossssmmsssSo.",
+                "..ossssssSSo..",
+            ],
+        ),
+    },
+    body: [
+        "...ooccccoo...",
+        "..occccccCCo..",
+        ".oscccccccCso.",
+        "..oCccccccCo..",
+    ],
+    legs: [
+        [
+            "...opPoopPo...",
+            "...oooooooo...",
+        ],
+        [
+            "...opPoooo....",
+            "...oooo.......",
+        ],
+        [
+            "....oooopPo...",
+            ".......oooo...",
+        ],
+    ],
+    villagers: [
+        (
+            name: "Pip",
+            personality: "cheery",
+            // An orange bun with a flower clip.
+            top: [
+                ".....oooo.....",
+                "....ohhhho....",
+                "...oohhHhoo...",
+                "..ohjjhhhhFo..",
+                ".ohjhhhhhhHho.",
+                "ohhhhhhhhhhhho",
+            ],
+            face: "plain",
+            colors: {
+                'h': "#f08a3c",
+                'H': "#c4602e",
+                'j': "#ffb46a",
+                'F': "#ff7aa8",
+                'c': "#4fb8a8",
+                'C': "#2f8a86",
+                'p': "#f7cfae",
+                'P': "#e3a98a",
+            },
+        ),
+        (
+            name: "Rook",
+            personality: "sporty",
+            // A red cap with a wide brim, and a striped shirt.
+            top: [
+                "..............",
+                "....oooooo....",
+                "...oqqqqqQo...",
+                "..oqjqqqqqQo..",
+                "..oqqqqqqqQo..",
+                "oQQQQQQQQQQQQo",
+            ],
+            face: "plain",
+            body: Some([
+                "...ooccccoo...",
+                "..occccccCCo..",
+                ".osyyyyyyyYso.",
+                "..oCccccccCo..",
+            ]),
+            colors: {
+                'q': "#e05a4f",
+                'Q': "#a83a44",
+                'j': "#ff8a7a",
+                'h': "#5a3a2e",
+                'H': "#3f2a26",
+                's': "#c98d6a",
+                'S': "#a86e52",
+                'b': "#d9736e",
+                'c': "#ffd25e",
+                'C': "#e0a83a",
+                'y': "#fff6e8",
+                'Y': "#e8d8c0",
+                'p': "#4a6fb0",
+                'P': "#34508a",
+            },
+        ),
+        (
+            name: "Mabel",
+            personality: "bookish",
+            // A cloud of white curls, round glasses, a cardigan with gold
+            // buttons.
+            top: [
+                "..............",
+                "....oo..oo....",
+                "..oohhoohhoo..",
+                ".ohjjhhhhhhHo.",
+                "ohjhhhhhhhhhHo",
+                "ohhhhhhhhhhhHo",
+            ],
+            face: "glasses",
+            body: Some([
+                "...ooccccoo...",
+                "..occcwcccCo..",
+                ".oscccwccCCso.",
+                "..oCccwcccCo..",
+            ]),
+            colors: {
+                'h': "#eef0f4",
+                'H': "#b9bfd0",
+                'j': "#ffffff",
+                's': "#f3d2b8",
+                'S': "#d9ad92",
+                'c': "#a77bc9",
+                'C': "#7d58a3",
+                'w': "#ffd25e",
+                'p': "#7a5a4a",
+                'P': "#5a4038",
+            },
+        ),
+    ],
+)

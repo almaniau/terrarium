@@ -17,7 +17,7 @@ Inspirations: cozy real-time life sims (persistent world on the real clock, slow
 | Frame pacing | Playing: capped at 60 FPS, 5 FPS unfocused, no rendering when minimized. On the desktop: 15 FPS (5 on battery, both set in `settings.ron`), and no rendering while a window covers the desktop or drawing is paused from the tray. The simulation keeps ticking in every state. |
 | Simulation | Fixed-timestep simulation, decoupled from rendering. Deterministic given a seed (same seed + same player actions = same world). |
 | Size | Release binary under 30 MB. No runtime installs required for the player. |
-| Assets | All art generated procedurally or drawn in code (tiles, sprites as simple shapes/pixel patterns). No third-party or copyrighted assets. |
+| Assets | All art is original: drawn in code or hand-placed as pixel grids in `data/art/` (embedded in the binary). No third-party or copyrighted assets. |
 | Save | Autosave every 60 seconds and on exit. Single versioned save file with migration support. Corrupt-save recovery via a rolling backup. |
 
 ## 3. Tech stack (default, confirm in planning)
@@ -95,6 +95,7 @@ No direct control of villagers. Influence nudges; villagers decide.
 - Speed controls: pause, 1x, 2x, 4x, for developers only (`--dev`).
 - Overlays toggle: resources, happiness, territory.
 - Cozy, readable art style. Soft palette. Day/night tint.
+- Art direction (living art, phase 0): the "pocket diorama" style in `docs/art/STYLE.md`: a three-quarter view, hand-placed pixel sprites with warm outlines and hue-shifted shading, deliberate imperfections, and small constant motion. `--art-preview` shows the style sample in a window and `--art-shot PATH` writes it to a PNG; the world itself moves to this style in later phases.
 
 ## 7. Performance plan
 

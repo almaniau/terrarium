@@ -57,6 +57,25 @@ sheet and drawn back to front with the buildings, so someone walking behind
 a hut goes behind it. They take a little hop on each stride, blink on their
 own rhythm, breathe when idle, and lie down to sleep.
 
+## What villagers do
+
+Every villager shows what they are doing, all in 1-pixel moves:
+
+- **Work:** the axe, pick, or hammer is raised beside the head, then swung
+  down fast, and the head dips on the blow. Foragers carry a basket, and
+  eaters lift a berry to a bite.
+- **Talk and rest:** chatters trade heart, note, and dots bubbles; sleepers
+  lie down and dream in a z bubble.
+- **Idle, by personality:** cheery hops, sporty stretches, bookish reads,
+  gruff taps a foot, dreamy sways and daydreams (a star), gentle thinks warm
+  thoughts (a heart).
+- **Age:** elders go silver, walk more slowly, and lean on a cane; children
+  play instead of working.
+
+Props and bubbles are hand-placed in `data/art/props.ron`.
+
+![Acts: chop (raise, strike), mine, hammer, gather, eat; chat, reading, daydreaming, an elder with a cane, warm thoughts, asleep](acts.png)
+
 ## Making a new villager look
 
 Add an entry to `data/art/looks.ron`: a 6-row `top` (hair or hat), a `face`

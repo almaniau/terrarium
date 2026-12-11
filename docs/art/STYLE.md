@@ -1,0 +1,52 @@
+# Pocket diorama: the art style guide
+
+The look of Terrarium: a small, lived-in corner of the world seen from a
+three-quarter view, hand-placed pixel by pixel, and always a little in motion.
+The style sample shows it: `terrarium --art-preview` (1, 2, 3 or L change the
+light) or `terrarium --art-shot out.png --at 6.3 --light night`.
+
+![Day](sample-day.png)
+
+## Rules
+
+1. **Hand-placed, not generated.** Characters, buildings, and props are text
+   grids in `data/art/` (one character per pixel). Code only places them,
+   scatters small details in clusters, and animates them. Random scatter is
+   for grass and pebbles, never for anything with a face.
+2. **Silhouette first.** Every villager must be recognizable by outline alone:
+   Pip's bun, Rook's cap brim, Mabel's cloud of curls. The look book test
+   requires villagers to differ in at least 6 silhouette pixels.
+3. **Warm outlines, never black.** Outlines are plum `#3b2a35`. No color in
+   the art is pure black (tested).
+4. **One light, from the top left.** Shade the right and bottom edge of each
+   part (`H`, `S`, `C`, `P` in the grids). No pillow shading.
+5. **Shift the hue, not only the value.** Shadows lean blue-green, highlights
+   lean yellow: the leaf ramp runs `#24463f`, `#2f6b4f`, `#4f9a56`,
+   `#86c35a`, `#c4e27a`.
+6. **Imperfect on purpose.** A missing shingle, a dip in the ridge, a door
+   left ajar, a leaning fence post and mailbox, a cracked footing stone, tree
+   crowns built from uneven clumps.
+7. **Big heads, honest faces.** Villagers are 14 x 19: a 13-row head on a
+   4-row body. Eyes are 2 x 2 with a white glint; cheeks carry blush.
+8. **Everything breathes.** Grass, flowers, and reeds lean in a wind that
+   rolls across the field; crowns sway; villagers blink, breathe, and bob
+   when they step; smoke rises; leaves fall; bubbles pop in and settle.
+   Motion is 1 pixel, never a slide.
+9. **Light is warm inside, cool outside.** Golden hour is a light rosy tint
+   (a strong peach one turns the grass olive). Night is a blue tint with warm
+   pools of light from windows and lanterns, and fireflies.
+10. **Cheap to draw.** The sample renders a frame in about 86 us on the CPU,
+    so the desktop at 15 fps costs well under 1% of a core.
+
+## Golden hour and night
+
+![Golden hour](sample-gold.png)
+![Night](sample-night.png)
+
+## Making a new villager look
+
+Add an entry to `data/art/looks.ron`: a 6-row `top` (hair or hat), a `face`
+(`plain` or `glasses`), an optional 4-row `body`, and `colors` for the
+characters it uses. Every row is 14 characters. `cargo test -p terrarium`
+checks the shape, the colors, the silhouette, and that blinking only touches
+the eyes.

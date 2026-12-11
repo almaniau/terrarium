@@ -34,7 +34,7 @@ pub struct World {
     /// Levels, ramps, and bridges (`passage`). Derived, so not saved or
     /// hashed.
     #[serde(skip)]
-    passage: Passage,
+    pub(crate) passage: Passage,
     /// Tiles a building, building site, or the campfire stands on. Set by
     /// the sim from its buildings; not saved or hashed.
     #[serde(skip)]
@@ -43,6 +43,9 @@ pub struct World {
     /// are dropped. Not saved or hashed.
     #[serde(skip)]
     passage_rev: u64,
+    /// The land or water changed since `passage` was computed.
+    #[serde(skip)]
+    passage_dirty: bool,
 }
 
 /// Gatherable things a villager searches for.
@@ -84,6 +87,7 @@ impl World {
             passage: Passage::default(),
             structure: Vec::new(),
             passage_rev: 0,
+            passage_dirty: false,
         };
         w.validate()?;
         Ok(w)
@@ -112,6 +116,10 @@ impl World {
         if lens.iter().any(|&l| l != n) {
             return Err(WorldError(format!("layer lengths {lens:?}, expected {n}")));
         }
+        self.structure = vec![false; n];
+        self.passage = passage::compute(self);
+        self.passage_dirty = false;
+        self.passage_rev = self.passage_rev.wrapping_add(1);
         self.chunk_rev = vec![0; (self.chunks_x() * self.chunks_y()) as usize];
         self.avail = vec![[0; 3]; self.chunk_rev.len()];
         for i in 0..n {
@@ -131,7 +139,7 @@ impl World {
         let r = self.resource[i];
         let a = self.amount[i] > 0;
         u8::from(matches!(r, Resource::Berries | Resource::Crop) && a)
-            | u8::from(self.terrain[i] == Terrain::Forest && self.wood[i] > 0) << 1
+            | u8::from(self.tree_at(i)) << 1
             | u8::from(r == Resource::Stone && a) << 2
     }
 
@@ -143,8 +151,23 @@ impl World {
     /// Apply `f` to tile `i`, keeping availability counts in sync.
     fn edit(&mut self, i: usize, f: impl FnOnce(&mut Self)) {
         let before = self.flags(i);
+        let blocked = self.object_at(i).is_some();
+        let land = self.terrain[i];
         f(self);
         let after = self.flags(i);
+        if self.object_at(i).is_some() != blocked {
+            self.passage_rev = self.passage_rev.wrapping_add(1);
+        }
+        if (land.is_water() != self.terrain[i].is_water())
+            || ((land == Terrain::River) != (self.terrain[i] == Terrain::River))
+            || ((land == Terrain::Forest) != (self.terrain[i] == Terrain::Forest))
+        {
+            // Regions, ramps, bridges, and cuts through the woods follow
+            // the water and the forest's edge: rebuilt by
+            // `refresh_passage` once the edit is done.
+            self.passage_dirty = true;
+            self.passage_rev = self.passage_rev.wrapping_add(1);
+        }
         if before != after {
             let c = self.chunk_of(i);
             for (k, count) in self.avail[c].iter_mut().enumerate() {
@@ -295,6 +318,8 @@ impl World {
             return;
         }
         self.elevation[idx] = e;
+        self.passage_dirty = true;
+        self.passage_rev = self.passage_rev.wrapping_add(1);
         self.touch(idx);
         let (x, y) = self.xy(idx);
         if x + 1 < self.width && y + 1 < self.height {
@@ -418,56 +443,149 @@ impl World {
         self.chunk_rev[(cy * self.chunks_x() + cx) as usize]
     }
 
-    /// The tile's level (0..=3); water is 0.
-    pub fn level_at(&self, _idx: usize) -> u8 {
-        todo!("W1b")
+    /// The tile's level (0..=3); water is 0, and a bridge has its banks'.
+    pub fn level_at(&self, idx: usize) -> u8 {
+        self.passage.level[idx]
     }
 
     /// The tile's crossing bits (`passage::BRIDGE_NS` and friends).
-    pub fn crossing_at(&self, _idx: usize) -> u8 {
-        todo!("W1b")
+    pub fn crossing_at(&self, idx: usize) -> u8 {
+        self.passage.cross[idx]
     }
 
     /// A river tile with a bridge over it.
-    pub fn bridge_at(&self, _idx: usize) -> bool {
-        todo!("W1b")
+    pub fn bridge_at(&self, idx: usize) -> bool {
+        self.passage.cross[idx] & (passage::BRIDGE_NS | passage::BRIDGE_EW) != 0
     }
 
     /// A ramp joins the neighbors `a` and `b` (on different levels).
-    pub fn ramp_between(&self, _a: usize, _b: usize) -> bool {
-        todo!("W1b")
+    pub fn ramp_between(&self, a: usize, b: usize) -> bool {
+        let w = self.width as usize;
+        let dir = if b + w == a {
+            passage::RAMP_N
+        } else if b == a + 1 && !b.is_multiple_of(w) {
+            passage::RAMP_E
+        } else if b == a + w {
+            passage::RAMP_S
+        } else if b + 1 == a && !a.is_multiple_of(w) {
+            passage::RAMP_W
+        } else {
+            return false;
+        };
+        self.passage.cross[a] & dir != 0
     }
 
     /// A tree stands here: most wooded forest tiles, by a fixed hash.
-    pub fn tree_at(&self, _idx: usize) -> bool {
-        todo!("W1b")
+    pub fn tree_at(&self, idx: usize) -> bool {
+        if self.terrain[idx] != Terrain::Forest || self.wood[idx] == 0 {
+            return false;
+        }
+        if self.passage.clear.get(idx).copied().unwrap_or(false) {
+            return false;
+        }
+        let (x, y) = self.xy(idx);
+        passage::tile_hash(x, y) % 100 < passage::TREE_PCT
     }
 
     /// What stands on the tile and blocks it, if anything.
-    pub fn object_at(&self, _idx: usize) -> Option<Object> {
-        todo!("W1b")
+    pub fn object_at(&self, idx: usize) -> Option<Object> {
+        if self.structure.get(idx).copied().unwrap_or(false) {
+            return Some(Object::Structure);
+        }
+        if self.tree_at(idx) {
+            return Some(Object::Tree);
+        }
+        match self.resource[idx] {
+            Resource::Stone | Resource::CopperOre | Resource::IronOre if self.amount[idx] > 0 => {
+                Some(Object::Boulder)
+            }
+            Resource::Berries => Some(Object::Bush),
+            _ => None,
+        }
     }
 
     /// Mark a tile as built on (or cleared).
-    pub fn set_structure(&mut self, _idx: usize, _on: bool) {
-        todo!("W1b")
+    pub fn set_structure(&mut self, idx: usize, on: bool) {
+        if self.structure[idx] != on {
+            self.structure[idx] = on;
+            self.passage_rev = self.passage_rev.wrapping_add(1);
+        }
     }
 
     /// Bumped whenever a tile opens or closes to walking.
     pub fn passage_rev(&self) -> u64 {
-        todo!("W1b")
+        self.passage_rev
     }
 
     /// The land itself allows a step from `a` to its neighbor `b`: no
-    /// river without a bridge, no ledge without a ramp, and diagonal steps
-    /// only across level ground. Things standing on tiles are not counted.
-    pub fn step_ok(&self, _a: usize, _b: usize) -> bool {
-        todo!("W1b")
+    /// water, no river without a bridge, no ledge without a ramp, and
+    /// diagonal steps only across level ground. Things standing on tiles
+    /// are not counted.
+    pub fn step_ok(&self, a: usize, b: usize) -> bool {
+        let open = |i: usize| {
+            let t = self.terrain[i];
+            crate::path::tile_cost(t).is_some() && (t != Terrain::River || self.bridge_at(i))
+        };
+        if !open(b) {
+            return false;
+        }
+        let ((ax, ay), (bx, by)) = (self.xy(a), self.xy(b));
+        let (la, lb) = (self.level_at(a), self.level_at(b));
+        if ax != bx && ay != by {
+            let (s1, s2) = (self.idx(bx, ay), self.idx(ax, by));
+            la == lb && [s1, s2].iter().all(|&s| open(s) && self.level_at(s) == la)
+        } else {
+            la == lb || self.ramp_between(a, b)
+        }
     }
 
-    /// Rebuild levels, ramps, and bridges if the land changed.
+    /// Rebuild levels, ramps, bridges, and the cuts through the woods if the
+    /// land changed. Trees come and go with the cuts, so the availability
+    /// counts follow them (exactly as a fresh load would count them), and
+    /// every chunk whose ground changed is re-baked.
     pub fn refresh_passage(&mut self) {
-        let _ = passage::compute;
+        if !self.passage_dirty {
+            return;
+        }
+        let before: Vec<u8> = (0..self.len()).map(|i| self.flags(i)).collect();
+        let new = passage::compute(self);
+        let old = std::mem::replace(&mut self.passage, new);
+        self.passage_dirty = false;
+        self.passage_rev = self.passage_rev.wrapping_add(1);
+        for (i, &b) in before.iter().enumerate() {
+            let a = self.flags(i);
+            if a != b {
+                let c = self.chunk_of(i);
+                for (k, count) in self.avail[c].iter_mut().enumerate() {
+                    let (was, is) = (b & (1 << k) != 0, a & (1 << k) != 0);
+                    if was && !is {
+                        *count -= 1;
+                    } else if is && !was {
+                        *count += 1;
+                    }
+                }
+            }
+            if a != b
+                || old.level[i] != self.passage.level[i]
+                || old.cross[i] != self.passage.cross[i]
+                || old.clear[i] != self.passage.clear[i]
+            {
+                self.touch(i);
+            }
+        }
+    }
+
+    /// Lift any deposit off a cleared tile, so nothing stands on a cut
+    /// through the woods or at a crossing. Worldgen calls this once.
+    pub(crate) fn clear_the_way(&mut self) {
+        for i in 0..self.len() {
+            if self.passage.clear[i] && self.resource[i] != Resource::None {
+                self.edit(i, |w| {
+                    w.resource[i] = Resource::None;
+                    w.amount[i] = 0;
+                });
+            }
+        }
     }
 
     #[cfg(test)]
@@ -507,6 +625,26 @@ impl World {
         }
         h.bytes(&self.amount);
         h.bytes(&self.wood);
+    }
+
+    /// The cuts through the woods, one bit per tile (saved from v9).
+    pub(crate) fn woods_cut(&self) -> Vec<u8> {
+        let mut bits = vec![0u8; self.len().div_ceil(8)];
+        for (i, &c) in self.passage.clear.iter().enumerate() {
+            if c {
+                bits[i / 8] |= 1 << (i % 8);
+            }
+        }
+        bits
+    }
+
+    /// Restore saved cuts before `validate`, which keeps them and adds any
+    /// the land now needs. Ignored if the size is wrong.
+    pub(crate) fn restore_woods_cut(&mut self, bits: &[u8]) {
+        let n = self.elevation.len();
+        if bits.len() == n.div_ceil(8) {
+            self.passage.clear = (0..n).map(|i| bits[i / 8] & (1 << (i % 8)) != 0).collect();
+        }
     }
 
     pub fn hash(&self) -> u64 {
@@ -648,5 +786,26 @@ pub(crate) mod tests {
         assert!(w.chop(7));
         assert_eq!(w.terrain_at(7), Terrain::Grass);
         assert!(!w.chop(7));
+    }
+
+    #[test]
+    fn woods_changed_at_run_time_count_their_trees_like_a_fresh_load() {
+        let cfg = crate::config::SimConfig::embedded().unwrap();
+        let mut w = crate::worldgen::generate(5, &cfg.worldgen).unwrap();
+        let revs = w.chunk_rev.clone();
+        // Fell a forest tile to grass and grow forest on grass elsewhere:
+        // the cuts through the woods are found again.
+        let forest = (0..w.len()).find(|&i| w.tree_at(i)).unwrap();
+        while w.chop(forest) {}
+        let grass = (0..w.len())
+            .find(|&i| w.terrain[i] == Terrain::Grass && w.resource[i] == Resource::None)
+            .unwrap();
+        w.plant_forest(grass, 4);
+        w.refresh_passage();
+        let mut fresh = w.clone();
+        fresh.validate().unwrap();
+        assert_eq!(w.passage.clear, fresh.passage.clear);
+        assert_eq!(w.avail, fresh.avail, "availability drifted from a load");
+        assert_ne!(w.chunk_rev, revs, "changed ground is re-baked");
     }
 }

@@ -5,12 +5,13 @@
 //! ground, organic edges, soft ledges where the land steps, worn paths,
 //! and the woods' trees, baked chunk by chunk as windows of one big bake.
 
+use terrarium_core::passage;
 use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
 
 use super::ground::{GroundRules, MARGIN, WorldGround};
 use crate::art::canvas::{Canvas, hex};
-use crate::art::kit::{self, GroundMap, O, Species, Stage, TreeArt};
+use crate::art::kit::{self, FACE, O, Species, Stage, TreeArt};
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -97,12 +98,10 @@ fn base_color(t: Terrain, pal: &Palette, season: Season) -> Rgb {
     }
 }
 
+/// The sim's tile hash: trees stand where the sim says they do.
 #[inline]
 fn hash2(x: u32, y: u32) -> u32 {
-    let mut h = x.wrapping_mul(0x8DA6_B343) ^ y.wrapping_mul(0xD816_3841);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0x5BD1_E995);
-    h ^ (h >> 15)
+    passage::tile_hash(x, y)
 }
 
 #[inline]
@@ -139,11 +138,55 @@ pub struct Stand {
 
 /// The trees standing on tiles `tx0..=tx1` x `ty0..=ty1` (clipped to the
 /// world), back to front: by foot row, then left to right.
-pub fn stands(_world: &World, _tx0: i32, _ty0: i32, _tx1: i32, _ty1: i32) -> Vec<Stand> {
-    todo!("W1b: tree stands from the world")
+pub fn stands(world: &World, tx0: i32, ty0: i32, tx1: i32, ty1: i32) -> Vec<Stand> {
+    let (ww, wh) = (world.width() as i32, world.height() as i32);
+    let t = TILE_PX as i32;
+    let mut out = Vec::new();
+    for ty in ty0.max(0)..=ty1.min(wh - 1) {
+        for tx in tx0.max(0)..=tx1.min(ww - 1) {
+            let i = world.idx(tx as u32, ty as u32);
+            if !world.tree_at(i) {
+                continue;
+            }
+            let r = hash2(tx as u32, ty as u32);
+            // Hills grow pines; lowland woods are half oak, a quarter
+            // birch, and a quarter pine, so winter woods keep some green.
+            let species = if world.level_at(i) >= 2 {
+                2
+            } else {
+                match (r >> 8) % 100 {
+                    0..50 => 0,
+                    50..75 => 1,
+                    _ => 2,
+                }
+            };
+            out.push(Stand {
+                tile: i as u32,
+                look: species * TREE_LOOKS + ((r >> 16) as usize % TREE_LOOKS),
+                foot: (
+                    tx * t + t / 2 + ((r >> 20) % 5) as i32 - 2,
+                    ty * t + 12 + ((r >> 24) % 3) as i32,
+                ),
+            });
+        }
+    }
+    out.sort_by_key(|s| (s.foot.1, s.foot.0));
+    out
+}
+
+/// The trees whose look reaches the window of `w` x `h` texels at
+/// (`x0`, `y0`): a tile to each side and three tiles up.
+fn stands_for(world: &World, x0: i32, y0: i32, w: i32, h: i32) -> Vec<Stand> {
+    let t = TILE_PX as i32;
+    let (tx0, ty0) = (x0.div_euclid(t), y0.div_euclid(t));
+    let (tx1, ty1) = ((x0 + w - 1).div_euclid(t), (y0 + h - 1).div_euclid(t));
+    stands(world, tx0 - 1, ty0, tx1 + 1, ty1 + 3)
 }
 
 impl Painter {
+    /// How many tree looks there are (`Stand::look` is below this).
+    pub const TREE_LOOKS_ALL: usize = WOOD_SPECIES.len() * TREE_LOOKS;
+
     /// The baked look `look` of a `Stand`.
     pub fn tree_art(&self, look: usize) -> &TreeArt {
         &self.trees[look]
@@ -152,8 +195,13 @@ impl Painter {
     /// Draw the bodies of the trees whose canopies reach the window at
     /// (`x0`, `y0`) onto `c`: for the half and quarter sizes, where trees
     /// are not sprites. Their shadows are already part of the ground.
-    pub fn stamp_trees(&self, _c: &mut Canvas, _world: &World, _x0: i32, _y0: i32) {
-        todo!("W1b: tree bodies stamped for the small sizes")
+    pub fn stamp_trees(&self, c: &mut Canvas, world: &World, x0: i32, y0: i32) {
+        for s in stands_for(world, x0, y0, c.w, c.h) {
+            let tree = &self.trees[s.look];
+            let (ox, oy) = (s.foot.0 - tree.foot.0 - x0, s.foot.1 - tree.foot.1 - y0);
+            c.draw(&tree.trunk, ox, oy);
+            c.draw(&tree.canopy, ox, oy);
+        }
     }
 
     pub fn new(season: Season) -> Painter {
@@ -206,6 +254,38 @@ impl Painter {
         let (ww, wh) = (world.width() as i32, world.height() as i32);
         let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < ww && y < wh;
 
+        // Ramps and bridges sit on the tiles they join, plus a few texels
+        // over the edge, so the window's tiles and one around.
+        for ty in ty0 - 1..=ty1 + 1 {
+            for tx in tx0 - 1..=tx1 + 1 {
+                if !inside(tx, ty) {
+                    continue;
+                }
+                let i = world.idx(tx as u32, ty as u32);
+                let bits = world.crossing_at(i);
+                let (ox, oy) = (tx * t - x0, ty * t - y0);
+                if bits & passage::BRIDGE_EW != 0 {
+                    bridge(&mut c, ox, oy, false);
+                } else if bits & passage::BRIDGE_NS != 0 {
+                    bridge(&mut c, ox, oy, true);
+                }
+                // Each ramp once, from its northern or western end.
+                if bits & passage::RAMP_S != 0 {
+                    let below = world.idx(tx as u32, ty as u32 + 1);
+                    stairs(
+                        &mut c,
+                        ox,
+                        oy,
+                        true,
+                        world.level_at(i) > world.level_at(below),
+                    );
+                }
+                if bits & passage::RAMP_E != 0 {
+                    stairs(&mut c, ox, oy, false, false);
+                }
+            }
+        }
+
         // Resources sit inside their own tile, so only the window's tiles.
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
@@ -218,56 +298,101 @@ impl Painter {
             }
         }
 
-        // Trees reach a tile to each side and three tiles up, so trees
-        // standing just outside the window are drawn too: shadows first,
-        // then the trees row by row, so nearer trees stand in front.
-        let mut stands = Vec::new();
-        for ty in ty0..=ty1 + 3 {
-            for tx in tx0 - 1..=tx1 + 1 {
-                if !inside(tx, ty) || world.terrain(tx as u32, ty as u32) != Terrain::Forest {
-                    continue;
-                }
-                let r = hash2(tx as u32, ty as u32);
-                if r % 100 >= u32::from(self.rules.trees_pct) {
-                    continue;
-                }
-                // Hills grow pines; lowland woods are half oak, a quarter
-                // birch, and a quarter pine, so winter woods keep some green.
-                let species = if ground.level(tx, ty) >= 2 {
-                    2
-                } else {
-                    match (r >> 8) % 100 {
-                        0..50 => 0,
-                        50..75 => 1,
-                        _ => 2,
-                    }
-                };
-                let look = species * TREE_LOOKS + ((r >> 16) as usize % TREE_LOOKS);
-                let foot = (
-                    tx * t + t / 2 + ((r >> 20) % 5) as i32 - 2 - x0,
-                    ty * t + 12 + ((r >> 24) % 3) as i32 - y0,
-                );
-                stands.push((look, foot));
-            }
-        }
-        for &(_, (fx, fy)) in &stands {
-            c.oval_a(fx + 1, fy, 7, 3, O, 0.22);
-        }
-        for &(look, (fx, fy)) in &stands {
-            let tree = &self.trees[look];
-            let (ox, oy) = (fx - tree.foot.0, fy - tree.foot.1);
-            c.draw(&tree.trunk, ox, oy);
-            c.draw(&tree.canopy, ox, oy);
+        // Trees are sprites at full size (`stamp_trees` adds their bodies
+        // for the small sizes), but their shadows lie on the ground.
+        for s in stands_for(world, x0, y0, w, h) {
+            c.oval_a(s.foot.0 - x0 + 1, s.foot.1 - y0, 7, 3, O, 0.22);
         }
         c
     }
 
-    /// Paints chunk (`cx`, `cy`) into `out` as RGBA8, `CHUNK_PX` square.
-    pub fn paint_chunk(&self, world: &World, paths: &[bool], cx: u32, cy: u32, out: &mut [u8]) {
-        assert_eq!(out.len(), CHUNK_BYTES);
+    /// Paints chunk (`cx`, `cy`) as RGBA8, `CHUNK_PX` square: `ground` for
+    /// full size (trees are sprites there) and `wooded` with the tree
+    /// bodies stamped, for the half and quarter sizes.
+    pub fn paint_chunk(
+        &self,
+        world: &World,
+        paths: &[bool],
+        cx: u32,
+        cy: u32,
+        ground: &mut [u8],
+        wooded: &mut [u8],
+    ) {
+        assert_eq!(ground.len(), CHUNK_BYTES);
+        assert_eq!(wooded.len(), CHUNK_BYTES);
         let side = CHUNK_PX as i32;
-        let c = self.paint_window(world, paths, cx as i32 * side, cy as i32 * side, side, side);
-        out.copy_from_slice(&c.rgba());
+        let (x0, y0) = (cx as i32 * side, cy as i32 * side);
+        let mut c = self.paint_window(world, paths, x0, y0, side, side);
+        ground.copy_from_slice(&c.rgba());
+        self.stamp_trees(&mut c, world, x0, y0);
+        wooded.copy_from_slice(&c.rgba());
+    }
+}
+
+/// Planks across a river tile at (`ox`, `oy`), with rails; `ns` runs the
+/// deck north to south.
+fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
+    let t = TILE_PX as i32;
+    let gap = shade(PLANK, -34);
+    for a in 0..t {
+        for b in 3..13 {
+            // Planks run across the deck, one gap every 4 texels.
+            let col = if a % 4 == 3 { gap } else { PLANK };
+            let col = if b == 3 || b == 12 {
+                O
+            } else if b == 4 {
+                shade(PLANK, 18)
+            } else {
+                col
+            };
+            let (x, y) = if ns {
+                (ox + b, oy + a)
+            } else {
+                (ox + a, oy + b)
+            };
+            c.put(x, y, col);
+        }
+    }
+}
+
+/// Steps cut where a ramp joins tile (`ox`, `oy`) to its south neighbor
+/// (`down`: true, with `high_north` saying which side is higher) or to its
+/// east neighbor.
+fn stairs(c: &mut Canvas, ox: i32, oy: i32, down: bool, high_north: bool) {
+    let t = TILE_PX as i32;
+    let riser = FACE[2];
+    if down {
+        // A flight of 3-texel steps across the seam, tread lit, riser in
+        // the face's color, walled by the outline.
+        let (top, rows) = if high_north { (t - 4, 14) } else { (t - 3, 8) };
+        for k in 0..rows {
+            let y = oy + top + k;
+            for x in ox + 4..ox + 12 {
+                let col = if x == ox + 4 || x == ox + 11 {
+                    O
+                } else if k % 3 == 0 {
+                    STAIR
+                } else {
+                    riser
+                };
+                c.put(x, y, col);
+            }
+        }
+    } else {
+        // Seen from the side: treads as short columns over the seam.
+        for k in 0..8 {
+            let x = ox + t - 4 + k;
+            for y in oy + 5..oy + 12 {
+                let col = if y == oy + 5 || y == oy + 11 {
+                    O
+                } else if k % 3 == 0 {
+                    STAIR
+                } else {
+                    riser
+                };
+                c.put(x, y, col);
+            }
+        }
     }
 }
 
@@ -499,8 +624,10 @@ mod tests {
         vec![false; w.len()]
     }
 
+    /// A chunk as the small sizes see it, tree bodies included.
     fn paint_chunk(w: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
-        Painter::new(season).paint_chunk(w, &no_paths(w), cx, cy, out);
+        let mut ground = vec![0u8; CHUNK_BYTES];
+        Painter::new(season).paint_chunk(w, &no_paths(w), cx, cy, &mut ground, out);
     }
 
     /// A chunk painted with paths, as a canvas.

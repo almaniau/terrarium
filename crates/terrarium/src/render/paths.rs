@@ -2,8 +2,9 @@
 //! path ground. Cosmetic only: they are found by a render-side search and
 //! never touch the sim or its hash.
 //!
-//! Each route is the cheapest walk over land (never through water, so a
-//! path does not stop at a river), stepping edge to edge. Buildings are
+//! Each route is the cheapest walk the villagers themselves could take
+//! (around trees, rocks, and buildings, over rivers only on bridges, up
+//! ledges only on ramps), stepping edge to edge. Buildings are
 //! joined nearest-first, in tile order on ties, and tiles already worn cost
 //! less, so later routes merge into earlier ones like real desire lines.
 
@@ -11,7 +12,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use terrarium_core::World;
-use terrarium_core::path::tile_cost;
+use terrarium_core::path::{passable, tile_cost};
 
 /// Walking a worn tile costs this many tenths of walking it fresh.
 const WORN_TENTHS: u32 = 6;
@@ -36,13 +37,21 @@ pub fn worn_paths(world: &World, camp: u32, buildings: &[u32], max_nodes: u32) -
     on
 }
 
-/// What it costs to step onto a tile, or None for water and the impassable.
-fn cost(world: &World, worn: &[bool], i: usize) -> Option<u32> {
-    let t = world.terrain_at(i);
-    if t.is_water() {
+/// What it costs to step onto a tile, or None where nobody can stand (the
+/// route's own ends excepted: the camp and the building it joins).
+fn cost(world: &World, worn: &[bool], i: usize, end: bool) -> Option<u32> {
+    if !end && !passable(world, i as u32) {
         return None;
     }
-    let c = tile_cost(t)?;
+    let t = world.terrain_at(i);
+    let c = if world.bridge_at(i) {
+        tile_cost(terrarium_core::Terrain::Grass)?
+    } else {
+        tile_cost(t)?
+    };
+    if t.is_water() && !world.bridge_at(i) {
+        return None;
+    }
     Some(if worn[i] { c * WORN_TENTHS / 10 } else { c })
 }
 
@@ -52,8 +61,8 @@ fn cost(world: &World, worn: &[bool], i: usize) -> Option<u32> {
 /// trodden line rather than turning one sharp corner; then by tile index.
 fn route(world: &World, worn: &[bool], from: u32, to: u32, max_nodes: u32) -> Option<Vec<u32>> {
     let (fi, ti) = (from as usize, to as usize);
-    cost(world, worn, fi)?;
-    cost(world, worn, ti)?;
+    cost(world, worn, fi, true)?;
+    cost(world, worn, ti, true)?;
     let w = world.width();
     // The cheapest step anywhere is a worn grass tile.
     let floor = tile_cost(terrarium_core::Terrain::Grass)? * WORN_TENTHS / 10;
@@ -88,7 +97,10 @@ fn route(world: &World, worn: &[bool], from: u32, to: u32, max_nodes: u32) -> Op
             return None;
         }
         for n in world.neighbors4(i as usize) {
-            let Some(c) = cost(world, worn, n) else {
+            if !world.step_ok(i as usize, n) {
+                continue;
+            }
+            let Some(c) = cost(world, worn, n, n == ti) else {
                 continue;
             };
             let ng = g[i as usize] + c;

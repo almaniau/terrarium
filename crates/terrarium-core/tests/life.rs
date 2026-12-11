@@ -257,7 +257,8 @@ fn elders_retire_and_are_unlinked() {
 
     next_day(&mut s, &cfg);
     assert!(s.villager(gone).is_none(), "elder still in town");
-    assert_eq!(s.villager(mate).unwrap().partner, None);
+    // Unlinked (the widow may pair again that same day change).
+    assert_ne!(s.villager(mate).unwrap().partner, Some(gone));
     assert!(s.buildings.iter().all(|b| !b.residents.contains(&gone)));
     assert!(s.chronicle.entries().any(|e| matches!(
         &e.event,

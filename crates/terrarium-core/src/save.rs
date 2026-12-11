@@ -23,7 +23,9 @@
 //! v7 (M5b) adds the mailbox (letters and the last gift day) and two
 //! chronicle events; the v6 body is frozen in `v6`. v8 (M7) adds neighbors
 //! (friendships with the player and open requests), two chronicle events,
-//! and three letter kinds; the v7 body is frozen in `v7`.
+//! and three letter kinds; the v7 body is frozen in `v7`. v9 (W1b) appends
+//! the cuts through the woods (one bit per tile) after the v8 body, whose
+//! shape is unchanged; v8 saves find their cuts afresh.
 
 use std::fs;
 use std::io::{self, Write};
@@ -46,7 +48,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 9;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -54,6 +56,7 @@ struct SaveRef<'a> {
     saved_at_unix: u64,
     sim: &'a SimState,
     player: &'a PlayerState,
+    woods_cut: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +107,14 @@ struct SaveV8 {
     player: PlayerState,
 }
 
+#[derive(Deserialize)]
+struct SaveV9 {
+    saved_at_unix: u64,
+    sim: SimState,
+    player: PlayerState,
+    woods_cut: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -135,6 +146,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         saved_at_unix,
         sim,
         player: &sim.player,
+        woods_cut: sim.world.woods_cut(),
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -230,6 +242,16 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
             let s: SaveV8 = postcard::from_bytes(body)?;
             let mut sim = s.sim;
             sim.player = s.player;
+            Loaded {
+                sim,
+                saved_at_unix: s.saved_at_unix,
+            }
+        }
+        9 => {
+            let s: SaveV9 = postcard::from_bytes(body)?;
+            let mut sim = s.sim;
+            sim.player = s.player;
+            sim.world.restore_woods_cut(&s.woods_cut);
             Loaded {
                 sim,
                 saved_at_unix: s.saved_at_unix,

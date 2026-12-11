@@ -225,7 +225,12 @@ fn terraform_never_strands_villagers_or_touches_the_camp() {
     }
     assert_eq!(s.world.terrain_at(s.camp.tile as usize), camp_terrain);
     for b in &s.buildings {
-        assert!(passable(&s.world, b.tile), "building {} flooded", b.id);
+        // A building now blocks its own tile, so ask only that it is dry.
+        assert!(
+            !s.world.terrain_at(b.tile as usize).is_water(),
+            "building {} flooded",
+            b.id
+        );
     }
 }
 

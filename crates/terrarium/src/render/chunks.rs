@@ -44,6 +44,8 @@ pub struct ChunkCache {
     painter: Option<Painter>,
     /// Reused for every bake: no per-bake allocation.
     scratch: Vec<u8>,
+    /// The same chunk with tree bodies, for the half and quarter sizes.
+    wooded: Vec<u8>,
     pub stats: ChunkStats,
 }
 
@@ -96,6 +98,7 @@ impl ChunkCache {
             frame: 0,
             painter: None,
             scratch: vec![0; CHUNK_BYTES],
+            wooded: vec![0; CHUNK_BYTES],
             stats: ChunkStats::default(),
         }
     }
@@ -142,8 +145,10 @@ impl ChunkCache {
                 if !(stale || wants_full) || baked >= budget {
                     continue;
                 }
-                painter.paint_chunk(world, paths, cx, cy, &mut self.scratch);
-                let half = lod::box_half(&self.scratch, CHUNK_PX, CHUNK_PX);
+                // Full size leaves the trees to sprites; the small sizes,
+                // where villagers are too small to hide, keep them baked.
+                painter.paint_chunk(world, paths, cx, cy, &mut self.scratch, &mut self.wooded);
+                let half = lod::box_half(&self.wooded, CHUNK_PX, CHUNK_PX);
                 let quarter = lod::box_half(&half, CHUNK_PX / 2, CHUNK_PX / 2);
                 if level == Level::Full {
                     upload(

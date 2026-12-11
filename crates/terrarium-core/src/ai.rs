@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
-use crate::path::{Pathfinder, passable, step_cost};
+use crate::path::{Pathfinder, beside, passable, step_cost};
 use crate::rng::SplitMix64;
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
@@ -233,7 +233,9 @@ pub fn update_needs(v: &mut Villager, ctx: &Ctx, nearby_others: bool) {
         0
     };
 
-    let in_hut = home_building(v, ctx.buildings).is_some_and(|b| b.tile == v.tile);
+    // Sleepers lie beside their hut (its own tile blocks), which is home.
+    let in_hut = home_building(v, ctx.buildings)
+        .is_some_and(|b| b.tile == v.tile || beside(ctx.world, v.tile, b.tile));
     if v.sleeping {
         let r = if in_hut {
             vc.sleep_restore_hut
@@ -404,9 +406,49 @@ fn begin(v: &mut Villager, action: Action, score: u32, target: Option<u32>) {
     v.path.clear();
 }
 
+/// Some tile beside `t` is open to stand on: a tree deep in the woods
+/// has none until its neighbors are felled.
+fn open_side(world: &World, t: u32) -> bool {
+    let (x, y) = world.xy(t as usize);
+    let (w, h) = (world.width() as i32, world.height() as i32);
+    (-1i32..=1).any(|dy| {
+        (-1i32..=1).any(|dx| {
+            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+            (dx, dy) != (0, 0)
+                && nx >= 0
+                && ny >= 0
+                && nx < w
+                && ny < h
+                && beside(world, world.idx(nx as u32, ny as u32) as u32, t)
+        })
+    })
+}
+
+/// The walk ends beside the target rather than on it: trees, rocks,
+/// bushes, building sites, homes, and stores are worked from next door.
+/// Only wandering and walking up to a friend end on the tile itself.
+pub fn approaches(action: Action, leg: Leg) -> bool {
+    leg == Leg::Camp
+        || matches!(
+            action,
+            Action::Eat
+                | Action::Forage
+                | Action::Chop
+                | Action::Quarry
+                | Action::Deliver
+                | Action::Build
+                | Action::Sleep
+        )
+}
+
 fn request_path(v: &mut Villager, to: u32, leg: Leg, ctx: &mut Ctx) {
     let from = v.path_origin();
-    if from == to {
+    let arrived = if approaches(v.task.action, leg) {
+        beside(ctx.world, from, to)
+    } else {
+        from == to
+    };
+    if arrived {
         v.task.stage = Stage::Walk(leg);
         return;
     }
@@ -454,7 +496,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             let found = ctx
                 .world
                 .nearest_offering(kind, v.tile, vc.search_radius, |t| {
-                    claims[t as usize] == 0 && !failed.contains(&t)
+                    claims[t as usize] == 0 && !failed.contains(&t) && open_side(ctx.world, t)
                 });
             let Some(t) = found else { return false };
             begin(v, a, s, Some(t));
@@ -798,7 +840,12 @@ pub fn process_paths(
             continue;
         }
         done += 1;
-        match pf.find(world, req.from, req.to, vc.path_max_nodes) {
+        let found = if approaches(v.task.action, leg) {
+            pf.find_beside(world, req.from, req.to, vc.path_max_nodes)
+        } else {
+            pf.find(world, req.from, req.to, vc.path_max_nodes)
+        };
+        match found {
             Some(p) => {
                 v.path = p;
                 v.task.stage = Stage::Walk(leg);

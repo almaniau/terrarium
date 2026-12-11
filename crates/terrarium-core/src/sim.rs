@@ -29,6 +29,27 @@ const SIM_SALT: u64 = 0x5133_D00D_0000_0001;
 const BAND_SALT: u64 = 0xBA4D_0000_0000_0002;
 const SPATIAL_CELL: u32 = 16;
 
+/// Mark the campfire (when `*synced` is None) and the buildings from
+/// `*synced` on as structures.
+fn mark_structures(
+    world: &mut World,
+    camp: &Camp,
+    buildings: &[Building],
+    synced: &mut Option<usize>,
+) {
+    let from = match *synced {
+        Some(n) => n.min(buildings.len()),
+        None => {
+            world.set_structure(camp.tile as usize, true);
+            0
+        }
+    };
+    for b in &buildings[from..] {
+        world.set_structure(b.tile as usize, true);
+    }
+    *synced = Some(buildings.len());
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimState {
     pub seed: u64,
@@ -78,6 +99,10 @@ struct Runtime {
     /// Ids of building sites at the start of the act phase, to notice which
     /// ones villagers finish this tick.
     sites: Vec<u32>,
+    /// Buildings already marked as structures in the world (buildings are
+    /// never removed, so a count is enough); None until the campfire is
+    /// marked too.
+    structures: Option<usize>,
 }
 
 impl Clone for Runtime {
@@ -380,10 +405,9 @@ impl SimState {
                 if player::terraform(&mut self.world, tile, raise, &protected, cfg) == 0 {
                     return Err(Rejection::NothingToChange);
                 }
-                // Walkability changed: cached paths may cross new water.
-                if let Some(pf) = self.rt.pf.as_mut() {
-                    pf.invalidate();
-                }
+                // Ledges, rivers, and the crossings over them follow the new
+                // land; the path cache drops itself on the change.
+                self.world.refresh_passage();
             }
             Command::PlantForest { tile } => {
                 let protected = self.protected_tiles(false);
@@ -784,8 +808,20 @@ impl SimState {
         Some(points)
     }
 
+    /// Mark the campfire and every building (sites too) as standing on its
+    /// tile, so nobody walks through them.
+    fn sync_structures(&mut self) {
+        mark_structures(
+            &mut self.world,
+            &self.camp,
+            &self.buildings,
+            &mut self.rt.structures,
+        );
+    }
+
     pub fn step(&mut self, cfg: &SimConfig) {
         self.ensure_runtime(cfg);
+        self.sync_structures();
         self.tick += 1;
         let t = &cfg.time;
         let cal = self.on_time_passed(self.tick - 1, cfg, false);
@@ -848,6 +884,12 @@ impl SimState {
                 pf,
             );
         }
+        mark_structures(
+            &mut self.world,
+            &self.camp,
+            &self.buildings,
+            &mut rt.structures,
+        );
         let build_need = camp::material_need(&self.buildings, &self.villagers, &cfg.buildings);
 
         let decide_every = u64::from(cfg.villagers.decide_every_ticks);
@@ -925,6 +967,7 @@ impl SimState {
             }
         }
         self.rt.sites = sites;
+        self.world.refresh_passage();
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -941,6 +984,8 @@ impl SimState {
         let mut h = Fnv64::new();
         h.bytes(&postcard::to_stdvec(self).expect("sim state always serializes"));
         h.bytes(&postcard::to_stdvec(&self.player).expect("player state always serializes"));
+        // Saved beside the sim from v9; the world's own hash is its land.
+        h.bytes(&self.world.woods_cut());
         h.finish()
     }
 }

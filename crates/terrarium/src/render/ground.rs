@@ -1,5 +1,6 @@
 //! The real world as ground for the cozy world kit (W1): terrain becomes kit
-//! ground, elevation becomes soft ledge levels, and worn paths become path
+//! ground, the world's ledge levels (from the sim's `passage`, so what is
+//! drawn is what blocks) become soft ledges, and worn paths become path
 //! ground. Render only: nothing here feeds the sim or its hash.
 
 use serde::Deserialize;
@@ -17,10 +18,6 @@ pub const MARGIN: u32 = 3;
 /// How the world is drawn, from `data/art/ground.ron`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct GroundRules {
-    /// Elevation cuts where the land steps up one ledge: three, rising.
-    pub levels: Vec<u8>,
-    /// Percent of forest tiles that hold a tree.
-    pub trees_pct: u8,
     /// Search budget for each worn path.
     pub path_nodes: u32,
     /// Seed for the kit's noise, the same for every chunk.
@@ -30,15 +27,6 @@ pub struct GroundRules {
 impl GroundRules {
     pub fn parse(text: &str) -> Result<GroundRules, String> {
         let r: GroundRules = ron::from_str(text).map_err(|e| format!("ground.ron: {e}"))?;
-        if r.levels.len() != 3 || !r.levels.is_sorted_by(|a, b| a < b) {
-            return Err(format!(
-                "ground.ron: levels must be 3 rising cuts: {:?}",
-                r.levels
-            ));
-        }
-        if r.trees_pct > 100 {
-            return Err(format!("ground.ron: trees_pct {} is over 100", r.trees_pct));
-        }
         if r.path_nodes == 0 {
             return Err("ground.ron: path_nodes must be above 0".into());
         }
@@ -62,29 +50,6 @@ pub fn ground_of(t: Terrain) -> Ground {
     }
 }
 
-/// The ledge level of a tile: 0 for water, else how many of the rules'
-/// cuts the tile's smoothed elevation (the mean of its 3 x 3 block) reaches.
-pub fn level_of(world: &World, rules: &GroundRules, x: u32, y: u32) -> u8 {
-    if world.terrain(x, y).is_water() {
-        return 0;
-    }
-    let (w, h) = (world.width() as i64, world.height() as i64);
-    let mut sum = 0u32;
-    for k in 0..9i64 {
-        let (a, b) = (
-            (i64::from(x) + k % 3 - 1).clamp(0, w - 1),
-            (i64::from(y) + k / 3 - 1).clamp(0, h - 1),
-        );
-        sum += u32::from(world.elevation_at(world.idx(a as u32, b as u32)));
-    }
-    let mean = sum / 9;
-    rules
-        .levels
-        .iter()
-        .filter(|&&cut| mean >= u32::from(cut))
-        .count() as u8
-}
-
 /// A block of the world's tiles as kit ground. Tiles outside the block
 /// answer as its nearest edge tile.
 pub struct WorldGround {
@@ -101,7 +66,7 @@ impl WorldGround {
     /// flag per world tile) laid on land that is not tilled.
     pub fn new(
         world: &World,
-        rules: &GroundRules,
+        _rules: &GroundRules,
         paths: &[bool],
         x0: i32,
         y0: i32,
@@ -118,7 +83,9 @@ impl WorldGround {
                 let t = world.terrain_at(i);
                 let worn = paths[i] && !t.is_water() && t != Terrain::Farmland;
                 ground.push(if worn { Ground::Path } else { ground_of(t) });
-                level.push(level_of(world, rules, tx, ty));
+                // A bridge carries its banks' level, but the river under it
+                // is drawn as water.
+                level.push(if t.is_water() { 0 } else { world.level_at(i) });
             }
         }
         WorldGround {
@@ -152,7 +119,8 @@ impl GroundMap for WorldGround {
 
 /// A digest of what a chunk's look depends on outside its own revision:
 /// the terrain and elevation of the tiles within [`MARGIN`] around it, and
-/// the worn paths on and around it. A crop growing inside a
+/// the worn paths, ramps, and bridges on and around it (crossings move
+/// when the land is reshaped anywhere, without touching the chunk). A crop growing inside a
 /// neighbor does not change it; the land rising at its border does.
 pub fn margin_key(world: &World, paths: &[bool], cx: u32, cy: u32) -> u64 {
     let (x0, y0) = (cx * CHUNK_SIZE, cy * CHUNK_SIZE);
@@ -169,6 +137,7 @@ pub fn margin_key(world: &World, paths: &[bool], cx: u32, cy: u32) -> u64 {
                 mix(u64::from(world.elevation_at(i)));
             }
             mix(u64::from(paths[i]));
+            mix(u64::from(world.crossing_at(i)));
         }
     }
     h
@@ -294,7 +263,9 @@ mod tests {
         let mut n = [0u64; 3];
         for i in 0..w.len() {
             let (x, y) = w.xy(i);
-            let l = w.level_at(i);
+            // A bridge stands at its banks' height; the river under it
+            // lies flat like all water.
+            let l = if w.bridge_at(i) { 0 } else { w.level_at(i) };
             assert!(l <= 3);
             assert_eq!(
                 all.level(x as i32, y as i32),

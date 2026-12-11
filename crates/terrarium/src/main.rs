@@ -134,6 +134,10 @@ struct Args {
     zoom: Option<f32>,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
+    /// `--scene cottage|world`: which style sample.
+    art_scene: Option<art::world_sample::SampleScene>,
+    /// `--season spring|summer|autumn|winter` for the world sample.
+    art_season: Option<terrarium_core::time::Season>,
     /// `--light day|gold|night` for the style sample.
     art_light: Option<art::preview::Light>,
 }
@@ -1063,6 +1067,19 @@ mod tests {
         assert!(parse("--light noon").is_err());
         assert!(parse("--at soon").is_err());
         assert!(parse("--art-shot").is_err());
+    }
+
+    #[test]
+    fn sample_scene_and_season_flags() {
+        use art::world_sample::SampleScene;
+        use terrarium_core::time::Season;
+        let a = parse("--art-shot w.png --scene world --season autumn").unwrap();
+        assert_eq!(a.art_scene, Some(SampleScene::World));
+        assert_eq!(a.art_season, Some(Season::Autumn));
+        assert_eq!(parse("").unwrap().art_scene, None);
+        assert!(parse("--scene").is_err());
+        assert!(parse("--scene castle").is_err());
+        assert!(parse("--season monsoon").is_err());
     }
 
     #[test]

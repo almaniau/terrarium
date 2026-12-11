@@ -8,6 +8,7 @@ use terrarium_core::villager::{Good, STEP, Villager};
 use terrarium_core::{SimConfig, SimState};
 
 use crate::camera::Camera;
+use crate::diorama::NewsMark;
 
 /// Sprite units per tile (sprites are designed on an 8x8 grid).
 const UNITS: f32 = 8.0;
@@ -38,6 +39,8 @@ const DOOR: Color = Color::new(0.38, 0.24, 0.16, 1.0);
 const WOOD: Color = Color::new(0.52, 0.34, 0.20, 1.0);
 const STONE: Color = Color::new(0.66, 0.66, 0.64, 1.0);
 const BERRY: Color = Color::new(0.80, 0.22, 0.34, 1.0);
+const MAILBOX: Color = Color::new(0.30, 0.46, 0.70, 1.0);
+const FLAG: Color = Color::new(0.90, 0.20, 0.18, 1.0);
 const SELECT: Color = Color::new(1.0, 0.92, 0.30, 1.0);
 const BARN: Color = Color::new(0.66, 0.24, 0.20, 1.0);
 const BARN_DARK: Color = Color::new(0.46, 0.16, 0.14, 1.0);
@@ -355,6 +358,45 @@ pub fn draw_lights(sim: &SimState, cam: &Camera, screen: Vec2, darkness: f32) {
         .filter(|b| b.complete() && b.kind == BuildingKind::Hut)
     {
         glow(tile_center(b.tile, w) + vec2(0.0, 0.2), 1.2, 0.8);
+    }
+}
+
+/// Signs at the camp that something is waiting: a mailbox with its flag up
+/// for unread letters, a twinkle for the daily gift. Drawn after the night
+/// tint so they stay readable from across the desktop.
+pub fn draw_news(sim: &SimState, marks: &[NewsMark], cam: &Camera, screen: Vec2, t: f64) {
+    if marks.is_empty() {
+        return;
+    }
+    let camp = tile_center(sim.camp.tile, sim.world.width());
+    let (min, max) = cam.visible_world(screen);
+    if !visible(camp, min, max) {
+        return;
+    }
+    for mark in marks {
+        match mark {
+            NewsMark::Mail => {
+                let s = Sprite::at(camp + vec2(-1.6, -1.2), cam, screen);
+                s.rect(3.5, 3.0, 1.0, 5.0, WOOD);
+                s.rect(2.0, 2.0, 4.0, 2.5, MAILBOX);
+                // The flag lifts and dips a little, like it is waving.
+                let lift = (t * 3.0).sin() as f32 * 0.4;
+                s.rect(5.5, -0.5 + lift, 0.6, 3.0, WOOD);
+                s.rect(6.1, -0.5 + lift, 2.0, 1.4, FLAG);
+            }
+            NewsMark::Gift => {
+                let p = cam.world_to_screen(camp + vec2(1.3, -1.3), screen);
+                let pulse = 0.65 + 0.35 * (t * 2.5).sin() as f32;
+                let r = cam.scale * 0.4 * (0.8 + 0.2 * pulse);
+                let c = Color::new(1.0, 0.88, 0.40, pulse);
+                let thick = (cam.scale * 0.08).max(1.0);
+                draw_line(p.x - r, p.y, p.x + r, p.y, thick, c);
+                draw_line(p.x, p.y - r, p.x, p.y + r, thick, c);
+                let d = r * 0.45;
+                draw_line(p.x - d, p.y - d, p.x + d, p.y + d, thick * 0.6, c);
+                draw_line(p.x - d, p.y + d, p.x + d, p.y - d, thick * 0.6, c);
+            }
+        }
     }
 }
 

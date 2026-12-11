@@ -44,8 +44,9 @@ impl Camera {
     }
 
     /// Ease toward `target` at `rate` per second.
-    pub fn glide(&mut self, _target: Vec2, _dt: f32, _rate: f32) {
-        todo!()
+    pub fn glide(&mut self, target: Vec2, dt: f32, rate: f32) {
+        let k = 1.0 - (-rate * dt.max(0.0)).exp();
+        self.center += (target - self.center) * k;
     }
 
     /// Zoom by `factor`, keeping the world point under `cursor` fixed.

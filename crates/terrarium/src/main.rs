@@ -32,6 +32,7 @@ use camera::{Camera, CameraController};
 use clock::SimClock;
 use debug::DebugOverlay;
 use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
+use diorama::Diorama;
 use font::Font;
 use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
@@ -62,6 +63,8 @@ const CATCH_UP_FRAME: Duration = Duration::from_millis(12);
 const CATCH_UP_FRAME_DESKTOP: Duration = Duration::from_millis(50);
 const COVER_CHECK_EVERY: Duration = Duration::from_millis(500);
 const BATTERY_CHECK_EVERY: Duration = Duration::from_secs(30);
+/// Villagers the desktop view may drift to, spread across the population.
+const DIORAMA_VILLAGERS: usize = 8;
 const DESKTOP_REFUSED: &str = "The desktop could not host the world, so it stays a window.";
 /// Simulated ticks per catch-up chunk (the frame budget is checked between
 /// chunks).
@@ -392,6 +395,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         (sim.camp.tile / w) as f32 + 0.5,
     );
     let mut camera = Camera::new(camp, START_SCALE);
+    // The desktop has its own view, so playing picks up where you left off.
+    let mut desk_camera = camera;
+    let mut diorama = Diorama::new(random_seed());
     let mut controller = CameraController::default();
     let mut chunks = ChunkCache::new(&sim.world);
     let mut pacer = FramePacer::new();
@@ -533,6 +539,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         }
 
         if window.renders() {
+            let playing = desk.mode() == Mode::Play;
             let screen = vec2(screen_width(), screen_height());
             let s = ui::ui_scale(screen_dpi_scale());
             let alpha = clock.alpha();
@@ -760,6 +767,26 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 camera.clamp_to(world_size);
             }
 
+            if !playing {
+                let alpha = clock.alpha();
+                let w = sim.world.width();
+                let at = |tile: u32| vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
+                let mut spots = vec![at(sim.camp.tile)];
+                spots.extend(sim.buildings.iter().map(|b| at(b.tile)));
+                let step = (sim.villagers.len() / DIORAMA_VILLAGERS).max(1);
+                spots.extend(
+                    sim.villagers
+                        .iter()
+                        .step_by(step)
+                        .take(DIORAMA_VILLAGERS)
+                        .map(|v| entities::villager_pos(v, w, alpha)),
+                );
+                if let Some(target) = diorama.target(get_time(), &spots) {
+                    desk_camera.glide(target, get_frame_time(), diorama::GLIDE_RATE);
+                    desk_camera.clamp_to(world_size);
+                }
+            }
+            let view = if playing { camera } else { desk_camera };
             clear_background(sea);
             let budget = if first_frame {
                 u32::MAX
@@ -767,15 +794,15 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 BAKES_PER_FRAME
             };
             let cal = sim.calendar(&cfg);
-            chunks.update(&sim.world, cal.season, &camera, screen, budget);
-            chunks.draw(&camera, screen);
+            chunks.update(&sim.world, cal.season, &view, screen, budget);
+            chunks.draw(&view, screen);
             let t = get_time();
             let selection = Selection {
                 villager: selected,
                 building: selected_building,
             };
-            entities::draw(&sim, &cfg, &camera, screen, alpha, selection, t);
-            targeting::draw_effects(&sim, &camera, screen);
+            entities::draw(&sim, &cfg, &view, screen, alpha, selection, t);
+            targeting::draw_effects(&sim, &view, screen);
 
             let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
             if darkness > 0.0 {
@@ -786,10 +813,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     screen.y,
                     Color::new(0.04, 0.06, 0.18, darkness * NIGHT_ALPHA),
                 );
-                entities::draw_lights(&sim, &camera, screen, darkness);
+                entities::draw_lights(&sim, &view, screen, darkness);
             }
+            let marks = diorama::news_marks(sim.mailbox.unread(), sim.gift_ready(&cfg));
+            entities::draw_news(&sim, &marks, &view, screen, t);
 
-            let playing = desk.mode() == Mode::Play;
             let mouse = Vec2::from(mouse_position());
             if playing
                 && !layout.contains(mouse)

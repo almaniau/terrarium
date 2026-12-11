@@ -18,14 +18,39 @@ pub struct Diorama {
 }
 
 impl Diorama {
-    pub fn new(_seed: u64) -> Self {
-        todo!()
+    pub fn new(seed: u64) -> Self {
+        Self {
+            target: None,
+            chosen_at: 0.0,
+            last: None,
+            rng: SplitMix64::new(seed),
+        }
     }
 
     /// The spot to look at now. The first spot (the camp) comes first;
     /// after `DWELL_S` a different spot is picked from `spots`.
-    pub fn target(&mut self, _now: f64, _spots: &[Vec2]) -> Option<Vec2> {
-        todo!()
+    pub fn target(&mut self, now: f64, spots: &[Vec2]) -> Option<Vec2> {
+        let due = self.target.is_none() || now - self.chosen_at >= DWELL_S;
+        if due && !spots.is_empty() {
+            let i = match self.last {
+                None => 0,
+                Some(_) if spots.len() == 1 => 0,
+                Some(last) => {
+                    // Any spot but the last one, evenly.
+                    let others = spots.len() as u64 - u64::from(last < spots.len());
+                    let pick = (self.rng.next_u64() % others) as usize;
+                    if last < spots.len() && pick >= last {
+                        pick + 1
+                    } else {
+                        pick
+                    }
+                }
+            };
+            self.target = Some(spots[i]);
+            self.last = Some(i);
+            self.chosen_at = now;
+        }
+        self.target
     }
 }
 
@@ -38,8 +63,15 @@ pub enum NewsMark {
     Gift,
 }
 
-pub fn news_marks(_unread: usize, _gift_ready: bool) -> Vec<NewsMark> {
-    todo!()
+pub fn news_marks(unread: usize, gift_ready: bool) -> Vec<NewsMark> {
+    let mut marks = Vec::new();
+    if unread > 0 {
+        marks.push(NewsMark::Mail);
+    }
+    if gift_ready {
+        marks.push(NewsMark::Gift);
+    }
+    marks
 }
 
 #[cfg(test)]

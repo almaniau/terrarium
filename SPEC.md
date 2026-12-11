@@ -2,9 +2,11 @@
 
 ## 1. Vision
 
-A lightweight, native desktop god-game. The player is NOT a character in the world. The player is an unseen overseer who shapes conditions (land, resources, weather, gifts) while autonomous villagers live, build, and grow a civilization on their own.
+A living desktop. The world is the player's wallpaper: villagers live, build, and grow on the desktop all day, in real time, at almost no cost to the machine. A hotkey or the tray icon brings it forward to play; Esc sends it back.
 
-Inspirations: Animal Crossing (persistent real-time world, slow daily growth, cozy tone, reasons to check in daily) and Civilization (settlements, tech eras, expansion). The world must feel alive and keep developing across days and weeks of play.
+The player is NOT a character in the world. The player is an unseen overseer who shapes conditions (land, resources, weather, gifts) while autonomous villagers live on their own and, over time, become neighbors with personalities, friendships, and requests.
+
+Inspirations: cozy real-time life sims (persistent world on the real clock, slow daily growth, seasonal critters and festivals, letters, decorating, reasons to check in daily). Genre mechanics only: every name, character, item, currency, and piece of art is original. The world must feel alive and keep developing across days and weeks.
 
 ## 2. Hard constraints
 
@@ -12,7 +14,7 @@ Inspirations: Animal Crossing (persistent real-time world, slow daily growth, co
 |---|---|
 | Platform | Native desktop app, single executable, runs offline. Must build on Windows, macOS, and Linux. |
 | Performance | Idle CPU under 5% on a mid-range laptop. RAM under 150 MB at 500 villagers. Launch to playable under 2 seconds. |
-| Frame pacing | Render capped at 60 FPS. Drop to 5 FPS when the window is unfocused. Fully pause rendering when minimized (simulation keeps ticking at low rate). |
+| Frame pacing | Playing: capped at 60 FPS, 5 FPS unfocused, no rendering when minimized. On the desktop: 15 FPS (5 on battery, both set in `settings.ron`), and no rendering while a window covers the desktop or drawing is paused from the tray. The simulation keeps ticking in every state. |
 | Simulation | Fixed-timestep simulation, decoupled from rendering. Deterministic given a seed (same seed + same player actions = same world). |
 | Size | Release binary under 30 MB. No runtime installs required for the player. |
 | Assets | All art generated procedurally or drawn in code (tiles, sprites as simple shapes/pixel patterns). No third-party or copyrighted assets. |
@@ -32,9 +34,9 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 
 1. World is procedurally generated from a seed: terrain (water, sand, grass, forest, hills, mountains), rivers, resource deposits.
 2. A small band of villagers spawns. They run on their own needs-based AI.
-3. The player observes, zooms, pans, and intervenes with "influence" (a regenerating resource).
-4. Villagers gather, build, farm, reproduce, form settlements, discover tech, and expand.
-5. The world keeps evolving in real time. Coming back after a break shows visible change.
+3. The world lives on the desktop. A slow camera drifts between the camp, buildings, and villagers. Signs in the world say when something is waiting: a mailbox flag for unread letters, a twinkle for the daily gift.
+4. When the player wants to, a hotkey brings the world forward. They read letters, claim the gift, inspect villagers, and intervene with "influence" (a regenerating resource). Esc sends it back to the desktop.
+5. The world keeps evolving in real time. Glancing at the desktop shows small changes; coming back after a break shows visible ones.
 
 ## 5. Systems
 
@@ -61,8 +63,8 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 ### 5.4 Settlements and progression
 - Settlement tiers: Camp, Hamlet, Village, Town, City. Unlocked by population and buildings.
 - Buildings placed by villagers (not the player): huts, farms, storehouses, workshops, wells, roads, walls, temples, markets.
-- Tech eras: Stone, Bronze, Iron, Medieval, Early Industrial. Discovery driven by population, specialized workers, and resources.
-- Multiple settlements can emerge and trade. Late game: optional rivalry or alliance between settlements.
+- One cozy town, not an empire: the population is capped at about 12 to 16 neighbors (M7), so each one is known by name. Tech eras, multiple settlements, and trade are out (decided when M6 was replanned).
+- Cozy rating (M9): 1 to 5 stars from decorations, variety, and happiness; it draws move-ins, and unhappy neighbors may move out with a letter.
 
 ### 5.5 Player influence (no avatar)
 Spend influence points (regenerate over time, more with population) on:
@@ -84,7 +86,9 @@ No direct control of villagers. Influence nudges; villagers decide.
 
 ## 6. UI and controls
 
-- Camera: mouse drag or WASD to pan, scroll to zoom, double-click to center.
+- Desktop (M6): on Windows the game window becomes part of the desktop, below the icons, covering the primary monitor. It shows only the world (no panels). `settings.ron` beside the save sets where it starts (`Wallpaper` or `Window`), the hotkey (default Ctrl+Alt+T), the desktop and battery frame rates, and autostart (off unless turned on). `--window` and `--wallpaper` override the start for one run. Other systems, or a desktop that refuses the window, fall back to a normal window.
+- Switching: the hotkey or a left click on the tray icon opens the game as a normal window where it was last; the hotkey, Esc with nothing left to close, or the close button sends it back. The tray menu has Play, Pause or Resume drawing, and Quit. If the hotkey is taken by another program, a notice says so.
+- Camera: mouse drag or WASD to pan, scroll to zoom, double-click to center. The desktop has its own drifting camera, so playing resumes the player's view.
 - Click a villager or building to inspect (small side panel).
 - Bottom bar: influence powers. Top bar: date, season, population, era, influence, mail.
 - Speed controls: pause, 1x, 2x, 4x, for developers only (`--dev`).
@@ -123,8 +127,11 @@ tests/
 3. **M3 Player:** influence system and first 5 powers.
 4. **M4 Growth:** settlements and tiers, more buildings, births/deaths, chronicle.
 5. **M5 Persistence:** real-time clock, offline catch-up, "While you were away" summary.
-6. **M6 Civilization:** tech eras, multiple settlements, trade, events.
-7. **M7 Polish:** balance pass, performance pass against Section 2 targets, release builds for all 3 OSes.
+6. **M6 Living desktop:** wallpaper mode, desktop and covered frame pacing, diorama camera, in-world news signs, hotkey and tray, `settings.ron`, opt-in autostart.
+7. **M7 Neighbors:** population cap of about 12 to 16, original personalities, friendship hearts, daily chatter, requests the player fulfills with powers, villager letters; elders retire with a farewell letter.
+8. **M8 Seasons:** critters and field notes by real month, hour, and weather; rain, snow, rainbows, shooting stars; festivals on real dates; a weekly traveler.
+9. **M9 Cozy town:** decorating paid with influence, cozy stars, move-ins and move-outs.
+10. **M10 Polish and release:** first-run welcome, balance, optional ambient sound, performance against Section 2, release builds for all 3 OSes.
 
 ## 10. Quality gates (every milestone)
 
@@ -141,4 +148,7 @@ Multiplayer, mods, combat simulation, 3D, audio beyond simple optional ambient s
 
 - Default world size and day length (balance vs. performance). Day length: decided in M5, one real day.
 - Whether offline catch-up should be capped harder to keep launch time under 2 seconds. Decided in M5b: no hard cap; the world is drawn at once behind a catch-up progress screen with Skip, so the player is never stuck waiting.
-- Whether to add an optional "desktop companion" mode (small always-on-top window) after v1.
+- Desktop companion mode: superseded in M6 by the living desktop (the world is the wallpaper).
+- Which monitor the desktop uses on multi-monitor setups: M6 uses the primary monitor; a `settings.ron` choice can follow.
+- Restarting Explorer destroys the desktop window the game lives in (speculative, not yet tested); M10 should detect and recover from it.
+- Wallpaper mode on macOS and Linux: not in M6 (they start as a window); revisit in M10.

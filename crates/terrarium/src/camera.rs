@@ -40,7 +40,12 @@ impl Camera {
     /// Ease the view toward `target` (follow-cam). Frame-rate independent
     /// and never overshoots.
     pub fn follow(&mut self, target: Vec2, dt: f32) {
-        let k = 1.0 - (-FOLLOW_RATE * dt.max(0.0)).exp();
+        self.glide(target, dt, FOLLOW_RATE);
+    }
+
+    /// Ease toward `target` at `rate` per second.
+    pub fn glide(&mut self, target: Vec2, dt: f32, rate: f32) {
+        let k = 1.0 - (-rate * dt.max(0.0)).exp();
         self.center += (target - self.center) * k;
     }
 
@@ -193,6 +198,26 @@ impl CameraController {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn glide_is_slower_than_follow_and_frame_rate_independent() {
+        let target = vec2(100.0, 0.0);
+        let mut slow = Camera::new(Vec2::ZERO, 20.0);
+        slow.glide(target, 1.0, 0.25);
+        let mut fast = Camera::new(Vec2::ZERO, 20.0);
+        fast.follow(target, 1.0);
+        assert!(
+            slow.center.x > 10.0 && slow.center.x < 30.0,
+            "{}",
+            slow.center.x
+        );
+        assert!(fast.center.x > slow.center.x);
+        let mut stepped = Camera::new(Vec2::ZERO, 20.0);
+        for _ in 0..15 {
+            stepped.glide(target, 1.0 / 15.0, 0.25);
+        }
+        assert!((stepped.center.x - slow.center.x).abs() < 0.01);
+    }
+
     use super::*;
 
     #[test]

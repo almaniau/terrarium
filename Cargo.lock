@@ -707,6 +707,8 @@ dependencies = [
  "dirs",
  "macroquad",
  "memory-stats",
+ "ron",
+ "serde",
  "terrarium-core",
  "windows-sys 0.59.0",
 ]

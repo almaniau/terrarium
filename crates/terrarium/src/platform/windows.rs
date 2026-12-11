@@ -1,14 +1,30 @@
+use std::ptr::{null, null_mut};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetForegroundWindow, GetSystemMetrics, IsIconic, IsWindowVisible,
-    SM_CXSCREEN, SM_CYSCREEN,
+    EnumThreadWindows, EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
+    GetClassNameW, GetForegroundWindow, GetParent, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, HWND_BOTTOM, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA,
+    SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CHILD, WS_EX_LAYERED,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
+
+use crate::desktop::{Foreground, Rect};
 
 /// Cached handle of the game window. miniquad creates it on the main thread
 /// and does not expose it, so we find it once by enumerating that thread's
@@ -73,4 +89,290 @@ pub fn initial_window_size(logical_w: i32, logical_h: i32) -> (i32, i32) {
     };
     let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
     super::fit_window(logical_w, logical_h, scale, screen)
+}
+
+/// Where the window was as a normal window, to go back there on detach.
+static NORMAL_RECT: Mutex<Option<RECT>> = Mutex::new(None);
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn class_of(h: HWND) -> String {
+    let mut buf = [0u16; 64];
+    // SAFETY: buffer and length match.
+    let n = unsafe { GetClassNameW(h, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+unsafe extern "system" fn find_classic_workerw(hwnd: HWND, out: LPARAM) -> i32 {
+    let dv = wide("SHELLDLL_DefView");
+    let ww = wide("WorkerW");
+    // SAFETY: `out` points at the HWND slot owned by `classic_workerw`.
+    unsafe {
+        if !FindWindowExW(hwnd, null_mut(), dv.as_ptr(), null()).is_null() {
+            *(out as *mut HWND) = FindWindowExW(null_mut(), hwnd, ww.as_ptr(), null());
+            return 0;
+        }
+    }
+    1
+}
+
+/// The desktop window to live in and the sibling to sit just below, if any.
+/// Windows 11 24H2 and later keep the icons view inside Progman; older
+/// builds put it in a top-level WorkerW and paint the wallpaper in the
+/// WorkerW after it.
+fn desktop_host() -> Option<(HWND, HWND)> {
+    let pm = wide("Progman");
+    let dv = wide("SHELLDLL_DefView");
+    // SAFETY: plain Win32 lookups; strings outlive the calls.
+    unsafe {
+        let progman = FindWindowW(pm.as_ptr(), null());
+        if progman.is_null() {
+            return None;
+        }
+        // Ask Progman to create the wallpaper worker windows.
+        let mut res = 0usize;
+        SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 1000, &mut res);
+        SendMessageTimeoutW(progman, 0x052C, 0, 0, SMTO_NORMAL, 1000, &mut res);
+        let defview = FindWindowExW(progman, null_mut(), dv.as_ptr(), null());
+        if !defview.is_null() {
+            return Some((progman, defview));
+        }
+        let mut worker: HWND = null_mut();
+        EnumWindows(
+            Some(find_classic_workerw),
+            &mut worker as *mut HWND as LPARAM,
+        );
+        (!worker.is_null()).then_some((worker, null_mut()))
+    }
+}
+
+fn primary_rect() -> RECT {
+    // SAFETY: no pointer arguments.
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    }
+}
+
+/// Move the game window into the desktop, covering the primary monitor.
+/// False when the desktop cannot host it; the window is then unchanged.
+pub fn attach_to_desktop() -> bool {
+    let Some(me) = game_hwnd() else {
+        return false;
+    };
+    let Some((parent, below)) = desktop_host() else {
+        return false;
+    };
+    let r = primary_rect();
+    // SAFETY: valid window handles; style values are plain integers.
+    unsafe {
+        if GetParent(me).is_null() {
+            let mut now = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(me, &mut now) != 0 && IsIconic(me) == 0 {
+                *NORMAL_RECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
+            }
+        }
+        let style = GetWindowLongPtrW(me, GWL_STYLE);
+        let style = (style & !((WS_OVERLAPPEDWINDOW | WS_POPUP) as isize)) | WS_CHILD as isize;
+        SetWindowLongPtrW(me, GWL_STYLE, style);
+        // A plain child of Progman never reaches the screen on 24H2; a
+        // layered one at full opacity does.
+        let ex = GetWindowLongPtrW(me, GWL_EXSTYLE) | WS_EX_LAYERED as isize;
+        SetWindowLongPtrW(me, GWL_EXSTYLE, ex);
+        SetLayeredWindowAttributes(me, 0, 255, LWA_ALPHA);
+        if SetParent(me, parent).is_null() || GetParent(me) != parent {
+            detach_from_desktop();
+            return false;
+        }
+        let mut origin = POINT {
+            x: r.left,
+            y: r.top,
+        };
+        ScreenToClient(parent, &mut origin);
+        let after = if below.is_null() { HWND_BOTTOM } else { below };
+        SetWindowPos(
+            me,
+            after,
+            origin.x,
+            origin.y,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+        ) != 0
+    }
+}
+
+/// Bring the game window back as a normal, focused window where it was.
+pub fn detach_from_desktop() {
+    let Some(me) = game_hwnd() else {
+        return;
+    };
+    let rect = NORMAL_RECT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|| {
+            let (w, h) = initial_window_size(1280, 720);
+            let s = primary_rect();
+            let (x, y) = ((s.right - w) / 2, (s.bottom - h) / 2);
+            RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            }
+        });
+    // SAFETY: valid window handle; style values are plain integers.
+    unsafe {
+        SetParent(me, null_mut());
+        let ex = GetWindowLongPtrW(me, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize);
+        SetWindowLongPtrW(me, GWL_EXSTYLE, ex);
+        let style = GetWindowLongPtrW(me, GWL_STYLE);
+        let style = (style & !(WS_CHILD as isize)) | WS_OVERLAPPEDWINDOW as isize;
+        SetWindowLongPtrW(me, GWL_STYLE, style);
+        SetWindowPos(
+            me,
+            HWND_TOP,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
+    }
+    raise_window();
+}
+
+/// Restore and focus the game window.
+pub fn raise_window() {
+    if let Some(me) = game_hwnd() {
+        // SAFETY: valid window handle.
+        unsafe {
+            if IsIconic(me) != 0 {
+                ShowWindow(me, SW_RESTORE);
+            }
+            SetForegroundWindow(me);
+        }
+    }
+}
+
+/// The window in front, or None when nothing is.
+pub fn foreground() -> Option<Foreground> {
+    // SAFETY: plain Win32 queries on a handle the system just gave us.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return None;
+        }
+        let shell = game_hwnd() == Some(fg)
+            || matches!(
+                class_of(fg).as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            );
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetWindowRect(fg, &mut r);
+        Some(Foreground {
+            rect: Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            },
+            maximized: IsZoomed(fg) != 0,
+            shell,
+        })
+    }
+}
+
+pub fn monitor_rect() -> Rect {
+    let r = primary_rect();
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+pub fn on_battery() -> bool {
+    // SAFETY: the struct is plain data written by the call.
+    unsafe {
+        let mut s: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0
+    }
+}
+
+/// Make the per-user Run entry match `enabled`: present with `command`, or
+/// gone. Touches the registry only when it differs.
+pub fn sync_autostart(enabled: bool, command: &str) -> Result<(), String> {
+    let path = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let name = wide("Terrarium");
+    // SAFETY: the key handle is opened and closed here; buffers and their
+    // byte lengths match.
+    unsafe {
+        let mut key: HKEY = null_mut();
+        let r = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            path.as_ptr(),
+            0,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
+            &mut key,
+        );
+        if r != ERROR_SUCCESS {
+            return Err(format!("could not open the Run key (error {r})"));
+        }
+        let mut buf = [0u16; 2048];
+        let mut bytes = (buf.len() * 2) as u32;
+        let mut kind = 0u32;
+        let present = RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            null(),
+            &mut kind,
+            buf.as_mut_ptr().cast(),
+            &mut bytes,
+        ) == ERROR_SUCCESS;
+        let current = present.then(|| {
+            let n = (bytes as usize / 2).min(buf.len());
+            String::from_utf16_lossy(&buf[..n])
+                .trim_end_matches('\0')
+                .to_owned()
+        });
+        let r = match (enabled, current) {
+            (true, Some(c)) if c == command => ERROR_SUCCESS,
+            (true, _) => {
+                let v = wide(command);
+                RegSetValueExW(
+                    key,
+                    name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    v.as_ptr().cast(),
+                    (v.len() * 2) as u32,
+                )
+            }
+            (false, Some(_)) => RegDeleteValueW(key, name.as_ptr()),
+            (false, None) => ERROR_SUCCESS,
+        };
+        RegCloseKey(key);
+        if r == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(format!("could not update the Run key (error {r})"))
+        }
+    }
 }

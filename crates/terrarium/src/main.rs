@@ -4,11 +4,14 @@ mod bench;
 mod camera;
 mod clock;
 mod debug;
+mod desktop;
+mod diorama;
 mod font;
 mod naming;
 mod pacing;
 mod platform;
 mod render;
+mod settings;
 mod story;
 mod targeting;
 mod ui;
@@ -28,12 +31,16 @@ use terrarium_core::{SimConfig, SimState};
 use camera::{Camera, CameraController};
 use clock::SimClock;
 use debug::DebugOverlay;
+use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
+use diorama::Diorama;
 use font::Font;
 use naming::{NameEntry, NameTarget};
-use pacing::FramePacer;
+use pacing::{FramePacer, WallpaperView};
+use platform::{DesktopLink, Signal};
 use render::ChunkCache;
 use render::entities::{self, Selection};
 use render::paint::{DEEP, icon_rgba};
+use settings::Settings;
 use targeting::Targeting;
 use terrarium_core::player::POWERS;
 use ui::{HudState, Layout, Modal, SPEEDS, Ui, UiAction, browse, card_due};
@@ -51,6 +58,14 @@ const KEEP_UP_EXTRA: u32 = 20;
 const KEEP_UP_GAP_SECONDS: u64 = 60;
 /// Time a frame spends catching up, so the progress screen stays live.
 const CATCH_UP_FRAME: Duration = Duration::from_millis(12);
+/// On the desktop nobody is waiting on input, so catching up may use more of
+/// each (rarer) frame.
+const CATCH_UP_FRAME_DESKTOP: Duration = Duration::from_millis(50);
+const COVER_CHECK_EVERY: Duration = Duration::from_millis(500);
+const BATTERY_CHECK_EVERY: Duration = Duration::from_secs(30);
+/// Villagers the desktop view may drift to, spread across the population.
+const DIORAMA_VILLAGERS: usize = 8;
+const DESKTOP_REFUSED: &str = "The desktop could not host the world, so it stays a window.";
 /// Simulated ticks per catch-up chunk (the frame budget is checked between
 /// chunks).
 const CATCH_UP_CHUNK: u64 = 64;
@@ -70,19 +85,24 @@ const START_SCALE: f32 = 20.0;
 
 const USAGE: &str = "\
 usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
-                 [--bench [TICKS]] [--villagers N]
+                 [--window | --wallpaper] [--bench [TICKS]] [--villagers N]
   --seed N        world seed for a new world (ignored when a save is loaded)
   --new           start a new world; an existing save is kept as <save>.replaced-<unix time>
   --southern      a new world follows southern hemisphere seasons
   --dev           developer controls: pause and 2x/4x speed (the world then
                   runs ahead of your clock until real time catches up)
   --save PATH     save file location (default: <user data dir>/Terrarium/world.sav)
+  --window        start as a normal window this time
+  --wallpaper     start on the desktop this time (Windows)
   --bench [TICKS] headless benchmark, default 36000 ticks; prints timings and exits
   --villagers N   population for --bench (default 500)
 controls: WASD/arrows or drag to pan, wheel to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
           pause, 1/2/3 for 1x/2x/4x speed)
+desktop:  Ctrl+Alt+T (set in settings.ron) or the tray icon switches between
+          the desktop and playing; Esc or the close button goes back to the
+          desktop; quit from the tray menu
 powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
           8 send traveler; aimed powers: click to use (Shift+click lowers
           land), right-click or Esc to stop";
@@ -96,6 +116,8 @@ struct Args {
     bench_villagers: Option<u32>,
     southern: bool,
     dev: bool,
+    /// `--window` or `--wallpaper`: overrides the settings for this run.
+    start_in: Option<settings::StartMode>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -110,6 +132,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--new" => a.new_world = true,
             "--southern" => a.southern = true,
             "--dev" => a.dev = true,
+            "--window" => a.start_in = Some(settings::StartMode::Window),
+            "--wallpaper" => a.start_in = Some(settings::StartMode::Wallpaper),
             "--save" => a.save = Some(it.next().ok_or("--save needs a path")?.into()),
             "--bench" => {
                 a.bench_ticks = Some(DEFAULT_BENCH_TICKS);
@@ -298,6 +322,35 @@ fn modal_view(
     (None, Vec::new(), None)
 }
 
+/// Carry out a mode change. True when the game should quit.
+fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f64)>) -> bool {
+    match effect {
+        Effect::None => false,
+        Effect::Attach => {
+            if platform::attach_to_desktop() {
+                false
+            } else {
+                *notice = Some((DESKTOP_REFUSED.into(), get_time() + NOTICE_SECONDS));
+                let next = desk.handle(DeskEvent::AttachFailed);
+                apply(next, desk, notice)
+            }
+        }
+        Effect::Detach => {
+            platform::detach_from_desktop();
+            // A message that arrived while on the desktop is shown afresh.
+            if let Some((_, until)) = notice.as_mut() {
+                *until = get_time() + NOTICE_SECONDS;
+            }
+            false
+        }
+        Effect::Raise => {
+            platform::raise_window();
+            false
+        }
+        Effect::Quit => true,
+    }
+}
+
 /// Open the newest letter and mark it read.
 fn open_newest(sim: &mut SimState) -> Option<usize> {
     let i = sim.mailbox.len().checked_sub(1)?;
@@ -314,6 +367,32 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     // Message and the time it disappears.
     let mut notice = first_notice.map(|n| (n, get_time() + NOTICE_SECONDS));
 
+    let settings_path = settings::path_beside(&save_path);
+    let (settings, settings_note) = Settings::load(&settings_path);
+    if !settings_path.exists() {
+        // Write the defaults so they can be edited by hand.
+        if let Err(e) = settings.save(&settings_path) {
+            eprintln!("settings: could not write {}: {e}", settings_path.display());
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let command = settings::autostart_command(&exe, args.save.as_deref());
+        if let Err(e) = platform::sync_autostart(settings.autostart, &command) {
+            eprintln!("autostart: {e}");
+        }
+    }
+    if let Some(n) = settings_note {
+        notice.get_or_insert((n, get_time() + NOTICE_SECONDS));
+    }
+    let (mut desk, start_effect) = ModeMachine::new(args.start_in.unwrap_or(settings.start_in));
+    let mut pending = Some(start_effect);
+    let link = DesktopLink::start(settings.parsed_hotkey(), icon_rgba::<4096>(32).to_vec());
+    let mut covered = false;
+    let mut on_battery = platform::on_battery();
+    let mut last_cover_check = Instant::now();
+    let mut last_battery_check = Instant::now();
+    let mut quit = false;
+
     let world_size = vec2(sim.world.width() as f32, sim.world.height() as f32);
     // Open on the camp, close enough to see the villagers.
     let w = sim.world.width();
@@ -322,6 +401,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         (sim.camp.tile / w) as f32 + 0.5,
     );
     let mut camera = Camera::new(camp, START_SCALE);
+    // The desktop has its own view, so playing picks up where you left off.
+    let mut desk_camera = camera;
+    let mut diorama = Diorama::new(random_seed());
     let mut controller = CameraController::default();
     let mut chunks = ChunkCache::new(&sim.world);
     let mut pacer = FramePacer::new();
@@ -348,13 +430,48 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
 
     prevent_quit();
     loop {
-        let window = pacer.begin_frame();
+        if let Some(e) = pending.take() {
+            quit |= apply(e, &mut desk, &mut notice);
+        }
+        for signal in link.poll() {
+            match signal {
+                Signal::Desktop(e) => {
+                    let effect = desk.handle(e);
+                    quit |= apply(effect, &mut desk, &mut notice);
+                }
+                Signal::HotkeyTaken(k) => {
+                    let text =
+                        format!("{k} is taken by another program; set another in settings.ron");
+                    notice = Some((text, get_time() + NOTICE_SECONDS));
+                }
+            }
+        }
+        link.set_rendering_paused(desk.rendering_paused());
+        let on_desktop = desk.mode() == Mode::Wallpaper;
+        if on_desktop && last_cover_check.elapsed() >= COVER_CHECK_EVERY {
+            covered = platform::desktop_covered();
+            last_cover_check = Instant::now();
+        }
+        if last_battery_check.elapsed() >= BATTERY_CHECK_EVERY {
+            on_battery = platform::on_battery();
+            last_battery_check = Instant::now();
+        }
+        let view = on_desktop.then(|| WallpaperView {
+            fps: settings.wallpaper_rate(on_battery),
+            hidden: covered || desk.rendering_paused(),
+        });
+        let window = pacer.begin_frame(view);
+        let catch_up_frame = if on_desktop {
+            CATCH_UP_FRAME_DESKTOP
+        } else {
+            CATCH_UP_FRAME
+        };
 
         let planned = clock.advance(Instant::now());
         // Keep the world on the player's clock (unless paused in dev mode).
         let ticks = if let Some(c) = catch_up.as_mut() {
             let t = Instant::now();
-            while !c.done() && t.elapsed() < CATCH_UP_FRAME {
+            while !c.done() && t.elapsed() < catch_up_frame {
                 c.run(&mut sim, &cfg, CATCH_UP_CHUNK);
             }
             if c.done() {
@@ -413,6 +530,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             last_save = Instant::now();
         }
         if is_quit_requested() {
+            let effect = desk.handle(DeskEvent::CloseRequested);
+            quit |= apply(effect, &mut desk, &mut notice);
+        }
+        if quit {
             // Quitting mid catch-up lets the rest of the time pass quietly,
             // so the letter still arrives.
             if let Some(mut c) = catch_up.take() {
@@ -424,6 +545,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         }
 
         if window.renders() {
+            let playing = desk.mode() == Mode::Play;
             let screen = vec2(screen_width(), screen_height());
             let s = ui::ui_scale(screen_dpi_scale());
             let alpha = clock.alpha();
@@ -488,10 +610,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         ui_action = Some(UiAction::CloseModal);
                     } else if targeting.armed().is_some() {
                         targeting.cancel();
-                    } else {
+                    } else if selected.is_some() || selected_building.is_some() {
                         selected = None;
                         selected_building = None;
                         following = false;
+                    } else {
+                        // Nothing left to close: back to the desktop.
+                        let effect = desk.handle(DeskEvent::Escape);
+                        quit |= apply(effect, &mut desk, &mut notice);
                     }
                 }
                 if is_key_pressed(KeyCode::F) && selected.is_some() {
@@ -647,6 +773,26 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 camera.clamp_to(world_size);
             }
 
+            if !playing {
+                let alpha = clock.alpha();
+                let w = sim.world.width();
+                let at = |tile: u32| vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
+                let mut spots = vec![at(sim.camp.tile)];
+                spots.extend(sim.buildings.iter().map(|b| at(b.tile)));
+                let step = (sim.villagers.len() / DIORAMA_VILLAGERS).max(1);
+                spots.extend(
+                    sim.villagers
+                        .iter()
+                        .step_by(step)
+                        .take(DIORAMA_VILLAGERS)
+                        .map(|v| entities::villager_pos(v, w, alpha)),
+                );
+                if let Some(target) = diorama.target(get_time(), &spots) {
+                    desk_camera.glide(target, get_frame_time(), diorama::GLIDE_RATE);
+                    desk_camera.clamp_to(world_size);
+                }
+            }
+            let view = if playing { camera } else { desk_camera };
             clear_background(sea);
             let budget = if first_frame {
                 u32::MAX
@@ -654,15 +800,15 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 BAKES_PER_FRAME
             };
             let cal = sim.calendar(&cfg);
-            chunks.update(&sim.world, cal.season, &camera, screen, budget);
-            chunks.draw(&camera, screen);
+            chunks.update(&sim.world, cal.season, &view, screen, budget);
+            chunks.draw(&view, screen);
             let t = get_time();
             let selection = Selection {
                 villager: selected,
                 building: selected_building,
             };
-            entities::draw(&sim, &cfg, &camera, screen, alpha, selection, t);
-            targeting::draw_effects(&sim, &camera, screen);
+            entities::draw(&sim, &cfg, &view, screen, alpha, selection, t);
+            targeting::draw_effects(&sim, &view, screen);
 
             let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
             if darkness > 0.0 {
@@ -673,11 +819,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     screen.y,
                     Color::new(0.04, 0.06, 0.18, darkness * NIGHT_ALPHA),
                 );
-                entities::draw_lights(&sim, &camera, screen, darkness);
+                entities::draw_lights(&sim, &view, screen, darkness);
             }
+            let marks = diorama::news_marks(sim.mailbox.unread(), sim.gift_ready(&cfg));
+            entities::draw_news(&sim, &marks, &view, screen, t);
 
             let mouse = Vec2::from(mouse_position());
-            if !layout.contains(mouse)
+            if playing
+                && !layout.contains(mouse)
                 && let Some(tile) =
                     targeting::tile_at(camera.screen_to_world(mouse, screen), ww, wh)
             {
@@ -710,15 +859,17 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 modal_lines: &modal_lines,
                 progress,
             };
-            hud.draw(&layout, &font, &sim, &cfg, &st);
             overlay.record_frame(get_frame_time() * 1e3);
-            overlay.draw(&font, &layout, &sim, chunks.stats, window, &camera);
-
-            if let Some((text, until)) = &notice {
-                if t < *until {
-                    draw_notice(&font, s, text, screen, layout.notice_bottom());
-                } else {
-                    notice = None;
+            // The desktop shows only the world.
+            if playing {
+                hud.draw(&layout, &font, &sim, &cfg, &st);
+                overlay.draw(&font, &layout, &sim, chunks.stats, window, &camera);
+                if let Some((text, until)) = &notice {
+                    if t < *until {
+                        draw_notice(&font, s, text, screen, layout.notice_bottom());
+                    } else {
+                        notice = None;
+                    }
                 }
             }
 
@@ -798,6 +949,21 @@ mod tests {
         assert_eq!(
             (a.bench_ticks, a.seed),
             (Some(DEFAULT_BENCH_TICKS), Some(3))
+        );
+    }
+
+    #[test]
+    fn start_mode_flags_override_settings() {
+        use settings::StartMode;
+        assert_eq!(parse("").unwrap().start_in, None);
+        assert_eq!(parse("--window").unwrap().start_in, Some(StartMode::Window));
+        assert_eq!(
+            parse("--wallpaper --seed 1").unwrap().start_in,
+            Some(StartMode::Wallpaper)
+        );
+        assert_eq!(
+            parse("--wallpaper --window").unwrap().start_in,
+            Some(StartMode::Window)
         );
     }
 

@@ -1,0 +1,380 @@
+//! The living desktop: whether the world is the wallpaper or a window you
+//! play in, and when the wallpaper is hidden behind other windows.
+#![cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "the tray, hotkey, and cover checks are Windows-only for now"
+    )
+)]
+
+use crate::settings::StartMode;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Behind the desktop icons; no input.
+    Wallpaper,
+    /// A normal, focused window.
+    Play,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The global hotkey.
+    Hotkey,
+    /// Esc with nothing else on screen to close.
+    Escape,
+    /// Tray menu: Play.
+    TrayPlay,
+    /// Tray menu: pause or resume drawing (the world keeps living).
+    TrayToggleRendering,
+    /// Tray menu: Quit.
+    TrayQuit,
+    /// The window's close button.
+    CloseRequested,
+    /// The window could not be placed on the desktop.
+    AttachFailed,
+}
+
+/// What the platform layer has to do after an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// Move the window into the desktop.
+    Attach,
+    /// Bring the window out as a normal window and focus it.
+    Detach,
+    /// Already a window: bring it to the front.
+    Raise,
+    /// Save and exit.
+    Quit,
+}
+
+#[derive(Clone, Debug)]
+pub struct ModeMachine {
+    mode: Mode,
+    wallpaper_ok: bool,
+    rendering_paused: bool,
+    /// Play was opened from the desktop, so Esc and close go back there.
+    from_wallpaper: bool,
+}
+
+impl ModeMachine {
+    /// The machine and the effect to apply at startup.
+    pub fn new(start: StartMode) -> (Self, Effect) {
+        let (mode, effect) = match start {
+            StartMode::Wallpaper => (Mode::Wallpaper, Effect::Attach),
+            StartMode::Window => (Mode::Play, Effect::None),
+        };
+        let m = Self {
+            mode,
+            wallpaper_ok: true,
+            rendering_paused: false,
+            from_wallpaper: false,
+        };
+        (m, effect)
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// False once the desktop refused the window; then the game stays a
+    /// window and the hotkey only raises it.
+    #[cfg(test)]
+    pub fn wallpaper_ok(&self) -> bool {
+        self.wallpaper_ok
+    }
+
+    pub fn rendering_paused(&self) -> bool {
+        self.rendering_paused
+    }
+
+    pub fn handle(&mut self, event: Event) -> Effect {
+        use Event as E;
+        match (self.mode, event) {
+            (_, E::TrayQuit) => Effect::Quit,
+            (_, E::AttachFailed) => {
+                self.wallpaper_ok = false;
+                self.rendering_paused = false;
+                self.mode = Mode::Play;
+                Effect::Raise
+            }
+            (Mode::Wallpaper, E::Hotkey | E::TrayPlay) => {
+                self.mode = Mode::Play;
+                self.rendering_paused = false;
+                self.from_wallpaper = true;
+                Effect::Detach
+            }
+            (Mode::Wallpaper, E::TrayToggleRendering) => {
+                self.rendering_paused = !self.rendering_paused;
+                Effect::None
+            }
+            (Mode::Wallpaper, E::Escape) => Effect::None,
+            // The desktop has no close button; treat a stray request as quit.
+            (Mode::Wallpaper, E::CloseRequested) => Effect::Quit,
+            (Mode::Play, E::Hotkey) if self.wallpaper_ok => self.go_to_wallpaper(),
+            (Mode::Play, E::Escape | E::CloseRequested)
+                if self.wallpaper_ok && self.from_wallpaper =>
+            {
+                self.go_to_wallpaper()
+            }
+            (Mode::Play, E::CloseRequested) => Effect::Quit,
+            (Mode::Play, E::Hotkey | E::TrayPlay) => Effect::Raise,
+            (Mode::Play, E::Escape | E::TrayToggleRendering) => Effect::None,
+        }
+    }
+
+    fn go_to_wallpaper(&mut self) -> Effect {
+        self.mode = Mode::Wallpaper;
+        Effect::Attach
+    }
+}
+
+/// Tray menu entries, top to bottom, for the current state.
+pub fn tray_menu(rendering_paused: bool) -> [(&'static str, Event); 3] {
+    let pause = if rendering_paused {
+        "Resume drawing"
+    } else {
+        "Pause drawing"
+    };
+    [
+        ("Play", Event::TrayPlay),
+        (pause, Event::TrayToggleRendering),
+        ("Quit", Event::TrayQuit),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub fn area(&self) -> i64 {
+        i64::from((self.right - self.left).max(0)) * i64::from((self.bottom - self.top).max(0))
+    }
+}
+
+/// The window in front, as the platform layer sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Foreground {
+    pub rect: Rect,
+    pub maximized: bool,
+    /// The desktop itself, the taskbar, or the game: never covers the world.
+    pub shell: bool,
+}
+
+/// Share of the monitor a window must hide before drawing stops.
+pub const COVERED_SHARE: f64 = 0.95;
+
+/// True when the front window hides (nearly) all of `monitor`, so drawing
+/// the wallpaper would be wasted.
+pub fn desktop_covered(front: Option<Foreground>, monitor: Rect) -> bool {
+    let Some(f) = front.filter(|f| !f.shell) else {
+        return false;
+    };
+    let overlap = Rect {
+        left: f.rect.left.max(monitor.left),
+        top: f.rect.top.max(monitor.top),
+        right: f.rect.right.min(monitor.right),
+        bottom: f.rect.bottom.min(monitor.bottom),
+    };
+    let share = overlap.area() as f64 / monitor.area().max(1) as f64;
+    share >= COVERED_SHARE || (f.maximized && share >= 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MON: Rect = Rect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+
+    fn machine(start: StartMode) -> ModeMachine {
+        ModeMachine::new(start).0
+    }
+
+    #[test]
+    fn starts_where_the_settings_say() {
+        let (m, e) = ModeMachine::new(StartMode::Wallpaper);
+        assert_eq!((m.mode(), e), (Mode::Wallpaper, Effect::Attach));
+        let (m, e) = ModeMachine::new(StartMode::Window);
+        assert_eq!((m.mode(), e), (Mode::Play, Effect::None));
+        assert!(m.wallpaper_ok() && !m.rendering_paused());
+    }
+
+    #[test]
+    fn hotkey_toggles_between_wallpaper_and_play() {
+        let mut m = machine(StartMode::Wallpaper);
+        assert_eq!(m.handle(Event::Hotkey), Effect::Detach);
+        assert_eq!(m.mode(), Mode::Play);
+        assert_eq!(m.handle(Event::Hotkey), Effect::Attach);
+        assert_eq!(m.mode(), Mode::Wallpaper);
+    }
+
+    #[test]
+    fn escape_and_close_return_to_the_desktop() {
+        let mut m = machine(StartMode::Wallpaper);
+        m.handle(Event::Hotkey);
+        assert_eq!(m.handle(Event::Escape), Effect::Attach);
+        m.handle(Event::Hotkey);
+        assert_eq!(m.handle(Event::CloseRequested), Effect::Attach);
+        assert_eq!(m.mode(), Mode::Wallpaper);
+        // Esc cannot reach the wallpaper, but if it did, nothing happens.
+        assert_eq!(m.handle(Event::Escape), Effect::None);
+    }
+
+    #[test]
+    fn tray_play_opens_or_raises() {
+        let mut m = machine(StartMode::Wallpaper);
+        assert_eq!(m.handle(Event::TrayPlay), Effect::Detach);
+        assert_eq!(m.handle(Event::TrayPlay), Effect::Raise);
+        assert_eq!(m.mode(), Mode::Play);
+    }
+
+    #[test]
+    fn quit_only_from_the_tray_while_on_the_desktop_works() {
+        let mut m = machine(StartMode::Wallpaper);
+        assert_eq!(m.handle(Event::TrayQuit), Effect::Quit);
+        let mut m = machine(StartMode::Window);
+        assert_eq!(m.handle(Event::TrayQuit), Effect::Quit);
+    }
+
+    #[test]
+    fn window_start_still_lets_the_hotkey_go_to_the_desktop() {
+        let mut m = machine(StartMode::Window);
+        assert_eq!(
+            m.handle(Event::Escape),
+            Effect::None,
+            "Esc does not hide a window start"
+        );
+        assert_eq!(m.handle(Event::Hotkey), Effect::Attach);
+        assert_eq!(m.mode(), Mode::Wallpaper);
+        assert_eq!(m.handle(Event::Escape), Effect::None);
+        assert_eq!(m.handle(Event::Hotkey), Effect::Detach);
+        assert_eq!(
+            m.handle(Event::Escape),
+            Effect::Attach,
+            "back where it came from"
+        );
+    }
+
+    #[test]
+    fn window_start_close_button_quits() {
+        let mut m = machine(StartMode::Window);
+        assert_eq!(m.handle(Event::CloseRequested), Effect::Quit);
+    }
+
+    #[test]
+    fn refused_desktop_falls_back_to_a_window_for_good() {
+        let mut m = machine(StartMode::Wallpaper);
+        assert_eq!(m.handle(Event::AttachFailed), Effect::Raise);
+        assert_eq!(m.mode(), Mode::Play);
+        assert!(!m.wallpaper_ok());
+        assert_eq!(m.handle(Event::Hotkey), Effect::Raise);
+        assert_eq!(m.handle(Event::Escape), Effect::None);
+        assert_eq!(m.handle(Event::CloseRequested), Effect::Quit);
+        assert_eq!(m.mode(), Mode::Play);
+    }
+
+    #[test]
+    fn tray_pauses_and_resumes_drawing() {
+        let mut m = machine(StartMode::Wallpaper);
+        assert_eq!(m.handle(Event::TrayToggleRendering), Effect::None);
+        assert!(m.rendering_paused());
+        // Opening the game to play resumes drawing.
+        m.handle(Event::Hotkey);
+        assert!(!m.rendering_paused());
+        m.handle(Event::TrayToggleRendering);
+        assert!(
+            !m.rendering_paused(),
+            "a window you are playing in always draws"
+        );
+        m.handle(Event::Hotkey);
+        m.handle(Event::TrayToggleRendering);
+        m.handle(Event::TrayToggleRendering);
+        assert!(!m.rendering_paused());
+    }
+
+    #[test]
+    fn tray_menu_offers_play_pause_and_quit() {
+        assert_eq!(
+            tray_menu(false),
+            [
+                ("Play", Event::TrayPlay),
+                ("Pause drawing", Event::TrayToggleRendering),
+                ("Quit", Event::TrayQuit),
+            ]
+        );
+        assert_eq!(
+            tray_menu(true)[1],
+            ("Resume drawing", Event::TrayToggleRendering)
+        );
+    }
+
+    #[test]
+    fn nothing_in_front_or_the_shell_in_front_is_not_covered() {
+        assert!(!desktop_covered(None, MON));
+        let shell = Foreground {
+            rect: MON,
+            maximized: true,
+            shell: true,
+        };
+        assert!(!desktop_covered(Some(shell), MON));
+    }
+
+    #[test]
+    fn maximized_or_fullscreen_windows_cover_the_desktop() {
+        let max = Foreground {
+            rect: Rect {
+                left: -8,
+                top: -8,
+                right: 1928,
+                bottom: 1040,
+            },
+            maximized: true,
+            shell: false,
+        };
+        assert!(desktop_covered(Some(max), MON));
+        let full = Foreground {
+            rect: MON,
+            maximized: false,
+            shell: false,
+        };
+        assert!(desktop_covered(Some(full), MON));
+    }
+
+    #[test]
+    fn small_or_other_monitor_windows_do_not() {
+        let small = Foreground {
+            rect: Rect {
+                left: 100,
+                top: 100,
+                right: 900,
+                bottom: 700,
+            },
+            maximized: false,
+            shell: false,
+        };
+        assert!(!desktop_covered(Some(small), MON));
+        let elsewhere = Foreground {
+            rect: Rect {
+                left: 1920,
+                top: 0,
+                right: 3840,
+                bottom: 1080,
+            },
+            maximized: true,
+            shell: false,
+        };
+        assert!(!desktop_covered(Some(elsewhere), MON));
+    }
+}

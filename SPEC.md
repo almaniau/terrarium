@@ -65,7 +65,7 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Settlement tiers: Camp, Hamlet, Village, Town, City. Unlocked by population and buildings.
 - Buildings placed by villagers (not the player): huts, farms, storehouses, workshops, wells, roads, walls, temples, markets.
 - One cozy town, not an empire: the population is capped at 16 neighbors (M7): births wait and travelers are turned away when it is full, so each one is known by name. Tiers need 10, 12, 14, and 16 villagers plus their buildings. Tech eras, multiple settlements, and trade are out (decided when M6 was replanned).
-- Cozy rating (M9): 1 to 5 stars from decorations, variety, and happiness; it draws move-ins, and unhappy neighbors may move out with a letter.
+- Charm (track O, was M9): levels 1 to 5 from decorations, variety, and happiness, shown as blooms on the town sign (not stars); it draws move-ins, and unhappy neighbors may move out with a letter. See `.claude/plans/overseer.plan.md`.
 
 ### 5.5 Player influence (no avatar)
 Spend influence points (regenerate over time, more with population) on:
@@ -131,8 +131,8 @@ tests/
 5. **M5 Persistence:** real-time clock, offline catch-up, "While you were away" summary.
 6. **M6 Living desktop:** wallpaper mode, desktop and covered frame pacing, diorama camera, in-world news signs, hotkey and tray, `settings.ron`, opt-in autostart.
 7. **M7 Neighbors:** population cap of about 12 to 16, original personalities, friendship hearts, daily chatter, requests the player fulfills with powers, villager letters; elders retire with a farewell letter.
-8. **M8 Seasons:** critters and field notes by real month, hour, and weather; rain, snow, rainbows, shooting stars; festivals on real dates; a weekly traveler.
-9. **M9 Cozy town:** decorating paid with influence, cozy stars, move-ins and move-outs.
+8. **M8 Seasons (now track L, `.claude/plans/roadmap.plan.md`):** critters and field notes by real month, hour, and weather; rain, snow, rainbows, aurora and lamp-moth nights; festivals on real dates; a weekly traveler.
+9. **M9 Cozy town (now track O, the overseer mode, `.claude/plans/overseer.plan.md`):** decorating paid with Sprigs (which replace influence 1:1), Charm, move-ins and move-outs.
 10. **M10 Polish and release:** first-run welcome, balance, optional ambient sound, performance against Section 2, release builds for all 3 OSes.
 
 ## 10. Quality gates (every milestone)

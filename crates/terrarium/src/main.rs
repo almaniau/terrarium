@@ -144,6 +144,10 @@ struct Args {
     art_season: Option<terrarium_core::time::Season>,
     /// `--light day|gold|night` for the style sample.
     art_light: Option<art::preview::Light>,
+    /// `--atlas PATH`: write every sprite on one labeled sheet and exit.
+    atlas: Option<PathBuf>,
+    /// `--scale K`: image pixels per art pixel for `--atlas` (1 to 16).
+    atlas_scale: Option<i32>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -1149,5 +1153,23 @@ mod tests {
         assert_eq!(a.art_at, Some(4.0));
         assert_eq!(parse("").unwrap().shot, None);
         assert!(parse("--shot").is_err());
+    }
+
+    #[test]
+    fn atlas_flags() {
+        let a = parse("--atlas sprites.png").unwrap();
+        assert_eq!(a.atlas, Some(PathBuf::from("sprites.png")));
+        assert_eq!(a.atlas_scale, None, "the default scale is picked later");
+        assert_eq!(
+            parse("--atlas s.png --scale 4").unwrap().atlas_scale,
+            Some(4)
+        );
+        assert_eq!(parse("--scale 16").unwrap().atlas_scale, Some(16));
+        assert_eq!(parse("").unwrap().atlas, None);
+        assert!(parse("--atlas").is_err());
+        assert!(parse("--scale").is_err());
+        assert!(parse("--scale 0").is_err());
+        assert!(parse("--scale 17").is_err());
+        assert!(parse("--scale big").is_err());
     }
 }

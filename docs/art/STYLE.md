@@ -287,6 +287,15 @@ family at a time; everything else stays drawn in code.
    size and foot, names only real frames, and keeps the style: no black
    (below luma 30) and a dark outline on at least 40% of its edge.
 
-The hut and pine are imported, pixel for pixel the bakes, ready for the
-hand-drawn pilot. Aseprite comes from `-Aseprite PATH`, `$env:ASEPRITE`, or
+The hut and pine are the pilot (A1 phase 3), drawn over their bakes in
+Aseprite through the MCP: the winter pine carries an unbroken band of snow
+down its lit slope, shaded snow on the far side, and a cap on its tip; the
+spring pine shows pale new growth on each bough's tips; the autumn pine
+hangs cones among its lower boughs. The winter hut gets icicles under the
+eave and snow on the foundation ledge; its site frame takes snow on the
+rafters, tie beam, lumber, and slab, the autumn site a few fallen leaves,
+and the spring site grass tufts and a flower inside the frame. Summer and
+the stumps stay as baked. Touch them up in the same files.
+
+![The pilot, before (top) and after (below): the hut, then the pine in four seasons](pilot.png) Aseprite comes from `-Aseprite PATH`, `$env:ASEPRITE`, or
 `C:\deps\aseprite\build\bin\aseprite.exe`.

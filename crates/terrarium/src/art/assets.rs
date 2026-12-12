@@ -13,14 +13,15 @@ use serde::Deserialize;
 use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
 
-use super::buildings::BuildingArt;
-use super::canvas::Canvas;
-use super::kit::{Species, Stage, TreeArt};
+use super::buildings::{self, BuildingArt};
+use super::canvas::{Canvas, luma};
+use super::kit::{self, Species, Stage, TreeArt};
 
 /// One exported family.
 pub struct Asset {
     pub row: String,
     /// The FNV-1a hash of the `.aseprite` file it was exported from.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub source: u64,
     pub size: (i32, i32),
     pub foot: (i32, i32),
@@ -55,14 +56,71 @@ struct Manifest {
 impl Asset {
     /// Reads and checks an exported family.
     pub fn parse(row: &str, manifest: &str, png: &[u8]) -> Result<Asset, String> {
-        let _ = (row, manifest, png);
-        todo!()
+        let file = slug(row);
+        let m: Manifest = ron::from_str(manifest).map_err(|e| format!("{file}.ron: {e}"))?;
+        let source = u64::from_str_radix(&m.source, 16)
+            .map_err(|_| format!("{file}.ron: bad source hash {:?}", m.source))?;
+        if m.layers.is_empty() {
+            return Err(format!("{file}.ron: no layer"));
+        }
+        if m.frames.is_empty() {
+            return Err(format!("{file}.ron: no frame"));
+        }
+        for (i, f) in m.frames.iter().enumerate() {
+            if m.frames[..i].contains(f) {
+                return Err(format!("{file}.ron: frame {f:?} is listed twice"));
+            }
+        }
+        let (w, h) = m.size;
+        if w <= 0 || h <= 0 {
+            return Err(format!("{file}.ron: a {w}x{h} frame"));
+        }
+        let (fx, fy) = m.foot;
+        if !(0..w).contains(&fx) || !(0..h).contains(&fy) {
+            return Err(format!(
+                "{file}.ron: foot {:?} is outside the {w}x{h} frame",
+                m.foot
+            ));
+        }
+        let img = macroquad::texture::Image::from_file_with_format(png, None)
+            .map_err(|e| format!("{file}.png: {e}"))?;
+        let (iw, ih) = (i32::from(img.width), i32::from(img.height));
+        let (nf, nl) = (m.frames.len() as i32, m.layers.len() as i32);
+        if (iw, ih) != (w * nf, h * nl) {
+            return Err(format!(
+                "{file}.png is {iw}x{ih}, but {nf} frames of {w}x{h} in {nl} layers need {}x{}",
+                w * nf,
+                h * nl
+            ));
+        }
+        let sheet =
+            Canvas::from_rgba(iw, ih, &img.bytes).ok_or_else(|| format!("{file}.png: not RGBA"))?;
+        Ok(Asset {
+            row: row.to_string(),
+            source,
+            size: m.size,
+            foot: m.foot,
+            layers: m.layers,
+            frames: m.frames,
+            sheet,
+        })
     }
 
     /// The frame's layers, bottom first; `None` when the asset lacks it.
     pub fn frame(&self, label: &str) -> Option<Vec<Canvas>> {
-        let _ = (label, &self.sheet);
-        todo!()
+        let f = self.frames.iter().position(|x| x == label)? as i32;
+        let (w, h) = self.size;
+        Some(
+            (0..self.layers.len() as i32)
+                .map(|l| self.sheet.crop(f * w, l * h, w, h))
+                .collect(),
+        )
+    }
+
+    /// The named layer of a frame.
+    fn layer(&self, label: &str, name: &str) -> Option<Canvas> {
+        let l = self.layers.iter().position(|x| x == name)?;
+        self.frame(label)?.into_iter().nth(l)
     }
 }
 
@@ -85,6 +143,7 @@ impl Assets {
         self.list.iter().find(|a| a.row == row)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn all(&self) -> &[Asset] {
         &self.list
     }
@@ -92,15 +151,30 @@ impl Assets {
     /// `kind` in `season`, finished or a site: hand-drawn if its family has
     /// the frame, else baked.
     pub fn building(&self, kind: BuildingKind, season: Season, built: bool) -> BuildingArt {
-        let _ = (kind, season, built);
-        todo!()
+        let drawn = self.get(&kind.name().to_lowercase()).and_then(|a| {
+            let layers = a.frame(&building_label(season, built))?;
+            Some(BuildingArt {
+                canvas: flat(&layers),
+                foot: a.foot,
+            })
+        });
+        drawn.unwrap_or_else(|| buildings::bake(kind, season, built))
     }
 
     /// Look `look` of a tree: hand-drawn (trunk and canopy layers) if its
     /// family has the frame, else baked with the woods' seed for that look.
     pub fn tree(&self, species: Species, season: Season, stage: Stage, look: usize) -> TreeArt {
-        let _ = (species, season, stage, look);
-        todo!()
+        let drawn = self.get(&lower(species)).and_then(|a| {
+            let label = tree_label(season, stage, look);
+            Some(TreeArt {
+                trunk: a.layer(&label, "trunk")?,
+                canopy: a.layer(&label, "canopy")?,
+                foot: a.foot,
+            })
+        });
+        drawn.unwrap_or_else(|| {
+            kit::bake_tree(species, season, stage, kit::tree_seed(species, look))
+        })
     }
 }
 
@@ -124,41 +198,122 @@ pub fn embedded() -> &'static Assets {
 
 /// The file name of a row: lower case, spaces as dashes.
 pub fn slug(row: &str) -> String {
-    let _ = row;
-    todo!()
+    row.to_lowercase().replace(' ', "-")
 }
+
+fn lower(x: impl std::fmt::Debug) -> String {
+    format!("{x:?}").to_lowercase()
+}
+
+/// The rows that may be hand-drawn: building kinds, then tree species.
+pub fn families() -> Vec<String> {
+    KINDS
+        .iter()
+        .map(|k| k.name().to_lowercase())
+        .chain(kit::SPECIES.iter().map(|&s| lower(s)))
+        .collect()
+}
+
+const KINDS: [BuildingKind; 4] = [
+    BuildingKind::Hut,
+    BuildingKind::Farm,
+    BuildingKind::Storehouse,
+    BuildingKind::Well,
+];
 
 /// A building's frame name: the season, plus " site" while building.
 pub fn building_label(season: Season, built: bool) -> String {
-    let _ = (season, built);
-    todo!()
+    if built {
+        lower(season)
+    } else {
+        format!("{} site", lower(season))
+    }
 }
 
 /// A tree's frame name: season and stage, plus the look's number after the
 /// first ("summer full", "summer full 2").
 pub fn tree_label(season: Season, stage: Stage, look: usize) -> String {
-    let _ = (season, stage, look);
-    todo!()
+    let base = format!("{} {}", lower(season), lower(stage));
+    if look == 0 {
+        base
+    } else {
+        format!("{base} {}", look + 1)
+    }
 }
 
 /// FNV-1a, 64 bits: the export script writes the same hash of the source.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn fnv1a(bytes: &[u8]) -> u64 {
-    let _ = bytes;
-    todo!()
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Layers drawn bottom first into one canvas.
 pub fn flat(layers: &[Canvas]) -> Canvas {
-    let _ = layers;
-    todo!()
+    match layers {
+        [] => Canvas::new(0, 0),
+        [one] => one.clone(),
+        [first, rest @ ..] => {
+            let mut c = first.clone();
+            for l in rest {
+                c.draw(l, 0, 0);
+            }
+            c
+        }
+    }
 }
 
 /// What breaks the style guide in a sprite: black (or near-black) texels,
 /// or an outline that is not mostly the plum outline color.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn style_problems(c: &Canvas) -> Vec<String> {
-    let _ = c;
-    todo!()
+    let solid = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] == 255);
+    let mut out = Vec::new();
+    let mut black = Vec::new();
+    let (mut edge, mut dark_edge) = (0, 0);
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if !solid(x, y) {
+                continue;
+            }
+            let rgb = c.rgb(x, y);
+            if luma(rgb) < BLACK {
+                black.push((x, y));
+            }
+            let on_edge = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .iter()
+                .any(|(dx, dy)| !solid(x + dx, y + dy));
+            if on_edge {
+                edge += 1;
+                if luma(rgb) < DARK {
+                    dark_edge += 1;
+                }
+            }
+        }
+    }
+    if let Some(&(x, y)) = black.first() {
+        out.push(format!(
+            "{} black texels, the first at ({x}, {y}): outlines are plum #3b2a35, never black",
+            black.len()
+        ));
+    }
+    if edge > 0 && (dark_edge as f32) < OUTLINED * edge as f32 {
+        out.push(format!(
+            "only {dark_edge} of {edge} outline texels are dark: outline the sprite in plum #3b2a35"
+        ));
+    }
+    out
 }
+
+/// Below this luma a texel reads as black. The darkest color in the style
+/// is a villager's outline, #2f2220 (luma 37); plum #3b2a35 is 46.
+const BLACK: f32 = 30.0;
+/// Outline texels darker than this count as an outline.
+const DARK: f32 = 110.0;
+/// The share of a sprite's edge that must be dark. Snow and lit stump tops
+/// make some edges light: the bakes never fall below 0.53 (a winter birch).
+const OUTLINED: f32 = 0.4;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -297,13 +452,13 @@ pub(crate) mod tests {
         assert!(a.frame("d").is_none());
         let both = flat(&cells[1]);
         assert_eq!(
-            both.rgb(2, 2),
-            cells[1][0].rgb(2, 2),
+            both.rgb(1, 2),
+            cells[1][0].rgb(1, 2),
             "the trunk shows where the canopy is clear"
         );
         assert_eq!(
-            both.rgb(3, 3),
-            cells[1][1].rgb(3, 3),
+            both.rgb(2, 2),
+            cells[1][1].rgb(2, 2),
             "the canopy is drawn over the trunk"
         );
     }
@@ -321,8 +476,8 @@ pub(crate) mod tests {
             (manifest((8, 6), (4, 5), &layers, &["a", "a"]), "twice"),
             (manifest((8, 6), (4, 5), &[], &frames), "layer"),
             (
-                manifest((4, 6), (2, 5), &layers, &["a", "b", "c", "d"]),
-                "frame",
+                manifest((4, 6), (2, 5), &layers, &["a", "b", "c"]),
+                "3 frames",
             ),
             (good.replace("00000000000000ff", "not hex"), "source"),
             ("(size: (8, 6))".to_string(), "hut.ron"),

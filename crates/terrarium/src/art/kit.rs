@@ -657,8 +657,13 @@ pub const TREE_LOOKS: usize = 3;
 /// The seed of a species' look `look` in the woods (and in the atlas and
 /// the hand-drawn art pipeline, so all three show the same trees).
 pub fn tree_seed(species: Species, look: usize) -> u64 {
-    let _ = (species, look);
-    todo!()
+    let k = match species {
+        Species::Oak => 0,
+        Species::Birch => 1,
+        Species::Pine => 2,
+        Species::Fruit => 3,
+    };
+    0x0700 + (k * 16 + look) as u64
 }
 
 #[cfg(test)]

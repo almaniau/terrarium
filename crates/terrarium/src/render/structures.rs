@@ -7,6 +7,7 @@ use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
 use terrarium_core::villager::Good;
 
+use crate::art::assets;
 use crate::art::buildings::{self, FIRE_FRAMES, PILE_LEVELS};
 use crate::art::canvas::Canvas;
 use crate::camera::Camera;
@@ -84,8 +85,8 @@ impl StructureSprites {
             .iter()
             .map(|&k| {
                 let (a, b) = (
-                    buildings::bake(k, season, true),
-                    buildings::bake(k, season, false),
+                    assets::embedded().building(k, season, true),
+                    assets::embedded().building(k, season, false),
                 );
                 (Piece::new(&a.canvas, a.foot), Piece::new(&b.canvas, b.foot))
             })

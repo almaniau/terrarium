@@ -206,6 +206,30 @@ impl Canvas {
         out
     }
 
+    /// A canvas from RGBA bytes, rows top to bottom; `None` when the bytes
+    /// do not make `w` x `h` pixels.
+    pub fn from_rgba(w: i32, h: i32, bytes: &[u8]) -> Option<Canvas> {
+        (w >= 0 && h >= 0 && bytes.len() == (w * h * 4) as usize).then(|| Canvas {
+            w,
+            h,
+            px: bytes.as_chunks::<4>().0.to_vec(),
+        })
+    }
+
+    /// The `w` x `h` pixels at (x, y), copied exactly (alpha included);
+    /// pixels past the edge are transparent.
+    pub fn crop(&self, x: i32, y: i32, w: i32, h: i32) -> Canvas {
+        let mut out = Canvas::new(w, h);
+        for dy in 0..h {
+            for dx in 0..w {
+                if let Some(p) = self.get(x + dx, y + dy) {
+                    out.px[(dy * w + dx) as usize] = p;
+                }
+            }
+        }
+        out
+    }
+
     /// RGBA bytes, rows top to bottom.
     pub fn rgba(&self) -> Vec<u8> {
         self.px.iter().flatten().copied().collect()

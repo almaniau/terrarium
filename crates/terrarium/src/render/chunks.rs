@@ -42,6 +42,8 @@ pub struct ChunkCache {
     last_used: Vec<u64>,
     frame: u64,
     painter: Option<Painter>,
+    /// The camp, for the fruit trees around it (W2).
+    town: Option<u32>,
     /// Reused for every bake: no per-bake allocation.
     scratch: Vec<u8>,
     /// The same chunk with tree bodies, for the half and quarter sizes.
@@ -97,9 +99,20 @@ impl ChunkCache {
             last_used: vec![0; n],
             frame: 0,
             painter: None,
+            town: None,
             scratch: vec![0; CHUNK_BYTES],
             wooded: vec![0; CHUNK_BYTES],
             stats: ChunkStats::default(),
+        }
+    }
+
+    /// Where the camp is, so the woods around it bear fruit. A change
+    /// repaints with a new painter on the next `update`.
+    pub fn set_town(&mut self, town: Option<u32>) {
+        if self.town != town {
+            self.town = town;
+            // Every chunk was painted for the old town.
+            self.baked.fill(None);
         }
     }
 
@@ -120,8 +133,12 @@ impl ChunkCache {
         if lod::map_alpha(cam.scale) >= 1.0 {
             return;
         }
-        if self.painter.as_ref().is_none_or(|p| p.season() != season) {
-            self.painter = Some(Painter::new(season));
+        if self
+            .painter
+            .as_ref()
+            .is_none_or(|p| p.season() != season || p.town() != self.town)
+        {
+            self.painter = Some(Painter::with_town(season, self.town));
         }
         let Some(painter) = &self.painter else {
             return;

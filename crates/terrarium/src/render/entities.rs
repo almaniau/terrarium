@@ -266,6 +266,7 @@ pub fn draw(
         trees.prepare(season);
         paint::stands(
             &sim.world,
+            Some(sim.camp.tile),
             min.x as i32 - 2,
             min.y as i32 - 1,
             max.x as i32 + 2,
@@ -310,7 +311,7 @@ pub fn draw(
                 let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
                 structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
             }
-            Thing::Tree(i) => trees.draw(&stands[i], cam, screen),
+            Thing::Tree(i) => trees.draw(&stands[i], t as f32, cam, screen),
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
                 let (base, x) = footing(b, &sim.world);
@@ -689,6 +690,7 @@ mod tests {
     fn trees_take_their_place_in_the_depth_order() {
         let st = crate::render::paint::Stand {
             tile: 5 * 64 + 3,
+            stage: crate::art::kit::Stage::Full,
             look: 0,
             foot: (3 * 16 + 8, 5 * 16 + 12),
         };

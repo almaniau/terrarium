@@ -39,7 +39,7 @@ use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
 use platform::{DesktopLink, Signal};
 use render::entities::{self, Selection};
-use render::paint::{DEEP, icon_rgba};
+use render::paint::{icon_rgba, sea};
 use render::{ChunkCache, MapView};
 use settings::Settings;
 use targeting::Targeting;
@@ -72,7 +72,9 @@ const DESKTOP_REFUSED: &str = "The desktop could not host the world, so it stays
 const CATCH_UP_CHUNK: u64 = 64;
 /// How often to look for a time zone or daylight saving change.
 const OFFSET_CHECK_EVERY: Duration = Duration::from_secs(60);
-const BAKES_PER_FRAME: u32 = 4;
+/// Terrain chunks baked per frame after the first: a 16 px chunk takes about
+/// 10 ms, so one keeps a pan smooth at 60 FPS.
+const BAKES_PER_FRAME: u32 = 1;
 const NOTICE_SECONDS: f64 = 8.0;
 /// Power outcome notices are short-lived.
 const OUTCOME_SECONDS: f64 = 3.5;
@@ -463,6 +465,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut diorama = Diorama::new(random_seed());
     let mut controller = CameraController::default();
     let mut chunks = ChunkCache::new(&sim.world);
+    let mut worn = render::paths::WornPaths::new(&sim.world);
+    let ground_rules = render::ground::GroundRules::embedded();
     let mut map = MapView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut pacer = FramePacer::new();
@@ -470,7 +474,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut overlay = DebugOverlay::new(0.0);
     let mut last_save = Instant::now();
     let mut first_frame = true;
-    let sea = Color::from_rgba(DEEP[0], DEEP[1], DEEP[2], 255);
     let font = Font::new();
     let mut hud = Ui::new();
     let mut speed = 0usize;
@@ -859,14 +862,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 }
             }
             let view = if playing { camera } else { desk_camera };
-            clear_background(sea);
+            let cal = sim.calendar(&cfg);
+            // Beyond the world lies the same open sea as in it.
+            let deep = sea(cal.season);
+            clear_background(Color::from_rgba(deep[0], deep[1], deep[2], 255));
             let budget = if first_frame {
                 u32::MAX
             } else {
                 BAKES_PER_FRAME
             };
-            let cal = sim.calendar(&cfg);
-            chunks.update(&sim.world, cal.season, &view, screen, budget);
+            let built: Vec<u32> = sim.buildings.iter().map(|b| b.tile).collect();
+            worn.update(&sim.world, sim.camp.tile, &built, ground_rules.path_nodes);
+            chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);

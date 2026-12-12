@@ -86,6 +86,9 @@ const NIGHT_ALPHA: f32 = 0.55;
 /// Initial zoom in screen pixels per tile.
 const START_SCALE: f32 = 20.0;
 
+/// Image pixels per art pixel for `--atlas` when `--scale` is not given.
+const ATLAS_SCALE: i32 = 4;
+
 const USAGE: &str = "\
 usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
                  [--window | --wallpaper] [--bench [TICKS]] [--villagers N]
@@ -106,6 +109,8 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
                   --season spring|summer|autumn|winter, S cycles it in the preview)
   --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
+  --atlas PATH    write every sprite on one labeled sheet to a PNG and exit;
+                  --scale K sets image pixels per art pixel (1 to 16; default 4)
 controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
@@ -181,6 +186,12 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--art-preview" => a.art_preview = true,
             "--art-shot" => a.art_shot = Some(it.next().ok_or("--art-shot needs a path")?.into()),
+            "--atlas" => a.atlas = Some(it.next().ok_or("--atlas needs a path")?.into()),
+            "--scale" => {
+                let v = it.next().ok_or("--scale needs a number from 1 to 16")?;
+                let k = v.parse::<i32>().ok().filter(|k| (1..=16).contains(k));
+                a.atlas_scale = Some(k.ok_or_else(|| format!("bad scale: {v} (1 to 16)"))?);
+            }
             "--shot" => a.shot = Some(it.next().ok_or("--shot needs a path")?.into()),
             "--at" => {
                 let v = it.next().ok_or("--at needs a number of seconds")?;
@@ -1015,6 +1026,19 @@ fn main() -> ExitCode {
     let season = args
         .art_season
         .unwrap_or(terrarium_core::time::Season::Summer);
+    if let Some(path) = &args.atlas {
+        let k = args.atlas_scale.unwrap_or(ATLAS_SCALE);
+        return match art::atlas::shot(path, k) {
+            Ok(n) => {
+                println!("wrote {} ({n} sprites at {k}x)", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("atlas: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(path) = &args.art_shot {
         let at = args.art_at.unwrap_or(2.0);
         let written = if world {

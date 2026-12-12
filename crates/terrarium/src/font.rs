@@ -122,8 +122,12 @@ const ATLAS_W: u32 = COUNT * CELL_W;
 /// The rows of `ch`'s glyph, top to bottom (bit 4 is the leftmost column),
 /// for drawing text on a CPU canvas. Outside printable ASCII it is '?'.
 pub fn glyph(ch: char) -> [u8; 7] {
-    let _ = ch;
-    todo!()
+    let c = if (FIRST as char..=LAST as char).contains(&ch) {
+        ch as u8
+    } else {
+        b'?'
+    };
+    GLYPHS[(c - FIRST) as usize]
 }
 
 /// White glyphs on transparent, `ATLAS_W` x `CELL_H`, RGBA8.

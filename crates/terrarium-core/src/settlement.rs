@@ -184,7 +184,7 @@ fn grow_crops(s: &mut SimState, cfg: &SimConfig, season: Season) {
         if g == 0 {
             continue;
         }
-        for t in camp::neighbors8(&s.world, farm) {
+        for t in camp::around(&s.world, BuildingKind::Farm, farm) {
             if s.world.terrain_at(t as usize) == Terrain::Farmland {
                 s.world.grow_crop(t as usize, g, c.max);
             }
@@ -200,8 +200,11 @@ pub(crate) fn on_built(s: &mut SimState, id: u32) {
     };
     let (kind, tile) = (b.kind, b.tile);
     if kind == BuildingKind::Farm {
-        for t in camp::neighbors8(&s.world, tile) {
-            let occupied = t == s.camp.tile || s.buildings.iter().any(|b| b.tile == t);
+        for t in camp::around(&s.world, kind, tile) {
+            let occupied = t == s.camp.tile
+                || s.buildings
+                    .iter()
+                    .any(|b| camp::covers(&s.world, b.kind, b.tile, t));
             if !occupied && camp::fieldable(&s.world, t) {
                 s.world.sow(t as usize);
             }

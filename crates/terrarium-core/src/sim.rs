@@ -45,7 +45,15 @@ fn mark_structures(
         }
     };
     for b in &buildings[from..] {
-        world.set_structure(b.tile as usize, true);
+        // A house stands on its whole footprint. New sites are always on
+        // bare ground; an older save's house may reach over water or the
+        // end of a ramp or bridge, which stay as they are.
+        for t in camp::footprint(world, b.kind, b.tile) {
+            let i = t as usize;
+            if !world.terrain_at(i).is_water() && world.crossing_at(i) == 0 {
+                world.set_structure(i, true);
+            }
+        }
     }
     *synced = Some(buildings.len());
 }
@@ -379,7 +387,11 @@ impl SimState {
     /// villager stands on or is stepping into. Sorted.
     fn protected_tiles(&self, with_villagers: bool) -> Vec<u32> {
         let mut t: Vec<u32> = std::iter::once(self.camp.tile)
-            .chain(self.buildings.iter().map(|b| b.tile))
+            .chain(
+                self.buildings
+                    .iter()
+                    .flat_map(|b| camp::footprint(&self.world, b.kind, b.tile)),
+            )
             .collect();
         if with_villagers {
             t.extend(

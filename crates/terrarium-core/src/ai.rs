@@ -640,6 +640,14 @@ pub fn act(v: &mut Villager, ctx: &mut Ctx) {
             end_task(v, ctx.claims);
         }
     }
+    if v.next.is_some_and(|n| !passable(ctx.world, n)) {
+        // A building site went up on the tile ahead mid-step: stay put and
+        // re-plan rather than walk into its walls.
+        v.next = None;
+        v.progress = 0;
+        v.path.clear();
+        end_task(v, ctx.claims);
+    }
     if let Some(n) = v.next {
         let cost = step_cost(ctx.world, v.tile, n).unwrap_or(10).max(1);
         let mut speed = vc.walk_speed * 10 / cost;

@@ -470,6 +470,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut map = MapView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
+    let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
     let mut overlay = DebugOverlay::new(0.0);
@@ -893,6 +894,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 t,
                 &mut folk,
                 &mut tree_sprites,
+                &mut structure_sprites,
                 cal.season,
             );
             targeting::draw_effects(&sim, &view, screen);

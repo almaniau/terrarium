@@ -11,7 +11,7 @@ use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
 
 use super::ground::{GroundRules, MARGIN, WorldGround};
 use crate::art::canvas::{Canvas, hex};
-use crate::art::kit::{self, FACE, O, Species, Stage, TreeArt};
+use crate::art::kit::{self, O, Species, Stage, TreeArt};
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -124,8 +124,6 @@ pub struct Painter {
 
 /// Bridge planks over a river.
 pub const PLANK: Rgb = hex(0xb98a5e);
-/// The lit tread of a step cut into a ledge where a ramp climbs it.
-pub const STAIR: Rgb = hex(0xd9b98a);
 
 /// Where a tree of the world stands: its tile, which baked look, and its
 /// foot in world texels (`TILE_PX` per tile).
@@ -145,7 +143,8 @@ pub fn stands(world: &World, tx0: i32, ty0: i32, tx1: i32, ty1: i32) -> Vec<Stan
     for ty in ty0.max(0)..=ty1.min(wh - 1) {
         for tx in tx0.max(0)..=tx1.min(ww - 1) {
             let i = world.idx(tx as u32, ty as u32);
-            if !world.tree_at(i) {
+            // Not where a house stands (only an older save's house can).
+            if world.object_at(i) != Some(passage::Object::Tree) {
                 continue;
             }
             let r = hash2(tx as u32, ty as u32);
@@ -271,17 +270,10 @@ impl Painter {
                 }
                 // Each ramp once, from its northern or western end.
                 if bits & passage::RAMP_S != 0 {
-                    let below = world.idx(tx as u32, ty as u32 + 1);
-                    stairs(
-                        &mut c,
-                        ox,
-                        oy,
-                        true,
-                        world.level_at(i) > world.level_at(below),
-                    );
+                    slope(&mut c, self.season, ox, oy, true);
                 }
                 if bits & passage::RAMP_E != 0 {
-                    stairs(&mut c, ox, oy, false, false);
+                    slope(&mut c, self.season, ox, oy, false);
                 }
             }
         }
@@ -355,43 +347,30 @@ fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
     }
 }
 
-/// Steps cut where a ramp joins tile (`ox`, `oy`) to its south neighbor
-/// (`down`: true, with `high_north` saying which side is higher) or to its
-/// east neighbor.
-fn stairs(c: &mut Canvas, ox: i32, oy: i32, down: bool, high_north: bool) {
+/// A worn earth slope where a ramp joins tile (`ox`, `oy`) to its south
+/// neighbor (`down`) or its east neighbor: a strip of path cut through the
+/// ledge's face, edged in the path's rim color, with a soft shadow down
+/// one side, so it reads as a way up rather than a ladder.
+fn slope(c: &mut Canvas, season: Season, ox: i32, oy: i32, down: bool) {
     let t = TILE_PX as i32;
-    let riser = FACE[2];
-    if down {
-        // A flight of 3-texel steps across the seam, tread lit, riser in
-        // the face's color, walled by the outline.
-        let (top, rows) = if high_north { (t - 4, 14) } else { (t - 3, 8) };
-        for k in 0..rows {
-            let y = oy + top + k;
-            for x in ox + 4..ox + 12 {
-                let col = if x == ox + 4 || x == ox + 11 {
-                    O
-                } else if k % 3 == 0 {
-                    STAIR
-                } else {
-                    riser
-                };
-                c.put(x, y, col);
-            }
-        }
-    } else {
-        // Seen from the side: treads as short columns over the seam.
-        for k in 0..8 {
-            let x = ox + t - 4 + k;
-            for y in oy + 5..oy + 12 {
-                let col = if y == oy + 5 || y == oy + 11 {
-                    O
-                } else if k % 3 == 0 {
-                    STAIR
-                } else {
-                    riser
-                };
-                c.put(x, y, col);
-            }
+    let (mid, rim) = kit::worn(season);
+    // Across the strip (`a`, 0..10) and along it (`b`, a tile long,
+    // centered on the seam).
+    for b in 0..t {
+        for a in 0..10 {
+            let col = if a == 0 || a == 9 {
+                rim
+            } else if a == 8 {
+                shade(mid, -14)
+            } else {
+                mid
+            };
+            let (x, y) = if down {
+                (ox + 3 + a, oy + t / 2 + b)
+            } else {
+                (ox + t / 2 + b, oy + 3 + a)
+            };
+            c.put(x, y, col);
         }
     }
 }

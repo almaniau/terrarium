@@ -508,7 +508,13 @@ fn v5_saves_keep_the_settlement_and_fields_exactly() {
         .iter()
         .find(|b| b.kind == BuildingKind::Farm && b.complete())
         .expect("fixture has a finished farm");
-    let f = fields(s, farm.tile);
+    // Laid before barns stood on 2 x 2 tiles: the 8 around the barn's own
+    // tile, three of them now under its walls, all kept as saved.
+    let f: Vec<usize> = camp::neighbors8(&s.world, farm.tile)
+        .into_iter()
+        .map(|t| t as usize)
+        .filter(|&i| s.world.terrain_at(i) == Terrain::Farmland)
+        .collect();
     assert_eq!(f.len(), 8);
     assert!(f.iter().all(|&i| s.world.resource_at(i) == Resource::Crop));
     assert!(s.chronicle.entries().any(|e| e.event

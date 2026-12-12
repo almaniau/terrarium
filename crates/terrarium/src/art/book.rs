@@ -369,6 +369,56 @@ pub fn embedded() -> Vec<Look> {
 
 #[cfg(test)]
 mod tests {
+    use crate::art::canvas::delta_e;
+    use crate::art::kit;
+    use terrarium_core::time::Season;
+
+    /// Every color the ground wears: each season's grass and tufts.
+    fn ground() -> Vec<[u8; 3]> {
+        [
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn,
+            Season::Winter,
+        ]
+        .into_iter()
+        .flat_map(|s| {
+            let p = kit::palette(s);
+            p.grass.into_iter().chain([p.tuft])
+        })
+        .collect()
+    }
+
+    #[test]
+    fn no_clothes_are_the_color_of_the_ground() {
+        let book = embedded_book();
+        let ground = ground();
+        let mut clothes = Vec::new();
+        for look in &book.looks {
+            for ch in Group::Cloth.chars() {
+                if let Some(c) = look.color(*ch) {
+                    clothes.push((format!("{} '{ch}'", look.name), c));
+                }
+            }
+        }
+        for i in 0.. {
+            let Some(c) = book.swap_color(Group::Cloth, i, 'c') else {
+                break;
+            };
+            clothes.push((format!("cloth swap {i} 'c'"), c));
+            let shade = book.swap_color(Group::Cloth, i, 'C').unwrap();
+            clothes.push((format!("cloth swap {i} 'C'"), shade));
+        }
+        assert!(clothes.len() > 20);
+        for (what, c) in clothes {
+            let near = ground
+                .iter()
+                .map(|&g| delta_e(c, g))
+                .fold(f32::MAX, f32::min);
+            assert!(near >= 24.0, "{what} {c:02x?} is {near:.1} from the ground");
+        }
+    }
+
     use super::*;
     use crate::art::canvas::luma;
 

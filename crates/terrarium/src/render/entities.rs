@@ -552,6 +552,32 @@ pub fn draw_news(sim: &SimState, marks: &[NewsMark], cam: &Camera, screen: Vec2,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn far_off_villagers_wear_no_grass_colored_shirts() {
+        use crate::art::canvas::delta_e;
+        use crate::art::kit;
+        use terrarium_core::time::Season;
+        let ground: Vec<[u8; 3]> = [Season::Spring, Season::Summer, Season::Autumn]
+            .into_iter()
+            .flat_map(|s| {
+                let p = kit::palette(s);
+                p.grass.into_iter().chain([p.tuft])
+            })
+            .collect();
+        for id in 0..8 {
+            let c = shirt(id);
+            let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+            let near = ground
+                .iter()
+                .map(|&g| delta_e(rgb, g))
+                .fold(f32::MAX, f32::min);
+            assert!(
+                near >= 24.0,
+                "shirt {id} {rgb:02x?} is {near:.1} from the grass"
+            );
+        }
+    }
+
     use super::*;
     use terrarium_core::SimConfig;
 

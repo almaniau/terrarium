@@ -241,6 +241,37 @@ pub fn luma(c: Rgb) -> f32 {
     0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32
 }
 
+/// How far apart two colors look: CIE76 distance in Lab (about 2 is the
+/// least anyone notices; under 10 reads as the same color at a glance).
+#[cfg(test)]
+pub fn delta_e(a: Rgb, b: Rgb) -> f32 {
+    fn lab(c: Rgb) -> [f32; 3] {
+        let lin = |v: u8| {
+            let u = v as f32 / 255.0;
+            if u > 0.04045 {
+                ((u + 0.055) / 1.055).powf(2.4)
+            } else {
+                u / 12.92
+            }
+        };
+        let [r, g, b] = c.map(lin);
+        let x = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let z = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+        let f = |t: f32| {
+            if t > 0.008856 {
+                t.cbrt()
+            } else {
+                7.787 * t + 16.0 / 116.0
+            }
+        };
+        let (fx, fy, fz) = (f(x), f(y), f(z));
+        [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+    }
+    let (p, q) = (lab(a), lab(b));
+    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+}
+
 /// Hue in degrees (0 to 360).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn hue(c: Rgb) -> f32 {

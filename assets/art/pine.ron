@@ -1,6 +1,6 @@
 // Exported from pine.aseprite by scripts/export-art.ps1; do not edit.
 (
-    source: "fbf3c7f57a3055ea",
+    source: "870cb92763c65fef",
     size: (32, 48),
     foot: (16, 46),
     layers: ["trunk", "canopy"],

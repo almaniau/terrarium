@@ -297,5 +297,30 @@ rafters, tie beam, lumber, and slab, the autumn site a few fallen leaves,
 and the spring site grass tufts and a flower inside the frame. Summer and
 the stumps stay as baked. Touch them up in the same files.
 
-![The pilot, before (top) and after (below): the hut, then the pine in four seasons](pilot.png) Aseprite comes from `-Aseprite PATH`, `$env:ASEPRITE`, or
+![The pilot, before (top) and after (below): the hut, then the pine in four seasons](pilot.png)
+
+### Animations (A1 phase 4)
+
+A tag over several frames is an animation: its frames export as
+"<tag> 1", "<tag> 2", ... with their Aseprite durations, and the game plays
+them with `art::anim::frame_at`, a pure function of time (so a frame at a
+given moment always looks the same). Every frame still has exactly one tag.
+
+- **The campfire** is an Aseprite family (`campfire.aseprite`, tag `burn`,
+  4 frames at 125 ms), imported from its bake, so it burns as before until
+  it is redrawn.
+- **Chimney smoke** (`smoke.aseprite`, tag `rise`, 6 frames at 160 ms,
+  10 x 18 with its foot on the chimney) has no bake: it was drawn from
+  scratch through the MCP. Three soft puffs six texels apart rise a texel
+  a frame, so the loop is seamless; each grows and drifts right as it
+  rises and breaks up near the top. Smoke is light lavender-gray in three
+  tones lit from the upper left and has no outline (the style test skips
+  the outline rule for it, never the no-black rule). Every finished hut
+  smokes from the top of its chimney (`buildings::HUT_CHIMNEY`), each on
+  its own beat.
+- Villagers still walk and blink from their grid looks, whose color swaps
+  the asset format cannot express yet; tree crowns sway by their canopy
+  layer, so they need no frames.
+
+![Chimney smoke over the summer and winter hut, frame by frame](smoke.png) Aseprite comes from `-Aseprite PATH`, `$env:ASEPRITE`, or
 `C:\deps\aseprite\build\bin\aseprite.exe`.

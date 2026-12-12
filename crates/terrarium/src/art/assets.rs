@@ -178,8 +178,20 @@ impl Assets {
     }
 }
 
-/// Exported families, built into the game: (row, manifest, sheet).
-const EMBEDDED: &[(&str, &str, &[u8])] = &[];
+/// An exported family in `assets/art`, built into the game.
+macro_rules! family {
+    ($row:literal, $slug:literal) => {
+        (
+            $row,
+            include_str!(concat!("../../../../assets/art/", $slug, ".ron")),
+            include_bytes!(concat!("../../../../assets/art/", $slug, ".png")) as &[u8],
+        )
+    };
+}
+
+/// Exported families, built into the game: (row, manifest, sheet). Add a
+/// line here after `scripts/import-art.ps1` makes a new family.
+const EMBEDDED: &[(&str, &str, &[u8])] = &[family!("hut", "hut"), family!("pine", "pine")];
 
 /// The game's art: every embedded family, read once.
 pub fn embedded() -> &'static Assets {
@@ -680,7 +692,7 @@ pub(crate) mod tests {
             assert_eq!(
                 a.source,
                 fnv1a(&bytes),
-                "{}: run scripts/export-art after editing {}",
+                "{}: run scripts/export-art.ps1 after editing {}",
                 a.row,
                 src.display()
             );

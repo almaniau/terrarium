@@ -1059,6 +1059,87 @@ mod tests {
         assert!(stump > 0, "a stump still casts a little shadow");
     }
 
+    #[test]
+    fn ground_bakes_still_clutter_and_leaves_swaying_clutter_to_sprites() {
+        use crate::render::clutter::{self, Kind};
+        let w = world();
+        let paths = no_paths(&w);
+        let side = CHUNK_PX as i32;
+        let cs = CHUNK_SIZE as i32;
+        // A chunk with the most swaying bits and no trees at all.
+        let bits_of = |cx: i32, cy: i32| {
+            clutter::scatter(
+                &w,
+                &paths,
+                None,
+                Season::Summer,
+                cx * cs,
+                cy * cs,
+                cx * cs + cs - 1,
+                cy * cs + cs - 1,
+            )
+        };
+        let treeless = |cx: i32, cy: i32| {
+            stands(
+                &w,
+                None,
+                cx * cs - 1,
+                cy * cs,
+                cx * cs + cs,
+                cy * cs + cs + 3,
+            )
+            .is_empty()
+        };
+        let (cx, cy) = (0..w.chunks_y() as i32)
+            .flat_map(|cy| (0..w.chunks_x() as i32).map(move |cx| (cx, cy)))
+            .filter(|&(cx, cy)| treeless(cx, cy))
+            .max_by_key(|&(cx, cy)| bits_of(cx, cy).iter().filter(|b| b.kind.sways()).count())
+            .expect("a treeless chunk");
+        let mut ground = vec![0u8; CHUNK_BYTES];
+        let mut wooded = vec![0u8; CHUNK_BYTES];
+        Painter::new(Season::Summer).paint_chunk(
+            &w,
+            &paths,
+            cx as u32,
+            cy as u32,
+            &mut ground,
+            &mut wooded,
+        );
+        let differ = ground
+            .chunks(4)
+            .zip(wooded.chunks(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            differ > 20,
+            "the small sizes bake swaying clutter: {differ} texels"
+        );
+        // Still bits are in the full-size ground: an outline beside each.
+        let g = Canvas::from_rgba(side, side, &ground).unwrap();
+        let (x0, y0) = (cx * side, cy * side);
+        let still: Vec<_> = (0..w.chunks_y() as i32)
+            .flat_map(|cy| (0..w.chunks_x() as i32).map(move |cx| (cx, cy)))
+            .flat_map(|(cx, cy)| bits_of(cx, cy))
+            .filter(|b| matches!(b.kind, Kind::Rock | Kind::Lily | Kind::Mushroom))
+            .take(40)
+            .collect();
+        assert!(!still.is_empty());
+        let p = Painter::new(Season::Summer);
+        for b in still {
+            let (bx, by) = (b.foot.0.div_euclid(side), b.foot.1.div_euclid(side));
+            let c = p.paint_window(&w, &paths, bx * side, by * side, side, side);
+            let (fx, fy) = (b.foot.0 - bx * side, b.foot.1 - by * side);
+            let outlined = (-4..=4)
+                .flat_map(|dy| (-4..=4).map(move |dx| (dx, dy)))
+                .any(|(dx, dy)| {
+                    c.get(fx + dx, fy + dy)
+                        .is_some_and(|q| [q[0], q[1], q[2]] == O)
+                });
+            assert!(outlined, "{b:?} is not in the ground");
+        }
+        let _ = (g, x0, y0);
+    }
+
     /// A 64 x 64 world from `f(x, y) -> (elevation, terrain)`.
     fn made(f: impl Fn(u32, u32) -> (u8, Terrain)) -> World {
         let n = 64 * 64;

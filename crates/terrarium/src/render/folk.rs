@@ -20,12 +20,63 @@ pub const FEET: f32 = 0.35;
 /// Rows in the lower part: the body and a walk frame of legs.
 pub const LOWER_ROWS: i32 = HEIGHT - HEAD_ROWS;
 const SHEET_SIZE: i32 = 1024;
+/// Children are drawn at this fraction of adult size.
+pub const CHILD_SIZE: f32 = 0.7;
+
+/// Adults are drawn this much bigger than the look book's 16 art pixels a
+/// tile, so they read against the ground.
+pub const ADULT_SIZE: f32 = 1.25;
+
+/// How big a villager is drawn, against the look book's 16 art pixels a
+/// tile: a little bigger than the book, so they stand out from the ground.
+pub fn size(child: bool) -> f32 {
+    if child {
+        ADULT_SIZE * CHILD_SIZE
+    } else {
+        ADULT_SIZE
+    }
+}
+
+/// The soft shadow under a villager drawn at `unit` screen pixels per art
+/// pixel: its center's offset from the feet, its radii, and its opacity.
+/// Lying asleep, the shadow lies along them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub offset: Vec2,
+    pub radii: Vec2,
+    pub alpha: f32,
+}
+
+pub fn shadow(unit: f32, asleep: bool) -> Shadow {
+    let thick = 1.5 * unit;
+    if asleep {
+        // The body lies to the left of the feet (turned a quarter about them).
+        Shadow {
+            offset: vec2(-0.5 * HEIGHT as f32, 0.3 * WIDTH as f32) * unit,
+            radii: vec2(0.45 * HEIGHT as f32 * unit, thick),
+            alpha: 0.32,
+        }
+    } else {
+        Shadow {
+            offset: Vec2::ZERO,
+            radii: vec2(0.35 * WIDTH as f32 * unit, thick),
+            alpha: 0.32,
+        }
+    }
+}
 
 /// One baked piece of a villager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
-    Head { blink: bool },
-    Lower { leg: u8 },
+    Head {
+        blink: bool,
+    },
+    /// The body over a walk frame of legs; on an out-breath the body sits
+    /// a row lower over the same legs.
+    Lower {
+        leg: u8,
+        breath: bool,
+    },
 }
 
 /// Everything on the sheet.
@@ -81,7 +132,13 @@ impl Folk {
         // Parts go on in order, so the last one says they all did.
         if self
             .sheet
-            .get(&Key::Part(v, Part::Lower { leg: 2 }))
+            .get(&Key::Part(
+                v,
+                Part::Lower {
+                    leg: 2,
+                    breath: false,
+                },
+            ))
             .is_some()
         {
             return true;
@@ -99,15 +156,26 @@ impl Folk {
                 return false;
             }
         }
-        for (leg, legs) in look.legs().iter().enumerate() {
-            let body = look.body();
-            let key = Key::Part(v, Part::Lower { leg: leg as u8 });
-            let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
-                body.draw(c, x, y, &pal);
-                legs.draw(c, x, y + BODY_ROWS, &pal);
-            });
-            if placed.is_none() {
-                return false;
+        // The out-breath frames first, so the standing walk frame 2 (checked
+        // above) is the last part baked.
+        for breath in [true, false] {
+            for (leg, legs) in look.legs().iter().enumerate() {
+                let body = look.body();
+                let key = Key::Part(
+                    v,
+                    Part::Lower {
+                        leg: leg as u8,
+                        breath,
+                    },
+                );
+                let dip = i32::from(breath);
+                let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
+                    legs.draw(c, x, y + BODY_ROWS, &pal);
+                    body.draw(c, x, y + dip, &pal);
+                });
+                if placed.is_none() {
+                    return false;
+                }
             }
         }
         true
@@ -147,7 +215,13 @@ impl Folk {
             .sheet
             .get(&Key::Part(v, Part::Head { blink: pose.blink }));
         let leg = pose.leg as u8;
-        let lower = self.sheet.get(&Key::Part(v, Part::Lower { leg }));
+        let lower = self.sheet.get(&Key::Part(
+            v,
+            Part::Lower {
+                leg,
+                breath: pose.breath > 0,
+            },
+        ));
         let (Some(head), Some(lower)) = (head, lower) else {
             return;
         };
@@ -222,6 +296,43 @@ impl Default for Folk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::assets;
+    use terrarium_core::camp::BuildingKind;
+    use terrarium_core::time::Season;
+
+    #[test]
+    fn villagers_stand_a_little_taller_than_a_tile_and_shorter_than_a_hut() {
+        let adult = HEIGHT as f32 * size(false) / ART_PER_TILE;
+        assert!((1.4..=1.6).contains(&adult), "{adult} tiles tall");
+        let child = size(true) / size(false);
+        assert!(
+            (child - CHILD_SIZE).abs() < 1e-6,
+            "a child is {child} of an adult"
+        );
+        let hut = assets::embedded().building(BuildingKind::Hut, Season::Summer, true);
+        let hut_h = hut.canvas.h as f32 / crate::render::paint::TILE_PX as f32;
+        assert!(adult < hut_h, "{adult} tiles against a {hut_h}-tile hut");
+    }
+
+    #[test]
+    fn every_villager_has_a_soft_shadow_under_their_feet() {
+        for unit in [1.0, 1.5, 3.0] {
+            let s = shadow(unit, false);
+            assert_eq!(s.offset, Vec2::ZERO, "under the feet");
+            let wide = 2.0 * s.radii.x / (WIDTH as f32 * unit);
+            assert!((0.5..=0.9).contains(&wide), "{wide} of the sprite's width");
+            assert!(s.radii.y * 2.0 <= s.radii.x, "flat: {:?}", s.radii);
+            assert!(s.radii.y >= unit, "at least a pixel tall");
+            assert!((0.2..=0.4).contains(&s.alpha), "soft: {}", s.alpha);
+            assert_eq!(shadow(2.0 * unit, false).radii, s.radii * 2.0);
+            let lying = shadow(unit, true);
+            assert!(
+                lying.offset.x < 0.0,
+                "along the body, which lies to the left"
+            );
+            assert!(lying.radii.x >= 1.5 * s.radii.x);
+        }
+    }
 
     #[test]
     fn props_and_emotes_are_baked_up_front() {
@@ -237,12 +348,41 @@ mod tests {
         let before = f.baked();
         let v = f.variant("gentle", 9);
         assert!(f.prepare(v));
-        assert_eq!(f.baked() - before, 5, "two heads and three walk frames");
+        assert_eq!(
+            f.baked() - before,
+            8,
+            "two heads and three walk frames, each standing and on an out-breath"
+        );
         assert!(f.prepare(v));
-        assert_eq!(f.baked() - before, 5);
+        assert_eq!(f.baked() - before, 8);
         let old = Variant { elder: true, ..v };
         assert!(f.prepare(old));
-        assert_eq!(f.baked() - before, 10, "an elder is a variant of their own");
+        assert_eq!(f.baked() - before, 16, "an elder is a variant of their own");
+    }
+
+    #[test]
+    fn a_breath_dips_the_body_with_the_head_and_keeps_the_feet() {
+        let mut f = Folk::new();
+        let v = f.variant("cheery", 3);
+        assert!(f.prepare(v));
+        let crop = |breath| {
+            let key = Key::Part(v, Part::Lower { leg: 0, breath });
+            let s = f.sheet.get(&key).expect("baked");
+            f.sheet.canvas().crop(s.x, s.y, s.w, s.h)
+        };
+        let (rest, out) = (crop(false), crop(true));
+        for x in 0..WIDTH {
+            assert_eq!(
+                out.get(x, 0).unwrap()[3],
+                0,
+                "the body's top row moves down"
+            );
+            for y in 0..BODY_ROWS - 1 {
+                assert_eq!(rest.get(x, y), out.get(x, y + 1), "body at ({x}, {y})");
+            }
+            let feet = LOWER_ROWS - 1;
+            assert_eq!(rest.get(x, feet), out.get(x, feet), "the feet stay");
+        }
     }
 
     #[test]

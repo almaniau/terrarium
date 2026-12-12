@@ -11,7 +11,7 @@ use crate::art::acts::{self, Age};
 use crate::art::book::{HEIGHT, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
-use crate::render::folk::{ART_PER_TILE, FEET, Folk};
+use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::paint::{self, Stand, TILE_PX};
 use crate::render::structures::StructureSprites;
@@ -28,7 +28,7 @@ const SHIRTS: [Color; 8] = [
     Color::new(0.80, 0.26, 0.24, 1.0),
     Color::new(0.22, 0.44, 0.78, 1.0),
     Color::new(0.90, 0.70, 0.20, 1.0),
-    Color::new(0.36, 0.62, 0.30, 1.0),
+    Color::new(0.78, 0.41, 0.23, 1.0),
     Color::new(0.58, 0.32, 0.66, 1.0),
     Color::new(0.92, 0.52, 0.22, 1.0),
     Color::new(0.24, 0.62, 0.64, 1.0),
@@ -45,8 +45,6 @@ const SELECT: Color = Color::new(1.0, 0.92, 0.30, 1.0);
 const BARN: Color = Color::new(0.66, 0.24, 0.20, 1.0);
 const HAY: Color = Color::new(0.90, 0.78, 0.38, 1.0);
 const WATER: Color = Color::new(0.30, 0.56, 0.80, 1.0);
-/// Children are drawn at this fraction of adult size.
-const CHILD_SIZE: f32 = 0.7;
 
 /// What is selected, for highlighting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -348,7 +346,7 @@ pub fn draw(
                 let v = &sim.villagers[i];
                 let p = villager_pos(v, w, alpha);
                 let child = v.is_child(sim.tick, cfg);
-                let k = if child { CHILD_SIZE } else { 1.0 };
+                let k = folk::size(child);
                 match variants[i] {
                     Some((var, who, age)) => {
                         let unit = cam.scale * k / ART_PER_TILE;
@@ -361,6 +359,18 @@ pub fn draw(
                             frame.emote = None;
                             frame.pose.blink = v.sleeping;
                         }
+                        // A soft shadow grounds them on any ground.
+                        let sh = folk::shadow(unit, v.sleeping);
+                        let c = feet + sh.offset;
+                        let ink = Color::from_rgba(0x3b, 0x2a, 0x35, 255);
+                        draw_ellipse(
+                            c.x,
+                            c.y,
+                            sh.radii.x,
+                            sh.radii.y,
+                            0.0,
+                            Color { a: sh.alpha, ..ink },
+                        );
                         folk.draw(var, frame, feet, unit, v.sleeping);
                         let sprite = Sprite::scaled(p - 0.5, k, cam, screen);
                         draw_carried(v, &sprite);
@@ -552,6 +562,32 @@ pub fn draw_news(sim: &SimState, marks: &[NewsMark], cam: &Camera, screen: Vec2,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn far_off_villagers_wear_no_grass_colored_shirts() {
+        use crate::art::canvas::delta_e;
+        use crate::art::kit;
+        use terrarium_core::time::Season;
+        let ground: Vec<[u8; 3]> = [Season::Spring, Season::Summer, Season::Autumn]
+            .into_iter()
+            .flat_map(|s| {
+                let p = kit::palette(s);
+                p.grass.into_iter().chain([p.tuft])
+            })
+            .collect();
+        for id in 0..8 {
+            let c = shirt(id);
+            let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+            let near = ground
+                .iter()
+                .map(|&g| delta_e(rgb, g))
+                .fold(f32::MAX, f32::min);
+            assert!(
+                near >= 24.0,
+                "shirt {id} {rgb:02x?} is {near:.1} from the grass"
+            );
+        }
+    }
+
     use super::*;
     use terrarium_core::SimConfig;
 

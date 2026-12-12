@@ -346,3 +346,21 @@ Drawing only: the sim and the world hash are unchanged.
   land plus a flutter, so neighbors never move in step. Stumps stand still.
 
 ![W2a: the camp in summer (fruit trees with apples, saplings in the woods' gaps) and winter, then every tree at every stage and season](w2a.png)
+
+## Villagers that read on any ground
+
+Villagers must never melt into the land (`render/folk.rs`, `data/art/looks.ron`).
+
+- **Size.** Villagers are drawn 1.25 times the look book's 16 art pixels a
+  tile (`folk::ADULT_SIZE`): an adult stands about 1.5 tiles tall, still
+  shorter than a hut, and a child 0.7 of that.
+- **Shadow.** A soft plum shadow (opacity 0.32) lies under the feet, about
+  70% of the sprite's width, and along the body of a sleeper.
+- **No grass-colored clothes.** No shirt, from a look or a color swap, comes
+  within 24 delta E (CIE76) of any season's grass or tufts. Bram's shirt and
+  swap 3 are now rust, and Tove's shirt and swap 6 navy. The colored dots
+  that stand in for villagers far off follow the same rule.
+- **Idle bob.** On an out-breath the head and body dip one row together
+  over planted feet, so the head never comes loose from the shoulders.
+
+![Readable villagers: before, after in summer, and after in winter at the start zoom, then the camp close up](folk-readable.png)

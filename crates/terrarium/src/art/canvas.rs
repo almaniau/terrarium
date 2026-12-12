@@ -41,7 +41,6 @@ impl Canvas {
     }
 
     /// The color at a point, ignoring alpha (black outside the canvas).
-    #[cfg(test)]
     pub fn rgb(&self, x: i32, y: i32) -> Rgb {
         self.get(x, y).map_or([0, 0, 0], |p| [p[0], p[1], p[2]])
     }

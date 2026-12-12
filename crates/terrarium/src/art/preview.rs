@@ -932,9 +932,13 @@ fn bake_tree(seed: u64, fruit: bool) -> Canvas {
 
 /// Writes the scene at `t` to a PNG, each art pixel `scale` screen pixels.
 pub fn shot(path: &Path, t: f32, light: Light, scale: i32) -> Result<(), String> {
+    save_png(path, &Scene::new().render(t, light).scaled(scale))
+}
+
+/// Writes a canvas to a PNG.
+pub fn save_png(path: &Path, c: &Canvas) -> Result<(), String> {
     let name = path.to_str().ok_or("the path must be valid UTF-8")?;
     std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let c = Scene::new().render(t, light).scaled(scale);
     // `export_png` flips rows (it expects render-target images), so the rows
     // go in bottom first.
     let row = (c.w * 4) as usize;

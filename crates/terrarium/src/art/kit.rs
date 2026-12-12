@@ -1,0 +1,1335 @@
+//! The world kit: the pieces the cozy world is built from, at 16 art pixels
+//! per tile. Ground is soft (smooth patches, no per-pixel dither) with
+//! organic edges between terrains, soft ledges where the land steps, and
+//! water that deepens away from the shore. Trees come in four species, four
+//! seasons, and four stages of growth. Critters are pure functions of time.
+//! Everything is drawn in code, deterministic, and testable on the CPU.
+
+use std::f32::consts::TAU;
+
+use terrarium_core::rng::SplitMix64;
+use terrarium_core::time::Season;
+
+use super::canvas::{Canvas, Rgb, hex};
+use super::preview::Light;
+
+/// Art pixels per tile.
+pub const TILE: i32 = 16;
+/// Height in art pixels of the face under a ledge.
+pub const LEDGE_FACE: i32 = 8;
+/// The style's outline: warm plum, never black.
+pub const O: Rgb = hex(0x3b2a35);
+/// How far (art pixels) an edge between terrains may wander off the grid.
+const WOBBLE: f32 = 4.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    Grass,
+    Meadow,
+    Sand,
+    Path,
+    Shallow,
+    Deep,
+    Rock,
+}
+
+impl Ground {
+    pub fn is_water(self) -> bool {
+        matches!(self, Ground::Shallow | Ground::Deep)
+    }
+
+    pub fn green(self) -> bool {
+        matches!(self, Ground::Grass | Ground::Meadow)
+    }
+}
+
+/// A small map of ground tiles, each with a height level.
+pub struct TileMap {
+    pub w: i32,
+    pub h: i32,
+    ground: Vec<Ground>,
+    level: Vec<u8>,
+}
+
+impl TileMap {
+    /// Ground rows use `.` grass, `,` meadow, `s` sand, `=` path,
+    /// `~` shallow water, `w` deep water, `^` rock; level rows are digits.
+    pub fn parse(ground: &[&str], levels: &[&str]) -> Result<TileMap, String> {
+        let h = ground.len();
+        let w = ground.first().map_or(0, |r| r.chars().count());
+        if h == 0 || w == 0 {
+            return Err("the map is empty".into());
+        }
+        if levels.len() != h {
+            return Err(format!("{} ground rows but {} level rows", h, levels.len()));
+        }
+        let mut g = Vec::with_capacity(w * h);
+        let mut l = Vec::with_capacity(w * h);
+        for (y, (row, lv)) in ground.iter().zip(levels).enumerate() {
+            if row.chars().count() != w || lv.chars().count() != w {
+                return Err(format!("row {y} is not {w} tiles wide"));
+            }
+            for ch in row.chars() {
+                g.push(match ch {
+                    '.' => Ground::Grass,
+                    ',' => Ground::Meadow,
+                    's' => Ground::Sand,
+                    '=' => Ground::Path,
+                    '~' => Ground::Shallow,
+                    'w' => Ground::Deep,
+                    '^' => Ground::Rock,
+                    other => return Err(format!("row {y}: unknown ground '{other}'")),
+                });
+            }
+            for ch in lv.chars() {
+                let d = ch
+                    .to_digit(10)
+                    .ok_or_else(|| format!("row {y}: level '{ch}' is not a digit"))?;
+                l.push(d as u8);
+            }
+        }
+        Ok(TileMap {
+            w: w as i32,
+            h: h as i32,
+            ground: g,
+            level: l,
+        })
+    }
+
+    fn idx(&self, x: i32, y: i32) -> usize {
+        (y.clamp(0, self.h - 1) * self.w + x.clamp(0, self.w - 1)) as usize
+    }
+
+    /// The ground at a tile; outside the map, the nearest edge tile.
+    pub fn ground(&self, x: i32, y: i32) -> Ground {
+        self.ground[self.idx(x, y)]
+    }
+
+    pub fn level(&self, x: i32, y: i32) -> u8 {
+        self.level[self.idx(x, y)]
+    }
+}
+
+/// A season's colors.
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub grass: [Rgb; 3],
+    pub tuft: Rgb,
+    pub path: Rgb,
+    pub water: [Rgb; 3],
+    /// The season's typical leaf color.
+    pub canopy: Rgb,
+}
+
+pub fn palette(season: Season) -> Palette {
+    let water = [hex(0x3a6fa8), hex(0x4f8cc8), hex(0x73b4dc)];
+    match season {
+        Season::Spring => Palette {
+            grass: [hex(0x74b45a), hex(0x84c266), hex(0x98cf72)],
+            tuft: hex(0x5f9e4f),
+            path: hex(0xecd6aa),
+            water,
+            canopy: hex(0x5fae5a),
+        },
+        Season::Summer => Palette {
+            grass: [hex(0x6ea957), hex(0x7bb661), hex(0x89c268)],
+            tuft: hex(0x5a964c),
+            path: hex(0xe2c597),
+            water,
+            canopy: hex(0x4f9a52),
+        },
+        Season::Autumn => Palette {
+            grass: [hex(0xa6ac5a), hex(0xb4b464), hex(0xc2c070)],
+            tuft: hex(0x8f9150),
+            path: hex(0xecd2a4),
+            water,
+            canopy: hex(0xd9822e),
+        },
+        Season::Winter => Palette {
+            grass: [hex(0xe6ecf3), hex(0xeff4f9), hex(0xf8fbfe)],
+            tuft: hex(0xc8d2de),
+            path: hex(0xb9aa9a),
+            water: [hex(0x355f8e), hex(0x4a78a8), hex(0x6a96bf)],
+            canopy: hex(0x3f6a55),
+        },
+    }
+}
+
+/// Colors that do not come from the season's palette.
+struct Extra {
+    sand: [Rgb; 2],
+    rock: [Rgb; 3],
+    path_edge: Rgb,
+    pebble: Rgb,
+    face: [Rgb; 5],
+    bank: Rgb,
+    foam: Rgb,
+}
+
+fn extra(season: Season) -> Extra {
+    let winter = season == Season::Winter;
+    Extra {
+        sand: if winter {
+            [hex(0xe8e2d6), hex(0xdcd4c4)]
+        } else {
+            [hex(0xecd8a4), hex(0xe0c890)]
+        },
+        rock: [hex(0xb8aa9c), hex(0xa89a8c), hex(0x968a80)],
+        path_edge: if winter { hex(0x9a8a7c) } else { hex(0xc8a474) },
+        pebble: if winter { hex(0x8a7a6c) } else { hex(0xc49a68) },
+        face: [
+            hex(0xa07656),
+            hex(0x8c6448),
+            hex(0x7a5640),
+            hex(0x684838),
+            hex(0x553a34),
+        ],
+        bank: hex(0x2f4f72),
+        foam: hex(0xe8f6f8),
+    }
+}
+
+fn hash(x: i32, y: i32, seed: u64) -> u32 {
+    let mut h = (x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (y as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ seed.wrapping_mul(0x1656_67B1_9E37_79F9);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 32;
+    h as u32
+}
+
+fn unit_at(x: i32, y: i32, seed: u64) -> f32 {
+    (hash(x, y, seed) >> 8) as f32 / 16_777_216.0
+}
+
+/// Smooth value noise, seamless everywhere: one lattice point per unit.
+fn noise(x: f32, y: f32, seed: u64) -> f32 {
+    let (i, j) = (x.floor() as i32, y.floor() as i32);
+    let s = |f: f32| f * f * (3.0 - 2.0 * f);
+    let (u, v) = (s(x - i as f32), s(y - j as f32));
+    let (p, q) = (unit_at(i, j, seed), unit_at(i + 1, j, seed));
+    let (r, t) = (unit_at(i, j + 1, seed), unit_at(i + 1, j + 1, seed));
+    p + (q - p) * u + (r - p) * v + (p - q - r + t) * u * v
+}
+
+fn unit(r: &mut SplitMix64) -> f32 {
+    (r.next_u32() >> 8) as f32 / 16_777_216.0
+}
+
+fn shade(c: Rgb, d: i32) -> Rgb {
+    c.map(|v| (i32::from(v) + d).clamp(0, 255) as u8)
+}
+
+/// Which ground owns an art pixel once the edges between tiles wobble.
+pub fn owner(map: &TileMap, seed: u64, px: i32, py: i32) -> Ground {
+    let (fx, fy) = (px as f32 / 9.0, py as f32 / 9.0);
+    let dx = (noise(fx, fy, seed) - 0.5) * 2.0 * WOBBLE;
+    let dy = (noise(fx, fy, seed ^ 0xA5A5) - 0.5) * 2.0 * WOBBLE;
+    let (x, y) = (px as f32 + 0.5 + dx, py as f32 + 0.5 + dy);
+    map.ground(
+        (x / TILE as f32).floor() as i32,
+        (y / TILE as f32).floor() as i32,
+    )
+}
+
+/// The height level at an art pixel; ledges wobble a little less.
+fn level_at(map: &TileMap, seed: u64, px: i32, py: i32) -> u8 {
+    let dx = (noise(px as f32 / 9.0, py as f32 / 9.0, seed ^ 0x5151) - 0.5) * 4.0;
+    let x = px as f32 + 0.5 + dx;
+    map.level(
+        (x / TILE as f32).floor() as i32,
+        ((py as f32 + 0.5) / TILE as f32).floor() as i32,
+    )
+}
+
+/// Distance in pixels to the nearest pixel where `target` holds (two-pass
+/// chamfer), capped at 255.
+fn distance(w: i32, h: i32, target: impl Fn(usize) -> bool) -> Vec<f32> {
+    let n = (w * h) as usize;
+    let mut d: Vec<f32> = (0..n)
+        .map(|i| if target(i) { 0.0 } else { 255.0 })
+        .collect();
+    let at = |x: i32, y: i32| (y * w + x) as usize;
+    for y in 0..h {
+        for x in 0..w {
+            let mut v = d[at(x, y)];
+            for (dx, dy, c) in [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, 1.4), (1, -1, 1.4)] {
+                let (a, b) = (x + dx, y + dy);
+                if a >= 0 && b >= 0 && a < w {
+                    v = v.min(d[at(a, b)] + c);
+                }
+            }
+            d[at(x, y)] = v;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let mut v = d[at(x, y)];
+            for (dx, dy, c) in [(1, 0, 1.0), (0, 1, 1.0), (1, 1, 1.4), (-1, 1, 1.4)] {
+                let (a, b) = (x + dx, y + dy);
+                if a < w && b < h && a >= 0 {
+                    v = v.min(d[at(a, b)] + c);
+                }
+            }
+            d[at(x, y)] = v;
+        }
+    }
+    d
+}
+
+/// Bakes the whole map's ground.
+pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
+    let (w, h) = (map.w * TILE, map.h * TILE);
+    let pal = palette(season);
+    let ex = extra(season);
+    let own: Vec<Ground> = (0..w * h).map(|i| owner(map, seed, i % w, i / w)).collect();
+    let lvl: Vec<u8> = (0..w * h)
+        .map(|i| level_at(map, seed, i % w, i / w))
+        .collect();
+    let at = |x: i32, y: i32| own[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let lv = |x: i32, y: i32| lvl[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize];
+    let shore = distance(w, h, |i| !own[i].is_water());
+    let mut c = Canvas::filled(w, h, pal.grass[1]);
+
+    for y in 0..h {
+        for x in 0..w {
+            let g = at(x, y);
+            let here = lv(x, y);
+            // The face of a ledge, hanging below higher ground: earth that
+            // darkens downward, with roots of the lit lip and a few cracks.
+            if let Some(k) = (1..=LEDGE_FACE).find(|&k| y - k >= 0 && lv(x, y - k) > here) {
+                let drip = hash(x, 0, seed ^ 0xd1).is_multiple_of(4);
+                let col = if k == 1 && drip {
+                    shade(pal.grass[2], 12)
+                } else {
+                    let f = (k - 1) as f32 / (LEDGE_FACE - 1) as f32;
+                    let base = ex.face[((f * 4.0).round() as usize).min(4)];
+                    let crack =
+                        hash(x, 1, seed ^ 0x5e).is_multiple_of(7) && (3..LEDGE_FACE).contains(&k);
+                    if crack { shade(base, -16) } else { base }
+                };
+                c.put(x, y, col);
+                continue;
+            }
+            let n = noise(x as f32 / 15.0, y as f32 / 15.0, seed ^ 0x77);
+            let tone = |cols: &[Rgb; 3], bias: f32| {
+                let v = n + bias;
+                if v < 0.3 {
+                    cols[0]
+                } else if v < 0.7 {
+                    cols[1]
+                } else {
+                    cols[2]
+                }
+            };
+            let near = |f: &dyn Fn(Ground) -> bool| {
+                f(at(x - 1, y)) || f(at(x + 1, y)) || f(at(x, y - 1)) || f(at(x, y + 1))
+            };
+            let mut col = match g {
+                Ground::Grass => tone(&pal.grass, 0.0),
+                Ground::Meadow => tone(&pal.grass, 0.14),
+                Ground::Sand => ex.sand[usize::from(n > 0.62)],
+                Ground::Rock => tone(&ex.rock, 0.0),
+                Ground::Path => {
+                    if near(&|o| o != Ground::Path) {
+                        ex.path_edge
+                    } else {
+                        pal.path
+                    }
+                }
+                Ground::Shallow | Ground::Deep => {
+                    let d = shore[(y * w + x) as usize];
+                    let north = (1..=3).find(|&k| y - k >= 0 && !at(x, y - k).is_water());
+                    match north {
+                        Some(1 | 2) => ex.bank,
+                        Some(_) => ex.foam,
+                        None if d <= 1.5 => ex.foam,
+                        None if d < 6.0 && g == Ground::Shallow => pal.water[2],
+                        None if d < 16.0 => pal.water[1],
+                        None => pal.water[0],
+                    }
+                }
+            };
+            if g.green() && near(&|o| matches!(o, Ground::Sand | Ground::Path)) {
+                col = shade(pal.grass[0], -10);
+            }
+            // The lit lip on top of a ledge.
+            if !g.is_water() && y + 1 < h && lv(x, y + 1) < here {
+                col = shade(pal.grass[2], 25);
+            }
+            // The side of a raised step: a thin shaded edge on the low side.
+            if !g.is_water() && (lv(x - 1, y) > here || lv(x + 1, y) > here) {
+                col = ex.face[3];
+            }
+            // Higher ground is a touch brighter, and casts a soft shadow
+            // at the foot of its face.
+            if !g.is_water() {
+                col = shade(col, 5 * i32::from(here));
+                if lv(x, y - LEDGE_FACE - 1) > here {
+                    col = shade(col, -18);
+                } else if lv(x, y - LEDGE_FACE - 2) > here {
+                    col = shade(col, -9);
+                }
+            }
+            c.put(x, y, col);
+        }
+    }
+
+    // Sparse grass tufts and path pebbles, one chance per small cell, so the
+    // ground keeps plenty of calm space.
+    for cy in 0..h / 9 {
+        for cx in 0..w / 9 {
+            let r = hash(cx, cy, seed ^ 0x7f7f);
+            let (x, y) = (
+                cx * 9 + 1 + (r % 7) as i32,
+                cy * 9 + 2 + ((r >> 4) % 6) as i32,
+            );
+            let g = at(x, y);
+            let flat = (-1..=1).all(|dx| at(x + dx, y) == g && at(x + dx, y - 1) == g);
+            if !flat || lv(x, y) != lv(x, y - 2) {
+                continue;
+            }
+            if g.green() && (r >> 12) % 100 < 22 {
+                c.put(x - 1, y - 1, pal.tuft);
+                c.put(x + 1, y - 1, pal.tuft);
+                c.put(x, y, pal.tuft);
+            } else if g == Ground::Path && (r >> 12) % 100 < 30 {
+                c.put(x, y, ex.pebble);
+            } else if g == Ground::Rock && (r >> 12) % 100 < 30 {
+                c.rect(x - 1, y, 3, 1, shade(ex.rock[2], -26));
+            }
+        }
+    }
+    c
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Species {
+    Oak,
+    Pine,
+    Birch,
+    Fruit,
+}
+
+#[cfg(test)]
+pub const SPECIES: [Species; 4] = [Species::Oak, Species::Pine, Species::Birch, Species::Fruit];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Sapling,
+    Young,
+    Full,
+    Stump,
+}
+
+#[cfg(test)]
+pub const STAGES: [Stage; 4] = [Stage::Sapling, Stage::Young, Stage::Full, Stage::Stump];
+
+#[cfg(test)]
+pub const SEASONS: [Season; 4] = [
+    Season::Spring,
+    Season::Summer,
+    Season::Autumn,
+    Season::Winter,
+];
+
+/// A tree in two parts: the canopy sways, the trunk does not. Both share
+/// one frame; `foot` is where the trunk meets the ground.
+pub struct TreeArt {
+    pub canopy: Canvas,
+    pub trunk: Canvas,
+    pub foot: (i32, i32),
+}
+
+const FRAME: (i32, i32) = (32, 48);
+const FOOT: (i32, i32) = (16, 46);
+const BARK: [Rgb; 3] = [hex(0xa8694a), hex(0x8a5a44), hex(0x6b4434)];
+const BIRCH_BARK: [Rgb; 3] = [hex(0xf2ede4), hex(0xd8d0c4), hex(0x4f4048)];
+const SNOW: Rgb = hex(0xf4f8fc);
+const BLOSSOM: [Rgb; 2] = [hex(0xf4a6c8), hex(0xfbe0ea)];
+const APPLE: [Rgb; 3] = [hex(0xe0473f), hex(0xff8a70), hex(0xa8303a)];
+
+/// Leaf colors, dark edge to highlight; None when the tree is bare.
+fn leaves(species: Species, season: Season, seed: u64) -> Option<[Rgb; 5]> {
+    let ramp = |v: [u32; 5]| Some(v.map(hex));
+    let autumn = [
+        [0x7a3a2a, 0xb85a2e, 0xd9822e, 0xf0a640, 0xffd070],
+        [0x6a4a2a, 0xb08a2a, 0xd8b040, 0xecc85a, 0xfff0a0],
+        [0x6a2a2e, 0xa8383a, 0xc84e3e, 0xe07050, 0xf8a070],
+    ];
+    match (species, season) {
+        (Species::Pine, Season::Spring) => ramp([0x24503e, 0x34694c, 0x46865a, 0x62a46c, 0x96cc8c]),
+        (Species::Pine, _) => ramp([0x1f4a3a, 0x2f6048, 0x3f7a55, 0x5a9a68, 0x8cc488]),
+        (_, Season::Winter) => None,
+        (Species::Birch, Season::Autumn) => ramp(autumn[1]),
+        (_, Season::Autumn) => ramp(autumn[(seed % 3) as usize]),
+        (Species::Birch, Season::Spring) => {
+            ramp([0x46743e, 0x62944c, 0x80b45c, 0xa2cc6c, 0xd0e894])
+        }
+        (Species::Birch, _) => ramp([0x3f6a3a, 0x5a8a48, 0x76a856, 0x98c466, 0xc4e08a]),
+        (_, Season::Spring) => ramp([0x3a6a3a, 0x4f8f48, 0x64ad58, 0x86c86a, 0xb4e08a]),
+        _ => ramp([0x2f5a3a, 0x3f7a45, 0x4f9a52, 0x6db85e, 0x9fd46e]),
+    }
+}
+
+/// Round leafy lumps, lit from the top left, with a dark leafy edge.
+fn lumps(c: &mut Canvas, blobs: &[(f32, f32, f32)], ramp: &[Rgb; 5], r: &mut SplitMix64) {
+    let inside = |x: i32, y: i32| {
+        blobs.iter().any(|&(a, b, s)| {
+            let (dx, dy) = (x as f32 - a, y as f32 - b);
+            dx * dx + dy * dy <= s * s + s * 0.5
+        })
+    };
+    let top = blobs.iter().map(|b| b.1 - b.2).fold(f32::MAX, f32::min);
+    let bottom = blobs.iter().map(|b| b.1 + b.2).fold(f32::MIN, f32::max);
+    let span = (bottom - top).max(1.0);
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if inside(x, y) {
+                let mut best = blobs[0];
+                let mut depth = f32::MIN;
+                for &l in blobs {
+                    let d = l.2 - (x as f32 - l.0).hypot(y as f32 - l.1);
+                    if d > depth {
+                        depth = d;
+                        best = l;
+                    }
+                }
+                let (ox, oy) = ((x as f32 - best.0) / best.2, (y as f32 - best.1) / best.2);
+                let b = -(ox * 0.55 + oy * 0.85) - ((y as f32 - top) / span - 0.5) * 0.7
+                    + (unit(r) - 0.5) * 0.3;
+                let col = if b > 0.8 {
+                    ramp[4]
+                } else if b > 0.3 {
+                    ramp[3]
+                } else if b > -0.3 {
+                    ramp[2]
+                } else {
+                    ramp[1]
+                };
+                c.put(x, y, col);
+            } else if inside(x + 1, y) || inside(x - 1, y) || inside(x, y + 1) || inside(x, y - 1) {
+                c.put(x, y, ramp[0]);
+            }
+        }
+    }
+    // A few leaf ticks for texture inside the crown.
+    for _ in 0..(span as i32) {
+        let x = (unit(r) * c.w as f32) as i32;
+        let y = (unit(r) * c.h as f32) as i32;
+        if inside(x, y) && inside(x + 1, y) && inside(x, y - 1) && inside(x, y + 2) {
+            c.put(x, y, ramp[1]);
+            c.put(x + 1, y, ramp[1]);
+            c.put(x, y - 1, ramp[3]);
+        }
+    }
+}
+
+/// A trunk from the foot up: plum outline, lit left side, shaded right.
+fn trunk(c: &mut Canvas, width: i32, height: i32, bark: &[Rgb; 3], flare: bool) {
+    let (fx, fy) = FOOT;
+    let x0 = fx - width / 2;
+    c.rect(x0 - 1, fy - height, width + 2, height + 1, O);
+    c.rect(x0, fy - height, width, height, bark[1]);
+    c.rect(x0, fy - height, 1, height, bark[0]);
+    if width > 2 {
+        c.rect(x0 + width - 1, fy - height, 1, height, bark[2]);
+    }
+    if flare {
+        c.rect(x0 - 2, fy - 1, width + 4, 2, O);
+        c.rect(x0 - 1, fy - 1, width + 2, 1, bark[2]);
+    }
+}
+
+/// Bare branches for winter, with snow resting on them.
+fn branches(c: &mut Canvas, from: (i32, i32), reach: f32, col: Rgb) {
+    for (k, deg) in [-62.0f32, -30.0, -4.0, 26.0, 58.0].into_iter().enumerate() {
+        let a = (deg - 90.0).to_radians();
+        let len = reach * if k % 2 == 0 { 1.0 } else { 0.8 };
+        let (mut x, mut y) = (from.0 as f32, from.1 as f32);
+        let steps = len.round() as i32;
+        for i in 0..steps {
+            x += a.cos();
+            y += a.sin();
+            c.put(x.round() as i32, y.round() as i32, col);
+            if i == steps * 3 / 5 {
+                let b = a + if deg < 0.0 { -0.6 } else { 0.6 };
+                for j in 1..=(steps / 3) {
+                    let (tx, ty) = (x + b.cos() * j as f32, y + b.sin() * j as f32);
+                    c.put(tx.round() as i32, ty.round() as i32, col);
+                }
+            }
+        }
+        c.put(x.round() as i32, y.round() as i32 - 1, SNOW);
+    }
+}
+
+/// Pine tiers: stacked triangles, lit on the left, snow on top in winter.
+fn pine(c: &mut Canvas, base: i32, s: f32, ramp: &[Rgb; 5], snowy: bool) {
+    let fx = FOOT.0 as f32;
+    let tiers = [(10.0, 9.0), (8.0, 8.0), (6.5, 8.0), (4.0, 7.0)];
+    let inside = |x: i32, y: i32| {
+        tiers.iter().enumerate().any(|(i, &(hw, ht))| {
+            let bottom = base as f32 - i as f32 * 6.0 * s;
+            let (hw, ht) = (hw * s, ht * s);
+            let f = (y as f32 + 0.5 - (bottom - ht)) / ht;
+            (0.0..=1.0).contains(&f) && (x as f32 + 0.5 - fx).abs() <= hw * f + 0.5
+        })
+    };
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if inside(x, y) {
+                let dx = x as f32 + 0.5 - fx;
+                let below = !inside(x, y + 1);
+                let col = if below {
+                    ramp[1]
+                } else if dx < -2.0 * s {
+                    ramp[3]
+                } else if dx > 2.5 * s {
+                    ramp[1]
+                } else {
+                    ramp[2]
+                };
+                let top = !inside(x, y - 1);
+                c.put(x, y, if snowy && top { SNOW } else { col });
+                if !snowy && top && dx < 0.0 {
+                    c.put(x, y, ramp[4]);
+                }
+            } else if inside(x + 1, y) || inside(x - 1, y) || inside(x, y + 1) || inside(x, y - 1) {
+                c.put(x, y, ramp[0]);
+            }
+        }
+    }
+}
+
+/// Small accents (blossoms, fruit) on leafy pixels of a canopy.
+fn dots(c: &mut Canvas, r: &mut SplitMix64, ramp: &[Rgb; 5], n: usize, cols: &[Rgb]) {
+    let mut put = 0;
+    for _ in 0..n * 40 {
+        if put == n {
+            break;
+        }
+        let x = (unit(r) * c.w as f32) as i32;
+        let y = (unit(r) * c.h as f32) as i32;
+        let leafy = |c: &Canvas, x, y| {
+            c.get(x, y).is_some_and(|p| p[3] > 0) && ramp[1..].contains(&c.rgb(x, y))
+        };
+        if leafy(c, x, y) && leafy(c, x + 1, y + 1) && leafy(c, x - 1, y - 1) {
+            c.put(x, y, cols[0]);
+            if cols.len() > 1 {
+                c.put(x + 1, y, cols[1]);
+            }
+            if cols.len() > 2 {
+                c.put(x, y + 1, cols[2]);
+                c.put(x + 1, y + 1, cols[0]);
+            }
+            put += 1;
+        }
+    }
+}
+
+pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> TreeArt {
+    let mut r = SplitMix64::new(seed ^ 0x7f3e);
+    let mut canopy = Canvas::new(FRAME.0, FRAME.1);
+    let mut stem = Canvas::new(FRAME.0, FRAME.1);
+    let ramp = leaves(species, season, seed);
+    let bark = if species == Species::Birch {
+        &BIRCH_BARK
+    } else {
+        &BARK
+    };
+    let (fx, fy) = (FOOT.0 as f32, FOOT.1 as f32);
+    let s: f32 = match stage {
+        Stage::Sapling => 0.35,
+        Stage::Young => 0.7,
+        Stage::Full | Stage::Stump => 1.0,
+    };
+
+    if stage == Stage::Stump {
+        stem.rect(FOOT.0 - 4, FOOT.1 - 5, 9, 6, O);
+        stem.rect(FOOT.0 - 3, FOOT.1 - 4, 7, 4, bark[1]);
+        stem.rect(FOOT.0 - 3, FOOT.1 - 4, 1, 4, bark[0]);
+        stem.rect(FOOT.0 - 3, FOOT.1 - 5, 7, 1, hex(0xe0bc8a));
+        stem.put(FOOT.0, FOOT.1 - 5, hex(0xb8915f));
+        return TreeArt {
+            canopy,
+            trunk: stem,
+            foot: FOOT,
+        };
+    }
+
+    if species == Species::Pine {
+        let th = (6.0 * s).round().max(3.0) as i32;
+        trunk(&mut stem, if s < 0.5 { 1 } else { 3 }, th, bark, s >= 1.0);
+        let ramp = ramp.expect("pines keep their needles");
+        pine(
+            &mut canopy,
+            FOOT.1 - th + 1,
+            s,
+            &ramp,
+            season == Season::Winter,
+        );
+        return TreeArt {
+            canopy,
+            trunk: stem,
+            foot: FOOT,
+        };
+    }
+
+    let (th, blobs): (f32, &[(f32, f32, f32)]) = match species {
+        Species::Oak => (
+            12.0,
+            &[
+                (0.0, 0.0, 9.0),
+                (-6.0, 2.0, 7.0),
+                (6.0, 2.0, 7.0),
+                (0.0, -6.0, 7.0),
+                (-5.0, -4.0, 5.0),
+                (5.0, -4.0, 5.0),
+            ],
+        ),
+        Species::Fruit => (
+            9.0,
+            &[
+                (0.0, 0.0, 8.0),
+                (-5.0, 1.0, 6.0),
+                (5.0, 1.0, 6.0),
+                (0.0, -5.0, 6.0),
+            ],
+        ),
+        _ => (
+            20.0,
+            &[
+                (0.0, 0.0, 6.0),
+                (-4.0, 3.0, 5.0),
+                (4.0, 2.0, 5.0),
+                (0.0, -5.0, 5.0),
+                (-3.0, -8.0, 4.0),
+                (3.0, -7.0, 4.0),
+            ],
+        ),
+    };
+    let th_px = (th * s).round().max(5.0) as i32;
+    let width = if s < 0.5 {
+        1
+    } else if species == Species::Birch {
+        3
+    } else {
+        5
+    };
+    trunk(
+        &mut stem,
+        width,
+        th_px,
+        bark,
+        s >= 1.0 && species != Species::Birch,
+    );
+    if species == Species::Birch && s >= 0.5 {
+        for k in (2..th_px).step_by(4) {
+            stem.put(FOOT.0 - 1 + (k / 4) % 2, FOOT.1 - k, bark[2]);
+        }
+    }
+    let top = fy - th_px as f32;
+    match ramp {
+        Some(ramp) => {
+            let lift = blobs.iter().map(|b| b.1 + b.2).fold(f32::MIN, f32::max) * s;
+            let center = (fx, top - lift + 3.0 * s);
+            let placed: Vec<(f32, f32, f32)> = blobs
+                .iter()
+                .map(|&(a, b, rad)| {
+                    let jx = ((unit(&mut r) - 0.5) * 2.0).round();
+                    let jy = ((unit(&mut r) - 0.5) * 2.0).round();
+                    (
+                        center.0 + (a + jx) * s,
+                        center.1 + (b + jy) * s,
+                        (rad * s).max(2.0),
+                    )
+                })
+                .collect();
+            lumps(&mut canopy, &placed, &ramp, &mut r);
+            if s >= 0.7 {
+                match (species, season) {
+                    (Species::Fruit, Season::Spring) => {
+                        dots(&mut canopy, &mut r, &ramp, 9, &[BLOSSOM[1], BLOSSOM[0]])
+                    }
+                    (Species::Oak, Season::Spring) => {
+                        dots(&mut canopy, &mut r, &ramp, 5, &[BLOSSOM[0]])
+                    }
+                    (Species::Fruit, Season::Summer | Season::Autumn) => {
+                        dots(&mut canopy, &mut r, &ramp, 5, &APPLE)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None => {
+            let col = if species == Species::Birch {
+                BIRCH_BARK[2]
+            } else {
+                BARK[2]
+            };
+            branches(&mut canopy, (FOOT.0, FOOT.1 - th_px), 11.0 * s, col);
+        }
+    }
+    TreeArt {
+        canopy,
+        trunk: stem,
+        foot: FOOT,
+    }
+}
+
+/// How far a canopy at (x, y) leans at `t`: a gust wave that rolls across
+/// the land, so neighbors never move in step.
+pub fn canopy_sway(x: i32, y: i32, t: f32) -> i32 {
+    let gust = (t * 1.3 - x as f32 * 0.035 - y as f32 * 0.02).sin();
+    let flutter = 0.45 * (t * 2.1 + x as f32 * 0.11 + y as f32 * 0.07).sin();
+    let v = gust + flutter;
+    if v > 0.85 {
+        1
+    } else if v < -0.85 {
+        -1
+    } else {
+        0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Flower {
+    Daisy,
+    Buttercup,
+    Bluebell,
+    Rose,
+}
+
+const FLOWERS: [Flower; 4] = [
+    Flower::Daisy,
+    Flower::Buttercup,
+    Flower::Bluebell,
+    Flower::Rose,
+];
+
+/// Petal and heart colors of a flower.
+pub fn flower_colors(f: Flower) -> (Rgb, Rgb) {
+    match f {
+        Flower::Daisy => (hex(0xfffaf0), hex(0xffd25e)),
+        Flower::Buttercup => (hex(0xffd75e), hex(0xf0a040)),
+        Flower::Bluebell => (hex(0x8fa8f0), hex(0xfffaf0)),
+        Flower::Rose => (hex(0xf49ac1), hex(0xffe0ea)),
+    }
+}
+
+/// Flowers for the map: in clusters, never crowded, mostly on meadows.
+pub fn flowers(map: &TileMap, seed: u64) -> Vec<(i32, i32, Flower)> {
+    let (w, h) = (map.w * TILE, map.h * TILE);
+    let mut out: Vec<(i32, i32, Flower)> = Vec::new();
+    let free = |out: &[(i32, i32, Flower)], x: i32, y: i32| {
+        out.iter()
+            .all(|&(a, b, _)| (a - x).abs().max((b - y).abs()) >= 3)
+    };
+    let mut r = SplitMix64::new(seed ^ 0xf10e);
+    for cy in 0..h / 12 {
+        for cx in 0..w / 12 {
+            let x = cx * 12 + 2 + r.below(8) as i32;
+            let y = cy * 12 + 3 + r.below(8) as i32;
+            let chance = match map.ground(x / TILE, y / TILE) {
+                Ground::Meadow => 0.75,
+                Ground::Grass => 0.10,
+                _ => 0.0,
+            };
+            if unit(&mut r) >= chance {
+                continue;
+            }
+            let kind = FLOWERS[r.below(4) as usize];
+            let n = 3 + r.below(3);
+            for k in 0..n {
+                let (fx, fy) = if k == 0 {
+                    (x, y)
+                } else {
+                    (x + r.below(11) as i32 - 5, y + r.below(9) as i32 - 4)
+                };
+                let mixed = if unit(&mut r) < 0.2 {
+                    FLOWERS[r.below(4) as usize]
+                } else {
+                    kind
+                };
+                let green = map.ground(fx / TILE, fy / TILE).green();
+                let inside = fx > 1 && fy > 3 && fx < w - 2 && fy < h - 1;
+                if green && inside && free(&out, fx, fy) {
+                    out.push((fx, fy, mixed));
+                }
+            }
+        }
+    }
+    // No lonely flowers: every one has company within a few pixels.
+    loop {
+        let before = out.len();
+        let keep: Vec<bool> = out
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y, _))| {
+                out.iter()
+                    .enumerate()
+                    .any(|(j, &(a, b, _))| i != j && (a - x).abs().max((b - y).abs()) <= 9)
+            })
+            .collect();
+        let mut it = keep.into_iter();
+        out.retain(|_| it.next().unwrap_or(false));
+        if out.len() == before {
+            break;
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Critter {
+    Butterfly,
+    Bird,
+    Fish,
+    Dragonfly,
+    Firefly,
+}
+
+#[cfg(test)]
+pub const CRITTERS: [Critter; 5] = [
+    Critter::Butterfly,
+    Critter::Bird,
+    Critter::Fish,
+    Critter::Dragonfly,
+    Critter::Firefly,
+];
+
+/// Whether a critter is out in this season and light.
+pub fn critter_awake(c: Critter, season: Season, light: Light) -> bool {
+    let warm = matches!(season, Season::Spring | Season::Summer);
+    let night = light == Light::Night;
+    match c {
+        Critter::Butterfly | Critter::Dragonfly => warm && !night,
+        Critter::Bird => !night,
+        Critter::Fish => true,
+        Critter::Firefly => season == Season::Summer && night,
+    }
+}
+
+fn phase(seed: u32, k: u32) -> f32 {
+    unit_at(seed as i32, k as i32, 0xc0ffee) * TAU
+}
+
+/// Where a wandering critter is at `t`, around its home.
+pub fn critter_pos(c: Critter, home: (f32, f32), seed: u32, t: f32) -> (f32, f32) {
+    let (p, q) = (phase(seed, 1), phase(seed, 2));
+    let (dx, dy) = match c {
+        Critter::Butterfly => (
+            22.0 * (0.7 * t + p).sin() + 6.0 * (1.9 * t + q).sin(),
+            12.0 * (1.1 * t + q).sin() + 1.5 * (9.0 * t).sin(),
+        ),
+        Critter::Bird => return bird_at(home, seed, t, None).pos,
+        Critter::Fish => (
+            18.0 * (0.4 * t + p).sin() + 4.0 * (1.3 * t + q).sin().powi(3),
+            6.0 * (0.6 * t + q).sin(),
+        ),
+        Critter::Dragonfly => (
+            20.0 * (0.9 * t + p).sin().powi(3) + 4.0 * (0.3 * t).sin(),
+            8.0 * (0.7 * t + q).sin().powi(3) - 6.0,
+        ),
+        Critter::Firefly => (14.0 * (0.5 * t + p).sin(), 8.0 * (0.7 * t + q).sin() - 4.0),
+    };
+    (home.0 + dx, home.1 + dy)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BirdPose {
+    pub pos: (f32, f32),
+    pub flying: bool,
+}
+
+/// How close someone must come before a bird takes off, and how close
+/// before it is fully away.
+const FLEE_FROM: f32 = 40.0;
+const FLEE_ALL: f32 = 16.0;
+
+/// A bird hopping about its home, taking off away from anyone close.
+pub fn bird_at(home: (f32, f32), seed: u32, t: f32, threat: Option<(f32, f32)>) -> BirdPose {
+    let p = phase(seed, 3);
+    // Little hops: a slow wander with a bounce.
+    let x = home.0 + 4.0 * (0.5 * t + p).sin();
+    let hop = 1.5 * (7.0 * t + p).sin().max(0.0);
+    let base = (x, home.1 - hop);
+    let fear = threat.map_or(0.0, |(tx, ty)| {
+        let d = (home.0 - tx).hypot(home.1 - ty);
+        let f = ((FLEE_FROM - d) / (FLEE_FROM - FLEE_ALL)).clamp(0.0, 1.0);
+        f * f * (3.0 - 2.0 * f)
+    });
+    if fear <= 0.0 {
+        return BirdPose {
+            pos: base,
+            flying: false,
+        };
+    }
+    let (tx, ty) = threat.unwrap_or(home);
+    let (ax, ay) = (home.0 - tx, home.1 - ty);
+    let len = ax.hypot(ay);
+    let (ux, uy) = if len > 0.01 {
+        (ax / len, ay / len)
+    } else {
+        (-1.0, 0.0)
+    };
+    BirdPose {
+        pos: (
+            base.0 + ux * 36.0 * fear,
+            base.1 + uy * 36.0 * fear - 24.0 * fear,
+        ),
+        flying: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::canvas::luma;
+
+    fn map(rows: &[&str], levels: &[&str]) -> TileMap {
+        TileMap::parse(rows, levels).unwrap()
+    }
+
+    fn flat(rows: &[&str]) -> TileMap {
+        let lv: Vec<String> = rows.iter().map(|r| "0".repeat(r.len())).collect();
+        let lv: Vec<&str> = lv.iter().map(String::as_str).collect();
+        map(rows, &lv)
+    }
+
+    /// Mean color change between side-by-side pixels: how speckled it is.
+    fn speckle(c: &Canvas, x0: i32, y0: i32, w: i32, h: i32) -> f64 {
+        let (mut total, mut n) = (0u64, 0u64);
+        for y in y0..y0 + h {
+            for x in x0..x0 + w - 1 {
+                let (a, b) = (c.rgb(x, y), c.rgb(x + 1, y));
+                total += (0..3).map(|i| u64::from(a[i].abs_diff(b[i]))).sum::<u64>();
+                n += 1;
+            }
+        }
+        total as f64 / n as f64
+    }
+
+    fn opaque(c: &Canvas) -> usize {
+        (0..c.h)
+            .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| c.get(x, y).is_some_and(|p| p[3] > 0))
+            .count()
+    }
+
+    fn pixels(c: &Canvas) -> Vec<Rgb> {
+        (0..c.h)
+            .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+            .filter_map(|(x, y)| c.get(x, y).filter(|p| p[3] > 0).map(|p| [p[0], p[1], p[2]]))
+            .collect()
+    }
+
+    #[test]
+    fn a_bad_map_is_reported() {
+        let e = TileMap::parse(&["..x."], &["0000"]).err().unwrap();
+        assert!(e.contains('x'), "{e}");
+        assert!(TileMap::parse(&["...", ".."], &["000", "00"]).is_err());
+        assert!(TileMap::parse(&["..."], &["00"]).is_err());
+        let m = flat(&[".s", "~w"]);
+        assert_eq!(
+            (m.ground(1, 0), m.ground(0, 1)),
+            (Ground::Sand, Ground::Shallow)
+        );
+        assert_eq!(
+            m.ground(-3, 9),
+            Ground::Shallow,
+            "outside is the nearest edge"
+        );
+    }
+
+    #[test]
+    fn ground_is_much_softer_than_todays() {
+        use crate::render::paint::{CHUNK_BYTES, CHUNK_PX, paint_chunk};
+        use terrarium_core::SimConfig;
+        use terrarium_core::worldgen::generate;
+        let rows = vec!["........"; 8];
+        let c = bake_ground(&flat(&rows), Season::Summer, 1);
+        let soft = speckle(&c, 0, 0, c.w, c.h);
+        // Today's 8 px ground on a central chunk of a real world.
+        let w = generate(3, &SimConfig::embedded().unwrap().worldgen).unwrap();
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        paint_chunk(
+            &w,
+            Season::Summer,
+            w.chunks_x() / 2,
+            w.chunks_y() / 2,
+            &mut buf,
+        );
+        let mut old = Canvas::new(CHUNK_PX as i32, CHUNK_PX as i32);
+        for (i, p) in buf.as_chunks::<4>().0.iter().enumerate() {
+            old.put(i as i32 % old.w, i as i32 / old.w, [p[0], p[1], p[2]]);
+        }
+        let today = speckle(&old, 0, 0, old.w, old.h);
+        assert!(soft * 3.0 < today, "soft {soft:.1} vs today {today:.1}");
+    }
+
+    #[test]
+    fn edges_wobble_but_stay_near_the_tile_border() {
+        let m = flat(&["..ss"; 6]);
+        let mut crossings = std::collections::BTreeSet::new();
+        for py in TILE..5 * TILE {
+            let x = (TILE..4 * TILE)
+                .find(|&px| owner(&m, 5, px, py) == Ground::Sand)
+                .unwrap();
+            assert!(
+                (x - 2 * TILE).abs() <= 5,
+                "row {py}: the edge strays to {x}"
+            );
+            crossings.insert(x);
+        }
+        assert!(crossings.len() >= 3, "a straight edge: {crossings:?}");
+    }
+
+    #[test]
+    fn ledges_have_a_lit_lip_and_a_shaded_face() {
+        let rows = vec!["...."; 6];
+        let m = map(&rows, &["1111", "1111", "1111", "0000", "0000", "0000"]);
+        let c = bake_ground(&m, Season::Summer, 2);
+        let mean = |y0: i32, y1: i32, x: i32| {
+            (y0..y1).map(|y| luma(c.rgb(x, y))).sum::<f32>() / (y1 - y0) as f32
+        };
+        for x in [10, 24, 40] {
+            let top = mean(20, 36, x);
+            let below = mean(64, 90, x);
+            let face_at = (36..60)
+                .find(|&y| luma(c.rgb(x, y)) < 0.8 * top.min(below))
+                .unwrap_or_else(|| panic!("no face in column {x}"));
+            assert!(
+                (44..=54).contains(&face_at),
+                "column {x}: face at {face_at}"
+            );
+            assert!(luma(c.rgb(x, face_at - 1)) > top, "column {x}: no lit lip");
+            assert!(mean(face_at, face_at + 3, x) < below, "column {x}");
+        }
+    }
+
+    #[test]
+    fn water_deepens_away_from_the_shore_and_meets_it_with_foam() {
+        let mut rows = vec!["........"; 2];
+        rows.extend(vec!["~~~~~~~~"; 2]);
+        rows.extend(vec!["wwwwwwww"; 4]);
+        let c = bake_ground(&flat(&rows), Season::Summer, 3);
+        let row_luma = |y: i32| (8..120).map(|x| luma(c.rgb(x, y))).sum::<f32>() / 112.0;
+        assert!(row_luma(110) < row_luma(42), "deep water is darker");
+        let foam = (28..40)
+            .flat_map(|y| (0..128).map(move |x| (x, y)))
+            .filter(|&(x, y)| luma(c.rgb(x, y)) > 200.0)
+            .count();
+        assert!(foam > 20, "no foam on the shore: {foam}");
+    }
+
+    #[test]
+    fn seasons_repaint_the_ground() {
+        let rows = vec!["......"; 4];
+        let m = flat(&rows);
+        let mean = |s| {
+            let c = bake_ground(&m, s, 4);
+            let p = pixels(&c);
+            let n = p.len() as f32;
+            let r = p.iter().map(|c| c[0] as f32).sum::<f32>() / n;
+            let g = p.iter().map(|c| c[1] as f32).sum::<f32>() / n;
+            let l = p.iter().map(|&c| luma(c)).sum::<f32>() / n;
+            (r, g, l)
+        };
+        let (sr, sg, sl) = mean(Season::Summer);
+        let (ar, ag, _) = mean(Season::Autumn);
+        let (_, _, wl) = mean(Season::Winter);
+        assert!(ar / ag > sr / sg, "autumn is warmer");
+        assert!(wl > sl + 40.0, "winter is snowy");
+    }
+
+    #[test]
+    fn paths_water_trees_and_grass_read_apart_in_grayscale() {
+        for s in SEASONS {
+            let p = palette(s);
+            let g = luma(p.grass[1]);
+            for (what, c) in [
+                ("path", p.path),
+                ("water", p.water[1]),
+                ("canopy", p.canopy),
+            ] {
+                assert!((luma(c) - g).abs() >= 20.0, "{s:?}: {what} vs grass");
+            }
+            assert!(
+                (luma(p.path) - luma(p.water[1])).abs() >= 20.0,
+                "{s:?}: path vs water"
+            );
+        }
+    }
+
+    #[test]
+    fn every_tree_bakes_in_every_season_and_stage() {
+        for sp in SPECIES {
+            for s in SEASONS {
+                for st in STAGES {
+                    let t = bake_tree(sp, s, st, 9);
+                    let all: Vec<Rgb> = pixels(&t.canopy)
+                        .into_iter()
+                        .chain(pixels(&t.trunk))
+                        .collect();
+                    assert!(!all.is_empty(), "{sp:?} {s:?} {st:?} is empty");
+                    assert!(all.iter().all(|&c| c != [0, 0, 0]), "pure black");
+                    assert!(
+                        all.contains(&crate::art::canvas::hex(0x3b2a35)),
+                        "no plum outline"
+                    );
+                    assert!(t.foot.0 > 0 && t.foot.1 > 0 && t.foot.1 <= t.trunk.h);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trees_grow_through_their_stages() {
+        for sp in SPECIES {
+            let size = |st| {
+                let t = bake_tree(sp, Season::Summer, st, 9);
+                opaque(&t.canopy) + opaque(&t.trunk)
+            };
+            let (a, b, c) = (size(Stage::Sapling), size(Stage::Young), size(Stage::Full));
+            assert!(a < b && b < c, "{sp:?}: {a} {b} {c}");
+            let stump = bake_tree(sp, Season::Summer, Stage::Stump, 9);
+            assert_eq!(opaque(&stump.canopy), 0, "{sp:?}: a stump has no leaves");
+            assert!(opaque(&stump.trunk) > 0);
+        }
+    }
+
+    #[test]
+    fn seasons_dress_the_trees() {
+        let leaves = |sp, s| pixels(&bake_tree(sp, s, Stage::Full, 9).canopy);
+        let pink = |c: &Rgb| c[0] > c[1] + 40 && c[2] > c[1];
+        assert!(
+            leaves(Species::Oak, Season::Spring)
+                .iter()
+                .filter(|c| pink(c))
+                .count()
+                >= 3
+        );
+        let autumn = leaves(Species::Oak, Season::Autumn);
+        let warm = autumn
+            .iter()
+            .filter(|c| c[0] > c[1] && c[0] > c[2] + 40)
+            .count();
+        assert!(warm * 2 > autumn.len(), "autumn oak is not orange");
+        let (summer, winter) = (
+            leaves(Species::Oak, Season::Summer),
+            leaves(Species::Oak, Season::Winter),
+        );
+        assert!(winter.len() * 10 < summer.len() * 4, "a winter oak is bare");
+        let snow = leaves(Species::Pine, Season::Winter)
+            .iter()
+            .filter(|&&c| luma(c) > 220.0)
+            .count();
+        assert!(snow >= 5, "no snow on the pine");
+        let fruit = leaves(Species::Fruit, Season::Summer)
+            .iter()
+            .filter(|c| c[0] > 180 && c[1] < 130)
+            .count();
+        assert!(fruit >= 3, "no fruit in summer");
+    }
+
+    #[test]
+    fn canopies_sway_one_pixel_out_of_step() {
+        let mut apart = 0;
+        for i in 0..2000 {
+            let t = i as f32 * 0.05;
+            let a = canopy_sway(30, 40, t);
+            assert!((-1..=1).contains(&a));
+            if a != canopy_sway(90, 40, t) {
+                apart += 1;
+            }
+        }
+        assert!(apart > 200, "neighbors sway in step");
+    }
+
+    #[test]
+    fn flowers_grow_in_clusters_mostly_on_meadows() {
+        let m = flat(&[",,,,....", ",,,,....", ",,,,....", ",,,,...."]);
+        let f = flowers(&m, 6);
+        let on_meadow = f.iter().filter(|&&(x, _, _)| x < 4 * TILE).count();
+        assert!(
+            on_meadow > 2 * (f.len() - on_meadow),
+            "{on_meadow} of {}",
+            f.len()
+        );
+        for (i, &(x, y, _)) in f.iter().enumerate() {
+            let mut nearest = i32::MAX;
+            for (j, &(a, b, _)) in f.iter().enumerate() {
+                if i != j {
+                    let d = (a - x).abs().max((b - y).abs());
+                    assert!(d >= 3, "two flowers on top of each other at ({x}, {y})");
+                    nearest = nearest.min(d);
+                }
+            }
+            assert!(nearest <= 9, "a lonely flower at ({x}, {y})");
+        }
+        let kinds: std::collections::HashSet<_> = f.iter().map(|&(_, _, k)| k).collect();
+        assert!(kinds.len() >= 3);
+    }
+
+    #[test]
+    fn critters_keep_their_hours_and_seasons() {
+        use Critter::*;
+        assert!(critter_awake(Butterfly, Season::Summer, Light::Day));
+        assert!(!critter_awake(Butterfly, Season::Winter, Light::Day));
+        assert!(!critter_awake(Butterfly, Season::Summer, Light::Night));
+        assert!(critter_awake(Firefly, Season::Summer, Light::Night));
+        assert!(!critter_awake(Firefly, Season::Summer, Light::Day));
+        assert!(!critter_awake(Firefly, Season::Winter, Light::Night));
+        assert!(critter_awake(Bird, Season::Winter, Light::Day));
+        assert!(!critter_awake(Bird, Season::Summer, Light::Night));
+        assert!(critter_awake(Fish, Season::Winter, Light::Night));
+        assert!(!critter_awake(Dragonfly, Season::Autumn, Light::Day));
+    }
+
+    #[test]
+    fn critters_drift_smoothly_near_home() {
+        for c in CRITTERS {
+            let home = (50.0, 50.0);
+            let mut last = critter_pos(c, home, 3, 0.0);
+            for i in 1..1500 {
+                let p = critter_pos(c, home, 3, i as f32 * 0.02);
+                let step = (p.0 - last.0).hypot(p.1 - last.1);
+                assert!(step <= 2.0, "{c:?} jumped {step} px");
+                assert!(
+                    (p.0 - home.0).hypot(p.1 - home.1) <= 40.0,
+                    "{c:?} wandered off"
+                );
+                last = p;
+            }
+        }
+    }
+
+    #[test]
+    fn birds_fly_off_when_someone_comes_close() {
+        let home = (100.0, 60.0);
+        let calm = bird_at(home, 1, 3.0, None);
+        assert!(!calm.flying);
+        assert!((calm.pos.0 - home.0).hypot(calm.pos.1 - home.1) <= 6.0);
+        assert_eq!(
+            bird_at(home, 1, 3.0, Some((300.0, 60.0))),
+            calm,
+            "far away is no threat"
+        );
+        let scared = bird_at(home, 1, 3.0, Some((104.0, 60.0)));
+        assert!(scared.flying);
+        assert!(scared.pos.0 < home.0 - 12.0, "flies away from the threat");
+        assert!(scared.pos.1 < home.1, "and up");
+        let mut last = bird_at(home, 1, 3.0, Some((160.0, 60.0))).pos;
+        for i in 0..120 {
+            let p = bird_at(home, 1, 3.0, Some((160.0 - i as f32 * 0.5, 60.0))).pos;
+            assert!(
+                (p.0 - last.0).hypot(p.1 - last.1) <= 3.0,
+                "the bird teleported"
+            );
+            last = p;
+        }
+    }
+}

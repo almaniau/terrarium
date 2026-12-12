@@ -248,3 +248,17 @@ silhouette, and that blinking only touches the eyes.
 
 To review art in the running game, `terrarium --window --shot out.png --at 4`
 saves a frame and quits.
+
+## The sprite atlas
+
+`terrarium --atlas out.png [--scale K]` writes every sprite the game bakes
+on one labeled sheet and exits (K image pixels per art pixel, 1 to 16,
+default 4): each building kind in four seasons, finished and as a site;
+each tree species in four seasons and four stages; the campfire frames;
+each stockpile's levels; every villager look as authored (standing, each
+stride, and a blink); the props; and the emote bubbles. Each row stands on
+one ground line, marked in red at both edges of every cell, with a red tick
+under the texel the sprite stands on. Use it to review the whole art set at
+once and as the reference when a sprite is redrawn by hand in Aseprite.
+
+![The sprite atlas at 4x: 149 sprites, from huts to emote bubbles](atlas.png)

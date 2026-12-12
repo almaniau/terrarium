@@ -8,6 +8,14 @@ use terrarium_core::time::Season;
 use crate::camera::Camera;
 use crate::render::paint::{Painter, Stand, TILE_PX};
 
+/// How far a tree's crown leans at `t`, in texels: a gust wave rolling
+/// across the land plus a flutter, so neighbors never move in step.
+/// Stumps have no crown to lean.
+pub fn lean(s: &Stand, t: f32) -> i32 {
+    let _ = (s, t);
+    todo!()
+}
+
 pub struct TreeSprites {
     season: Option<Season>,
     atlas: Option<Texture2D>,
@@ -78,5 +86,41 @@ impl TreeSprites {
                 ..Default::default()
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::kit::Stage;
+
+    fn at(x: i32, y: i32, stage: Stage) -> Stand {
+        let t = TILE_PX as i32;
+        Stand {
+            tile: 0,
+            look: 0,
+            stage,
+            foot: (x * t + 8, y * t + 12),
+        }
+    }
+
+    #[test]
+    fn crowns_lean_at_most_a_texel_and_not_in_step() {
+        let (mut moved, mut apart) = (false, false);
+        for k in 0..400 {
+            let t = k as f32 * 0.05;
+            for x in 0..24 {
+                for stage in [Stage::Sapling, Stage::Young, Stage::Full] {
+                    let a = lean(&at(x, 5, stage), t);
+                    assert!(a.abs() <= 1, "{a} at x {x}, t {t}");
+                    moved |= a != 0;
+                }
+                let a = lean(&at(x, 5, Stage::Full), t);
+                apart |= a != lean(&at(x + 12, 5, Stage::Full), t);
+                assert_eq!(lean(&at(x, 5, Stage::Stump), t), 0, "stumps stand still");
+            }
+        }
+        assert!(moved, "the woods never sway");
+        assert!(apart, "the whole wood sways in step");
     }
 }

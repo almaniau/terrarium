@@ -475,6 +475,13 @@ impl World {
         self.passage.cross[a] & dir != 0
     }
 
+    /// The tile is on a cut through the woods (kept clear of trees so
+    /// villagers can pass).
+    pub fn cut_at(&self, idx: usize) -> bool {
+        let _ = idx;
+        todo!()
+    }
+
     /// A tree stands here: most wooded forest tiles, by a fixed hash.
     pub fn tree_at(&self, idx: usize) -> bool {
         if self.terrain[idx] != Terrain::Forest || self.wood[idx] == 0 {
@@ -722,6 +729,37 @@ pub(crate) mod tests {
         assert_eq!(w.take_resource(3), Some(Resource::Stone));
         assert_eq!(w.resource_at(3), Resource::None);
         assert_eq!(w.take_resource(3), None);
+    }
+
+    #[test]
+    fn every_chop_repaints_its_chunk() {
+        // The tree shrinks as it is felled (W2), so its chunk re-bakes.
+        let mut w = flat(64, 64);
+        let i = w.idx(5, 5);
+        w.plant_forest(i, 4);
+        for _ in 0..4 {
+            let before = w.chunk_revision(0, 0);
+            assert!(w.chop(i));
+            assert_ne!(w.chunk_revision(0, 0), before);
+        }
+        // Only render bookkeeping: the world's hash sees the wood alone.
+        let mut a = flat(64, 64);
+        a.plant_forest(i, 4);
+        a.chop(i);
+        let mut b = flat(64, 64);
+        b.plant_forest(i, 3);
+        assert_eq!(a.hash(), b.hash());
+    }
+
+    #[test]
+    fn a_cut_through_the_woods_is_reported() {
+        let mut w = flat(64, 64);
+        let i = w.idx(7, 7);
+        assert!(!w.cut_at(i));
+        w.passage.clear = vec![false; w.len()];
+        w.passage.clear[i] = true;
+        assert!(w.cut_at(i));
+        assert!(!w.cut_at(w.idx(8, 7)));
     }
 
     #[test]

@@ -161,8 +161,32 @@ impl StructureSprites {
 /// the camp on `camp`: in a row behind the fire, centered on it, or slid
 /// away from water so that no pile hangs out over a river or the sea.
 pub fn pile_spots(world: &World, camp: u32) -> [Vec2; 3] {
-    let _ = (world, camp);
-    todo!("W1c: piles on land")
+    let w = world.width();
+    let c = vec2((camp % w) as f32 + 0.5, (camp / w) as f32 + 0.5);
+    // A pile is a tile wide and a tile tall above its foot.
+    let dry = |p: Vec2| {
+        [p.x - 0.45, p.x + 0.45].into_iter().all(|x| {
+            [p.y - 0.95, p.y - 0.05].into_iter().all(|y| {
+                x >= 0.0
+                    && y >= 0.0
+                    && (x as u32) < w
+                    && (y as u32) < world.height()
+                    && !world.terrain(x as u32, y as u32).is_water()
+            })
+        })
+    };
+    let row = |xs: [f32; 3]| xs.map(|dx| c + vec2(dx, -0.1));
+    let layouts = [
+        row([-0.6, 0.0, 0.6]),
+        row([-1.2, -0.6, 0.0]),
+        row([0.0, 0.6, 1.2]),
+        // Water on both sides: one behind another, back to front.
+        [-1.5, -0.8, -0.1].map(|dy| c + vec2(0.0, dy)),
+    ];
+    layouts
+        .into_iter()
+        .find(|l| l.iter().all(|&p| dry(p)))
+        .unwrap_or_else(|| row([-0.3, 0.0, 0.3]))
 }
 
 #[cfg(test)]
@@ -173,12 +197,15 @@ mod tests {
     /// A 32 x 32 grass world with river tiles at `river` columns.
     fn world(river: &[u32]) -> World {
         let n = 32 * 32;
-        let mut terrain = vec![Terrain::Grass; n];
-        for i in 0..n {
-            if river.contains(&(i as u32 % 32)) {
-                terrain[i] = Terrain::River;
-            }
-        }
+        let terrain: Vec<Terrain> = (0..n)
+            .map(|i| {
+                if river.contains(&(i as u32 % 32)) {
+                    Terrain::River
+                } else {
+                    Terrain::Grass
+                }
+            })
+            .collect();
         World::new(
             32,
             32,

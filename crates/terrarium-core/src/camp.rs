@@ -277,8 +277,9 @@ fn buildable(world: &World, t: u32) -> bool {
 }
 
 /// A building of `kind` fits at `tile`: its whole footprint is on the map,
-/// buildable, and on one level, with an open tile on that level beside its
-/// own tile to work from.
+/// buildable, and on one level, a tile clear of water and bridges all
+/// round (or its sprite hangs out over the river), with an open tile on
+/// that level beside its own tile to work from.
 fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
     let foot = footprint(world, kind, tile);
     let (wide, tall) = size(kind);
@@ -287,6 +288,10 @@ fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
         && foot
             .iter()
             .all(|&t| buildable(world, t) && world.level_at(t as usize) == level)
+        && around(world, kind, tile).into_iter().all(|r| {
+            let i = r as usize;
+            !world.terrain_at(i).is_water() && !world.bridge_at(i)
+        })
         && neighbors8(world, tile).into_iter().any(|n| {
             !covers(world, kind, tile, n)
                 && passable(world, n)

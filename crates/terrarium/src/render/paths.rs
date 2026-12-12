@@ -17,7 +17,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use terrarium_core::World;
-use terrarium_core::camp::BuildingKind;
+use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::path::{passable, tile_cost};
 
 /// Walking a worn tile costs this many tenths of walking it fresh.
@@ -26,15 +26,28 @@ const WORN_TENTHS: u32 = 6;
 /// The open tiles just in front of a building of `kind` at `tile` (its
 /// south-west corner): the row below its footprint, where its door opens.
 pub fn front(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
-    let _ = (world, kind, tile);
-    todo!("W1c: the tiles before the door")
+    let w = world.width();
+    let below = tile / w + 1;
+    if below >= world.height() {
+        return Vec::new();
+    }
+    // The footprint's south row is the anchor's row: its columns.
+    camp::footprint(world, kind, tile)
+        .into_iter()
+        .filter(|&t| t / w == tile / w)
+        .map(|t| below * w + t % w)
+        .filter(|&t| passable(world, t))
+        .collect()
 }
 
 /// A building's worn yard: its footprint (off the water) and the open
 /// tiles in front of it.
 pub fn yard(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
-    let _ = (world, kind, tile);
-    todo!("W1c: the yard under and before a house")
+    camp::footprint(world, kind, tile)
+        .into_iter()
+        .filter(|&t| !world.terrain_at(t as usize).is_water())
+        .chain(front(world, kind, tile))
+        .collect()
 }
 
 /// The worn path tiles (one flag per world tile) joining `camp` to the door

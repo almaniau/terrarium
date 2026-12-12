@@ -469,10 +469,17 @@ pub fn bake_window(
             let ((ground_calm, _, level_calm), _) = calm_at(x, y);
             // The face of a ledge, hanging below higher ground: earth that
             // darkens downward, with roots of the lit lip and a few cracks.
+            // Only below a tile that is higher than this one: levels wobble
+            // sideways, and a side seam that leans is no face (it read as a
+            // stick).
             let face = if level_calm {
                 None
             } else {
-                (1..=LEDGE_FACE).find(|&k| lv(x, y - k) > here)
+                let (tx, ty) = (x.div_euclid(TILE), y.div_euclid(TILE));
+                (1..=LEDGE_FACE).find(|&k| {
+                    lv(x, y - k) > here
+                        && map.level(tx, (y - k).div_euclid(TILE)) > map.level(tx, ty)
+                })
             };
             if let Some(k) = face {
                 let drip = hash(x, 0, seed ^ 0xd1).is_multiple_of(4);
@@ -552,8 +559,11 @@ pub fn bake_window(
             if steps && lv(x, y + 1) < here {
                 col = shade(pal.grass[2], 25);
             }
-            // On the high side of a step, the same lit lip as on top.
-            if steps && (lv(x - 1, y) < here || lv(x + 1, y) < here) {
+            // On the high side of a step, the same lit lip as on top, where
+            // the low ground beside it runs on south (a riser in the back
+            // edge of higher ground is no side).
+            let side = |d: i32| lv(x + d, y) < here && lv(x + d, y + TILE) <= lv(x + d, y);
+            if steps && (side(-1) || side(1)) {
                 col = shade(pal.grass[2], 25);
             }
             // Higher ground is a touch brighter, and casts a soft shadow
@@ -571,8 +581,11 @@ pub fn bake_window(
             // The side of a raised step, seen from above: no face, only a
             // soft shadow on the low ground beside it, darkest at the step
             // (a face on a short side reads as a post standing in the field).
+            // Only where the low ground runs on south past it: a notch cut
+            // into the back of higher ground shows no side at all.
             if steps
                 && lv(x, y + 1) >= here
+                && lv(x, y + TILE) <= here
                 && let Some(d) = (1..=5).find(|&d| higher(d))
             {
                 col = shade(col, [-40, -30, -22, -15, -9][(d - 1) as usize]);
@@ -1642,8 +1655,8 @@ mod tests {
             let n = rows_checked.len() as f32;
             let (face, dark) = (face as f32 / n, dark as f32 / n);
             assert!(
-                face < 0.5,
-                "{season:?}: {face:.1} px of cliff face on the side"
+                face == 0.0,
+                "{season:?}: {face:.2} px of cliff face on the side"
             );
             assert!(
                 dark >= 3.5,
@@ -1669,6 +1682,31 @@ mod tests {
                 .filter(|&(x, y)| luma(c.rgb(x, y)) < 0.93 * plain)
                 .count();
             assert!(dark <= 10, "{season:?}: {dark} shaded texels in the notch");
+        }
+    }
+
+    #[test]
+    fn a_back_edge_that_steps_shows_no_lone_side_lips() {
+        // Higher ground to the south-west whose back edge, facing north,
+        // steps down at (2, 1) and (4, 2). Seen from above the risers of
+        // such a staircase are not sides: a lit lip or face on each read
+        // as sticks standing in the grass.
+        let rows = vec!["......"; 5];
+        let m = map(&rows, &["000000", "110000", "111100", "111111", "111111"]);
+        let c = bake_ground(&m, Season::Summer, 2);
+        let lip = shade(shade(palette(Season::Summer).grass[2], 25), 5);
+        let marked = |x0: i32, y0: i32| {
+            (y0 + 2..y0 + 14)
+                .flat_map(|y| (x0 - 4..x0 + 4).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let p = c.rgb(x, y);
+                    p == lip || FACE.contains(&p)
+                })
+                .count()
+        };
+        for (x0, y0) in [(2 * TILE, TILE), (4 * TILE, 2 * TILE)] {
+            let n = marked(x0, y0);
+            assert_eq!(n, 0, "{n} lip or face texels on the riser at ({x0}, {y0})");
         }
     }
 

@@ -268,8 +268,12 @@ impl Painter {
                 } else if bits & passage::BRIDGE_NS != 0 {
                     bridge(&mut c, ox, oy, true);
                 }
-                // Each ramp once, from its northern or western end.
-                if bits & passage::RAMP_S != 0 {
+                // Each ramp once, from its northern or western end. A ramp
+                // up the back of higher ground (to its south) cuts through
+                // no face that shows, so it is drawn as nothing.
+                let south = i + world.width() as usize;
+                let faces_south = south < world.len() && world.level_at(i) > world.level_at(south);
+                if bits & passage::RAMP_S != 0 && faces_south {
                     slope(&mut c, self.season, ox, oy, true);
                 }
                 if bits & passage::RAMP_E != 0 {
@@ -354,13 +358,16 @@ fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
 fn slope(c: &mut Canvas, season: Season, ox: i32, oy: i32, down: bool) {
     let t = TILE_PX as i32;
     let (mid, rim) = kit::worn(season);
-    // Across the strip (`a`, 0..10) and along it (`b`, a tile long,
-    // centered on the seam).
+    // Along the strip (`b`, a tile long, centered on the seam) and across
+    // it (`a`): ten texels wide over the middle, narrowing to four at
+    // each end so it fades into the ground rather than stopping square.
     for b in 0..t {
-        for a in 0..10 {
-            let col = if a == 0 || a == 9 {
+        let narrow = 2 * ((2 * b - (t - 1)).abs() / 2 - 4).max(0);
+        let (a0, a1) = (narrow / 2, 10 - narrow / 2);
+        for a in a0..a1 {
+            let col = if a == a0 || a == a1 - 1 {
                 rim
-            } else if a == 8 {
+            } else if a == a1 - 2 {
                 shade(mid, -14)
             } else {
                 mid
@@ -942,6 +949,21 @@ mod tests {
                 "{n} worn texels at the ramp's end (row {end}) against {middle} across its middle"
             );
         }
+    }
+
+    #[test]
+    fn a_ramp_through_the_back_of_a_ledge_draws_no_slope() {
+        // High land to the south: seen from above its edge shows no face,
+        // so a slope there cuts through nothing and reads as a puddle.
+        let w = made(|_, y| (if y < 32 { 150 } else { 180 }, Terrain::Grass));
+        let ramp = (0..w.len() - 64)
+            .find(|&i| w.ramp_between(i, i + 64))
+            .expect("a ramp up the ledge");
+        let (rx, ry) = w.xy(ramp);
+        let (path, rim) = kit::worn(Season::Summer);
+        let c = tile_canvas(&w, rx, ry, 2);
+        let worn = count(&c, |p| p == path || p == rim);
+        assert_eq!(worn, 0, "{worn} worn texels on a ramp up a back edge");
     }
 
     #[test]

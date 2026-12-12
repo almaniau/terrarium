@@ -232,9 +232,10 @@ pub fn layout(entries: &[Entry], k: i32) -> Layout {
             .map(|e| (e.canvas.h - e.foot.1 - 1) * k)
             .max()
             .unwrap_or(0);
-        // Top pad, the sprites, a foot tick (2 font pixels with 1 either
-        // side), the label, and a bottom pad.
-        let ch = pad + above + below + 4 * l + GLYPH_H * l + pad;
+        // Top pad, the sprites, a foot tick (2 font pixels, 1 above it and
+        // a pad below, so it never reads as part of the label), the label,
+        // and a bottom pad.
+        let ch = pad + above + below + 3 * l + pad + GLYPH_H * l + pad;
         let ground = top + pad + above;
         let mut x = pad;
         for (j, e) in group.zip(es) {
@@ -295,7 +296,7 @@ pub fn render(entries: &[Entry], k: i32) -> (Canvas, Layout) {
         let (sx, sy) = cell.sprite;
         c.draw(&e.canvas.scaled(k), sx, sy);
         // A tick under the foot texel, below the row's lowest sprite.
-        let bottom = cell.y + cell.h - pad - GLYPH_H * l - 3 * l;
+        let bottom = cell.y + cell.h - pad - GLYPH_H * l - pad - 2 * l;
         c.rect(sx + e.foot.0 * k, bottom, k, 2 * l, MARK);
         let label_y = cell.y + cell.h - pad - GLYPH_H * l;
         let tw = text_w(&e.label, l);

@@ -23,11 +23,18 @@ const SHEET_SIZE: i32 = 1024;
 /// Children are drawn at this fraction of adult size.
 pub const CHILD_SIZE: f32 = 0.7;
 
+/// Adults are drawn this much bigger than the look book's 16 art pixels a
+/// tile, so they read against the ground.
+pub const ADULT_SIZE: f32 = 1.25;
+
 /// How big a villager is drawn, against the look book's 16 art pixels a
 /// tile: a little bigger than the book, so they stand out from the ground.
 pub fn size(child: bool) -> f32 {
-    let _ = child;
-    todo!()
+    if child {
+        ADULT_SIZE * CHILD_SIZE
+    } else {
+        ADULT_SIZE
+    }
 }
 
 /// The soft shadow under a villager drawn at `unit` screen pixels per art
@@ -41,8 +48,21 @@ pub struct Shadow {
 }
 
 pub fn shadow(unit: f32, asleep: bool) -> Shadow {
-    let _ = (unit, asleep);
-    todo!()
+    let thick = 1.5 * unit;
+    if asleep {
+        // The body lies to the left of the feet (turned a quarter about them).
+        Shadow {
+            offset: vec2(-0.5 * HEIGHT as f32, 0.3 * WIDTH as f32) * unit,
+            radii: vec2(0.45 * HEIGHT as f32 * unit, thick),
+            alpha: 0.32,
+        }
+    } else {
+        Shadow {
+            offset: Vec2::ZERO,
+            radii: vec2(0.35 * WIDTH as f32 * unit, thick),
+            alpha: 0.32,
+        }
+    }
 }
 
 /// One baked piece of a villager.

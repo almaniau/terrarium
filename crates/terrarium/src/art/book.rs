@@ -66,7 +66,8 @@ pub struct Pose {
     /// Walk frame: 0 standing, 1 and 2 strides.
     pub leg: usize,
     pub blink: bool,
-    /// Rows the head sinks on an out-breath (0 or 1).
+    /// Rows the head and body sink together on an out-breath (0 or 1); the
+    /// feet stay planted.
     pub breath: i32,
     /// Sitting: the legs are hidden by whatever they sit on.
     pub seated: bool,
@@ -637,21 +638,40 @@ mod tests {
     }
 
     #[test]
-    fn a_breath_lowers_the_head_one_row() {
-        let l = &embedded()[0];
-        let mut a = Canvas::new(WIDTH, HEIGHT);
-        let mut b = Canvas::new(WIDTH, HEIGHT);
-        l.draw(&mut a, 0, 0, Pose::default());
-        l.draw(
-            &mut b,
-            0,
-            0,
-            Pose {
+    fn a_breath_lowers_head_and_body_one_row_and_the_feet_stay() {
+        for l in &embedded() {
+            let mut rest = Canvas::new(WIDTH, HEIGHT);
+            let mut out = Canvas::new(WIDTH, HEIGHT);
+            l.draw(&mut rest, 0, 0, Pose::default());
+            let breath = Pose {
                 breath: 1,
                 ..Pose::default()
-            },
-        );
-        assert_eq!(a.get(6, 0), b.get(6, 1));
-        assert_eq!(b.get(6, 0).unwrap()[3], 0);
+            };
+            l.draw(&mut out, 0, 0, breath);
+            for x in 0..WIDTH {
+                assert_eq!(
+                    out.get(x, 0).unwrap()[3],
+                    0,
+                    "{}: the top row empties",
+                    l.name
+                );
+                // Head and body drop together: nothing opens between them.
+                for y in 0..HEAD_ROWS + BODY_ROWS - 1 {
+                    assert_eq!(
+                        rest.get(x, y),
+                        out.get(x, y + 1),
+                        "{} at ({x}, {y})",
+                        l.name
+                    );
+                }
+                let feet = HEIGHT - 1;
+                assert_eq!(
+                    rest.get(x, feet),
+                    out.get(x, feet),
+                    "{}: the feet stay",
+                    l.name
+                );
+            }
+        }
     }
 }

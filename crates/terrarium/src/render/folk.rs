@@ -68,8 +68,15 @@ pub fn shadow(unit: f32, asleep: bool) -> Shadow {
 /// One baked piece of a villager.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
-    Head { blink: bool },
-    Lower { leg: u8 },
+    Head {
+        blink: bool,
+    },
+    /// The body over a walk frame of legs; on an out-breath the body sits
+    /// a row lower over the same legs.
+    Lower {
+        leg: u8,
+        breath: bool,
+    },
 }
 
 /// Everything on the sheet.
@@ -125,7 +132,13 @@ impl Folk {
         // Parts go on in order, so the last one says they all did.
         if self
             .sheet
-            .get(&Key::Part(v, Part::Lower { leg: 2 }))
+            .get(&Key::Part(
+                v,
+                Part::Lower {
+                    leg: 2,
+                    breath: false,
+                },
+            ))
             .is_some()
         {
             return true;
@@ -145,7 +158,13 @@ impl Folk {
         }
         for (leg, legs) in look.legs().iter().enumerate() {
             let body = look.body();
-            let key = Key::Part(v, Part::Lower { leg: leg as u8 });
+            let key = Key::Part(
+                v,
+                Part::Lower {
+                    leg: leg as u8,
+                    breath: false,
+                },
+            );
             let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
                 body.draw(c, x, y, &pal);
                 legs.draw(c, x, y + BODY_ROWS, &pal);
@@ -191,7 +210,9 @@ impl Folk {
             .sheet
             .get(&Key::Part(v, Part::Head { blink: pose.blink }));
         let leg = pose.leg as u8;
-        let lower = self.sheet.get(&Key::Part(v, Part::Lower { leg }));
+        let lower = self
+            .sheet
+            .get(&Key::Part(v, Part::Lower { leg, breath: false }));
         let (Some(head), Some(lower)) = (head, lower) else {
             return;
         };
@@ -318,12 +339,41 @@ mod tests {
         let before = f.baked();
         let v = f.variant("gentle", 9);
         assert!(f.prepare(v));
-        assert_eq!(f.baked() - before, 5, "two heads and three walk frames");
+        assert_eq!(
+            f.baked() - before,
+            8,
+            "two heads and three walk frames, each standing and on an out-breath"
+        );
         assert!(f.prepare(v));
-        assert_eq!(f.baked() - before, 5);
+        assert_eq!(f.baked() - before, 8);
         let old = Variant { elder: true, ..v };
         assert!(f.prepare(old));
-        assert_eq!(f.baked() - before, 10, "an elder is a variant of their own");
+        assert_eq!(f.baked() - before, 16, "an elder is a variant of their own");
+    }
+
+    #[test]
+    fn a_breath_dips_the_body_with_the_head_and_keeps_the_feet() {
+        let mut f = Folk::new();
+        let v = f.variant("cheery", 3);
+        assert!(f.prepare(v));
+        let crop = |breath| {
+            let key = Key::Part(v, Part::Lower { leg: 0, breath });
+            let s = f.sheet.get(&key).expect("baked");
+            f.sheet.canvas().crop(s.x, s.y, s.w, s.h)
+        };
+        let (rest, out) = (crop(false), crop(true));
+        for x in 0..WIDTH {
+            assert_eq!(
+                out.get(x, 0).unwrap()[3],
+                0,
+                "the body's top row moves down"
+            );
+            for y in 0..BODY_ROWS - 1 {
+                assert_eq!(rest.get(x, y), out.get(x, y + 1), "body at ({x}, {y})");
+            }
+            let feet = LOWER_ROWS - 1;
+            assert_eq!(rest.get(x, feet), out.get(x, feet), "the feet stay");
+        }
     }
 
     #[test]

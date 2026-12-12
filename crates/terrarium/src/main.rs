@@ -111,6 +111,8 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
   --atlas PATH    write every sprite on one labeled sheet to a PNG and exit;
                   --scale K sets image pixels per art pixel (1 to 16; default 4)
+  --export-bakes DIR FAMILY...
+                  write families' baked frames (hut, pine, ...) for scripts/import-art
 controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
@@ -153,6 +155,9 @@ struct Args {
     atlas: Option<PathBuf>,
     /// `--scale K`: image pixels per art pixel for `--atlas` (1 to 16).
     atlas_scale: Option<i32>,
+    /// `--export-bakes DIR ROW...`: write families' bakes as frames for
+    /// `scripts/import-art`.
+    export_bakes: Option<(PathBuf, Vec<String>)>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -191,6 +196,26 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--scale needs a number from 1 to 16")?;
                 let k = v.parse::<i32>().ok().filter(|k| (1..=16).contains(k));
                 a.atlas_scale = Some(k.ok_or_else(|| format!("bad scale: {v} (1 to 16)"))?);
+            }
+            "--export-bakes" => {
+                let dir = it
+                    .next()
+                    .ok_or("--export-bakes needs a folder and at least one family")?;
+                let mut rows = Vec::new();
+                for next in it.by_ref() {
+                    if next.starts_with("--") {
+                        pending = Some(next);
+                        break;
+                    }
+                    rows.push(next);
+                }
+                if rows.is_empty() {
+                    return Err(
+                        "--export-bakes needs at least one family (a building kind or tree species)"
+                            .to_string(),
+                    );
+                }
+                a.export_bakes = Some((dir.into(), rows));
             }
             "--shot" => a.shot = Some(it.next().ok_or("--shot needs a path")?.into()),
             "--at" => {
@@ -1026,6 +1051,18 @@ fn main() -> ExitCode {
     let season = args
         .art_season
         .unwrap_or(terrarium_core::time::Season::Summer);
+    if let Some((dir, rows)) = &args.export_bakes {
+        return match art::atlas::export_bakes(dir, rows) {
+            Ok(n) => {
+                println!("wrote {n} frames to {}", dir.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("export bakes: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(path) = &args.atlas {
         let k = args.atlas_scale.unwrap_or(ATLAS_SCALE);
         return match art::atlas::shot(path, k) {
@@ -1195,5 +1232,26 @@ mod tests {
         assert!(parse("--scale 0").is_err());
         assert!(parse("--scale 17").is_err());
         assert!(parse("--scale big").is_err());
+    }
+
+    #[test]
+    fn export_bakes_flag() {
+        let a = parse("--export-bakes out hut pine").unwrap();
+        assert_eq!(
+            a.export_bakes,
+            Some((
+                PathBuf::from("out"),
+                vec!["hut".to_string(), "pine".to_string()]
+            ))
+        );
+        let a = parse("--export-bakes out well --scale 2").unwrap();
+        assert_eq!(
+            a.export_bakes,
+            Some((PathBuf::from("out"), vec!["well".to_string()]))
+        );
+        assert_eq!(a.atlas_scale, Some(2), "the next flag is read as a flag");
+        assert_eq!(parse("").unwrap().export_bakes, None);
+        assert!(parse("--export-bakes").is_err());
+        assert!(parse("--export-bakes out").is_err(), "needs a family");
     }
 }

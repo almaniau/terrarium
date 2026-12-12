@@ -254,11 +254,39 @@ saves a frame and quits.
 `terrarium --atlas out.png [--scale K]` writes every sprite the game bakes
 on one labeled sheet and exits (K image pixels per art pixel, 1 to 16,
 default 4): each building kind in four seasons, finished and as a site;
-each tree species in four seasons and four stages; the campfire frames;
+each tree species in four seasons and four stages (and the woods' three
+looks of each full-grown oak, birch, and pine); the campfire frames;
 each stockpile's levels; every villager look as authored (standing, each
 stride, and a blink); the props; and the emote bubbles. Each row stands on
 one ground line, marked in red at both edges of every cell, with a red tick
 under the texel the sprite stands on. Use it to review the whole art set at
 once and as the reference when a sprite is redrawn by hand in Aseprite.
 
-![The sprite atlas at 4x: 149 sprites, from huts to emote bubbles](atlas.png)
+It shows what the game draws: hand-drawn frames where a family has them.
+
+![The sprite atlas at 4x: 173 sprites, from huts to emote bubbles](atlas.png)
+
+## Hand-drawn art in Aseprite
+
+A building kind or tree species can be drawn by hand in Aseprite, one
+family at a time; everything else stays drawn in code.
+
+1. `.\scripts\import-art.ps1 -Family well` starts a family from its bakes:
+   `assets/art/well.aseprite` with one frame per sprite, each tagged with
+   its atlas label ("summer", "winter site", "autumn full 2"), a "foot"
+   slice on the texel it stands on, and for trees a `trunk` and a `canopy`
+   layer (the canopy sways, the trunk does not). It never overwrites a
+   source without `-Force`.
+2. Add the family to `EMBEDDED` in `crates/terrarium/src/art/assets.rs`.
+3. Edit the pixels in Aseprite. Keep the canvas size, the tags, and the
+   foot slice; hidden layers are left out of the export, so use them for
+   reference sketches. Delete a frame's tag (and frame) to leave it baked.
+4. `.\scripts\export-art.ps1` writes `<family>.png` and `<family>.ron`,
+   which the game builds in. `cargo test` checks that every exported family
+   matches its source (export after every edit), fits its family's frame
+   size and foot, names only real frames, and keeps the style: no black
+   (below luma 30) and a dark outline on at least 40% of its edge.
+
+The hut and pine are imported, pixel for pixel the bakes, ready for the
+hand-drawn pilot. Aseprite comes from `-Aseprite PATH`, `$env:ASEPRITE`, or
+`C:\deps\aseprite\build\bin\aseprite.exe`.

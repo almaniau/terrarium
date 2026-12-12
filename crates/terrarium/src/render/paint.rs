@@ -10,8 +10,9 @@ use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
 
 use super::ground::{GroundRules, MARGIN, WorldGround};
+use crate::art::assets;
 use crate::art::canvas::{Canvas, hex};
-use crate::art::kit::{self, O, Species, Stage, TreeArt};
+use crate::art::kit::{self, O, Stage, TREE_LOOKS, TreeArt, WOOD_SPECIES};
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -109,11 +110,6 @@ fn shade(c: Rgb, delta: i32) -> Rgb {
     c.map(|v| (i32::from(v) + delta).clamp(0, 255) as u8)
 }
 
-/// Tree looks baked per species, so neighboring trees differ.
-const TREE_LOOKS: usize = 3;
-/// The species of the woods in W1 (fruit trees come with the town, in W2).
-const WOOD_SPECIES: [Species; 3] = [Species::Oak, Species::Birch, Species::Pine];
-
 /// Paints the world's terrain with the cozy world kit, for one season.
 pub struct Painter {
     season: Season,
@@ -204,14 +200,11 @@ impl Painter {
     }
 
     pub fn new(season: Season) -> Painter {
+        // Hand-drawn where the art has the frame, else baked.
+        let art = assets::embedded();
         let trees = WOOD_SPECIES
             .iter()
-            .enumerate()
-            .flat_map(|(k, &sp)| {
-                (0..TREE_LOOKS).map(move |v| {
-                    kit::bake_tree(sp, season, Stage::Full, 0x0700 + (k * 16 + v) as u64)
-                })
-            })
+            .flat_map(|&sp| (0..TREE_LOOKS).map(move |v| art.tree(sp, season, Stage::Full, v)))
             .collect();
         Painter {
             season,

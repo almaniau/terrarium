@@ -11,10 +11,11 @@ use terrarium_core::time::Season;
 use terrarium_core::villager::Good;
 
 use super::acts::{EMOTES, PROPS};
+use super::assets::{self, Assets};
 use super::book::{self, BODY_ROWS, HEAD_ROWS, HEIGHT, WIDTH};
 use super::buildings::{self, FIRE_FRAMES, PILE_LEVELS};
 use super::canvas::{Canvas, Rgb, hex};
-use super::kit::{self, SPECIES, STAGES};
+use super::kit::{SPECIES, STAGES, Stage, TREE_LOOKS, WOOD_SPECIES};
 use super::preview::save_png;
 use super::props;
 use super::sprite::Grid;
@@ -24,8 +25,12 @@ use crate::font;
 pub struct Entry {
     pub row: String,
     pub label: String,
+    /// The sprite as drawn: its layers, bottom first, in one canvas.
     pub canvas: Canvas,
     pub foot: (i32, i32),
+    /// Its layers, bottom first: a tree's "trunk" and "canopy", else one
+    /// "sprite". Each is the size of `canvas`.
+    pub layers: Vec<(&'static str, Canvas)>,
 }
 
 /// Where an entry sits on the atlas, in image pixels.
@@ -73,8 +78,6 @@ const SEASONS: [Season; 4] = [
     Season::Winter,
 ];
 const GOODS: [Good; 3] = [Good::Food, Good::Wood, Good::Stone];
-/// The seed of each species' first look in the game's woods.
-const TREE_SEED: u64 = 0x0700;
 
 fn lower(x: impl std::fmt::Debug) -> String {
     format!("{x:?}").to_lowercase()
@@ -91,60 +94,81 @@ fn grid_canvas(g: &Grid, pal: &dyn Fn(char) -> Option<Rgb>) -> Canvas {
     c
 }
 
-/// Every sprite the game bakes, row by row.
+/// Every sprite the game draws, row by row: hand-drawn where an asset has
+/// the frame, else baked.
 pub fn entries() -> Vec<Entry> {
+    catalog(assets::embedded())
+}
+
+/// Every sprite as baked in code, before any hand-drawn asset.
+pub fn bakes() -> Vec<Entry> {
+    catalog(&Assets::none())
+}
+
+fn one(c: Canvas) -> Vec<(&'static str, Canvas)> {
+    vec![("sprite", c)]
+}
+
+fn catalog(art: &Assets) -> Vec<Entry> {
     let mut out = Vec::new();
-    let mut push = |row: &str, label: String, canvas: Canvas, foot: (i32, i32)| {
+    let mut push = |row: &str, label: String, layers: Vec<(&'static str, Canvas)>, foot| {
+        let flat: Vec<Canvas> = layers.iter().map(|(_, c)| c.clone()).collect();
         out.push(Entry {
             row: row.to_string(),
             label,
-            canvas,
+            canvas: assets::flat(&flat),
             foot,
+            layers,
         });
     };
     for kind in KINDS {
         let row = kind.name().to_lowercase();
         for season in SEASONS {
             for built in [true, false] {
-                let a = buildings::bake(kind, season, built);
-                let label = if built {
-                    lower(season)
-                } else {
-                    format!("{} site", lower(season))
-                };
-                push(&row, label, a.canvas, a.foot);
+                let a = art.building(kind, season, built);
+                push(
+                    &row,
+                    assets::building_label(season, built),
+                    one(a.canvas),
+                    a.foot,
+                );
             }
         }
     }
-    for (i, &species) in SPECIES.iter().enumerate() {
+    for species in SPECIES {
         let row = lower(species);
+        let looks = if WOOD_SPECIES.contains(&species) {
+            TREE_LOOKS
+        } else {
+            1
+        };
         for season in SEASONS {
             for stage in STAGES {
-                let t = kit::bake_tree(species, season, stage, TREE_SEED + i as u64 * 16);
-                // As the game draws it: the trunk, then the canopy over it.
-                let mut c = Canvas::new(t.canopy.w, t.canopy.h);
-                c.draw(&t.trunk, 0, 0);
-                c.draw(&t.canopy, 0, 0);
-                push(
-                    &row,
-                    format!("{} {}", lower(season), lower(stage)),
-                    c,
-                    t.foot,
-                );
+                let n = if stage == Stage::Full { looks } else { 1 };
+                for look in 0..n {
+                    // As the game draws it: the trunk, then the canopy over it.
+                    let t = art.tree(species, season, stage, look);
+                    push(
+                        &row,
+                        assets::tree_label(season, stage, look),
+                        vec![("trunk", t.trunk), ("canopy", t.canopy)],
+                        t.foot,
+                    );
+                }
             }
         }
     }
     for f in 0..FIRE_FRAMES {
         let c = buildings::bake_campfire(f);
         let foot = bottom(&c);
-        push("campfire", format!("frame {}", f + 1), c, foot);
+        push("campfire", format!("frame {}", f + 1), one(c), foot);
     }
     for good in GOODS {
         let row = format!("{} pile", lower(good));
         for level in 1..=PILE_LEVELS {
             let c = buildings::bake_pile(good, level);
             let foot = bottom(&c);
-            push(&row, format!("level {level}"), c, foot);
+            push(&row, format!("level {level}"), one(c), foot);
         }
     }
     // Each look as authored (before any color swap), every stride frame and
@@ -166,9 +190,9 @@ pub fn entries() -> Vec<Entry> {
             } else {
                 format!("step {leg}")
             };
-            push(&row, label, frame(false, leg), foot);
+            push(&row, label, one(frame(false, leg)), foot);
         }
-        push(&row, "blink".to_string(), frame(true, 0), foot);
+        push(&row, "blink".to_string(), one(frame(true, 0)), foot);
     }
     let p = props::embedded();
     let pal = |ch| p.color(ch);
@@ -179,7 +203,7 @@ pub fn entries() -> Vec<Entry> {
             push(
                 "props",
                 format!("{} {}", props::prop_name(prop), i + 1),
-                c,
+                one(c),
                 foot,
             );
         }
@@ -187,9 +211,60 @@ pub fn entries() -> Vec<Entry> {
     for e in EMOTES {
         let c = grid_canvas(p.emote(e), &pal);
         let foot = bottom(&c);
-        push("emotes", props::emote_name(e).to_string(), c, foot);
+        push("emotes", props::emote_name(e).to_string(), one(c), foot);
     }
     out
+}
+
+/// Writes the bakes of each family in `rows` (building kinds and tree
+/// species) as frames for `scripts/import-art`: `dir/<slug>/frames.txt`
+/// (`size W H`, `foot X Y`, `layers ...`, then one `frame NN label` line per
+/// frame) and `dir/<slug>/NN-<layer>.png`. Returns the frames written.
+pub fn export_bakes(dir: &Path, rows: &[String]) -> Result<usize, String> {
+    let families = assets::families();
+    let all = bakes();
+    let mut written = 0;
+    for row in rows {
+        if !families.contains(row) {
+            return Err(format!(
+                "{row} cannot be hand-drawn: only {} can",
+                families.join(", ")
+            ));
+        }
+        let es: Vec<&Entry> = all.iter().filter(|x| &x.row == row).collect();
+        let first = es[0];
+        let size = (first.canvas.w, first.canvas.h);
+        if let Some(x) = es
+            .iter()
+            .find(|x| (x.canvas.w, x.canvas.h) != size || x.foot != first.foot)
+        {
+            return Err(format!(
+                "{row} / {}: frames of one family share a size and foot",
+                x.label
+            ));
+        }
+        let sub = dir.join(assets::slug(row));
+        std::fs::create_dir_all(&sub).map_err(|e| format!("{}: {e}", sub.display()))?;
+        let names: Vec<&str> = first.layers.iter().map(|(n, _)| *n).collect();
+        let mut text = format!(
+            "size {} {}\nfoot {} {}\nlayers {}\n",
+            size.0,
+            size.1,
+            first.foot.0,
+            first.foot.1,
+            names.join(" ")
+        );
+        for (i, x) in es.iter().enumerate() {
+            text.push_str(&format!("frame {i:02} {}\n", x.label));
+            for (name, layer) in &x.layers {
+                save_png(&sub.join(format!("{i:02}-{name}.png")), layer)?;
+            }
+            written += 1;
+        }
+        let list = sub.join("frames.txt");
+        std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))?;
+    }
+    Ok(written)
 }
 
 /// Width of `text` in image pixels at font scale `l`.
@@ -327,8 +402,9 @@ mod tests {
 
     use super::*;
     use crate::art::acts::{EMOTES, PROPS};
+    use crate::art::assets::{self, Assets};
     use crate::art::buildings::{FIRE_FRAMES, PILE_LEVELS};
-    use crate::art::kit::{SPECIES, STAGES};
+    use crate::art::kit::{self, SPECIES, STAGES};
     use crate::art::{book, props};
     use crate::font;
 
@@ -347,6 +423,8 @@ mod tests {
         let prop_frames: usize = PROPS.iter().map(|&x| p.frames(x).len()).sum();
         KINDS * SEASONS * 2
             + SPECIES.len() * SEASONS * STAGES.len()
+            // The woods' other looks of each full-grown tree.
+            + kit::WOOD_SPECIES.len() * SEASONS * (kit::TREE_LOOKS - 1)
             + FIRE_FRAMES
             + GOODS * PILE_LEVELS as usize
             + villagers
@@ -554,5 +632,140 @@ mod tests {
                 "pixel ({x}, {y}) as rendered, top row up (not flipped)"
             );
         }
+    }
+
+    #[test]
+    fn the_atlas_shows_what_the_game_draws() {
+        let art = assets::embedded();
+        let e = entries();
+        let find = |row: &str, label: &str| {
+            e.iter()
+                .find(|x| x.row == row && x.label == label)
+                .unwrap_or_else(|| panic!("{row} / {label} is missing"))
+        };
+        for kind in [
+            BuildingKind::Hut,
+            BuildingKind::Farm,
+            BuildingKind::Storehouse,
+            BuildingKind::Well,
+        ] {
+            for season in [
+                Season::Spring,
+                Season::Summer,
+                Season::Autumn,
+                Season::Winter,
+            ] {
+                for built in [true, false] {
+                    let x = find(
+                        &kind.name().to_lowercase(),
+                        &assets::building_label(season, built),
+                    );
+                    let b = art.building(kind, season, built);
+                    assert_eq!(
+                        (&x.canvas, x.foot),
+                        (&b.canvas, b.foot),
+                        "{kind:?} {season:?} {built}"
+                    );
+                }
+            }
+        }
+        for species in SPECIES {
+            let looks = if kit::WOOD_SPECIES.contains(&species) {
+                kit::TREE_LOOKS
+            } else {
+                1
+            };
+            for season in [
+                Season::Spring,
+                Season::Summer,
+                Season::Autumn,
+                Season::Winter,
+            ] {
+                for stage in STAGES {
+                    let n = if stage == kit::Stage::Full { looks } else { 1 };
+                    for look in 0..n {
+                        let label = assets::tree_label(season, stage, look);
+                        let x = find(&format!("{species:?}").to_lowercase(), &label);
+                        let t = art.tree(species, season, stage, look);
+                        assert_eq!(
+                            x.layers[0],
+                            ("trunk", t.trunk.clone()),
+                            "{species:?} {label}"
+                        );
+                        assert_eq!(
+                            x.layers[1],
+                            ("canopy", t.canopy.clone()),
+                            "{species:?} {label}"
+                        );
+                        assert_eq!(
+                            x.canvas,
+                            assets::flat(&[t.trunk, t.canopy]),
+                            "{species:?} {label}"
+                        );
+                    }
+                }
+            }
+        }
+        // Without hand-drawn art, the atlas is the bakes.
+        let none = Assets::none();
+        let hut = none.building(BuildingKind::Hut, Season::Summer, true);
+        let baked = bakes();
+        let x = baked
+            .iter()
+            .find(|x| x.row == "hut" && x.label == "summer")
+            .unwrap();
+        assert_eq!(x.canvas, hut.canvas);
+    }
+
+    #[test]
+    fn bakes_export_as_frames_for_aseprite() {
+        let dir = std::env::temp_dir().join(format!("terrarium-bakes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rows = ["hut".to_string(), "pine".to_string()];
+        let n = export_bakes(&dir, &rows).expect("exported");
+        let all = bakes();
+        let mut written = 0;
+        for row in &rows {
+            let es: Vec<&Entry> = all.iter().filter(|x| &x.row == row).collect();
+            let sub = dir.join(assets::slug(row));
+            let text = std::fs::read_to_string(sub.join("frames.txt")).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let first = es[0];
+            assert_eq!(
+                lines[0],
+                format!("size {} {}", first.canvas.w, first.canvas.h),
+                "{row}"
+            );
+            assert_eq!(
+                lines[1],
+                format!("foot {} {}", first.foot.0, first.foot.1),
+                "{row}"
+            );
+            let names: Vec<&str> = first.layers.iter().map(|(n, _)| *n).collect();
+            assert_eq!(lines[2], format!("layers {}", names.join(" ")), "{row}");
+            assert_eq!(lines.len(), 3 + es.len(), "{row}: one line per frame");
+            for (i, x) in es.iter().enumerate() {
+                assert_eq!(lines[3 + i], format!("frame {i:02} {}", x.label), "{row}");
+                for (name, layer) in &x.layers {
+                    let png = sub.join(format!("{i:02}-{name}.png"));
+                    let bytes =
+                        std::fs::read(&png).unwrap_or_else(|e| panic!("{}: {e}", png.display()));
+                    let img =
+                        macroquad::texture::Image::from_file_with_format(&bytes, None).unwrap();
+                    assert_eq!((img.width as i32, img.height as i32), (layer.w, layer.h));
+                    for (py, px) in [(x.foot.1, x.foot.0), (layer.h / 2, layer.w / 2)] {
+                        let p = layer.get(px, py).unwrap();
+                        let q = img.get_image_data()[(py * layer.w + px) as usize];
+                        assert_eq!(q, p, "{row} / {} {name} at ({px}, {py})", x.label);
+                    }
+                }
+                written += 1;
+            }
+        }
+        assert_eq!(n, written);
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = export_bakes(&dir, &["campfire".to_string()]).unwrap_err();
+        assert!(err.contains("campfire"), "{err}");
+        assert!(export_bakes(&dir, &["castle".to_string()]).is_err());
     }
 }

@@ -649,6 +649,23 @@ pub enum Stage {
 
 pub const STAGES: [Stage; 4] = [Stage::Sapling, Stage::Young, Stage::Full, Stage::Stump];
 
+/// The species of the woods in W1 (fruit trees come with the town, in W2).
+pub const WOOD_SPECIES: [Species; 3] = [Species::Oak, Species::Birch, Species::Pine];
+/// Looks baked per species, so neighboring trees differ.
+pub const TREE_LOOKS: usize = 3;
+
+/// The seed of a species' look `look` in the woods (and in the atlas and
+/// the hand-drawn art pipeline, so all three show the same trees).
+pub fn tree_seed(species: Species, look: usize) -> u64 {
+    let k = match species {
+        Species::Oak => 0,
+        Species::Birch => 1,
+        Species::Pine => 2,
+        Species::Fruit => 3,
+    };
+    0x0700 + (k * 16 + look) as u64
+}
+
 #[cfg(test)]
 pub const SEASONS: [Season; 4] = [
     Season::Spring,
@@ -1280,6 +1297,16 @@ pub fn bird_at(home: (f32, f32), seed: u32, t: f32, threat: Option<(f32, f32)>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_seeds_are_the_woods_seeds() {
+        // Unchanged from the woods' bakes before the seeds moved here (W1).
+        assert_eq!(tree_seed(Species::Oak, 0), 0x0700);
+        assert_eq!(tree_seed(Species::Oak, 2), 0x0702);
+        assert_eq!(tree_seed(Species::Birch, 1), 0x0711);
+        assert_eq!(tree_seed(Species::Pine, 2), 0x0722);
+        assert_eq!(tree_seed(Species::Fruit, 0), 0x0730);
+    }
     use crate::art::canvas::luma;
 
     fn map(rows: &[&str], levels: &[&str]) -> TileMap {

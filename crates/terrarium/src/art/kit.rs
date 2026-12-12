@@ -637,7 +637,6 @@ pub enum Species {
     Fruit,
 }
 
-#[cfg(test)]
 pub const SPECIES: [Species; 4] = [Species::Oak, Species::Pine, Species::Birch, Species::Fruit];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -648,7 +647,6 @@ pub enum Stage {
     Stump,
 }
 
-#[cfg(test)]
 pub const STAGES: [Stage; 4] = [Stage::Sapling, Stage::Young, Stage::Full, Stage::Stump];
 
 #[cfg(test)]

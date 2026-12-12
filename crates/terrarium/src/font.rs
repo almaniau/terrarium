@@ -119,6 +119,17 @@ const GLYPHS: [[u8; 7]; (LAST - FIRST + 1) as usize] = [
 const COUNT: u32 = (LAST - FIRST + 1) as u32;
 const ATLAS_W: u32 = COUNT * CELL_W;
 
+/// The rows of `ch`'s glyph, top to bottom (bit 4 is the leftmost column),
+/// for drawing text on a CPU canvas. Outside printable ASCII it is '?'.
+pub fn glyph(ch: char) -> [u8; 7] {
+    let c = if (FIRST as char..=LAST as char).contains(&ch) {
+        ch as u8
+    } else {
+        b'?'
+    };
+    GLYPHS[(c - FIRST) as usize]
+}
+
 /// White glyphs on transparent, `ATLAS_W` x `CELL_H`, RGBA8.
 fn atlas_rgba() -> Vec<u8> {
     let mut out = vec![0u8; (ATLAS_W * CELL_H * 4) as usize];

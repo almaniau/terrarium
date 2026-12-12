@@ -4,6 +4,7 @@
 
 pub mod acts;
 pub mod anim;
+pub mod assets;
 pub mod atlas;
 pub mod book;
 pub mod buildings;

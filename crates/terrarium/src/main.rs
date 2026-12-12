@@ -153,6 +153,9 @@ struct Args {
     atlas: Option<PathBuf>,
     /// `--scale K`: image pixels per art pixel for `--atlas` (1 to 16).
     atlas_scale: Option<i32>,
+    /// `--export-bakes DIR ROW...`: write families' bakes as frames for
+    /// `scripts/import-art`.
+    export_bakes: Option<(PathBuf, Vec<String>)>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -1195,5 +1198,26 @@ mod tests {
         assert!(parse("--scale 0").is_err());
         assert!(parse("--scale 17").is_err());
         assert!(parse("--scale big").is_err());
+    }
+
+    #[test]
+    fn export_bakes_flag() {
+        let a = parse("--export-bakes out hut pine").unwrap();
+        assert_eq!(
+            a.export_bakes,
+            Some((
+                PathBuf::from("out"),
+                vec!["hut".to_string(), "pine".to_string()]
+            ))
+        );
+        let a = parse("--export-bakes out well --scale 2").unwrap();
+        assert_eq!(
+            a.export_bakes,
+            Some((PathBuf::from("out"), vec!["well".to_string()]))
+        );
+        assert_eq!(a.atlas_scale, Some(2), "the next flag is read as a flag");
+        assert_eq!(parse("").unwrap().export_bakes, None);
+        assert!(parse("--export-bakes").is_err());
+        assert!(parse("--export-bakes out").is_err(), "needs a family");
     }
 }

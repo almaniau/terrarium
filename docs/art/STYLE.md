@@ -76,6 +76,22 @@ Props and bubbles are hand-placed in `data/art/props.ron`.
 
 ![Acts: chop (raise, strike), mine, hammer, gather, eat; chat, reading, daydreaming, an elder with a cane, warm thoughts, asleep](acts.png)
 
+## Zooming out
+
+The art never shrinks a texture: that is what made it speckle.
+
+- **Close (12 px per tile and up):** the full diorama.
+- **Middle (5 to 12):** the same sprites; blinks and emote bubbles are off,
+  since they are under a pixel there. From 4 to 8 px per tile the terrain
+  draws from a box-filtered half-size texture.
+- **Far (below 5):** a hand-styled map of the whole world fades in between
+  6 and 4 px per tile: flat calm colors, forests as outlined blobs, one clean
+  line along every shore, and the open sea matching the background. The town
+  is a soft marker sized by population, with roofs for huts and storehouses.
+- The camera stops at 3 px per tile, where the whole island fits.
+
+![Before and after at 3 px per tile](zoom.png)
+
 ## Making a new villager look
 
 Add an entry to `data/art/looks.ron`: a 6-row `top` (hair or hat), a `face`

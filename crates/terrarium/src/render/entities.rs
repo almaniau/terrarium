@@ -12,13 +12,14 @@ use crate::art::book::{HEIGHT, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
 use crate::render::folk::{ART_PER_TILE, FEET, Folk};
+use crate::render::lod::{self, Tier};
 use terrarium_core::ai::Stage;
 use terrarium_core::neighbors::personality;
 
 /// Sprite units per tile (sprites are designed on an 8x8 grid).
 const UNITS: f32 = 8.0;
-/// Below this zoom (screen px per tile) villagers draw as dots.
-const DETAIL_SCALE: f32 = 5.0;
+/// The style's outline: warm plum, never black.
+const OUTLINE: Color = Color::new(0.231, 0.165, 0.208, 1.0);
 
 const SHIRTS: [Color; 8] = [
     Color::new(0.80, 0.26, 0.24, 1.0),
@@ -185,6 +186,11 @@ pub fn draw(
     folk: &mut Folk,
 ) {
     let w = sim.world.width();
+    let tier = lod::tier(cam.scale);
+    if tier == Tier::Far {
+        draw_far(sim, cam, screen, alpha, selected);
+        return;
+    }
     let (min, max) = cam.visible_world(screen);
 
     // Everything standing in view, back to front.
@@ -207,27 +213,24 @@ pub fn draw(
             });
         }
     }
-    let detail = cam.scale >= DETAIL_SCALE;
     let mut variants = vec![None; sim.villagers.len()];
     for (i, v) in sim.villagers.iter().enumerate() {
         let p = villager_pos(v, w, alpha);
         if !visible(p, min, max) {
             continue;
         }
-        if detail {
-            let who = personality(sim.seed, v.id);
-            let age = if v.is_child(sim.tick, cfg) {
-                Age::Child
-            } else if v.age_years(sim.tick, &cfg.time) >= cfg.life.elder_age {
-                Age::Elder
-            } else {
-                Age::Adult
-            };
-            let mut var = folk.variant(who.name(), v.id);
-            var.elder = age == Age::Elder;
-            if folk.prepare(var) {
-                variants[i] = Some((var, who, age));
-            }
+        let who = personality(sim.seed, v.id);
+        let age = if v.is_child(sim.tick, cfg) {
+            Age::Child
+        } else if v.age_years(sim.tick, &cfg.time) >= cfg.life.elder_age {
+            Age::Elder
+        } else {
+            Age::Adult
+        };
+        let mut var = folk.variant(who.name(), v.id);
+        var.elder = age == Age::Elder;
+        if folk.prepare(var) {
+            variants[i] = Some((var, who, age));
         }
         items.push(Drawn {
             base: p.y + FEET,
@@ -262,7 +265,12 @@ pub fn draw(
                         let feet = cam.world_to_screen(p + vec2(0.0, FEET), screen);
                         let working = matches!(v.task.stage, Stage::Work);
                         let act = acts::act(v.task.action, working, v.is_moving(), v.sleeping);
-                        let frame = acts::frame(act, who, v.id, age, t);
+                        let mut frame = acts::frame(act, who, v.id, age, t);
+                        if tier == Tier::Middle {
+                            // Under a pixel here: a blink or a bubble only flickers.
+                            frame.emote = None;
+                            frame.pose.blink = v.sleeping;
+                        }
                         folk.draw(var, frame, feet, unit, v.sleeping);
                         let sprite = Sprite::scaled(p - 0.5, k, cam, screen);
                         draw_carried(v, &sprite);
@@ -287,6 +295,75 @@ pub fn draw(
                 }
             }
         }
+    }
+}
+
+/// Far out: the town as a soft marker under a cluster of roofs, instead of
+/// villagers as dots and buildings as smudges. The map view draws the land.
+fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Selection) {
+    let w = sim.world.width();
+    let ring = |p: Vec2| {
+        let s = cam.world_to_screen(p, screen);
+        draw_circle_lines(s.x, s.y, 7.0, 2.0, SELECT);
+    };
+    let camp = cam.world_to_screen(tile_center(sim.camp.tile, w), screen);
+    let r = lod::town_marker_radius(sim.villagers.len() as u32, cam.scale);
+    draw_circle(camp.x, camp.y, r, Color::new(1.0, 0.86, 0.56, 0.30));
+    draw_circle(camp.x, camp.y, r * 0.55, Color::new(1.0, 0.90, 0.66, 0.45));
+    draw_circle_lines(camp.x, camp.y, r, 1.5, Color::new(0.231, 0.165, 0.208, 0.7));
+    // A spark for the campfire.
+    draw_rectangle(camp.x - 1.5, camp.y - 1.5, 3.0, 3.0, FLAG);
+
+    let g = (cam.scale * 1.5).max(6.0).round();
+    for b in &sim.buildings {
+        let c = cam.world_to_screen(tile_center(b.tile, w), screen).round();
+        let fade = if b.complete() { 1.0 } else { 0.5 };
+        let with = |c: Color| Color::new(c.r, c.g, c.b, fade);
+        match b.kind {
+            // Fields show on the map as farmland.
+            BuildingKind::Farm => {}
+            BuildingKind::Well => {
+                draw_circle(c.x, c.y, g * 0.3 + 1.0, with(OUTLINE));
+                draw_circle(c.x, c.y, g * 0.3, with(WATER));
+            }
+            BuildingKind::Hut | BuildingKind::Storehouse => {
+                let (roof, wall) = if b.kind == BuildingKind::Hut {
+                    (ROOF, WALL)
+                } else {
+                    (BARN, HAY)
+                };
+                // A little house: outlined walls under a pointed roof.
+                let (x0, y0) = (c.x - g * 0.5, c.y - g * 0.5);
+                draw_rectangle(
+                    x0 - 1.0,
+                    y0 + g * 0.4 - 1.0,
+                    g + 2.0,
+                    g * 0.6 + 2.0,
+                    with(OUTLINE),
+                );
+                draw_rectangle(x0, y0 + g * 0.4, g, g * 0.6, with(wall));
+                let top = vec2(c.x, y0 - 2.0);
+                let (l, rr) = (
+                    vec2(x0 - 2.0, y0 + g * 0.5),
+                    vec2(x0 + g + 2.0, y0 + g * 0.5),
+                );
+                draw_triangle(
+                    top - vec2(0.0, 1.0),
+                    l - vec2(1.0, 0.0),
+                    rr + vec2(1.0, 0.0),
+                    with(OUTLINE),
+                );
+                draw_triangle(top, l, rr, with(roof));
+            }
+        }
+        if selected.building == Some(b.id) {
+            ring(tile_center(b.tile, w));
+        }
+    }
+    if let Some(id) = selected.villager
+        && let Some(v) = sim.villagers.iter().find(|v| v.id == id)
+    {
+        ring(villager_pos(v, w, alpha));
     }
 }
 

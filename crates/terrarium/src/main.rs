@@ -38,9 +38,9 @@ use font::Font;
 use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
 use platform::{DesktopLink, Signal};
-use render::ChunkCache;
 use render::entities::{self, Selection};
 use render::paint::{DEEP, icon_rgba};
+use render::{ChunkCache, MapView};
 use settings::Settings;
 use targeting::Targeting;
 use terrarium_core::player::POWERS;
@@ -101,6 +101,7 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --art-shot PATH write the art style sample to a PNG and exit; --at SECONDS
                   picks the moment and --light day|gold|night the light
   --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
+  --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
 controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
@@ -129,6 +130,8 @@ struct Args {
     art_shot: Option<PathBuf>,
     /// Save a frame of the running game to this PNG, then quit.
     shot: Option<PathBuf>,
+    /// `--zoom PX`: start zoom in screen pixels per tile.
+    zoom: Option<f32>,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
     /// `--light day|gold|night` for the style sample.
@@ -171,6 +174,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--at needs a number of seconds")?;
                 let t = v.parse::<f32>().ok().filter(|t| t.is_finite() && *t >= 0.0);
                 a.art_at = Some(t.ok_or_else(|| format!("bad time: {v}"))?);
+            }
+            "--zoom" => {
+                let v = it.next().ok_or("--zoom needs pixels per tile")?;
+                let z = v.parse::<f32>().ok().filter(|z| z.is_finite() && *z > 0.0);
+                a.zoom = Some(z.ok_or_else(|| format!("bad zoom: {v}"))?);
             }
             "--light" => {
                 let v = it.next().ok_or("--light needs day, gold, or night")?;
@@ -429,12 +437,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         (sim.camp.tile % w) as f32 + 0.5,
         (sim.camp.tile / w) as f32 + 0.5,
     );
-    let mut camera = Camera::new(camp, START_SCALE);
+    let mut camera = Camera::new(camp, args.zoom.unwrap_or(START_SCALE));
     // The desktop has its own view, so playing picks up where you left off.
     let mut desk_camera = camera;
     let mut diorama = Diorama::new(random_seed());
     let mut controller = CameraController::default();
     let mut chunks = ChunkCache::new(&sim.world);
+    let mut map = MapView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
@@ -456,7 +465,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     // The open letter (index into the mailbox, oldest first).
     let mut letter: Option<usize> = None;
     // The game day the player put the daily card off.
-    let mut card_put_off: Option<i64> = None;
+    // A review frame shows the world: the day's card counts as put off.
+    let mut card_put_off: Option<i64> = args.shot.as_ref().map(|_| sim.calendar(&cfg).day);
 
     prevent_quit();
     loop {
@@ -838,6 +848,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let cal = sim.calendar(&cfg);
             chunks.update(&sim.world, cal.season, &view, screen, budget);
             chunks.draw(&view, screen);
+            map.update(&sim.world, cal.season, &view);
+            map.draw(&view, screen);
             let t = get_time();
             let selection = Selection {
                 villager: selected,
@@ -1051,6 +1063,15 @@ mod tests {
         assert!(parse("--light noon").is_err());
         assert!(parse("--at soon").is_err());
         assert!(parse("--art-shot").is_err());
+    }
+
+    #[test]
+    fn zoom_flag() {
+        assert_eq!(parse("--zoom 3.5").unwrap().zoom, Some(3.5));
+        assert_eq!(parse("").unwrap().zoom, None);
+        assert!(parse("--zoom").is_err());
+        assert!(parse("--zoom far").is_err());
+        assert!(parse("--zoom -2").is_err());
     }
 
     #[test]

@@ -103,6 +103,51 @@ in the sim rather than overlap walkable ground. RED: `50b20a5`. GREEN:
   footprints change new worlds from a seed. Saves are unaffected (format
   stays v9, and v5 fixtures still load with their fields).
 
+## Review round
+
+The user's verdict on the first W1c shots: "The paths have some weird
+effects on some of them. Some props are hanging off into the river. And
+houses and such are not centered". RED: `30b46f3`. GREEN: `58b6259`.
+
+What the shots showed, and how each complaint was read:
+
+- **Into the river (certain).** The camp's piles reached 1.1 tiles either
+  side of the fire, and huts were sited right against the river and a
+  bridge.
+- **Weird path effects (certain).** Footprint tiles stayed unworn grass
+  inside worn paths and showed at the roof corners; ramps with no path
+  through them were square stubs; one-tile notches and steps in the back
+  edge of higher ground drew lone shadows, lips, and one-texel faces.
+- **Not centered (interpretation).** The sprites were measured centered on
+  their footprints (walls 26 of 32 art px, equal margins). What read as
+  off-center was that every path ended at a house's south-west corner, so
+  each house sat beside its dirt. Fixed with a worn yard under each house
+  and an apron before its door; if the user meant something else, this
+  needs another look.
+
+| Behavior | Test target | RED (`30b46f3`) | GREEN (`58b6259`) |
+|---|---|---|---|
+| Sites keep their ring clear of water and bridges | `camp::sites_keep_a_tile_clear_of_water_and_bridges`, `tests/passage.rs::buildings_keep_a_tile_clear_of_water_and_bridges` (seeds 9, 42) | a well against a river; a hut against water on seed 9 | pass |
+| Paths end at the door; a reached house stands on a worn yard with an apron; nothing behind it | `paths::a_reached_house_stands_on_a_worn_yard_with_an_apron_before_its_door` (and the 5 path tests on the new signature) | `todo!()` | pass |
+| Camp piles stand on land beside a river (east, west, both) | `structures::camp_piles_stand_on_land_beside_a_river` | `todo!()` | pass |
+| On open ground the piles are centered on the fire | `structures::on_open_ground_the_piles_are_centered_on_the_fire` | `todo!()` | pass |
+| Ramps narrow to their ends | `paint::ramps_fade_into_the_ground_at_both_ends` | 9 of 9 texels at the end | pass |
+| A notch in the back of a ledge casts no side shadow | `kit::a_notch_in_the_back_of_a_ledge_casts_no_side_shadow` | 19 shaded texels | pass |
+| A stepping back edge shows no lone side lips | `kit::a_back_edge_that_steps_shows_no_lone_side_lips` | added in GREEN; 12 lip texels | pass |
+| No stray face along a side seam | `kit::ledge_sides_are_soft_and_wider_than_a_hairline` (now 0 px of face) | added in GREEN; 0.27 px per row | pass |
+| A ramp up the back of higher ground draws no slope | `paint::a_ramp_through_the_back_of_a_ledge_draws_no_slope` | added in GREEN; 120 worn texels | pass |
+
+The three tests added in GREEN came from game shots taken after the first
+fixes; each was run and failed before its fix.
+
+Gates after the round: workspace all passed (terrarium 297, core lib 70,
+passage 7, clock 21, determinism 4, and the rest); clippy `-D warnings`
+clean; bench mean 634 us, p99 2157 us, catch-up 2.1 s. Golden hash
+changed on purpose again (`0x5DFE_F1BF_F607_EDCF` to
+`0x0004_9870_BEF2_6449`): sites move off the water. Saves are unaffected.
+The docs image is now from these shots (taken at dusk, since the game
+follows the real clock).
+
 ## Coverage and known gaps
 
 - No coverage tool is wired up for this workspace (same as earlier

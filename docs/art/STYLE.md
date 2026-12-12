@@ -194,24 +194,38 @@ A villager is 14 x 19 px; everything they live with is drawn against that.
   snow cap on every roof. A site shows its timber frame until it is built.
 - **Fields ring the barn.** Crops grow on the 12 tiles around the barn's
   footprint, never under it.
+- **Off the water.** That ring is kept clear of water and bridges for
+  every building, so no sprite hangs out over a river or the sea.
+- **Yards and doors.** Worn paths end at the door: the open tiles just in
+  front of a building. A building a path reaches stands on a worn yard
+  (its footprint and that apron), so each house sits in the middle of its
+  own trodden ground.
 - **The camp.** A stone-ringed campfire with crossed logs and a four-frame
   flame; beside it a berry basket, a stack of logs with their cut ends
   showing, and a heap of stones, each growing in three steps (one per ten
-  of the good).
+  of the good). The piles stand in a row behind the fire, centered on it,
+  or slide away from a river beside the camp.
 - **Depth.** A house takes its place in the depth order at the front of its
   footprint, so a villager behind it is hidden and one in front is not.
 - **Winter trees keep a crown.** Bare oaks, birches, and fruit trees show
   an outlined mesh of twigs with snow on top, about the size of their
   summer canopy, instead of a few sticks.
 - **Ramps are worn slopes.** A ramp is a strip of worn earth through the
-  ledge, as wide as a path, not steps (the W1b `STAIR` is gone).
+  ledge, as wide as a path in the middle and narrowing to its ends, not
+  steps (the W1b `STAIR` is gone). A ramp up the back of higher ground
+  (higher to the south) cuts through no face that shows, so it is not
+  drawn.
 - **Ledge sides are shadows.** Seen from above, the side of a step has no
   face: the low ground beside it darkens over five texels toward the step.
   A face on a short side read as a post standing in the field.
+- **Back edges stay quiet.** The north edge of higher ground shows nothing:
+  where it steps, its risers get no lip, no side shadow, and no face.
+  Faces hang only below a tile higher than the one beneath, so the
+  sideways wobble of a seam never paints a one-texel stick.
 - **Ledge faces have cracks.** Vertical striations and a few pebbles, so a
   long face reads as earth, not as a log.
 
-![W1c in the game: summer and winter at 48 px per tile, with two-tile houses, barns ringed by fields, and the camp's fire and stockpiles beside the villagers](w1c.png)
+![W1c in the game: summer and winter at 48 px per tile, at dusk, with two-tile houses on worn yards a tile back from the river, and the camp's piles slid away from the water beside the fire](w1c.png)
 
 ## Making a new villager look
 

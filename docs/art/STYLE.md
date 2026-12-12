@@ -324,3 +324,25 @@ given moment always looks the same). Every frame still has exactly one tag.
 
 ![Chimney smoke over the summer and winter hut, frame by frame](smoke.png) Aseprite comes from `-Aseprite PATH`, `$env:ASEPRITE`, or
 `C:\deps\aseprite\build\bin\aseprite.exe`.
+
+## Trees that grow and sway (W2a)
+
+Drawing only: the sim and the world hash are unchanged.
+
+- **Stages from the wood left.** Each forest tile starts with 4 wood and
+  every chop takes one: 4 or 3 is a full tree, 2 young, 1 a stump, and the
+  last chop leaves grass. A chop repaints its chunk, so the half and
+  quarter sizes keep up.
+- **Saplings** grow on the woods' open ground (forest tiles with no tree,
+  rock, or bush, and never on a cut). They never block.
+- **Fruit trees** stand on low ground within 10 tiles of camp
+  (`paint::FRUIT_RADIUS`): blossom in spring, apples in summer, gold with
+  apples in autumn. Hills keep their pines.
+- **Shadows** shrink with the tree: full 7 x 3, young 5 x 2, sapling and
+  stump 3 x 1.
+- **Sway.** At full size the atlas holds trunks and crowns on separate
+  rows, and each crown leans up to a texel over a still trunk
+  (`trees::lean`, from `kit::canopy_sway`): a gust wave rolling across the
+  land plus a flutter, so neighbors never move in step. Stumps stand still.
+
+![W2a: the camp in summer (fruit trees with apples, saplings in the woods' gaps) and winter, then every tree at every stage and season](w2a.png)

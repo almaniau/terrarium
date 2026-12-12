@@ -915,6 +915,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             };
             let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
             worn.update(&sim.world, sim.camp.tile, &built, ground_rules.path_nodes);
+            chunks.set_town(Some(sim.camp.tile));
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             map.update(&sim.world, cal.season, &view);

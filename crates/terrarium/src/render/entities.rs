@@ -311,7 +311,7 @@ pub fn draw(
                 let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
                 structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
             }
-            Thing::Tree(i) => trees.draw(&stands[i], cam, screen),
+            Thing::Tree(i) => trees.draw(&stands[i], t as f32, cam, screen),
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
                 let (base, x) = footing(b, &sim.world);

@@ -421,6 +421,8 @@ impl World {
             return false;
         }
         self.edit(idx, |w| w.wood[idx] -= 1);
+        // The tree shrinks as it is felled: repaint (render only).
+        self.touch(idx);
         if self.wood[idx] == 0 {
             self.set_terrain(idx, Terrain::Grass);
         }
@@ -478,8 +480,7 @@ impl World {
     /// The tile is on a cut through the woods (kept clear of trees so
     /// villagers can pass).
     pub fn cut_at(&self, idx: usize) -> bool {
-        let _ = idx;
-        todo!()
+        self.passage.clear.get(idx).copied().unwrap_or(false)
     }
 
     /// A tree stands here: most wooded forest tiles, by a fixed hash.

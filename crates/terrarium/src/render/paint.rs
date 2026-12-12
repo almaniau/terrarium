@@ -114,8 +114,10 @@ fn shade(c: Rgb, delta: i32) -> Rgb {
 pub struct Painter {
     season: Season,
     rules: GroundRules,
-    /// `TREE_LOOKS` looks for each of `WOOD_SPECIES`, in that order.
+    /// Every look of every kind of tree at every stage (`art_index`).
     trees: Vec<TreeArt>,
+    /// The camp, for the fruit trees around it.
+    town: Option<u32>,
 }
 
 /// Bridge planks over a river.
@@ -131,14 +133,17 @@ pub const FRUIT_RADIUS: u32 = 10;
 /// How far a tree is felled, from the sim's wood left on its tile: each
 /// forest tile starts with 4, and every chop takes one.
 pub fn tree_stage(wood: u8) -> Stage {
-    let _ = wood;
-    todo!()
+    match wood {
+        0 | 1 => Stage::Stump,
+        2 => Stage::Young,
+        _ => Stage::Full,
+    }
 }
 
 /// Where a look at a stage sits in the tree table (`Painter::tree_art`).
 pub fn art_index(look: usize, stage: Stage) -> usize {
-    let _ = (look, stage);
-    todo!()
+    let k = STAGES.iter().position(|&s| s == stage).unwrap_or(0);
+    k * GROVE.len() * TREE_LOOKS + look
 }
 
 /// Where a tree of the world stands: its tile, which look (species *
@@ -163,22 +168,35 @@ pub fn stands(
     tx1: i32,
     ty1: i32,
 ) -> Vec<Stand> {
-    let _ = town;
     let (ww, wh) = (world.width() as i32, world.height() as i32);
     let t = TILE_PX as i32;
     let mut out = Vec::new();
     for ty in ty0.max(0)..=ty1.min(wh - 1) {
         for tx in tx0.max(0)..=tx1.min(ww - 1) {
             let i = world.idx(tx as u32, ty as u32);
-            // Not where a house stands (only an older save's house can).
-            if world.object_at(i) != Some(passage::Object::Tree) {
+            // Trees (never where a house stands: only an older save's house
+            // can), and saplings on the woods' open ground, off the cuts.
+            let tree = world.object_at(i) == Some(passage::Object::Tree);
+            let sapling = !tree
+                && world.terrain_at(i) == Terrain::Forest
+                && world.wood_at(i) > 0
+                && world.object_at(i).is_none()
+                && !world.cut_at(i);
+            if !tree && !sapling {
                 continue;
             }
             let r = hash2(tx as u32, ty as u32);
-            // Hills grow pines; lowland woods are half oak, a quarter
-            // birch, and a quarter pine, so winter woods keep some green.
+            let near_town = town.is_some_and(|c| {
+                let (cx, cy) = world.xy(c as usize);
+                (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= FRUIT_RADIUS
+            });
+            // Hills grow pines; lowland near town bears fruit; other lowland
+            // woods are half oak, a quarter birch, and a quarter pine, so
+            // winter woods keep some green.
             let species = if world.level_at(i) >= 2 {
                 2
+            } else if near_town {
+                3
             } else {
                 match (r >> 8) % 100 {
                     0..50 => 0,
@@ -189,7 +207,11 @@ pub fn stands(
             out.push(Stand {
                 tile: i as u32,
                 look: species * TREE_LOOKS + ((r >> 16) as usize % TREE_LOOKS),
-                stage: Stage::Full,
+                stage: if sapling {
+                    Stage::Sapling
+                } else {
+                    tree_stage(world.wood_at(i))
+                },
                 foot: (
                     tx * t + t / 2 + ((r >> 20) % 5) as i32 - 2,
                     ty * t + 12 + ((r >> 24) % 3) as i32,
@@ -203,28 +225,28 @@ pub fn stands(
 
 /// The trees whose look reaches the window of `w` x `h` texels at
 /// (`x0`, `y0`): a tile to each side and three tiles up.
-fn stands_for(world: &World, x0: i32, y0: i32, w: i32, h: i32) -> Vec<Stand> {
+fn stands_for(world: &World, town: Option<u32>, x0: i32, y0: i32, w: i32, h: i32) -> Vec<Stand> {
     let t = TILE_PX as i32;
     let (tx0, ty0) = (x0.div_euclid(t), y0.div_euclid(t));
     let (tx1, ty1) = ((x0 + w - 1).div_euclid(t), (y0 + h - 1).div_euclid(t));
-    stands(world, None, tx0 - 1, ty0, tx1 + 1, ty1 + 3)
+    stands(world, town, tx0 - 1, ty0, tx1 + 1, ty1 + 3)
 }
 
 impl Painter {
     /// How many tree looks there are (`Stand::look` is below this).
-    pub const TREE_LOOKS_ALL: usize = 3 * TREE_LOOKS;
+    pub const TREE_LOOKS_ALL: usize = GROVE.len() * TREE_LOOKS * STAGES.len();
 
-    /// The baked look `look` of a `Stand`.
-    pub fn tree_art(&self, look: usize) -> &TreeArt {
-        &self.trees[look]
+    /// Entry `k` of the tree table: see `art_index`.
+    pub fn tree_art(&self, k: usize) -> &TreeArt {
+        &self.trees[k]
     }
 
     /// Draw the bodies of the trees whose canopies reach the window at
     /// (`x0`, `y0`) onto `c`: for the half and quarter sizes, where trees
     /// are not sprites. Their shadows are already part of the ground.
     pub fn stamp_trees(&self, c: &mut Canvas, world: &World, x0: i32, y0: i32) {
-        for s in stands_for(world, x0, y0, c.w, c.h) {
-            let tree = &self.trees[s.look];
+        for s in stands_for(world, self.town, x0, y0, c.w, c.h) {
+            let tree = &self.trees[art_index(s.look, s.stage)];
             let (ox, oy) = (s.foot.0 - tree.foot.0 - x0, s.foot.1 - tree.foot.1 - y0);
             c.draw(&tree.trunk, ox, oy);
             c.draw(&tree.canopy, ox, oy);
@@ -232,17 +254,7 @@ impl Painter {
     }
 
     pub fn new(season: Season) -> Painter {
-        // Hand-drawn where the art has the frame, else baked.
-        let art = assets::embedded();
-        let trees = GROVE[..3]
-            .iter()
-            .flat_map(|&sp| (0..TREE_LOOKS).map(move |v| art.tree(sp, season, Stage::Full, v)))
-            .collect();
-        Painter {
-            season,
-            rules: GroundRules::embedded(),
-            trees,
-        }
+        Painter::with_town(season, None)
     }
 
     pub fn season(&self) -> Season {
@@ -252,13 +264,28 @@ impl Painter {
     /// A painter whose woods know where town is, so trees near it bear
     /// fruit.
     pub fn with_town(season: Season, town: Option<u32>) -> Painter {
-        let _ = town;
-        Painter::new(season)
+        // Hand-drawn where the art has the frame, else baked; in
+        // `art_index` order: by stage, then species, then variant.
+        let art = assets::embedded();
+        let trees = STAGES
+            .iter()
+            .flat_map(|&st| {
+                GROVE
+                    .iter()
+                    .flat_map(move |&sp| (0..TREE_LOOKS).map(move |v| art.tree(sp, season, st, v)))
+            })
+            .collect();
+        Painter {
+            season,
+            rules: GroundRules::embedded(),
+            trees,
+            town,
+        }
     }
 
     /// The camp the painter grows fruit trees around.
     pub fn town(&self) -> Option<u32> {
-        None
+        self.town
     }
 
     /// The `w` x `h` texels from (`x0`, `y0`) of the whole world's bake,
@@ -333,8 +360,14 @@ impl Painter {
 
         // Trees are sprites at full size (`stamp_trees` adds their bodies
         // for the small sizes), but their shadows lie on the ground.
-        for s in stands_for(world, x0, y0, w, h) {
-            c.oval_a(s.foot.0 - x0 + 1, s.foot.1 - y0, 7, 3, O, 0.22);
+        for s in stands_for(world, self.town, x0, y0, w, h) {
+            let (rx, ry) = match s.stage {
+                Stage::Full => (7, 3),
+                Stage::Young => (5, 2),
+                Stage::Sapling => (3, 1),
+                Stage::Stump => (3, 1),
+            };
+            c.oval_a(s.foot.0 - x0 + 1, s.foot.1 - y0, rx, ry, O, 0.22);
         }
         c
     }

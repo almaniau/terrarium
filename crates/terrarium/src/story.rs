@@ -468,7 +468,7 @@ pub fn building_lines(sim: &SimState, b: &Building, cfg: &SimConfig) -> Vec<Stri
             }
         }
         BuildingKind::Farm => {
-            let fields: Vec<u32> = camp::neighbors8(&sim.world, b.tile)
+            let fields: Vec<u32> = camp::around(&sim.world, b.kind, b.tile)
                 .into_iter()
                 .filter(|&t| sim.world.terrain_at(t as usize) == Terrain::Farmland)
                 .collect();

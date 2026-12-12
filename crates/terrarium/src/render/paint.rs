@@ -11,7 +11,7 @@ use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
 
 use super::ground::{GroundRules, MARGIN, WorldGround};
 use crate::art::canvas::{Canvas, hex};
-use crate::art::kit::{self, FACE, O, Species, Stage, TreeArt};
+use crate::art::kit::{self, O, Species, Stage, TreeArt};
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -124,8 +124,6 @@ pub struct Painter {
 
 /// Bridge planks over a river.
 pub const PLANK: Rgb = hex(0xb98a5e);
-/// The lit tread of a step cut into a ledge where a ramp climbs it.
-pub const STAIR: Rgb = hex(0xd9b98a);
 
 /// Where a tree of the world stands: its tile, which baked look, and its
 /// foot in world texels (`TILE_PX` per tile).
@@ -145,7 +143,8 @@ pub fn stands(world: &World, tx0: i32, ty0: i32, tx1: i32, ty1: i32) -> Vec<Stan
     for ty in ty0.max(0)..=ty1.min(wh - 1) {
         for tx in tx0.max(0)..=tx1.min(ww - 1) {
             let i = world.idx(tx as u32, ty as u32);
-            if !world.tree_at(i) {
+            // Not where a house stands (only an older save's house can).
+            if world.object_at(i) != Some(passage::Object::Tree) {
                 continue;
             }
             let r = hash2(tx as u32, ty as u32);
@@ -269,19 +268,16 @@ impl Painter {
                 } else if bits & passage::BRIDGE_NS != 0 {
                     bridge(&mut c, ox, oy, true);
                 }
-                // Each ramp once, from its northern or western end.
-                if bits & passage::RAMP_S != 0 {
-                    let below = world.idx(tx as u32, ty as u32 + 1);
-                    stairs(
-                        &mut c,
-                        ox,
-                        oy,
-                        true,
-                        world.level_at(i) > world.level_at(below),
-                    );
+                // Each ramp once, from its northern or western end. A ramp
+                // up the back of higher ground (to its south) cuts through
+                // no face that shows, so it is drawn as nothing.
+                let south = i + world.width() as usize;
+                let faces_south = south < world.len() && world.level_at(i) > world.level_at(south);
+                if bits & passage::RAMP_S != 0 && faces_south {
+                    slope(&mut c, self.season, ox, oy, true);
                 }
                 if bits & passage::RAMP_E != 0 {
-                    stairs(&mut c, ox, oy, false, false);
+                    slope(&mut c, self.season, ox, oy, false);
                 }
             }
         }
@@ -355,43 +351,33 @@ fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
     }
 }
 
-/// Steps cut where a ramp joins tile (`ox`, `oy`) to its south neighbor
-/// (`down`: true, with `high_north` saying which side is higher) or to its
-/// east neighbor.
-fn stairs(c: &mut Canvas, ox: i32, oy: i32, down: bool, high_north: bool) {
+/// A worn earth slope where a ramp joins tile (`ox`, `oy`) to its south
+/// neighbor (`down`) or its east neighbor: a strip of path cut through the
+/// ledge's face, edged in the path's rim color, with a soft shadow down
+/// one side, so it reads as a way up rather than a ladder.
+fn slope(c: &mut Canvas, season: Season, ox: i32, oy: i32, down: bool) {
     let t = TILE_PX as i32;
-    let riser = FACE[2];
-    if down {
-        // A flight of 3-texel steps across the seam, tread lit, riser in
-        // the face's color, walled by the outline.
-        let (top, rows) = if high_north { (t - 4, 14) } else { (t - 3, 8) };
-        for k in 0..rows {
-            let y = oy + top + k;
-            for x in ox + 4..ox + 12 {
-                let col = if x == ox + 4 || x == ox + 11 {
-                    O
-                } else if k % 3 == 0 {
-                    STAIR
-                } else {
-                    riser
-                };
-                c.put(x, y, col);
-            }
-        }
-    } else {
-        // Seen from the side: treads as short columns over the seam.
-        for k in 0..8 {
-            let x = ox + t - 4 + k;
-            for y in oy + 5..oy + 12 {
-                let col = if y == oy + 5 || y == oy + 11 {
-                    O
-                } else if k % 3 == 0 {
-                    STAIR
-                } else {
-                    riser
-                };
-                c.put(x, y, col);
-            }
+    let (mid, rim) = kit::worn(season);
+    // Along the strip (`b`, a tile long, centered on the seam) and across
+    // it (`a`): ten texels wide over the middle, narrowing to four at
+    // each end so it fades into the ground rather than stopping square.
+    for b in 0..t {
+        let narrow = 2 * ((2 * b - (t - 1)).abs() / 2 - 4).max(0);
+        let (a0, a1) = (narrow / 2, 10 - narrow / 2);
+        for a in a0..a1 {
+            let col = if a == a0 || a == a1 - 1 {
+                rim
+            } else if a == a1 - 2 {
+                shade(mid, -14)
+            } else {
+                mid
+            };
+            let (x, y) = if down {
+                (ox + 3 + a, oy + t / 2 + b)
+            } else {
+                (ox + t / 2 + b, oy + 3 + a)
+            };
+            c.put(x, y, col);
         }
     }
 }
@@ -901,15 +887,27 @@ mod tests {
     }
 
     #[test]
-    fn ramps_are_steps_cut_into_the_ledge() {
+    fn ramps_are_worn_slopes_through_the_ledge() {
         // High land to the north: its face shows on the south side.
         let w = made(|_, y| (if y < 32 { 180 } else { 150 }, Terrain::Grass));
         let ramp = (0..w.len() - 64)
             .find(|&i| w.ramp_between(i, i + 64))
             .expect("a ramp down the ledge");
         let (rx, ry) = w.xy(ramp);
-        let steps = count(&tile_canvas(&w, rx, ry, 2), |p| p == STAIR);
-        assert!(steps >= 20, "only {steps} step texels on the ramp");
+        let path = kit::palette(Season::Summer).path;
+        let slope = tile_canvas(&w, rx, ry, 2);
+        let worn = count(&slope, |p| p == path);
+        assert!(worn >= 80, "only {worn} worn texels on the ramp");
+        // The slope cuts the ledge's face away down its middle: no ladder
+        // of risers, just a way down.
+        let faces = |c: &Canvas, x0: i32, x1: i32| {
+            (0..c.h)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| FACE.contains(&c.rgb(x, y)))
+                .count()
+        };
+        let cut = faces(&slope, 5, 11);
+        assert!(cut <= 4, "{cut} face texels down the middle of the ramp");
         let plain = (2..62)
             .find(|&x| {
                 (0..w.len() - 64)
@@ -917,7 +915,77 @@ mod tests {
                     .all(|i| w.xy(i).0.abs_diff(x) > 2)
             })
             .unwrap();
-        assert_eq!(count(&tile_canvas(&w, plain, ry, 2), |p| p == STAIR), 0);
+        let wall = tile_canvas(&w, plain, ry, 2);
+        assert!(faces(&wall, 5, 11) >= 30, "a plain ledge has no face");
+        assert_eq!(count(&wall, |p| p == path), 0, "a slope where no ramp is");
+    }
+
+    #[test]
+    fn ramps_fade_into_the_ground_at_both_ends() {
+        // A ramp with no path through it: a worn slope that narrows to its
+        // ends, not a strip with square ends that reads as a cut-off path.
+        let w = made(|_, y| (if y < 32 { 180 } else { 150 }, Terrain::Grass));
+        let ramp = (0..w.len() - 64)
+            .find(|&i| w.ramp_between(i, i + 64))
+            .expect("a ramp down the ledge");
+        let (rx, ry) = w.xy(ramp);
+        let (path, rim) = kit::worn(Season::Summer);
+        let c = tile_canvas(&w, rx, ry, 2);
+        let worn_in_row = |y: i32| {
+            (0..c.w)
+                .filter(|&x| {
+                    let p = c.rgb(x, y);
+                    p == path || p == rim
+                })
+                .count()
+        };
+        let t = TILE_PX as i32;
+        let middle = worn_in_row(t);
+        assert!(middle >= 8, "only {middle} worn texels across the middle");
+        for end in [t / 2, t / 2 + t - 1] {
+            let n = worn_in_row(end);
+            assert!(
+                n * 10 <= middle * 6,
+                "{n} worn texels at the ramp's end (row {end}) against {middle} across its middle"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ramp_through_the_back_of_a_ledge_draws_no_slope() {
+        // High land to the south: seen from above its edge shows no face,
+        // so a slope there cuts through nothing and reads as a puddle.
+        let w = made(|_, y| (if y < 32 { 150 } else { 180 }, Terrain::Grass));
+        let ramp = (0..w.len() - 64)
+            .find(|&i| w.ramp_between(i, i + 64))
+            .expect("a ramp up the ledge");
+        let (rx, ry) = w.xy(ramp);
+        let (path, rim) = kit::worn(Season::Summer);
+        let c = tile_canvas(&w, rx, ry, 2);
+        let worn = count(&c, |p| p == path || p == rim);
+        assert_eq!(worn, 0, "{worn} worn texels on a ramp up a back edge");
+    }
+
+    #[test]
+    fn ramps_up_a_side_ledge_are_worn_slopes_too() {
+        // High land to the west.
+        let w = made(|x, _| (if x < 32 { 180 } else { 150 }, Terrain::Grass));
+        let ramp = (0..w.len() - 1)
+            .find(|&i| w.ramp_between(i, i + 1))
+            .expect("a ramp down the side ledge");
+        let (rx, ry) = w.xy(ramp);
+        let t = TILE_PX as i32;
+        let c = Painter::new(Season::Summer).paint_window(
+            &w,
+            &no_paths(&w),
+            rx as i32 * t,
+            ry as i32 * t,
+            2 * t,
+            t,
+        );
+        let path = kit::palette(Season::Summer).path;
+        let worn = count(&c, |p| p == path);
+        assert!(worn >= 60, "only {worn} worn texels on the side ramp");
     }
 
     #[test]

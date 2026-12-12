@@ -3,7 +3,7 @@
 //! between sim ticks so walking is smooth at any frame rate.
 
 use macroquad::prelude::*;
-use terrarium_core::camp::{Building, BuildingKind};
+use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::villager::{Good, STEP, Villager};
 use terrarium_core::{SimConfig, SimState};
 
@@ -14,6 +14,7 @@ use crate::diorama::NewsMark;
 use crate::render::folk::{ART_PER_TILE, FEET, Folk};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::paint::{self, Stand, TILE_PX};
+use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
 use terrarium_core::ai::Stage;
 use terrarium_core::neighbors::personality;
@@ -34,9 +35,7 @@ const SHIRTS: [Color; 8] = [
     Color::new(0.86, 0.86, 0.82, 1.0),
 ];
 const ROOF: Color = Color::new(0.60, 0.32, 0.20, 1.0);
-const ROOF_DARK: Color = Color::new(0.48, 0.24, 0.16, 1.0);
 const WALL: Color = Color::new(0.88, 0.78, 0.60, 1.0);
-const DOOR: Color = Color::new(0.38, 0.24, 0.16, 1.0);
 const WOOD: Color = Color::new(0.52, 0.34, 0.20, 1.0);
 const STONE: Color = Color::new(0.66, 0.66, 0.64, 1.0);
 const BERRY: Color = Color::new(0.80, 0.22, 0.34, 1.0);
@@ -44,7 +43,6 @@ const MAILBOX: Color = Color::new(0.30, 0.46, 0.70, 1.0);
 const FLAG: Color = Color::new(0.90, 0.20, 0.18, 1.0);
 const SELECT: Color = Color::new(1.0, 0.92, 0.30, 1.0);
 const BARN: Color = Color::new(0.66, 0.24, 0.20, 1.0);
-const BARN_DARK: Color = Color::new(0.46, 0.16, 0.14, 1.0);
 const HAY: Color = Color::new(0.90, 0.78, 0.38, 1.0);
 const WATER: Color = Color::new(0.30, 0.56, 0.80, 1.0);
 /// Children are drawn at this fraction of adult size.
@@ -110,7 +108,10 @@ pub fn pick_building(sim: &SimState, world_pt: Vec2) -> Option<u32> {
         return None;
     }
     let tile = y * w + x;
-    sim.buildings.iter().find(|b| b.tile == tile).map(|b| b.id)
+    sim.buildings
+        .iter()
+        .find(|b| camp::covers(&sim.world, b.kind, b.tile, tile))
+        .map(|b| b.id)
 }
 
 /// Maps the 8x8 sprite grid of one tile-sized sprite onto the screen.
@@ -177,6 +178,30 @@ pub fn tree_drawn(i: usize, stand: &Stand) -> Drawn {
     }
 }
 
+/// Building `i` in the depth order: it meets the ground along its
+/// footprint's south edge, and stands across the middle of its footprint.
+pub fn building_drawn(i: usize, b: &Building, world: &terrarium_core::World) -> Drawn {
+    let (base, x) = footing(b, world);
+    Drawn {
+        base,
+        x,
+        thing: Thing::Building(i),
+    }
+}
+
+/// Where a building meets the ground: its footprint's south edge, and the
+/// middle of the footprint across.
+fn footing(b: &Building, world: &terrarium_core::World) -> (f32, f32) {
+    let w = world.width();
+    let (x, y) = ((b.tile % w) as f32, (b.tile / w) as f32);
+    let wide = if b.kind == BuildingKind::Well {
+        1.0
+    } else {
+        2.0
+    };
+    (y + 1.0, x + wide / 2.0)
+}
+
 /// A sleeper beside their own hut is inside it, out of sight (`w` is the
 /// world's width in tiles).
 pub fn indoors(v: &Villager, buildings: &[Building], w: u32) -> bool {
@@ -208,6 +233,7 @@ pub fn draw(
     t: f64,
     folk: &mut Folk,
     trees: &mut TreeSprites,
+    structures: &mut StructureSprites,
     season: terrarium_core::time::Season,
 ) {
     let w = sim.world.width();
@@ -228,14 +254,11 @@ pub fn draw(
             thing: Thing::Camp,
         });
     }
+    structures.prepare(season);
     for (i, b) in sim.buildings.iter().enumerate() {
-        let c = tile_center(b.tile, w);
-        if visible(c, min, max) {
-            items.push(Drawn {
-                base: c.y + 0.5,
-                x: c.x,
-                thing: Thing::Building(i),
-            });
+        let d = building_drawn(i, b, &sim.world);
+        if visible(vec2(d.x, d.base), min, max) {
+            items.push(d);
         }
     }
     // At full size the woods' trees are sprites, sorted with everyone else.
@@ -282,16 +305,37 @@ pub fn draw(
 
     for item in &items {
         match item.thing {
-            Thing::Camp => draw_camp(sim, &Sprite::at(camp - 0.5, cam, screen), t),
+            Thing::Camp => {
+                let c = &sim.camp;
+                let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
+                structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
+            }
             Thing::Tree(i) => trees.draw(&stands[i], cam, screen),
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
-                let c = tile_center(b.tile, w);
-                draw_building(b, &Sprite::at(c - 0.5, cam, screen));
+                let (base, x) = footing(b, &sim.world);
+                let foot = vec2(x, base);
+                let top = structures.draw_building(b.kind, b.complete(), foot, cam, screen);
+                if !b.complete() {
+                    // How far along the build is, over the frame.
+                    let frac = b.progress as f32 / b.required.max(1) as f32;
+                    let left = cam.world_to_screen(foot - vec2(0.5, 0.0), screen);
+                    let y = top.unwrap_or(left.y - cam.scale) - 6.0;
+                    let wide = cam.scale;
+                    draw_rectangle(left.x, y, wide, 4.0, Color::new(0.23, 0.16, 0.21, 0.8));
+                    draw_rectangle(
+                        left.x,
+                        y,
+                        wide * frac,
+                        4.0,
+                        Color::new(0.50, 0.86, 0.40, 1.0),
+                    );
+                }
                 if selected.building == Some(b.id) {
-                    let s = cam.world_to_screen(c, screen);
-                    let r = (cam.scale * 0.6).max(5.0);
-                    draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
+                    let half = (x - (b.tile % w) as f32) * cam.scale;
+                    let s = cam.world_to_screen(foot, screen);
+                    let h = 2.0 * half;
+                    draw_rectangle_lines(s.x - half, s.y - h, 2.0 * half, h, 2.0, SELECT);
                 }
             }
             Thing::Villager(i) => {
@@ -407,94 +451,6 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
     }
 }
 
-fn draw_camp(sim: &SimState, s: &Sprite, t: f64) {
-    // Stone ring and logs.
-    s.rect(1.5, 5.5, 5.0, 1.5, STONE);
-    s.rect(2.0, 5.0, 4.0, 1.0, WOOD);
-    // Flickering flame.
-    let f = ((t * 9.0).sin() * 0.5) as f32;
-    s.rect(
-        2.5,
-        3.0 + f * 0.5,
-        3.0,
-        2.0 - f * 0.5,
-        Color::new(0.94, 0.48, 0.16, 1.0),
-    );
-    s.rect(
-        3.25,
-        3.5 + f,
-        1.5,
-        1.5 - f * 0.5,
-        Color::new(1.0, 0.84, 0.40, 1.0),
-    );
-
-    // Stockpiles to the right of the fire, one column per good, height by
-    // amount (capped).
-    let pile = |x: f32, n: u32, c: Color| {
-        let h = (n as f32 / 10.0).clamp(0.0, 3.0).ceil() as u32;
-        for i in 0..h {
-            s.rect(x, 7.0 - (i as f32 + 1.0) * 1.2, 1.5, 1.0, c);
-        }
-    };
-    pile(9.0, sim.camp.food, BERRY);
-    pile(11.0, sim.camp.wood, WOOD);
-    pile(13.0, sim.camp.stone, STONE);
-}
-
-fn draw_building(b: &Building, s: &Sprite) {
-    if b.complete() {
-        match b.kind {
-            BuildingKind::Hut => {
-                s.rect(1.0, 4.0, 6.0, 4.0, WALL);
-                s.rect(3.0, 5.5, 2.0, 2.5, DOOR);
-                s.rect(3.0, 1.0, 2.0, 1.0, ROOF);
-                s.rect(2.0, 2.0, 4.0, 1.0, ROOF);
-                s.rect(1.0, 3.0, 6.0, 1.0, ROOF);
-                s.rect(0.0, 4.0, 8.0, 0.75, ROOF_DARK);
-            }
-            BuildingKind::Farm => {
-                // A small red barn with a hay bale.
-                s.rect(1.0, 3.5, 5.0, 4.5, BARN);
-                s.rect(2.75, 5.5, 1.5, 2.5, BARN_DARK);
-                s.rect(0.5, 2.5, 6.0, 1.0, BARN_DARK);
-                s.rect(2.0, 1.5, 3.0, 1.0, BARN_DARK);
-                s.rect(6.0, 6.0, 2.0, 2.0, HAY);
-            }
-            BuildingKind::Storehouse => {
-                // Long stone store with a plank roof and crates by the door.
-                s.rect(0.0, 3.5, 8.0, 4.5, STONE);
-                s.rect(0.0, 2.5, 8.0, 1.0, WOOD);
-                s.rect(3.0, 5.0, 2.0, 3.0, DOOR);
-                s.rect(0.5, 6.0, 1.5, 1.5, WOOD);
-                s.rect(6.0, 6.0, 1.5, 1.5, WOOD);
-            }
-            BuildingKind::Well => {
-                // Stone ring with water, posts, and a crossbar.
-                s.rect(1.5, 5.0, 5.0, 2.5, STONE);
-                s.rect(2.5, 5.5, 3.0, 1.0, WATER);
-                s.rect(1.5, 2.0, 0.75, 3.0, WOOD);
-                s.rect(5.75, 2.0, 0.75, 3.0, WOOD);
-                s.rect(1.0, 1.5, 6.0, 0.75, ROOF);
-            }
-        }
-    } else {
-        // Marked-out plot, corner posts, and a progress bar.
-        s.rect(1.0, 4.0, 6.0, 4.0, Color::new(0.62, 0.50, 0.34, 0.75));
-        for x in [1.0, 6.0] {
-            s.rect(x, 3.0, 1.0, 5.0, WOOD);
-        }
-        let frac = b.progress as f32 / b.required.max(1) as f32;
-        s.rect(0.0, -1.5, 8.0, 1.0, Color::new(0.0, 0.0, 0.0, 0.5));
-        s.rect(
-            0.0,
-            -1.5,
-            8.0 * frac,
-            1.0,
-            Color::new(0.50, 0.86, 0.40, 1.0),
-        );
-    }
-}
-
 /// A small speech bubble with "!" over a villager who wishes for something.
 fn draw_wish(s: &Sprite, id: u32, t: f64) {
     let bob = ((t * 2.0 + f64::from(id) * 0.61).sin() * 0.3) as f32;
@@ -544,7 +500,8 @@ pub fn draw_lights(sim: &SimState, cam: &Camera, screen: Vec2, darkness: f32) {
         .iter()
         .filter(|b| b.complete() && b.kind == BuildingKind::Hut)
     {
-        glow(tile_center(b.tile, w) + vec2(0.0, 0.2), 1.2, 0.8);
+        let (base, x) = footing(b, &sim.world);
+        glow(vec2(x, base - 0.6), 1.4, 0.8);
     }
 }
 
@@ -663,6 +620,64 @@ mod tests {
         assert_eq!(pick_building(&sim, c + vec2(0.3, -0.4)), Some(7));
         assert_eq!(pick_building(&sim, c + vec2(1.0, 0.0)), None);
         assert_eq!(pick_building(&sim, vec2(-5.0, -5.0)), None);
+        // A hut is picked on any of its four tiles, and not beside them.
+        let hut = sim.camp.tile + 6 * w;
+        sim.buildings.push(Building {
+            id: 8,
+            kind: BuildingKind::Hut,
+            tile: hut,
+            progress: 0,
+            required: 10,
+            capacity: 2,
+            residents: Vec::new(),
+        });
+        let h = tile_center(hut, w);
+        for d in [
+            vec2(0.0, 0.0),
+            vec2(1.0, 0.0),
+            vec2(0.0, -1.0),
+            vec2(1.0, -1.0),
+        ] {
+            assert_eq!(pick_building(&sim, h + d), Some(8), "{d}");
+        }
+        assert_eq!(pick_building(&sim, h + vec2(2.0, -1.0)), None);
+        assert_eq!(pick_building(&sim, h + vec2(0.0, -2.0)), None);
+    }
+
+    #[test]
+    fn houses_stand_across_their_whole_footprint_in_the_depth_order() {
+        let cfg = SimConfig::embedded().unwrap();
+        let sim = SimState::new(42, &cfg).unwrap();
+        let world = &sim.world;
+        let t = world.idx(10, 10) as u32;
+        let b = |kind| Building {
+            id: 1,
+            kind,
+            tile: t,
+            progress: 1,
+            required: 1,
+            capacity: 0,
+            residents: Vec::new(),
+        };
+        let hut = building_drawn(3, &b(BuildingKind::Hut), world);
+        assert_eq!(hut.thing, Thing::Building(3));
+        assert_eq!((hut.base, hut.x), (11.0, 11.0));
+        let well = building_drawn(4, &b(BuildingKind::Well), world);
+        assert_eq!((well.base, well.x), (11.0, 10.5));
+        // Someone walking past the back wall (the row north of the house)
+        // goes behind it; someone on the row south of it, in front.
+        let at = |y: f32, i| Drawn {
+            base: y + 0.5 + FEET,
+            x: 11.0,
+            thing: Thing::Villager(i),
+        };
+        let mut v = vec![at(11.0, 1), hut, at(8.0, 0)];
+        depth_sort(&mut v);
+        let order: Vec<Thing> = v.iter().map(|d| d.thing).collect();
+        assert_eq!(
+            order,
+            [Thing::Villager(0), Thing::Building(3), Thing::Villager(1)]
+        );
     }
 
     #[test]

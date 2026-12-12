@@ -566,12 +566,23 @@ fn draw_butterfly(c: &mut Canvas, (x, y): (f32, f32), t: f32, wing: Rgb) {
 /// The fire ring and the log seats around it.
 fn draw_camp(c: &mut Canvas) {
     let (fx, fy) = CAMPFIRE;
-    // Log seats.
-    for (sx, sy) in [(fx - 20, fy + 3), (fx + 9, fy - 4)] {
-        c.rect(sx - 1, sy - 1, 12, 5, O);
-        c.rect(sx, sy, 10, 3, LOG[1]);
+    // Log seats: round logs at villager scale, bark on top, a shadow
+    // beneath, and the cut end facing the light.
+    for (sx, sy) in [(fx - 22, fy + 2), (fx + 9, fy - 5)] {
+        c.oval_a(sx + 7, sy + 6, 8, 2, SHADOW, 0.3);
+        c.rect(sx, sy - 1, 13, 1, O);
+        c.rect(sx - 1, sy, 15, 5, O);
+        c.rect(sx, sy + 5, 13, 1, O);
+        c.rect(sx, sy, 10, 5, LOG[1]);
         c.rect(sx, sy, 10, 1, LOG[0]);
-        c.rect(sx + 9, sy, 1, 3, LOG[2]);
+        c.rect(sx, sy + 4, 10, 1, hex(0x6a4434));
+        for bx in [2, 6] {
+            c.rect(sx + bx, sy + 2, 2, 1, hex(0x74483a));
+        }
+        // The cut end: pale wood with a ring.
+        c.rect(sx + 10, sy, 3, 5, LOG[2]);
+        c.put(sx + 11, sy + 2, hex(0xc99a64));
+        c.rect(sx + 10, sy, 1, 5, hex(0xc99a64));
     }
     c.oval_a(fx, fy, 7, 3, SHADOW, 0.3);
     for k in 0..8 {

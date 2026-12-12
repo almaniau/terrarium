@@ -5,6 +5,7 @@
 pub mod acts;
 pub mod anim;
 pub mod book;
+pub mod buildings;
 pub mod canvas;
 pub mod kit;
 pub mod preview;

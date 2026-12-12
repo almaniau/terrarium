@@ -594,13 +594,13 @@ impl SimConfig {
         if b.villagers_per_farm == 0
             || b.villagers_per_storehouse == 0
             || b.farms_per_well == 0
-            || b.farm_min_fields > 8
+            || b.farm_min_fields > 12
             || b.crops.max == 0
         {
             return Err(invalid(
                 "buildings.ron",
                 "villagers_per_*, farms_per_well, and crops.max must be > 0; \
-                 farm_min_fields must be <= 8",
+                 farm_min_fields must be <= 12",
             ));
         }
         self.neighbors

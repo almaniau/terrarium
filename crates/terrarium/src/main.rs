@@ -470,6 +470,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut map = MapView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
+    let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
     let mut overlay = DebugOverlay::new(0.0);
@@ -872,7 +873,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             } else {
                 BAKES_PER_FRAME
             };
-            let built: Vec<u32> = sim.buildings.iter().map(|b| b.tile).collect();
+            let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
             worn.update(&sim.world, sim.camp.tile, &built, ground_rules.path_nodes);
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
@@ -893,6 +894,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 t,
                 &mut folk,
                 &mut tree_sprites,
+                &mut structure_sprites,
                 cal.season,
             );
             targeting::draw_effects(&sim, &view, screen);

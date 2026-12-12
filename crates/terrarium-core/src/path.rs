@@ -233,16 +233,23 @@ impl Pathfinder {
             self.relabel(world);
             self.label_rev = Some(world.passage_rev());
         }
-        let home = self.label[from as usize];
-        if home == NO_LABEL {
-            // Starting off the open ground (where a tree just grew):
-            // leave it to the search.
-            return false;
+        // Starting off the open ground (where a tree grew or a house went
+        // up), the first step is onto an open neighbor: any of theirs is
+        // home.
+        let mut homes = [NO_LABEL; 9];
+        homes[0] = self.label[from as usize];
+        if homes[0] == NO_LABEL {
+            for (k, n) in around(world, from).enumerate() {
+                if step_cost(world, from, n).is_some() {
+                    homes[k + 1] = self.label[n as usize];
+                }
+            }
         }
+        let home = |l: u32| l != NO_LABEL && homes.contains(&l);
         match goal {
-            Goal::At(to) => self.label[to as usize] != home,
+            Goal::At(to) => !home(self.label[to as usize]),
             Goal::Beside(o) => {
-                !around(world, o).any(|t| self.label[t as usize] == home && beside(world, t, o))
+                !around(world, o).any(|t| home(self.label[t as usize]) && beside(world, t, o))
             }
         }
     }
@@ -412,6 +419,34 @@ mod tests {
         w.set_terrain(gap, Terrain::Grass);
         w.refresh_passage();
         assert!(pf.find(&w, from, w.idx(20, 20) as u32, 1_000_000).is_some());
+    }
+
+    #[test]
+    fn a_walled_off_goal_fails_fast_even_from_a_blocked_tile() {
+        // Someone standing where a house just went up (a blocked tile) on
+        // open ground, and a goal inside a pond ring: no search can get
+        // there, so none runs.
+        let mut w = flat(32, 32);
+        for y in 17..=23 {
+            for x in 17..=23 {
+                if x == 17 || x == 23 || y == 17 || y == 23 {
+                    let i = w.idx(x, y);
+                    w.set_terrain(i, Terrain::ShallowWater);
+                }
+            }
+        }
+        let from = w.idx(2, 2);
+        w.set_structure(from, true);
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let from = from as u32;
+        assert!(pf.find(&w, from, w.idx(20, 20) as u32, 1_000_000).is_none());
+        assert!(
+            pf.find_beside(&w, from, w.idx(20, 20) as u32, 1_000_000)
+                .is_none()
+        );
+        assert_eq!(pf.stats.nodes_expanded, 0, "no search ran");
+        // It still walks off to open ground.
+        assert!(pf.find(&w, from, w.idx(6, 6) as u32, 10_000).is_some());
     }
 
     #[test]

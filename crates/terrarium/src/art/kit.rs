@@ -199,6 +199,11 @@ struct Extra {
     soil: [Rgb; 2],
 }
 
+/// The worn earth of a path or ramp in `season`: its middle and its edge.
+pub fn worn(season: Season) -> (Rgb, Rgb) {
+    (palette(season).path, extra(season).path_edge)
+}
+
 fn extra(season: Season) -> Extra {
     let winter = season == Season::Winter;
     Extra {
@@ -464,10 +469,17 @@ pub fn bake_window(
             let ((ground_calm, _, level_calm), _) = calm_at(x, y);
             // The face of a ledge, hanging below higher ground: earth that
             // darkens downward, with roots of the lit lip and a few cracks.
+            // Only below a tile that is higher than this one: levels wobble
+            // sideways, and a side seam that leans is no face (it read as a
+            // stick).
             let face = if level_calm {
                 None
             } else {
-                (1..=LEDGE_FACE).find(|&k| lv(x, y - k) > here)
+                let (tx, ty) = (x.div_euclid(TILE), y.div_euclid(TILE));
+                (1..=LEDGE_FACE).find(|&k| {
+                    lv(x, y - k) > here
+                        && map.level(tx, (y - k).div_euclid(TILE)) > map.level(tx, ty)
+                })
             };
             if let Some(k) = face {
                 let drip = hash(x, 0, seed ^ 0xd1).is_multiple_of(4);
@@ -476,9 +488,18 @@ pub fn bake_window(
                 } else {
                     let f = (k - 1) as f32 / (LEDGE_FACE - 1) as f32;
                     let base = ex.face[((f * 4.0).round() as usize).min(4)];
-                    let crack =
-                        hash(x, 1, seed ^ 0x5e).is_multiple_of(7) && (3..LEDGE_FACE).contains(&k);
-                    if crack { shade(base, -16) } else { base }
+                    // Vertical cracks of varied length and a few pebbles,
+                    // so a face reads as earth, not as a lying log.
+                    let from = 2 + (hash(x, 2, seed ^ 0x5e) % 4) as i32;
+                    let crack = hash(x, 1, seed ^ 0x5e).is_multiple_of(4) && k >= from;
+                    let pebble = hash(x, y, seed ^ 0x9b).is_multiple_of(19) && k > 2;
+                    if crack {
+                        shade(base, -16)
+                    } else if pebble {
+                        shade(base, 16)
+                    } else {
+                        base
+                    }
                 };
                 c.put(x - x0, y - y0, col);
                 continue;
@@ -533,16 +554,16 @@ pub fn bake_window(
                 col = shade(pal.grass[0], -10);
             }
             let steps = !g.is_water() && !level_calm;
+            let higher = |d: i32| lv(x - d, y) > here || lv(x + d, y) > here;
             // The lit lip on top of a ledge.
             if steps && lv(x, y + 1) < here {
                 col = shade(pal.grass[2], 25);
             }
-            // The side of a raised step: a thin shaded edge on the low side,
-            // and the same lit lip as on top on the high side, so it reads
-            // as the rim of higher ground rather than a crack.
-            if steps && (lv(x - 1, y) > here || lv(x + 1, y) > here) {
-                col = ex.face[3];
-            } else if steps && (lv(x - 1, y) < here || lv(x + 1, y) < here) {
+            // On the high side of a step, the same lit lip as on top, where
+            // the low ground beside it runs on south (a riser in the back
+            // edge of higher ground is no side).
+            let side = |d: i32| lv(x + d, y) < here && lv(x + d, y + TILE) <= lv(x + d, y);
+            if steps && (side(-1) || side(1)) {
                 col = shade(pal.grass[2], 25);
             }
             // Higher ground is a touch brighter, and casts a soft shadow
@@ -556,6 +577,18 @@ pub fn bake_window(
                 } else if lv(x, y - LEDGE_FACE - 2) > here {
                     col = shade(col, -9);
                 }
+            }
+            // The side of a raised step, seen from above: no face, only a
+            // soft shadow on the low ground beside it, darkest at the step
+            // (a face on a short side reads as a post standing in the field).
+            // Only where the low ground runs on south past it: a notch cut
+            // into the back of higher ground shows no side at all.
+            if steps
+                && lv(x, y + 1) >= here
+                && lv(x, y + TILE) <= here
+                && let Some(d) = (1..=5).find(|&d| higher(d))
+            {
+                col = shade(col, [-40, -30, -22, -15, -9][(d - 1) as usize]);
             }
             c.put(x - x0, y - y0, col);
         }
@@ -734,26 +767,77 @@ fn trunk(c: &mut Canvas, width: i32, height: i32, bark: &[Rgb; 3], flare: bool) 
     }
 }
 
-/// Bare branches for winter, with snow resting on them.
-fn branches(c: &mut Canvas, from: (i32, i32), reach: f32, col: Rgb) {
-    for (k, deg) in [-62.0f32, -30.0, -4.0, 26.0, 58.0].into_iter().enumerate() {
-        let a = (deg - 90.0).to_radians();
-        let len = reach * if k % 2 == 0 { 1.0 } else { 0.8 };
-        let (mut x, mut y) = (from.0 as f32, from.1 as f32);
-        let steps = len.round() as i32;
-        for i in 0..steps {
-            x += a.cos();
-            y += a.sin();
-            c.put(x.round() as i32, y.round() as i32, col);
-            if i == steps * 3 / 5 {
-                let b = a + if deg < 0.0 { -0.6 } else { 0.6 };
-                for j in 1..=(steps / 3) {
-                    let (tx, ty) = (x + b.cos() * j as f32, y + b.sin() * j as f32);
-                    c.put(tx.round() as i32, ty.round() as i32, col);
+/// Bare crowns: muted twigs, dark at the edge to lit at the top left.
+const TWIGS: [Rgb; 4] = [hex(0x5a4048), hex(0x76585a), hex(0x93746e), hex(0xb09286)];
+const BIRCH_TWIGS: [Rgb; 4] = [hex(0x5e5058), hex(0x7e6e74), hex(0x9e9094), hex(0xbdb2b0)];
+
+/// A winter crown: the leafy crown's shape as a mesh of outlined twigs with
+/// sky showing through, limbs reaching up from the trunk, and snow lying
+/// along the top.
+fn twigs(
+    c: &mut Canvas,
+    blobs: &[(f32, f32, f32)],
+    tones: &[Rgb; 4],
+    from: (i32, i32),
+    r: &mut SplitMix64,
+) {
+    let inside = |x: i32, y: i32| {
+        blobs.iter().any(|&(a, b, s)| {
+            let (dx, dy) = (x as f32 - a, y as f32 - b);
+            dx * dx + dy * dy <= s * s + s * 0.5
+        })
+    };
+    let top = blobs.iter().map(|b| b.1 - b.2).fold(f32::MAX, f32::min);
+    let bottom = blobs.iter().map(|b| b.1 + b.2).fold(f32::MIN, f32::max);
+    let span = (bottom - top).max(1.0);
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if inside(x, y) {
+                let edge = !inside(x - 1, y) || !inside(x + 1, y) || !inside(x, y + 1);
+                // Small gaps of sky between the twigs, never at the rim.
+                if !edge && unit(r) < 0.18 {
+                    continue;
                 }
+                let lx = (x as f32 - from.0 as f32) / span;
+                let b = -lx * 0.8 - ((y as f32 - top) / span - 0.5) * 1.2 + (unit(r) - 0.5) * 0.5;
+                let col = if edge {
+                    tones[1]
+                } else if b > 0.55 {
+                    tones[3]
+                } else if b > -0.1 {
+                    tones[2]
+                } else {
+                    tones[1]
+                };
+                c.put(x, y, col);
+            } else if inside(x + 1, y) || inside(x - 1, y) || inside(x, y + 1) || inside(x, y - 1) {
+                c.put(x, y, O);
             }
         }
-        c.put(x.round() as i32, y.round() as i32 - 1, SNOW);
+    }
+    // Limbs from the top of the trunk out to each lump.
+    for &(a, b, _) in blobs {
+        let (dx, dy) = (a - from.0 as f32, b - from.1 as f32);
+        let n = dx.abs().max(dy.abs()).max(1.0) as i32;
+        for i in 0..=n * 3 / 4 {
+            let t = i as f32 / n as f32;
+            let (x, y) = (
+                (from.0 as f32 + dx * t).round() as i32,
+                (from.1 as f32 + dy * t).round() as i32,
+            );
+            if inside(x, y) {
+                c.put(x, y, tones[0]);
+            }
+        }
+    }
+    // Snow resting along the top of the crown.
+    for x in 0..c.w {
+        if let Some(y) = (0..c.h).find(|&y| inside(x, y)) {
+            c.put(x, y, SNOW);
+            if inside(x, y + 1) && unit(r) < 0.5 {
+                c.put(x, y + 1, SNOW);
+            }
+        }
     }
 }
 
@@ -761,31 +845,44 @@ fn branches(c: &mut Canvas, from: (i32, i32), reach: f32, col: Rgb) {
 fn pine(c: &mut Canvas, base: i32, s: f32, ramp: &[Rgb; 5], snowy: bool) {
     let fx = FOOT.0 as f32;
     let tiers = [(10.0, 9.0), (8.0, 8.0), (6.5, 8.0), (4.0, 7.0)];
-    let inside = |x: i32, y: i32| {
-        tiers.iter().enumerate().any(|(i, &(hw, ht))| {
-            let bottom = base as f32 - i as f32 * 6.0 * s;
+    let bottom = |i: usize| base as f32 - i as f32 * 6.0 * s;
+    // The tier a texel shows (the highest one over it), how far down that
+    // tier it is (0 at the tip, 1 at the skirt), and how far across (-1 at
+    // the left edge, 1 at the right).
+    let tier = |x: i32, y: i32| {
+        tiers.iter().enumerate().rev().find_map(|(i, &(hw, ht))| {
             let (hw, ht) = (hw * s, ht * s);
-            let f = (y as f32 + 0.5 - (bottom - ht)) / ht;
-            (0.0..=1.0).contains(&f) && (x as f32 + 0.5 - fx).abs() <= hw * f + 0.5
+            let f = (y as f32 + 0.5 - (bottom(i) - ht)) / ht;
+            let dx = x as f32 + 0.5 - fx;
+            let reach = hw * f + 0.5;
+            ((0.0..=1.0).contains(&f) && dx.abs() <= reach).then_some((i, f, dx / reach))
         })
     };
+    let inside = |x: i32, y: i32| tier(x, y).is_some();
+    let shadow = (2.0 * s).round().max(1.0);
     for y in 0..c.h {
         for x in 0..c.w {
-            if inside(x, y) {
-                let dx = x as f32 + 0.5 - fx;
+            if let Some((i, f, u)) = tier(x, y) {
+                // Each skirt shades the boughs just under it.
+                let under = i + 1 < tiers.len() && {
+                    let d = y as f32 + 0.5 - bottom(i + 1);
+                    d > 0.0 && d <= shadow
+                };
                 let below = !inside(x, y + 1);
-                let col = if below {
+                // Lit from the upper left, darker down each tier, with a
+                // little grain so the tones meet in a ragged line.
+                let grain = ((x * 7 + y * 13).rem_euclid(5) as f32 / 4.0 - 0.5) * 0.2;
+                let b = -0.8 * u - 0.4 * f + 0.5 + grain;
+                let col = if below || under || b < -0.2 {
                     ramp[1]
-                } else if dx < -2.0 * s {
+                } else if b > 0.55 {
                     ramp[3]
-                } else if dx > 2.5 * s {
-                    ramp[1]
                 } else {
                     ramp[2]
                 };
                 let top = !inside(x, y - 1);
                 c.put(x, y, if snowy && top { SNOW } else { col });
-                if !snowy && top && dx < 0.0 {
+                if !snowy && top && u < 0.0 {
                     c.put(x, y, ramp[4]);
                 }
             } else if inside(x + 1, y) || inside(x - 1, y) || inside(x, y + 1) || inside(x, y - 1) {
@@ -923,22 +1020,22 @@ pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> T
         }
     }
     let top = fy - th_px as f32;
+    let lift = blobs.iter().map(|b| b.1 + b.2).fold(f32::MIN, f32::max) * s;
+    let center = (fx, top - lift + 3.0 * s);
+    let placed: Vec<(f32, f32, f32)> = blobs
+        .iter()
+        .map(|&(a, b, rad)| {
+            let jx = ((unit(&mut r) - 0.5) * 2.0).round();
+            let jy = ((unit(&mut r) - 0.5) * 2.0).round();
+            (
+                center.0 + (a + jx) * s,
+                center.1 + (b + jy) * s,
+                (rad * s).max(2.0),
+            )
+        })
+        .collect();
     match ramp {
         Some(ramp) => {
-            let lift = blobs.iter().map(|b| b.1 + b.2).fold(f32::MIN, f32::max) * s;
-            let center = (fx, top - lift + 3.0 * s);
-            let placed: Vec<(f32, f32, f32)> = blobs
-                .iter()
-                .map(|&(a, b, rad)| {
-                    let jx = ((unit(&mut r) - 0.5) * 2.0).round();
-                    let jy = ((unit(&mut r) - 0.5) * 2.0).round();
-                    (
-                        center.0 + (a + jx) * s,
-                        center.1 + (b + jy) * s,
-                        (rad * s).max(2.0),
-                    )
-                })
-                .collect();
             lumps(&mut canopy, &placed, &ramp, &mut r);
             if s >= 0.7 {
                 match (species, season) {
@@ -956,12 +1053,18 @@ pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> T
             }
         }
         None => {
-            let col = if species == Species::Birch {
-                BIRCH_BARK[2]
+            let tones = if species == Species::Birch {
+                &BIRCH_TWIGS
             } else {
-                BARK[2]
+                &TWIGS
             };
-            branches(&mut canopy, (FOOT.0, FOOT.1 - th_px), 11.0 * s, col);
+            twigs(
+                &mut canopy,
+                &placed,
+                tones,
+                (FOOT.0, FOOT.1 - th_px),
+                &mut r,
+            );
         }
     }
     TreeArt {
@@ -1499,7 +1602,21 @@ mod tests {
             leaves(Species::Oak, Season::Summer),
             leaves(Species::Oak, Season::Winter),
         );
-        assert!(winter.len() * 10 < summer.len() * 4, "a winter oak is bare");
+        let green = |c: &&Rgb| {
+            let [r, g, b] = c.map(i32::from);
+            g > r + 20 && g > b + 10
+        };
+        assert_eq!(
+            winter.iter().filter(green).count(),
+            0,
+            "a winter oak is bare"
+        );
+        assert!(
+            winter.len() * 2 >= summer.len(),
+            "a winter oak's twigs keep its crown's shape: {} of {}",
+            winter.len(),
+            summer.len()
+        );
         let snow = leaves(Species::Pine, Season::Winter)
             .iter()
             .filter(|&&c| luma(c) > 220.0)
@@ -1510,6 +1627,181 @@ mod tests {
             .filter(|c| c[0] > 180 && c[1] < 130)
             .count();
         assert!(fruit >= 3, "no fruit in summer");
+    }
+
+    #[test]
+    fn winter_trees_keep_a_crown_of_twigs() {
+        // Bare oaks and birches read as trees beside a villager, not as
+        // posts with a scribble on top: a full crown of outlined twigs,
+        // with snow along its top.
+        for sp in [Species::Oak, Species::Birch, Species::Fruit] {
+            let t = bake_tree(sp, Season::Winter, Stage::Full, 9);
+            let summer = opaque(&bake_tree(sp, Season::Summer, Stage::Full, 9).canopy);
+            let crown = opaque(&t.canopy);
+            assert!(crown * 2 >= summer, "{sp:?}: {crown} of {summer}");
+            let px = pixels(&t.canopy);
+            assert!(px.contains(&O), "{sp:?}: the twigs have no outline");
+            let snow = px.iter().filter(|&&c| luma(c) > 225.0).count();
+            assert!(snow >= 8, "{sp:?}: only {snow} snow pixels");
+        }
+    }
+
+    #[test]
+    fn ledge_sides_are_soft_and_wider_than_a_hairline() {
+        // High ground to the west: seen from above, its side is a soft
+        // shadow on the low ground east of the step, several texels wide
+        // and darkening toward the step; no cliff face, which on a short
+        // side reads as a post standing in the field.
+        for season in [Season::Summer, Season::Winter] {
+            let rows = vec!["......"; 6];
+            let m = map(&rows, &["111000"; 6]);
+            let c = bake_ground(&m, season, 2);
+            let (mut face, mut dark) = (0, 0);
+            let rows_checked = 20..76;
+            for y in rows_checked.clone() {
+                let plain = luma(c.rgb(80, y));
+                face += (40..60).filter(|&x| FACE.contains(&c.rgb(x, y))).count();
+                dark += (40..60)
+                    .filter(|&x| luma(c.rgb(x, y)) < 0.95 * plain)
+                    .count();
+            }
+            let n = rows_checked.len() as f32;
+            let (face, dark) = (face as f32 / n, dark as f32 / n);
+            assert!(
+                face == 0.0,
+                "{season:?}: {face:.2} px of cliff face on the side"
+            );
+            assert!(
+                dark >= 3.5,
+                "{season:?}: the side's shadow is {dark:.1} px wide"
+            );
+        }
+    }
+
+    #[test]
+    fn a_notch_in_the_back_of_a_ledge_casts_no_side_shadow() {
+        // Higher ground to the south, its back edge facing north, with a
+        // one-tile notch of low ground cut into it at (2, 2). Seen from
+        // above, a back edge shows no face, so the notch's sides cast no
+        // shadow either: alone on plain ground it read as a smudge or a
+        // post.
+        for season in [Season::Summer, Season::Winter] {
+            let rows = vec!["......"; 5];
+            let m = map(&rows, &["000000", "000000", "110111", "111111", "111111"]);
+            let c = bake_ground(&m, season, 2);
+            let plain = luma(c.rgb(40, 8));
+            let dark = (34..46)
+                .flat_map(|y| (34..46).map(move |x| (x, y)))
+                .filter(|&(x, y)| luma(c.rgb(x, y)) < 0.93 * plain)
+                .count();
+            assert!(dark <= 10, "{season:?}: {dark} shaded texels in the notch");
+        }
+    }
+
+    #[test]
+    fn a_back_edge_that_steps_shows_no_lone_side_lips() {
+        // Higher ground to the south-west whose back edge, facing north,
+        // steps down at (2, 1) and (4, 2). Seen from above the risers of
+        // such a staircase are not sides: a lit lip or face on each read
+        // as sticks standing in the grass.
+        let rows = vec!["......"; 5];
+        let m = map(&rows, &["000000", "110000", "111100", "111111", "111111"]);
+        let c = bake_ground(&m, Season::Summer, 2);
+        let lip = shade(shade(palette(Season::Summer).grass[2], 25), 5);
+        let marked = |x0: i32, y0: i32| {
+            (y0 + 2..y0 + 14)
+                .flat_map(|y| (x0 - 4..x0 + 4).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let p = c.rgb(x, y);
+                    p == lip || FACE.contains(&p)
+                })
+                .count()
+        };
+        for (x0, y0) in [(2 * TILE, TILE), (4 * TILE, 2 * TILE)] {
+            let n = marked(x0, y0);
+            assert_eq!(n, 0, "{n} lip or face texels on the riser at ({x0}, {y0})");
+        }
+    }
+
+    /// The pine's foliage: opaque texels with foliage on all four sides,
+    /// so the plum outline is left out.
+    fn needles(c: &Canvas) -> impl Fn(i32, i32) -> bool + '_ {
+        let on = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] > 0);
+        move |x, y| on(x, y) && on(x - 1, y) && on(x + 1, y) && on(x, y - 1) && on(x, y + 1)
+    }
+
+    #[test]
+    fn pine_tones_follow_each_tier_not_a_stripe_down_the_tree() {
+        // A pine's shading belongs to its tiers: each skirt is lit on its
+        // upper left and darkens toward its lower right. Tones split by
+        // straight vertical lines down the whole tree read as a flat paper
+        // cone, not as boughs.
+        for season in [
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn,
+            Season::Winter,
+        ] {
+            for seed in [3, 11] {
+                let t = bake_tree(Species::Pine, season, Stage::Full, seed);
+                let c = &t.canopy;
+                let inner = needles(c);
+                let mut longest = 0;
+                for x in 0..c.w - 1 {
+                    let mut run = 0;
+                    for y in 0..c.h {
+                        let seam = inner(x, y) && inner(x + 1, y) && c.rgb(x, y) != c.rgb(x + 1, y);
+                        run = if seam { run + 1 } else { 0 };
+                        longest = longest.max(run);
+                    }
+                }
+                assert!(
+                    longest <= 5,
+                    "{season:?} seed {seed}: a tone seam runs {longest} rows straight down the pine"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_pine_tier_shades_the_one_below() {
+        // Each tier's skirt casts a shadow on the boughs just under it, so
+        // the tiers read as layers.
+        for season in [Season::Spring, Season::Summer, Season::Autumn] {
+            let t = bake_tree(Species::Pine, season, Stage::Full, 3);
+            let c = &t.canopy;
+            let inner = needles(c);
+            let width = |y: i32| (0..c.w).filter(|&x| inner(x, y)).count() as i32;
+            let mean = |rows: &mut dyn Iterator<Item = i32>| {
+                let v: Vec<f32> = rows
+                    .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+                    .filter(|&(x, y)| inner(x, y))
+                    .map(|(x, y)| luma(c.rgb(x, y)))
+                    .collect();
+                (v.iter().sum::<f32>() / v.len().max(1) as f32, v.len())
+            };
+            let (all, _) = mean(&mut (0..c.h));
+            // A skirt's last row: the foliage narrows below it (the first row
+            // of the narrowing, as it can take two rows).
+            let narrows = |y: i32| width(y) - width(y + 1) >= 2 && width(y + 2) > 0;
+            let skirts: Vec<i32> = (1..c.h - 2)
+                .filter(|&y| narrows(y) && !narrows(y - 1))
+                .collect();
+            assert!(
+                skirts.len() >= 2,
+                "{season:?}: the pine shows {} tiers: {:?}",
+                skirts.len() + 1,
+                (0..c.h).map(width).collect::<Vec<_>>()
+            );
+            for y in skirts {
+                let (under, n) = mean(&mut (y + 1..=y + 2));
+                assert!(n > 0, "{season:?}: nothing under the skirt at row {y}");
+                assert!(
+                    under < all * 0.9,
+                    "{season:?}: under the skirt at row {y} the boughs are {under:.0}, the pine {all:.0}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -105,6 +105,67 @@ impl Building {
     }
 }
 
+/// The tiles a building stands on, clipped to the map: a hut, barn, or
+/// store covers 2 x 2 tiles (its own tile is the south-west corner, so the
+/// house rises north and east of it), a well only its own tile.
+pub fn footprint(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
+    let w = world.width();
+    let (x, y) = (tile % w, tile / w);
+    let (wide, tall) = size(kind);
+    let mut out = Vec::with_capacity((wide * tall) as usize);
+    for dy in (0..tall).rev() {
+        for dx in 0..wide {
+            if dy <= y && x + dx < w {
+                out.push((y - dy) * w + x + dx);
+            }
+        }
+    }
+    out
+}
+
+/// Tiles across and tiles tall a building of `kind` stands on.
+fn size(kind: BuildingKind) -> (u32, u32) {
+    match kind {
+        BuildingKind::Well => (1, 1),
+        _ => (2, 2),
+    }
+}
+
+/// The tiles touching a footprint from outside (8 around), clipped to the
+/// map, in a fixed order: where a farm tills its fields.
+pub fn around(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
+    let (w, h) = (i64::from(world.width()), i64::from(world.height()));
+    let (x, y) = (i64::from(tile) % w, i64::from(tile) / w);
+    let (wide, tall) = size(kind);
+    let (wide, tall) = (i64::from(wide), i64::from(tall));
+    let mut out = Vec::new();
+    for ny in y - tall..=y + 1 {
+        for nx in x - 1..=x + wide {
+            let inside = (x..x + wide).contains(&nx) && (y - tall + 1..=y).contains(&ny);
+            if !inside && nx >= 0 && ny >= 0 && nx < w && ny < h {
+                out.push((ny * w + nx) as u32);
+            }
+        }
+    }
+    out
+}
+
+/// Whether a building of `kind` at `tile` stands on `t`.
+pub fn covers(world: &World, kind: BuildingKind, tile: u32, t: u32) -> bool {
+    let w = world.width();
+    let (x, y, tx, ty) = (tile % w, tile / w, t % w, t / w);
+    let (wide, tall) = size(kind);
+    (x..x + wide).contains(&tx) && ty <= y && y - ty < tall
+}
+
+/// The fewest steps between any tile of one footprint and any of another.
+fn gap(w: u32, a: &[u32], b: &[u32]) -> u32 {
+    a.iter()
+        .flat_map(|&p| b.iter().map(move |&q| chebyshev(w, p, q)))
+        .min()
+        .unwrap_or(u32::MAX)
+}
+
 pub(crate) fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
 }
@@ -205,17 +266,37 @@ fn tile_ok_for_camp(world: &World, i: usize) -> bool {
     )
 }
 
-/// Open grass or sand, clear of anything standing there, not the end of a
-/// ramp or bridge, and with a tile beside it on its level to work from.
+/// Open grass or sand, clear of anything standing there, and not the end
+/// of a ramp or bridge.
 fn buildable(world: &World, t: u32) -> bool {
     let i = t as usize;
     matches!(world.terrain_at(i), Terrain::Grass | Terrain::Sand)
         && world.resource_at(i) == Resource::None
         && world.object_at(i).is_none()
         && world.crossing_at(i) == 0
-        && neighbors8(world, t)
-            .into_iter()
-            .any(|n| passable(world, n) && world.level_at(n as usize) == world.level_at(i))
+}
+
+/// A building of `kind` fits at `tile`: its whole footprint is on the map,
+/// buildable, and on one level, a tile clear of water and bridges all
+/// round (or its sprite hangs out over the river), with an open tile on
+/// that level beside its own tile to work from.
+fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
+    let foot = footprint(world, kind, tile);
+    let (wide, tall) = size(kind);
+    let level = world.level_at(tile as usize);
+    foot.len() as u32 == wide * tall
+        && foot
+            .iter()
+            .all(|&t| buildable(world, t) && world.level_at(t as usize) == level)
+        && around(world, kind, tile).into_iter().all(|r| {
+            let i = r as usize;
+            !world.terrain_at(i).is_water() && !world.bridge_at(i)
+        })
+        && neighbors8(world, tile).into_iter().any(|n| {
+            !covers(world, kind, tile, n)
+                && passable(world, n)
+                && world.level_at(n as usize) == level
+        })
 }
 
 /// A tile a farm can till: open grass.
@@ -248,37 +329,76 @@ pub fn find_site(
     let w = world.width();
     let farm = kind == BuildingKind::Farm;
     let spacing = cfg.min_spacing + u32::from(farm);
-    let occupied = |t: u32| t == camp.tile || buildings.iter().any(|b| b.tile == t);
+    let occupied =
+        |t: u32| t == camp.tile || buildings.iter().any(|b| covers(world, b.kind, b.tile, t));
+    let others: Vec<(BuildingKind, Vec<u32>)> = buildings
+        .iter()
+        .map(|b| (b.kind, footprint(world, b.kind, b.tile)))
+        .collect();
+    // Searches start beside the fire: the fire's own tile is not walkable,
+    // and a walkable start lets a site walled off from the camp fail at
+    // once instead of after a long search.
+    let from = neighbors8(world, camp.tile)
+        .into_iter()
+        .find(|&n| passable(world, n))
+        .unwrap_or(camp.tile);
     for r in spacing.max(1)..=cfg.max_radius {
         let mut candidates = Vec::new();
         ring(w, world.height(), camp.tile, r, |t| {
-            let spaced = buildings.iter().all(|b| {
-                let gap = if b.kind == BuildingKind::Farm {
+            if !fits(world, kind, t) {
+                return false;
+            }
+            let foot = footprint(world, kind, t);
+            let spaced = gap(w, &foot, &[camp.tile]) >= spacing
+                && others.iter().all(|(k, other)| {
                     // Keep other buildings off a farm's fields.
-                    cfg.min_spacing + 1
-                } else {
-                    spacing
-                };
-                chebyshev(w, b.tile, t) >= gap
-            });
+                    let need = if *k == BuildingKind::Farm {
+                        cfg.min_spacing + 1
+                    } else {
+                        spacing
+                    };
+                    gap(w, &foot, other) >= need
+                });
             let room = !farm
-                || neighbors8(world, t)
+                || around(world, kind, t)
                     .into_iter()
                     .filter(|&n| fieldable(world, n) && !occupied(n))
                     .count() as u32
                     >= cfg.farm_min_fields;
-            if buildable(world, t) && spaced && room {
+            if spaced && room {
                 candidates.push(t);
             }
             false
         });
         for t in candidates {
-            if pf.find(world, camp.tile, t, 4000).is_some() {
+            if way_in(world, from, kind, t, pf) {
                 return Some(t);
             }
         }
     }
     None
+}
+
+/// Someone can walk from `from` (beside the fire) to a tile beside the
+/// site's own tile, where builders stand, without crossing the footprint
+/// its walls will close. A search that fails means the site is out of
+/// reach: its other sides are not tried.
+fn way_in(world: &World, from: u32, kind: BuildingKind, tile: u32, pf: &mut Pathfinder) -> bool {
+    let level = world.level_at(tile as usize);
+    for n in neighbors8(world, tile) {
+        if covers(world, kind, tile, n)
+            || !passable(world, n)
+            || world.level_at(n as usize) != level
+        {
+            continue;
+        }
+        match pf.find(world, from, n, 4000) {
+            None => return false,
+            Some(path) if path.iter().all(|&p| !covers(world, kind, tile, p)) => return true,
+            Some(_) => {}
+        }
+    }
+    false
 }
 
 /// What the camp wants to build next, ignoring sites in progress: a hut
@@ -439,6 +559,201 @@ mod tests {
             buildings.push(Building {
                 id,
                 kind: BuildingKind::Hut,
+                tile: t,
+                progress: 0,
+                required: 1,
+                capacity: 2,
+                residents: vec![],
+            });
+        }
+    }
+
+    fn sorted(mut v: Vec<u32>) -> Vec<u32> {
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn houses_cover_two_by_two_tiles_and_a_well_one() {
+        let w = flat(64, 64);
+        let t = w.idx(10, 10) as u32;
+        let i = |x, y| w.idx(x, y) as u32;
+        for kind in [
+            BuildingKind::Hut,
+            BuildingKind::Farm,
+            BuildingKind::Storehouse,
+        ] {
+            assert_eq!(
+                sorted(footprint(&w, kind, t)),
+                sorted(vec![i(10, 9), i(11, 9), i(10, 10), i(11, 10)]),
+                "{kind:?}"
+            );
+            let ring = around(&w, kind, t);
+            assert_eq!(ring.len(), 12, "{kind:?}");
+            let foot = footprint(&w, kind, t);
+            for r in &ring {
+                assert!(!foot.contains(r));
+                assert!(foot.iter().any(|&f| chebyshev(64, f, *r) == 1));
+            }
+            assert_eq!(sorted(ring.clone()), {
+                let mut d = ring.clone();
+                d.sort_unstable();
+                d.dedup();
+                d
+            });
+        }
+        assert_eq!(footprint(&w, BuildingKind::Well, t), vec![t]);
+        assert_eq!(around(&w, BuildingKind::Well, t).len(), 8);
+        // At the top-left corner the house is clipped to the map.
+        assert_eq!(
+            sorted(footprint(&w, BuildingKind::Hut, 0)),
+            vec![0, 1],
+            "no tiles north of row 0"
+        );
+        // (2, 0), and (0, 1) to (2, 1).
+        assert_eq!(around(&w, BuildingKind::Hut, 0).len(), 4);
+    }
+
+    #[test]
+    fn sites_fit_the_whole_footprint_and_keep_apart() {
+        // Scattered boulders, so a site checked only at its own tile would
+        // often put a wall on one.
+        let n = 64 * 64;
+        let (mut resource, mut amount) = (vec![Resource::None; n], vec![0; n]);
+        for i in 0..n {
+            let (x, y) = (i % 64, i / 64);
+            if (x * 7 + y * 3) % 11 == 0 && (x, y) != (32, 32) {
+                resource[i] = Resource::Stone;
+                amount[i] = 5;
+            }
+        }
+        let w = World::new(
+            64,
+            64,
+            crate::world::Layers {
+                elevation: vec![128; n],
+                moisture: vec![128; n],
+                terrain: vec![Terrain::Grass; n],
+                resource,
+                amount,
+                wood: vec![0; n],
+            },
+        )
+        .unwrap();
+        let camp = Camp::new(w.idx(32, 32) as u32);
+        let cfg = crate::config::SimConfig::embedded().unwrap().buildings;
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let mut buildings: Vec<Building> = Vec::new();
+        let kinds = [
+            BuildingKind::Hut,
+            BuildingKind::Farm,
+            BuildingKind::Hut,
+            BuildingKind::Storehouse,
+            BuildingKind::Well,
+            BuildingKind::Hut,
+        ];
+        let gap = |a: &[u32], b: &[u32]| {
+            a.iter()
+                .flat_map(|&p| b.iter().map(move |&q| chebyshev(64, p, q)))
+                .min()
+                .unwrap()
+        };
+        for (id, kind) in kinds.into_iter().enumerate() {
+            let t = find_site(&w, &camp, &buildings, kind, &cfg, &mut pf)
+                .unwrap_or_else(|| panic!("no site for {kind:?}"));
+            let foot = footprint(&w, kind, t);
+            let level = w.level_at(t as usize);
+            for &f in &foot {
+                assert!(
+                    buildable(&w, f),
+                    "{kind:?} at {:?} on {:?}",
+                    w.xy(t as usize),
+                    w.xy(f as usize)
+                );
+                assert_eq!(w.level_at(f as usize), level, "{kind:?} straddles a ledge");
+            }
+            let extra = |k: BuildingKind| u32::from(k == BuildingKind::Farm);
+            assert!(gap(&foot, &[camp.tile]) >= cfg.min_spacing + extra(kind));
+            for b in &buildings {
+                let other = footprint(&w, b.kind, b.tile);
+                assert!(
+                    gap(&foot, &other) >= cfg.min_spacing + extra(kind).max(extra(b.kind)),
+                    "{kind:?} crowds {:?}",
+                    b.kind
+                );
+            }
+            if kind == BuildingKind::Farm {
+                let room = around(&w, kind, t)
+                    .into_iter()
+                    .filter(|&n| fieldable(&w, n))
+                    .count() as u32;
+                assert!(room >= cfg.farm_min_fields, "a farm with room for {room}");
+            }
+            buildings.push(Building {
+                id: id as u32,
+                kind,
+                tile: t,
+                progress: 0,
+                required: 1,
+                capacity: 2,
+                residents: vec![],
+            });
+        }
+    }
+
+    #[test]
+    fn sites_keep_a_tile_clear_of_water_and_bridges() {
+        // A river runs north to south two tiles east of the camp, with a
+        // bridge: nothing may stand right against it, or its sprite hangs
+        // out over the water.
+        let n = 64 * 64;
+        let mut terrain = vec![Terrain::Grass; n];
+        for y in 0..64 {
+            terrain[y * 64 + 35] = Terrain::River;
+        }
+        let w = World::new(
+            64,
+            64,
+            crate::world::Layers {
+                elevation: vec![128; n],
+                moisture: vec![128; n],
+                terrain,
+                resource: vec![Resource::None; n],
+                amount: vec![0; n],
+                wood: vec![0; n],
+            },
+        )
+        .unwrap();
+        let camp = Camp::new(w.idx(33, 32) as u32);
+        let cfg = crate::config::SimConfig::embedded().unwrap().buildings;
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let mut buildings: Vec<Building> = Vec::new();
+        let kinds = [
+            BuildingKind::Hut,
+            BuildingKind::Well,
+            BuildingKind::Hut,
+            BuildingKind::Farm,
+            BuildingKind::Storehouse,
+            BuildingKind::Hut,
+            BuildingKind::Hut,
+            BuildingKind::Well,
+        ];
+        for (id, kind) in kinds.into_iter().enumerate() {
+            let t = find_site(&w, &camp, &buildings, kind, &cfg, &mut pf)
+                .unwrap_or_else(|| panic!("no site for {kind:?}"));
+            for r in around(&w, kind, t) {
+                let i = r as usize;
+                assert!(
+                    !w.terrain_at(i).is_water() && w.crossing_at(i) == 0,
+                    "{kind:?} at {:?} stands against {:?} at {:?}",
+                    w.xy(t as usize),
+                    w.terrain_at(i),
+                    w.xy(i)
+                );
+            }
+            buildings.push(Building {
+                id: id as u32,
+                kind,
                 tile: t,
                 progress: 0,
                 required: 1,

@@ -192,8 +192,17 @@ A villager is 14 x 19 px; everything they live with is drawn against that.
   that follow the season; a gambrel barn with a hay loft; a store of stone
   under a plank roof; a well with a little roof and a bucket. Winter puts a
   snow cap on every roof. A site shows its timber frame until it is built.
+- **Fronts are even.** The door stands in the middle of a front and the
+  windows mirror each other across it, a texel from the door and from the
+  corners. A hut's wall is shaded only at its far corner: a wide shaded
+  band beside one window made the whole front read as crooked.
 - **Fields ring the barn.** Crops grow on the 12 tiles around the barn's
   footprint, never under it.
+- **Pines are shaded per tier.** Each tier takes its light from the upper
+  left of its own skirt, darkens toward its lower right, and has a little
+  grain so the tones meet raggedly. Each skirt shades the boughs under it
+  for two rows, so the tiers read as layers. Straight vertical stripes of
+  tone down the whole tree read as a flat paper cone.
 - **Off the water.** That ring is kept clear of water and bridges for
   every building, so no sprite hangs out over a river or the sea.
 - **Yards and doors.** Worn paths end at the door: the open tiles just in

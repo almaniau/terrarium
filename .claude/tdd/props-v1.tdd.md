@@ -148,6 +148,35 @@ changed on purpose again (`0x5DFE_F1BF_F607_EDCF` to
 The docs image is now from these shots (taken at dusk, since the game
 follows the real clock).
 
+## Second review round
+
+The user's verdict on the review round: "The houses doors/windows are
+clearly not centered. I also disapprove of how the trees shading looks
+super awkward", then "Specifically the pine trees". RED: `0dae8c0`.
+GREEN: `2ef4088`.
+
+- **Doors and windows (certain).** Measured on the hut sprite: the door
+  was centered, but the right window sat one texel further from it than
+  the left (outlines 6..12 and 22..28 against a door at 13..20), on a
+  five-texel shaded band. Barn, store, and well openings were measured
+  centered and are unchanged.
+- **Pine shading (certain).** Tones were split by two straight vertical
+  lines down the whole tree, through every tier.
+
+| Behavior | Test target | RED (`0dae8c0`) | GREEN (`2ef4088`) |
+|---|---|---|---|
+| A hut's door is centered, its windows mirror across it, and no shaded band sits beside them | `buildings::a_hut_front_is_symmetric_about_its_door` | window texel at (11, 30) with no mirror at (22, 30) | pass |
+| Pine tones follow each tier, with no tone seam over 5 rows straight down | `kit::pine_tones_follow_each_tier_not_a_stripe_down_the_tree` | a seam 21 rows long | pass |
+| Each pine tier shades the boughs under its skirt (below 0.9 of the pine's mean luma) | `kit::each_pine_tier_shades_the_one_below` | luma 122 against 118 | pass |
+
+The tier test's skirt finder was corrected during GREEN to take the first
+row where the foliage narrows (a skirt narrows over two rows, and the
+second row measured the lit boughs below the shadow). The corrected test
+was run against the old shading and still failed (122 against 118).
+
+Gates: workspace all passed (terrarium 300); clippy `-D warnings` clean.
+Render-only change: the sim, golden hash, and bench are unaffected.
+
 ## Coverage and known gaps
 
 - No coverage tool is wired up for this workspace (same as earlier

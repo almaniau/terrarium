@@ -1,0 +1,438 @@
+//! What a villager is doing, as a picture: a pure function from their task,
+//! personality, age, and the time to a frame (pose, hop or sway, the tool in
+//! hand and its swing, and an emote bubble). Nothing here touches the sim.
+
+use terrarium_core::ai::Action;
+use terrarium_core::neighbors::Personality;
+
+use super::anim;
+use super::book::Pose;
+
+/// The activity shown on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Act {
+    Idle,
+    Walk,
+    Sleep,
+    Chop,
+    Mine,
+    Hammer,
+    Gather,
+    Eat,
+    Chat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Age {
+    Child,
+    Adult,
+    Elder,
+}
+
+/// Something held in the hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Prop {
+    Axe,
+    Pick,
+    Hammer,
+    Basket,
+    Book,
+    Food,
+    Cane,
+}
+
+pub const PROPS: [Prop; 7] = [
+    Prop::Axe,
+    Prop::Pick,
+    Prop::Hammer,
+    Prop::Basket,
+    Prop::Book,
+    Prop::Food,
+    Prop::Cane,
+];
+
+/// A thought bubble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Emote {
+    Heart,
+    Note,
+    Dots,
+    Star,
+    Sleep,
+}
+
+pub const EMOTES: [Emote; 5] = [
+    Emote::Heart,
+    Emote::Note,
+    Emote::Dots,
+    Emote::Star,
+    Emote::Sleep,
+];
+
+/// One frame of a villager.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub pose: Pose,
+    /// Whole-body offset in art pixels; negative is up.
+    pub lift: i32,
+    /// Sideways sway in art pixels.
+    pub shift: i32,
+    /// The prop in hand and which of its frames to show.
+    pub prop: Option<(Prop, usize)>,
+    pub emote: Option<Emote>,
+}
+
+/// The activity for a task: `working` is true once the villager has reached
+/// the job and is doing it.
+pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
+    if sleeping {
+        return Act::Sleep;
+    }
+    if moving {
+        return Act::Walk;
+    }
+    if !working {
+        return Act::Idle;
+    }
+    match action {
+        Action::Chop => Act::Chop,
+        Action::Quarry => Act::Mine,
+        Action::Build => Act::Hammer,
+        Action::Forage => Act::Gather,
+        Action::Eat => Act::Eat,
+        Action::Socialize => Act::Chat,
+        Action::Sleep => Act::Sleep,
+        Action::Idle | Action::Deliver | Action::Wander => Act::Idle,
+    }
+}
+
+/// The frame for a villager doing `act` at time `t`.
+pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
+    // Each villager runs a little ahead or behind the clock, so a crowd
+    // never moves in step.
+    let phase = f64::from(id.wrapping_mul(2_654_435_761) >> 16) / 65_536.0;
+    let tt = (t + phase * 10.0) as f32;
+    let blink = anim::blink(tt, 3_000 + (id % 7) * 300, 130);
+    let breath = anim::breath(tt, 0.55 + phase as f32 * 0.3);
+    let mut f = Frame {
+        pose: Pose {
+            blink,
+            ..Pose::default()
+        },
+        ..Frame::default()
+    };
+    let child = age == Age::Child;
+    let act = match act {
+        // Children never work; they play instead.
+        Act::Chop | Act::Mine | Act::Hammer if child => Act::Idle,
+        a => a,
+    };
+    match act {
+        Act::Sleep => {
+            f.pose.blink = true;
+            if tt.rem_euclid(6.0) < 2.5 {
+                f.emote = Some(Emote::Sleep);
+            }
+        }
+        Act::Walk => {
+            let pace = match age {
+                Age::Elder => 0.6,
+                Age::Child => 1.2,
+                Age::Adult => 1.0,
+            };
+            f.pose.leg = anim::walk_leg(tt * pace);
+            if age == Age::Elder {
+                f.prop = Some((Prop::Cane, 0));
+            } else if f.pose.leg != 0 {
+                // A little hop on each stride.
+                f.lift = -1;
+            }
+        }
+        Act::Chop | Act::Mine | Act::Hammer => {
+            let tool = match act {
+                Act::Chop => Prop::Axe,
+                Act::Mine => Prop::Pick,
+                _ => Prop::Hammer,
+            };
+            // Raise slowly, strike quickly; the head dips on the blow.
+            let strike = (tt * 2.5).fract() >= 0.7;
+            f.prop = Some((tool, usize::from(strike)));
+            f.pose.breath = i32::from(strike);
+        }
+        Act::Gather => {
+            f.prop = Some((Prop::Basket, 0));
+            f.lift = i32::from((tt * 1.5).fract() < 0.5);
+        }
+        Act::Eat => {
+            f.prop = Some((Prop::Food, usize::from((tt * 0.8).fract() >= 0.35)));
+            f.pose.breath = breath;
+        }
+        Act::Chat => {
+            f.pose.breath = breath;
+            let cycle = (tt / 4.0).floor() as i64 + i64::from(id);
+            if tt.rem_euclid(4.0) < 1.6 {
+                f.emote =
+                    Some([Emote::Heart, Emote::Note, Emote::Dots][cycle.rem_euclid(3) as usize]);
+            }
+        }
+        Act::Idle if child => f.lift = hop(tt * 0.83),
+        Act::Idle => {
+            f.pose.breath = breath;
+            if age == Age::Elder {
+                f.prop = Some((Prop::Cane, 0));
+            }
+            idle(&mut f, who, tt);
+        }
+    }
+    f
+}
+
+/// A small hop at the start of every cycle of `x`: up 1, up 2, up 1, down.
+fn hop(x: f32) -> i32 {
+    match x.fract() {
+        p if p < 0.04 => -1,
+        p if p < 0.08 => -2,
+        p if p < 0.12 => -1,
+        _ => 0,
+    }
+}
+
+/// How each personality passes the time.
+fn idle(f: &mut Frame, who: Personality, tt: f32) {
+    match who {
+        // Bounces on the spot now and then.
+        Personality::Cheery => f.lift = hop(tt / 3.0),
+        // Stretches side to side, then a hop.
+        Personality::Sporty => {
+            let p = (tt / 5.0).fract();
+            if p < 0.4 {
+                f.shift = if (tt * 2.0).fract() < 0.5 { -1 } else { 1 };
+            } else {
+                f.lift = hop(tt / 5.0 - 0.4);
+            }
+        }
+        // Always reading.
+        Personality::Bookish => f.prop = Some((Prop::Book, 0)),
+        // Taps a foot.
+        Personality::Gruff => {
+            if (tt * 2.0).fract() < 0.25 && (tt / 4.0).fract() < 0.5 {
+                f.pose.leg = 1;
+            }
+        }
+        // Sways and daydreams.
+        Personality::Dreamy => {
+            f.shift = anim::sway(tt * 0.7, 0.0).clamp(-1, 1);
+            if (tt / 7.0).fract() < 0.22 {
+                f.emote = Some(Emote::Star);
+            }
+        }
+        // Thinks warm thoughts.
+        Personality::Gentle => {
+            if (tt / 8.0).fract() < 0.15 {
+                f.emote = Some(Emote::Heart);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terrarium_core::neighbors::PERSONALITIES;
+
+    fn run(a: Act, who: Personality, age: Age, secs: f64) -> Vec<Frame> {
+        (0..(secs * 50.0) as u32)
+            .map(|i| frame(a, who, 4, age, f64::from(i) * 0.02))
+            .collect()
+    }
+
+    #[test]
+    fn tasks_map_to_acts() {
+        use Action::*;
+        assert_eq!(act(Chop, true, false, false), Act::Chop);
+        assert_eq!(act(Quarry, true, false, false), Act::Mine);
+        assert_eq!(act(Build, true, false, false), Act::Hammer);
+        assert_eq!(act(Forage, true, false, false), Act::Gather);
+        assert_eq!(act(Eat, true, false, false), Act::Eat);
+        assert_eq!(act(Socialize, true, false, false), Act::Chat);
+        assert_eq!(act(Chop, false, true, false), Act::Walk, "on the way");
+        assert_eq!(
+            act(Chop, false, false, false),
+            Act::Idle,
+            "waiting for a path"
+        );
+        assert_eq!(act(Deliver, true, false, false), Act::Idle);
+        assert_eq!(act(Wander, false, true, false), Act::Walk);
+        assert_eq!(act(Sleep, true, false, true), Act::Sleep);
+        assert_eq!(act(Idle, false, false, true), Act::Sleep, "asleep wins");
+    }
+
+    #[test]
+    fn workers_swing_their_tools() {
+        for (a, tool) in [
+            (Act::Chop, Prop::Axe),
+            (Act::Mine, Prop::Pick),
+            (Act::Hammer, Prop::Hammer),
+        ] {
+            let f = run(a, Personality::Gruff, Age::Adult, 1.5);
+            assert!(f.iter().all(|f| f.prop.map(|p| p.0) == Some(tool)), "{a:?}");
+            assert!(f.iter().any(|f| f.prop == Some((tool, 0))), "{a:?} raises");
+            assert!(f.iter().any(|f| f.prop == Some((tool, 1))), "{a:?} strikes");
+        }
+    }
+
+    #[test]
+    fn gatherers_eaters_and_readers_hold_things() {
+        assert!(
+            run(Act::Gather, Personality::Cheery, Age::Adult, 1.0)
+                .iter()
+                .all(|f| f.prop.map(|p| p.0) == Some(Prop::Basket))
+        );
+        let eat = run(Act::Eat, Personality::Cheery, Age::Adult, 4.0);
+        assert!(eat.iter().all(|f| f.prop.map(|p| p.0) == Some(Prop::Food)));
+        assert!(eat.iter().any(|f| f.prop == Some((Prop::Food, 0))));
+        assert!(eat.iter().any(|f| f.prop == Some((Prop::Food, 1))), "bites");
+        assert!(
+            run(Act::Idle, Personality::Bookish, Age::Adult, 1.0)
+                .iter()
+                .all(|f| f.prop.map(|p| p.0) == Some(Prop::Book))
+        );
+    }
+
+    #[test]
+    fn children_play_instead_of_holding_work_tools() {
+        for a in [Act::Chop, Act::Mine, Act::Hammer, Act::Idle] {
+            for f in run(a, Personality::Bookish, Age::Child, 3.0) {
+                assert!(
+                    !matches!(f.prop, Some((Prop::Axe | Prop::Pick | Prop::Hammer, _))),
+                    "{a:?}"
+                );
+            }
+        }
+        let play = run(Act::Idle, Personality::Bookish, Age::Child, 6.0);
+        assert!(play.iter().any(|f| f.lift < 0), "children hop");
+    }
+
+    #[test]
+    fn elders_walk_slowly_with_a_cane() {
+        let steps = |age| {
+            let f = run(Act::Walk, Personality::Gentle, age, 3.0);
+            f.windows(2)
+                .filter(|w| w[0].pose.leg != w[1].pose.leg)
+                .count()
+        };
+        assert!(steps(Age::Elder) < steps(Age::Adult));
+        assert!(
+            run(Act::Walk, Personality::Gentle, Age::Elder, 1.0)
+                .iter()
+                .all(|f| f.prop.map(|p| p.0) == Some(Prop::Cane))
+        );
+        assert!(
+            run(Act::Walk, Personality::Gentle, Age::Adult, 1.0)
+                .iter()
+                .all(|f| f.prop.is_none())
+        );
+    }
+
+    #[test]
+    fn chatters_show_brief_bubbles() {
+        let f = run(Act::Chat, Personality::Cheery, Age::Adult, 20.0);
+        let shown = f.iter().filter(|f| f.emote.is_some()).count();
+        assert!(shown > 0 && shown < f.len(), "bubbles come and go");
+        assert!(f.iter().all(|f| matches!(
+            f.emote,
+            None | Some(Emote::Heart | Emote::Note | Emote::Dots)
+        )));
+    }
+
+    #[test]
+    fn sleepers_close_their_eyes_and_dream() {
+        let f = run(Act::Sleep, Personality::Dreamy, Age::Adult, 10.0);
+        assert!(f.iter().all(|f| f.pose.blink && f.prop.is_none()));
+        assert!(f.iter().any(|f| f.emote == Some(Emote::Sleep)));
+    }
+
+    #[test]
+    fn personalities_idle_differently() {
+        let sig = |p| {
+            let f = run(Act::Idle, p, Age::Adult, 12.0);
+            let lift: i32 = f.iter().map(|f| f.lift).sum();
+            let shift: i32 = f.iter().map(|f| f.shift.abs()).sum();
+            let prop = f.iter().find_map(|f| f.prop.map(|p| p.0));
+            let emote = f.iter().find_map(|f| f.emote);
+            format!("{lift} {shift} {prop:?} {emote:?}")
+        };
+        let mut all: Vec<String> = PERSONALITIES.iter().map(|&p| sig(p)).collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), PERSONALITIES.len(), "{all:?}");
+    }
+
+    #[test]
+    fn blinks_are_brief_and_not_in_unison() {
+        let one = |id| -> Vec<bool> {
+            (0..1000)
+                .map(|i| {
+                    frame(
+                        Act::Idle,
+                        Personality::Gruff,
+                        id,
+                        Age::Adult,
+                        f64::from(i) * 0.02,
+                    )
+                    .pose
+                    .blink
+                })
+                .collect()
+        };
+        let (a, b) = (one(1), one(2));
+        let blinking = a.iter().filter(|&&x| x).count();
+        assert!(
+            blinking > 0 && blinking * 10 < a.len(),
+            "{blinking} of {}",
+            a.len()
+        );
+        assert!(
+            a.iter().zip(&b).any(|(x, y)| x != y),
+            "two villagers blink in unison"
+        );
+    }
+
+    #[test]
+    fn idlers_breathe_and_walkers_stride() {
+        let idle = run(Act::Idle, Personality::Gentle, Age::Adult, 6.0);
+        assert!(idle.iter().any(|f| f.pose.breath == 0) && idle.iter().any(|f| f.pose.breath == 1));
+        assert!(idle.iter().all(|f| f.pose.leg == 0));
+        let walk = run(Act::Walk, Personality::Gentle, Age::Adult, 1.0);
+        assert!(walk.iter().any(|f| f.pose.leg == 1) && walk.iter().any(|f| f.pose.leg == 2));
+        assert!(
+            walk.iter().all(|f| f.pose.breath == 0),
+            "no breath mid-stride"
+        );
+    }
+
+    #[test]
+    fn motion_stays_small() {
+        let acts = [
+            Act::Idle,
+            Act::Walk,
+            Act::Sleep,
+            Act::Chop,
+            Act::Mine,
+            Act::Hammer,
+            Act::Gather,
+            Act::Eat,
+            Act::Chat,
+        ];
+        for a in acts {
+            for p in PERSONALITIES {
+                for age in [Age::Child, Age::Adult, Age::Elder] {
+                    for f in run(a, p, age, 6.0) {
+                        assert!((-2..=1).contains(&f.lift), "{a:?} {p:?} lift {}", f.lift);
+                        assert!((-1..=1).contains(&f.shift), "{a:?} {p:?} shift");
+                    }
+                }
+            }
+        }
+    }
+}

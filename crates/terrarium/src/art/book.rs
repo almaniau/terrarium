@@ -31,6 +31,7 @@ struct BookFile {
 
 #[derive(Deserialize)]
 struct VariantsFile {
+    elder_hair: HashMap<char, String>,
     skin: Vec<HashMap<char, String>>,
     hair: Vec<HashMap<char, String>>,
     cloth: Vec<HashMap<char, String>>,
@@ -170,12 +171,15 @@ pub struct Variant {
     /// One swap index per group, in `GROUPS` order; 0 for a group the look
     /// keeps fixed (Mabel's white hair).
     pub swaps: [u8; 3],
+    /// Elders' hair goes gray (unless the look keeps its hair fixed).
+    pub elder: bool,
 }
 
 /// The looks plus the color swaps they can wear.
 pub struct Book {
     pub looks: Vec<Look>,
     swaps: [Vec<HashMap<char, Rgb>>; 3],
+    elder: HashMap<char, Rgb>,
 }
 
 impl Book {
@@ -204,6 +208,7 @@ impl Book {
         Variant {
             look: look as u8,
             swaps,
+            elder: false,
         }
     }
 
@@ -217,7 +222,16 @@ impl Book {
                 look.pal.extend(swap.iter().map(|(k, c)| (*k, *c)));
             }
         }
+        if v.elder && look.vary.contains(&Group::Hair) {
+            look.pal.extend(self.elder.iter().map(|(k, c)| (*k, *c)));
+        }
         look
+    }
+
+    /// The gray an elder's hair turns.
+    #[cfg(test)]
+    pub fn elder_hair(&self, ch: char) -> Option<Rgb> {
+        self.elder.get(&ch).copied()
     }
 
     /// The color a swap gives a character.
@@ -245,7 +259,17 @@ pub fn load_book(text: &str) -> Result<Book, String> {
             swaps[g].push(colors(&what, swap)?);
         }
     }
-    Ok(Book { looks, swaps })
+    for ch in Group::Hair.chars() {
+        if !f.variants.elder_hair.contains_key(ch) {
+            return Err(format!("elder_hair: no color for '{ch}'"));
+        }
+    }
+    let elder = colors("elder_hair", &f.variants.elder_hair)?;
+    Ok(Book {
+        looks,
+        swaps,
+        elder,
+    })
 }
 
 /// The built-in look book with its swaps.
@@ -410,6 +434,7 @@ mod tests {
         let v = Variant {
             look: pip as u8,
             swaps: [0, 2, 3],
+            elder: false,
         };
         let d = book.dressed(v);
         assert_eq!(d.color('h'), book.swap_color(Group::Hair, 2, 'h'));
@@ -418,6 +443,30 @@ mod tests {
             d.color('o'),
             book.looks[pip].color('o'),
             "outlines never swap"
+        );
+    }
+
+    #[test]
+    fn elders_go_gray_unless_their_hair_is_fixed() {
+        let book = embedded_book();
+        let pip = book.variant("cheery", 3);
+        let old = book.dressed(Variant { elder: true, ..pip });
+        assert_eq!(old.color('h'), book.elder_hair('h'));
+        assert_eq!(old.color('j'), book.elder_hair('j'));
+        assert_ne!(book.dressed(pip).color('h'), old.color('h'));
+        assert_eq!(
+            old.color('s'),
+            book.dressed(pip).color('s'),
+            "only hair grays"
+        );
+        let mabel = book.variant("bookish", 3);
+        assert_eq!(
+            book.dressed(Variant {
+                elder: true,
+                ..mabel
+            })
+            .color('h'),
+            book.dressed(mabel).color('h')
         );
     }
 

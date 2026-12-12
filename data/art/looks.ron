@@ -315,6 +315,8 @@
     // Color swaps, picked per villager from their id. A look varies in
     // every group unless it says otherwise with `vary`.
     variants: (
+        // An elder's hair, whatever it was: soft silver.
+        elder_hair: {'h': "#d8dce4", 'H': "#a8aebc", 'j': "#f4f6fa"},
         skin: [
             {'s': "#f7cfae", 'S': "#e3a98a", 'b': "#f2939a"},
             {'s': "#e8b894", 'S': "#c99474", 'b': "#e88a86"},

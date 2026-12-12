@@ -1,0 +1,184 @@
+// Hand-held props and emote bubbles: hand-placed pixel grids, one character
+// per pixel, '.' transparent. A prop frame's `at` is where its top-left sits
+// relative to the top-left of a villager sprite (14 x 19); the right hand is
+// at (11, 15). Style rules (docs/art/STYLE.md): plum outlines, never black.
+(
+    colors: {
+        'o': "#3b2a35", // outline
+        'w': "#a8703e", // wood
+        'W': "#7a4a2a", // wood shade
+        'm': "#d4dbe6", // metal
+        'M': "#8a94a6", // metal shade
+        'b': "#e0b066", // wicker
+        'B': "#a8743a", // wicker shade
+        'r': "#e0505e", // berry
+        'R': "#a8343e", // berry shade
+        'g': "#6aa84f", // leaf
+        'p': "#fff6e8", // page
+        'c': "#4f7fc0", // book cover
+        'k': "#8a5a3a", // cane
+        'y': "#fff6e8", // bubble
+        'Y': "#e8d8c0", // bubble shade
+        'h': "#f2939a", // heart
+        'H': "#c0505e", // heart shade
+        'n': "#5a4a8a", // note
+        'd': "#8a7a6a", // dots
+        's': "#ffd25e", // star
+        'S': "#e0a83a", // star shade
+        'z': "#6a7ab0", // sleep
+    },
+    props: {
+        // Raised beside the head, then swung down in front.
+        "axe": [
+            (at: (12, 4), rows: [
+                ".ooo.",
+                "ommmo",
+                "oMMMo",
+                ".owo.",
+                ".owo.",
+                ".oWo.",
+                ".ooo.",
+            ]),
+            (at: (10, 12), rows: [
+                "...oooo",
+                "...ommo",
+                "ooooMMo",
+                "owwWooo",
+                "oooo...",
+            ]),
+        ],
+        "pick": [
+            (at: (11, 5), rows: [
+                "ooooooo",
+                "ommmmMo",
+                "ooowooo",
+                "..owo..",
+                "..oWo..",
+                "..ooo..",
+            ]),
+            (at: (10, 12), rows: [
+                "....ooo",
+                "....omo",
+                "ooooomo",
+                "owwWomo",
+                "oooooMo",
+                "....ooo",
+            ]),
+        ],
+        "hammer": [
+            (at: (12, 6), rows: [
+                "ooooo",
+                "omMMo",
+                "ooooo",
+                ".owo.",
+                ".oWo.",
+                ".ooo.",
+            ]),
+            (at: (10, 12), rows: [
+                "...ooo",
+                "...omo",
+                "ooooMo",
+                "owwWMo",
+                "ooooMo",
+                "...ooo",
+            ]),
+        ],
+        "basket": [
+            (at: (10, 14), rows: [
+                ".ooo.",
+                "o...o",
+                "orgro",
+                "obbBo",
+                ".ooo.",
+            ]),
+        ],
+        // An open book held in both hands.
+        "book": [
+            (at: (4, 14), rows: [
+                "oooooo",
+                "oppppo",
+                "occcco",
+                "oooooo",
+            ]),
+        ],
+        // A berry: lifted to a bite, then lowered.
+        "food": [
+            (at: (8, 10), rows: [
+                ".gg.",
+                "oroo",
+                "orRo",
+                ".oo.",
+            ]),
+            (at: (10, 13), rows: [
+                ".gg.",
+                "oroo",
+                "orRo",
+                ".oo.",
+            ]),
+        ],
+        "cane": [
+            (at: (11, 12), rows: [
+                "ooo",
+                "oko",
+                "oko",
+                "oko",
+                "oko",
+                "oko",
+                "ooo",
+            ]),
+        ],
+    },
+    // Thought bubbles, all the same size, with a little tail.
+    emotes: {
+        "heart": [
+            ".ooooooo.",
+            "oyyyyyyyo",
+            "oyhhyhhyo",
+            "oyhhhhHyo",
+            "oyyhhHyyo",
+            "oyyyHyyYo",
+            ".ooyoooo.",
+            "..oo.....",
+        ],
+        "note": [
+            ".ooooooo.",
+            "oyyyyyyyo",
+            "oyyynnyyo",
+            "oyyynyyyo",
+            "oyynnyyyo",
+            "oyynnyyYo",
+            ".ooyoooo.",
+            "..oo.....",
+        ],
+        "dots": [
+            ".ooooooo.",
+            "oyyyyyyyo",
+            "oyyyyyyyo",
+            "oydydydyo",
+            "oyyyyyyyo",
+            "oyyyyyyYo",
+            ".ooyoooo.",
+            "..oo.....",
+        ],
+        "star": [
+            ".ooooooo.",
+            "oyyyyyyyo",
+            "oyyysyyyo",
+            "oysssssyo",
+            "oyysSsyyo",
+            "oyysySyYo",
+            ".ooyoooo.",
+            "..oo.....",
+        ],
+        "sleep": [
+            ".ooooooo.",
+            "oyyyyyyyo",
+            "oyzzzzyyo",
+            "oyyyzyyyo",
+            "oyyzyyyyo",
+            "oyzzzzyYo",
+            ".ooyoooo.",
+            "..oo.....",
+        ],
+    },
+)

@@ -11,6 +11,8 @@ use terrarium_core::villager::Good;
 use super::canvas::{Canvas, Rgb, hex};
 use super::kit::O;
 
+/// The top middle texel of a hut's chimney, where its smoke starts.
+pub const HUT_CHIMNEY: (i32, i32) = (24, 0);
 /// How many frames the campfire's flame cycles through.
 pub const FIRE_FRAMES: usize = 4;
 /// The tallest a stockpile grows.

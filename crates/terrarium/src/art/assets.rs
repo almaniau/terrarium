@@ -6,6 +6,11 @@
 //! the game. Frames are named by Aseprite tags, which are the atlas labels
 //! ("summer", "winter site", "autumn full 2"); the foot is a one-texel
 //! slice named "foot". A frame the asset lacks is baked in code as before.
+//!
+//! A tag over several frames is an animation (A1 phase 4): its frames are
+//! named "<tag> 1", "<tag> 2", ..., and play for their Aseprite durations.
+//! The campfire burns this way, and huts' chimneys smoke (smoke is only
+//! hand-drawn: without its asset there is none).
 
 use std::sync::OnceLock;
 
@@ -29,7 +34,19 @@ pub struct Asset {
     pub layers: Vec<String>,
     /// Frame names, in sheet order.
     pub frames: Vec<String>,
+    /// How long each frame shows in an animation, in milliseconds.
+    pub durations: Vec<u32>,
+    /// Animations: name and first and last frame (indices into `frames`).
+    pub anims: Vec<(String, usize, usize)>,
     sheet: Canvas,
+}
+
+/// A looping animation's frames (layers drawn together) and timing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Animation {
+    pub frames: Vec<Canvas>,
+    pub durations: Vec<u32>,
+    pub foot: (i32, i32),
 }
 
 impl std::fmt::Debug for Asset {
@@ -51,6 +68,17 @@ struct Manifest {
     foot: (i32, i32),
     layers: Vec<String>,
     frames: Vec<String>,
+    #[serde(default)]
+    durations: Vec<u32>,
+    #[serde(default)]
+    anims: Vec<AnimSpec>,
+}
+
+#[derive(Deserialize)]
+struct AnimSpec {
+    name: String,
+    from: usize,
+    to: usize,
 }
 
 impl Asset {
@@ -102,8 +130,20 @@ impl Asset {
             foot: m.foot,
             layers: m.layers,
             frames: m.frames,
+            durations: m.durations,
+            anims: m
+                .anims
+                .into_iter()
+                .map(|a| (a.name, a.from, a.to))
+                .collect(),
             sheet,
         })
+    }
+
+    /// The named animation, its frames' layers drawn together.
+    pub fn anim(&self, name: &str) -> Option<Animation> {
+        let _ = name;
+        todo!()
     }
 
     /// The frame's layers, bottom first; `None` when the asset lacks it.
@@ -176,6 +216,37 @@ impl Assets {
             kit::bake_tree(species, season, stage, kit::tree_seed(species, look))
         })
     }
+
+    /// The campfire burning: hand-drawn if its family has the animation,
+    /// else the baked flame at `FIRE_MS` a frame.
+    pub fn campfire(&self) -> Animation {
+        todo!()
+    }
+
+    /// Chimney smoke rising, if it is drawn: it has no bake.
+    pub fn smoke(&self) -> Option<Animation> {
+        todo!()
+    }
+}
+
+/// How long each baked campfire frame shows: eight frames a second.
+pub const FIRE_MS: u32 = 125;
+/// The smoke's frame size and the texel that sits on the chimney.
+pub const SMOKE_SIZE: (i32, i32) = (10, 18);
+pub const SMOKE_FOOT: (i32, i32) = (4, 17);
+
+/// The animation a family plays, if it is animated.
+pub fn animation(row: &str) -> Option<&'static str> {
+    match row {
+        "campfire" => Some("burn"),
+        "smoke" => Some("rise"),
+        _ => None,
+    }
+}
+
+/// An animation frame's name: "burn 1" is the first frame of "burn".
+pub fn anim_label(name: &str, k: usize) -> String {
+    format!("{name} {k}")
 }
 
 /// An exported family in `assets/art`, built into the game.
@@ -277,9 +348,10 @@ pub fn flat(layers: &[Canvas]) -> Canvas {
 }
 
 /// What breaks the style guide in a sprite: black (or near-black) texels,
-/// or an outline that is not mostly the plum outline color.
+/// or, when it should be `outlined` (everything but soft smoke), an outline
+/// that is not mostly dark.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn style_problems(c: &Canvas) -> Vec<String> {
+pub fn style_problems(c: &Canvas, outlined: bool) -> Vec<String> {
     let solid = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] == 255);
     let mut out = Vec::new();
     let mut black = Vec::new();
@@ -310,7 +382,7 @@ pub fn style_problems(c: &Canvas) -> Vec<String> {
             black.len()
         ));
     }
-    if edge > 0 && (dark_edge as f32) < OUTLINED * edge as f32 {
+    if outlined && edge > 0 && (dark_edge as f32) < OUTLINED * edge as f32 {
         out.push(format!(
             "only {dark_edge} of {edge} outline texels are dark: outline the sprite in plum #3b2a35"
         ));
@@ -364,6 +436,27 @@ pub(crate) mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         bytes
+    }
+
+    /// A manifest with animations: (name, from, to) and a duration per frame.
+    fn animated(
+        size: (i32, i32),
+        frames: &[&str],
+        durations: &[u32],
+        anims: &[(&str, usize, usize)],
+    ) -> String {
+        let base = manifest(size, (0, 0), &["sprite"], frames);
+        let d: Vec<String> = durations.iter().map(u32::to_string).collect();
+        let a: Vec<String> = anims
+            .iter()
+            .map(|(n, f, t)| format!("(name: {n:?}, from: {f}, to: {t})"))
+            .collect();
+        format!(
+            "{}, durations: [{}], anims: [{}])",
+            base.trim_end_matches(')'),
+            d.join(", "),
+            a.join(", ")
+        )
     }
 
     fn manifest(size: (i32, i32), foot: (i32, i32), layers: &[&str], frames: &[&str]) -> String {
@@ -508,6 +601,107 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn animations_read_back_with_their_timing() {
+        let frames = ["burn 1", "burn 2", "burn 3"];
+        let (s, cells) = sheet((8, 6), &frames, &["sprite"]);
+        let m = animated((8, 6), &frames, &[100, 200, 100], &[("burn", 0, 2)]);
+        let a = Asset::parse("campfire", &m, &png_bytes(&s)).expect("a good animation");
+        assert_eq!(a.durations, [100, 200, 100]);
+        let burn = a.anim("burn").expect("burn");
+        assert_eq!(burn.durations, [100, 200, 100]);
+        assert_eq!(burn.foot, (0, 0));
+        let want: Vec<Canvas> = cells.iter().map(|c| c[0].clone()).collect();
+        assert_eq!(burn.frames, want, "every frame, in order");
+        assert!(a.anim("smoke").is_none());
+        assert_eq!(anim_label("burn", 2), "burn 2");
+        assert_eq!(animation("campfire"), Some("burn"));
+        assert_eq!(animation("smoke"), Some("rise"));
+        assert_eq!(animation("hut"), None);
+    }
+
+    #[test]
+    fn a_bad_animation_is_refused_with_a_reason() {
+        let frames = ["burn 1", "burn 2"];
+        let (s, _) = sheet((8, 6), &frames, &["sprite"]);
+        let png = png_bytes(&s);
+        let good = animated((8, 6), &frames, &[100, 100], &[("burn", 0, 1)]);
+        assert!(Asset::parse("campfire", &good, &png).is_ok());
+        let cases = [
+            (
+                animated((8, 6), &frames, &[100, 100], &[("burn", 0, 2)]),
+                "outside",
+            ),
+            (
+                animated((8, 6), &frames, &[100, 100], &[("burn", 1, 0)]),
+                "outside",
+            ),
+            (
+                animated((8, 6), &frames, &[100], &[("burn", 0, 1)]),
+                "durations",
+            ),
+            (
+                animated((8, 6), &frames, &[100, 0], &[("burn", 0, 1)]),
+                "0 ms",
+            ),
+            (
+                animated((8, 6), &["burn 1", "flame"], &[100, 100], &[("burn", 0, 1)]),
+                "burn 2",
+            ),
+            (
+                animated((8, 6), &frames, &[], &[("burn", 0, 1)]),
+                "durations",
+            ),
+        ];
+        for (m, why) in cases {
+            let err = Asset::parse("campfire", &m, &png)
+                .err()
+                .unwrap_or_else(|| panic!("{m} was accepted"));
+            assert!(err.contains(why), "{m}: {err:?} should mention {why:?}");
+        }
+    }
+
+    #[test]
+    fn without_an_asset_the_campfire_burns_as_baked_and_there_is_no_smoke() {
+        let none = Assets::none();
+        let fire = none.campfire();
+        let baked: Vec<Canvas> = (0..buildings::FIRE_FRAMES)
+            .map(buildings::bake_campfire)
+            .collect();
+        assert_eq!(fire.frames, baked);
+        assert_eq!(fire.durations, vec![FIRE_MS; buildings::FIRE_FRAMES]);
+        assert_eq!(fire.foot, (baked[0].w / 2, baked[0].h - 1), "bottom middle");
+        assert!(none.smoke().is_none(), "smoke has no bake");
+    }
+
+    #[test]
+    fn the_game_has_a_hand_drawn_campfire_and_chimney_smoke() {
+        let art = embedded();
+        assert!(
+            art.get("campfire").is_some(),
+            "campfire.aseprite is embedded"
+        );
+        let fire = art.campfire();
+        assert_eq!(fire.frames.len(), buildings::FIRE_FRAMES);
+        assert_eq!(
+            fire.durations,
+            vec![FIRE_MS; buildings::FIRE_FRAMES],
+            "the flame keeps its pace"
+        );
+        let smoke = art.smoke().expect("smoke.aseprite is embedded");
+        assert!(
+            smoke.frames.len() >= 4,
+            "{} smoke frames",
+            smoke.frames.len()
+        );
+        assert_eq!(smoke.foot, SMOKE_FOOT);
+        for (i, f) in smoke.frames.iter().enumerate() {
+            assert_eq!((f.w, f.h), SMOKE_SIZE, "smoke frame {}", i + 1);
+            assert!(smoke.durations[i] > 0);
+        }
+        assert_ne!(smoke.frames[0], smoke.frames[1], "the smoke moves");
+    }
+
+    #[test]
     fn without_an_asset_the_bake_is_drawn() {
         let none = Assets::none();
         for kind in KINDS {
@@ -588,13 +782,16 @@ pub(crate) mod tests {
         );
     }
 
-    /// Asset families are the building kinds and the tree species.
+    /// Asset families with bakes: the building kinds, the tree species,
+    /// and the campfire.
     fn family(row: &str) -> Option<Vec<atlas::Entry>> {
         let rows: Vec<String> = KINDS
             .iter()
             .map(|k| k.name().to_lowercase())
             .chain(SPECIES.iter().map(|s| format!("{s:?}").to_lowercase()))
+            .chain(["campfire".to_string()])
             .collect();
+        assert_eq!(families(), rows, "the families that may be hand-drawn");
         rows.iter().any(|r| r == row).then(|| {
             atlas::bakes()
                 .into_iter()
@@ -648,6 +845,20 @@ pub(crate) mod tests {
     fn embedded_assets_fit_their_family() {
         assert_eq!(embedded().all().len(), EMBEDDED.len());
         for a in embedded().all() {
+            if let Some(name) = animation(&a.row) {
+                let n = a.frames.len();
+                assert_eq!(
+                    a.anims,
+                    [(name.to_string(), 0, n - 1)],
+                    "{}: one animation over every frame",
+                    a.row
+                );
+                assert_eq!(a.durations.len(), n, "{}: a duration per frame", a.row);
+            }
+            if a.row == "smoke" {
+                assert_eq!((a.size, a.foot), (SMOKE_SIZE, SMOKE_FOOT), "smoke");
+                continue;
+            }
             let e = family(&a.row)
                 .unwrap_or_else(|| panic!("{} is not a building kind or tree species", a.row));
             let (size, foot) = ((e[0].canvas.w, e[0].canvas.h), e[0].foot);
@@ -677,7 +888,7 @@ pub(crate) mod tests {
     fn embedded_assets_keep_the_style() {
         for a in embedded().all() {
             for name in &a.frames {
-                let p = style_problems(&flat(&a.frame(name).unwrap()));
+                let p = style_problems(&flat(&a.frame(name).unwrap()), a.row != "smoke");
                 assert!(p.is_empty(), "{} / {name}: {p:?}", a.row);
             }
         }
@@ -702,7 +913,7 @@ pub(crate) mod tests {
     #[test]
     fn the_bakes_keep_the_style() {
         for e in atlas::bakes() {
-            let p = style_problems(&e.canvas);
+            let p = style_problems(&e.canvas, true);
             assert!(p.is_empty(), "{} / {}: {p:?}", e.row, e.label);
         }
     }
@@ -713,22 +924,30 @@ pub(crate) mod tests {
         good.rect(1, 1, 6, 6, PLUM);
         good.rect(2, 2, 4, 4, [200, 120, 90]);
         assert!(
-            style_problems(&good).is_empty(),
+            style_problems(&good, true).is_empty(),
             "{:?}",
-            style_problems(&good)
+            style_problems(&good, true)
         );
         assert!(opaque_edge(&good).iter().all(|&c| c == PLUM));
         let mut black = good.clone();
         black.put(3, 3, [0, 0, 0]);
         assert!(
-            style_problems(&black).iter().any(|p| p.contains("black")),
+            style_problems(&black, false)
+                .iter()
+                .any(|p| p.contains("black")),
             "black"
         );
         let mut bare = Canvas::new(8, 8);
         bare.rect(1, 1, 6, 6, [200, 120, 90]);
         assert!(
-            style_problems(&bare).iter().any(|p| p.contains("outline")),
+            style_problems(&bare, true)
+                .iter()
+                .any(|p| p.contains("outline")),
             "no outline"
+        );
+        assert!(
+            style_problems(&bare, false).is_empty(),
+            "smoke is soft: no outline needed"
         );
     }
 }

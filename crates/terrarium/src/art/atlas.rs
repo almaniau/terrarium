@@ -426,6 +426,8 @@ mod tests {
             // The woods' other looks of each full-grown tree.
             + kit::WOOD_SPECIES.len() * SEASONS * (kit::TREE_LOOKS - 1)
             + FIRE_FRAMES
+            // Chimney smoke, which is only hand-drawn.
+            + assets::embedded().smoke().map_or(0, |s| s.frames.len())
             + GOODS * PILE_LEVELS as usize
             + villagers
             + prop_frames
@@ -706,8 +708,24 @@ mod tests {
                 }
             }
         }
-        // Without hand-drawn art, the atlas is the bakes.
+        let fire = art.campfire();
+        for (i, f) in fire.frames.iter().enumerate() {
+            let x = find("campfire", &assets::anim_label("burn", i + 1));
+            assert_eq!(
+                (&x.canvas, x.foot),
+                (f, fire.foot),
+                "campfire burn {}",
+                i + 1
+            );
+        }
+        let smoke = art.smoke().expect("smoke");
+        for (i, f) in smoke.frames.iter().enumerate() {
+            let x = find("smoke", &assets::anim_label("rise", i + 1));
+            assert_eq!((&x.canvas, x.foot), (f, smoke.foot), "smoke rise {}", i + 1);
+        }
+        // Without hand-drawn art, the atlas is the bakes, and has no smoke.
         let none = Assets::none();
+        assert!(bakes().iter().all(|x| x.row != "smoke"));
         let hut = none.building(BuildingKind::Hut, Season::Summer, true);
         let baked = bakes();
         let x = baked
@@ -721,7 +739,11 @@ mod tests {
     fn bakes_export_as_frames_for_aseprite() {
         let dir = std::env::temp_dir().join(format!("terrarium-bakes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let rows = ["hut".to_string(), "pine".to_string()];
+        let rows = [
+            "hut".to_string(),
+            "pine".to_string(),
+            "campfire".to_string(),
+        ];
         let n = export_bakes(&dir, &rows).expect("exported");
         let all = bakes();
         let mut written = 0;
@@ -743,7 +765,22 @@ mod tests {
             );
             let names: Vec<&str> = first.layers.iter().map(|(n, _)| *n).collect();
             assert_eq!(lines[2], format!("layers {}", names.join(" ")), "{row}");
-            assert_eq!(lines.len(), 3 + es.len(), "{row}: one line per frame");
+            let anim = assets::animation(row).map(|name| {
+                let ms = vec!["125"; es.len()].join(" ");
+                format!("anim {name} 00 {:02} {ms}", es.len() - 1)
+            });
+            assert_eq!(
+                lines.len(),
+                3 + es.len() + usize::from(anim.is_some()),
+                "{row}: one line per frame, and one for its animation"
+            );
+            if let Some(a) = anim {
+                assert_eq!(
+                    lines[3 + es.len()],
+                    a,
+                    "{row}: the animation and its timing"
+                );
+            }
             for (i, x) in es.iter().enumerate() {
                 assert_eq!(lines[3 + i], format!("frame {i:02} {}", x.label), "{row}");
                 for (name, layer) in &x.layers {
@@ -764,8 +801,12 @@ mod tests {
         }
         assert_eq!(n, written);
         let _ = std::fs::remove_dir_all(&dir);
-        let err = export_bakes(&dir, &["campfire".to_string()]).unwrap_err();
-        assert!(err.contains("campfire"), "{err}");
+        let err = export_bakes(&dir, &["food pile".to_string()]).unwrap_err();
+        assert!(err.contains("food pile"), "{err}");
+        assert!(
+            export_bakes(&dir, &["smoke".to_string()]).is_err(),
+            "smoke has no bake to start from"
+        );
         assert!(export_bakes(&dir, &["castle".to_string()]).is_err());
     }
 }

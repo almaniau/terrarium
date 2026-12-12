@@ -158,6 +158,14 @@ impl StructureSprites {
     }
 }
 
+/// Where smoke stands (its foot, in tiles) over the chimney of a hut whose
+/// foot is at `at` and whose sprite stands on texel `hut_foot`: just above
+/// the chimney's top.
+pub fn smoke_foot(at: Vec2, hut_foot: (i32, i32)) -> Vec2 {
+    let _ = (at, hut_foot);
+    todo!()
+}
+
 /// Where the food, wood, and stone piles stand (their feet, in tiles) for
 /// the camp on `camp`: in a row behind the fire, centered on it, or slid
 /// away from water so that no pile hangs out over a river or the sea.
@@ -232,6 +240,35 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn smoke_rises_from_the_top_of_every_hut_chimney() {
+        use crate::art::assets;
+        use crate::art::buildings::HUT_CHIMNEY;
+        for season in [
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn,
+            Season::Winter,
+        ] {
+            let hut = assets::embedded().building(BuildingKind::Hut, season, true);
+            let (x, y) = HUT_CHIMNEY;
+            let at = |x, y| hut.canvas.get(x, y).map_or(0, |p| p[3]);
+            assert_eq!(
+                at(x, y),
+                255,
+                "{season:?}: the chimney top at {HUT_CHIMNEY:?}"
+            );
+            assert_eq!(at(x, y - 1), 0, "{season:?}: nothing above the chimney");
+            for dy in 1..4 {
+                assert_eq!(at(x, y + dy), 255, "{season:?}: the chimney below its top");
+            }
+        }
+        let f = smoke_foot(vec2(10.0, 20.0), (17, 42));
+        let t = TILE_PX as f32;
+        let want = vec2(10.0 + 7.0 / t, 20.0 - 43.0 / t);
+        assert!((f - want).length() < 1e-5, "{f:?}, not {want:?}");
     }
 
     #[test]

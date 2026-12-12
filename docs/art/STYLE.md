@@ -180,6 +180,39 @@ What is drawn is what blocks. The sim decides it (`terrarium-core`
 
 ![W1b in the game: a winter camp with bridges, worn paths around the huts, and woods drawn as sprites, close up and at 20 px per tile](w1b.png)
 
+## Props at villager scale (W1c)
+
+A villager is 14 x 19 px; everything they live with is drawn against that.
+
+- **Houses are two tiles.** Huts, barns, and stores stand on 2 x 2 tiles
+  (the anchor tile is the south-west corner) and all four block; a well
+  stays on one. They are outlined kit sprites (`art/buildings.rs`), about
+  34 px wide and over twice a villager's height: a hut with a tiled roof
+  (`ROOF` `#d9664e`), plank walls, a teal door, windows, and flower boxes
+  that follow the season; a gambrel barn with a hay loft; a store of stone
+  under a plank roof; a well with a little roof and a bucket. Winter puts a
+  snow cap on every roof. A site shows its timber frame until it is built.
+- **Fields ring the barn.** Crops grow on the 12 tiles around the barn's
+  footprint, never under it.
+- **The camp.** A stone-ringed campfire with crossed logs and a four-frame
+  flame; beside it a berry basket, a stack of logs with their cut ends
+  showing, and a heap of stones, each growing in three steps (one per ten
+  of the good).
+- **Depth.** A house takes its place in the depth order at the front of its
+  footprint, so a villager behind it is hidden and one in front is not.
+- **Winter trees keep a crown.** Bare oaks, birches, and fruit trees show
+  an outlined mesh of twigs with snow on top, about the size of their
+  summer canopy, instead of a few sticks.
+- **Ramps are worn slopes.** A ramp is a strip of worn earth through the
+  ledge, as wide as a path, not steps (the W1b `STAIR` is gone).
+- **Ledge sides are shadows.** Seen from above, the side of a step has no
+  face: the low ground beside it darkens over five texels toward the step.
+  A face on a short side read as a post standing in the field.
+- **Ledge faces have cracks.** Vertical striations and a few pebbles, so a
+  long face reads as earth, not as a log.
+
+![W1c in the game: summer and winter at 48 px per tile, with two-tile houses, barns ringed by fields, and the camp's fire and stockpiles beside the villagers](w1c.png)
+
 ## Making a new villager look
 
 Add an entry to `data/art/looks.ron`: a 6-row `top` (hair or hat), a `face`

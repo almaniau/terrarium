@@ -430,8 +430,8 @@ fn open_side(world: &World, t: u32) -> bool {
 /// least no farther from camp than the villager stands now, so a villager
 /// already out past the leash only ever drifts back.
 pub fn wander_target_ok(w: u32, camp: u32, from: u32, to: u32) -> bool {
-    let _ = (w, camp, from, to);
-    todo!()
+    let d = chebyshev(w, to, camp);
+    d <= WANDER_LEASH || d <= chebyshev(w, from, camp)
 }
 
 /// The trip goes somewhere that will not change if it fails (the camp or a
@@ -440,8 +440,11 @@ pub fn wander_target_ok(w: u32, camp: u32, from: u32, to: u32) -> bool {
 /// back a few ticks later. Gathering, wandering, and chatting keep the
 /// budget, since a failure there picks another target.
 pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
-    let _ = (action, leg);
-    todo!()
+    leg == Leg::Camp
+        || matches!(
+            action,
+            Action::Eat | Action::Deliver | Action::Sleep | Action::Build
+        )
 }
 
 /// The walk ends beside the target rather than on it: trees, rocks,
@@ -580,7 +583,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                     continue;
                 }
                 let t = (ny * w + nx) as u32;
-                if passable(ctx.world, t) {
+                if passable(ctx.world, t) && wander_target_ok(w as u32, ctx.camp.tile, v.tile, t) {
                     begin(v, a, s, Some(t));
                     request_path(v, t, Leg::Target, ctx);
                     return true;
@@ -868,10 +871,17 @@ pub fn process_paths(
             continue;
         }
         done += 1;
-        let found = if approaches(v.task.action, leg) {
-            pf.find_beside(world, req.from, req.to, vc.path_max_nodes)
+        // Searches across walk components fail before searching, so "to
+        // the end" is at most the villager's own component.
+        let budget = if searched_to_the_end(v.task.action, leg) {
+            u32::try_from(world.len()).unwrap_or(u32::MAX)
         } else {
-            pf.find(world, req.from, req.to, vc.path_max_nodes)
+            vc.path_max_nodes
+        };
+        let found = if approaches(v.task.action, leg) {
+            pf.find_beside(world, req.from, req.to, budget)
+        } else {
+            pf.find(world, req.from, req.to, budget)
         };
         match found {
             Some(p) => {
@@ -957,7 +967,11 @@ mod tests {
         let (cfg, mut s) = flat_town(128, 400);
         let w = s.world.width();
         let (cx, cy) = s.world.xy(s.camp.tile as usize);
-        let (wall_y, start_y) = if cy < 64 { (cy + 12, cy + 40) } else { (cy - 12, cy - 40) };
+        let (wall_y, start_y) = if cy < 64 {
+            (cy + 12, cy + 40)
+        } else {
+            (cy - 12, cy - 40)
+        };
         for x in 0..w - 4 {
             let i = s.world.idx(x, wall_y);
             s.world.set_terrain(i, Terrain::ShallowWater);
@@ -965,7 +979,6 @@ mod tests {
         s.world.refresh_passage();
         let start = s.world.idx(cx, start_y) as u32;
         assert!(passable(&s.world, start));
-        let fails_before = s.path_stats().map_or(0, |p| p.failures);
         let v = &mut s.villagers[0];
         let id = v.id;
         v.tile = start;
@@ -975,6 +988,7 @@ mod tests {
         v.task = Task::idle();
         v.needs = [NEED_MAX; 4];
         v.carrying = Some((Good::Wood, 4));
+        v.failed_targets.clear();
         let mut home = None;
         for _ in 0..6_000 {
             s.step(&cfg);
@@ -991,8 +1005,10 @@ mod tests {
             s.world.xy(tile as usize),
             (cx, cy)
         );
-        let fails = s.path_stats().map_or(0, |p| p.failures) - fails_before;
-        assert!(fails <= 2, "{fails} failed searches on the way home");
+        // Others may fail to wander across the wall; the traveler never
+        // fails a search on the way home.
+        let failed = &s.villager(id).unwrap().failed_targets;
+        assert!(failed.is_empty(), "failed searches home: {failed:?}");
     }
 
     #[test]

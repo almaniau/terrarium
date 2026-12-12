@@ -105,6 +105,21 @@ impl Building {
     }
 }
 
+/// The tiles a building stands on, clipped to the map: a hut, barn, or
+/// store covers 2 x 2 tiles (its own tile is the south-west corner, so the
+/// house rises north and east of it), a well only its own tile.
+pub fn footprint(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
+    let _ = (world, kind, tile);
+    todo!("W1c: footprint")
+}
+
+/// The tiles touching a footprint from outside (8 around), clipped to the
+/// map, in a fixed order: where a farm tills its fields.
+pub fn around(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
+    let _ = (world, kind, tile);
+    todo!("W1c: around")
+}
+
 pub(crate) fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
 }
@@ -439,6 +454,138 @@ mod tests {
             buildings.push(Building {
                 id,
                 kind: BuildingKind::Hut,
+                tile: t,
+                progress: 0,
+                required: 1,
+                capacity: 2,
+                residents: vec![],
+            });
+        }
+    }
+
+    fn sorted(mut v: Vec<u32>) -> Vec<u32> {
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn houses_cover_two_by_two_tiles_and_a_well_one() {
+        let w = flat(64, 64);
+        let t = w.idx(10, 10) as u32;
+        let i = |x, y| w.idx(x, y) as u32;
+        for kind in [
+            BuildingKind::Hut,
+            BuildingKind::Farm,
+            BuildingKind::Storehouse,
+        ] {
+            assert_eq!(
+                sorted(footprint(&w, kind, t)),
+                sorted(vec![i(10, 9), i(11, 9), i(10, 10), i(11, 10)]),
+                "{kind:?}"
+            );
+            let ring = around(&w, kind, t);
+            assert_eq!(ring.len(), 12, "{kind:?}");
+            let foot = footprint(&w, kind, t);
+            for r in &ring {
+                assert!(!foot.contains(r));
+                assert!(foot.iter().any(|&f| chebyshev(64, f, *r) == 1));
+            }
+            assert_eq!(sorted(ring.clone()), {
+                let mut d = ring.clone();
+                d.sort_unstable();
+                d.dedup();
+                d
+            });
+        }
+        assert_eq!(footprint(&w, BuildingKind::Well, t), vec![t]);
+        assert_eq!(around(&w, BuildingKind::Well, t).len(), 8);
+        // At the top-left corner the house is clipped to the map.
+        assert_eq!(
+            sorted(footprint(&w, BuildingKind::Hut, 0)),
+            vec![0, 1],
+            "no tiles north of row 0"
+        );
+        assert_eq!(around(&w, BuildingKind::Hut, 0).len(), 3);
+    }
+
+    #[test]
+    fn sites_fit_the_whole_footprint_and_keep_apart() {
+        // Scattered boulders, so a site checked only at its own tile would
+        // often put a wall on one.
+        let n = 64 * 64;
+        let (mut resource, mut amount) = (vec![Resource::None; n], vec![0; n]);
+        for i in 0..n {
+            let (x, y) = (i % 64, i / 64);
+            if (x * 7 + y * 3) % 11 == 0 && (x, y) != (32, 32) {
+                resource[i] = Resource::Stone;
+                amount[i] = 5;
+            }
+        }
+        let w = World::new(
+            64,
+            64,
+            crate::world::Layers {
+                elevation: vec![128; n],
+                moisture: vec![128; n],
+                terrain: vec![Terrain::Grass; n],
+                resource,
+                amount,
+                wood: vec![0; n],
+            },
+        )
+        .unwrap();
+        let camp = Camp::new(w.idx(32, 32) as u32);
+        let cfg = crate::config::SimConfig::embedded().unwrap().buildings;
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let mut buildings: Vec<Building> = Vec::new();
+        let kinds = [
+            BuildingKind::Hut,
+            BuildingKind::Farm,
+            BuildingKind::Hut,
+            BuildingKind::Storehouse,
+            BuildingKind::Well,
+            BuildingKind::Hut,
+        ];
+        let gap = |a: &[u32], b: &[u32]| {
+            a.iter()
+                .flat_map(|&p| b.iter().map(move |&q| chebyshev(64, p, q)))
+                .min()
+                .unwrap()
+        };
+        for (id, kind) in kinds.into_iter().enumerate() {
+            let t = find_site(&w, &camp, &buildings, kind, &cfg, &mut pf)
+                .unwrap_or_else(|| panic!("no site for {kind:?}"));
+            let foot = footprint(&w, kind, t);
+            let level = w.level_at(t as usize);
+            for &f in &foot {
+                assert!(
+                    buildable(&w, f),
+                    "{kind:?} at {:?} on {:?}",
+                    w.xy(t as usize),
+                    w.xy(f as usize)
+                );
+                assert_eq!(w.level_at(f as usize), level, "{kind:?} straddles a ledge");
+            }
+            let extra = |k: BuildingKind| u32::from(k == BuildingKind::Farm);
+            assert!(gap(&foot, &[camp.tile]) >= cfg.min_spacing + extra(kind));
+            for b in &buildings {
+                let other = footprint(&w, b.kind, b.tile);
+                assert!(
+                    gap(&foot, &other) >= cfg.min_spacing + extra(kind).max(extra(b.kind)),
+                    "{kind:?} crowds {:?}",
+                    b.kind
+                );
+            }
+            if kind == BuildingKind::Farm {
+                let room = around(&w, kind, t)
+                    .into_iter()
+                    .filter(|&n| fieldable(&w, n))
+                    .count() as u32;
+                assert!(room >= cfg.farm_min_fields, "a farm with room for {room}");
+            }
+            buildings.push(Building {
+                id: id as u32,
+                kind,
                 tile: t,
                 progress: 0,
                 required: 1,

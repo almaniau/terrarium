@@ -901,15 +901,27 @@ mod tests {
     }
 
     #[test]
-    fn ramps_are_steps_cut_into_the_ledge() {
+    fn ramps_are_worn_slopes_through_the_ledge() {
         // High land to the north: its face shows on the south side.
         let w = made(|_, y| (if y < 32 { 180 } else { 150 }, Terrain::Grass));
         let ramp = (0..w.len() - 64)
             .find(|&i| w.ramp_between(i, i + 64))
             .expect("a ramp down the ledge");
         let (rx, ry) = w.xy(ramp);
-        let steps = count(&tile_canvas(&w, rx, ry, 2), |p| p == STAIR);
-        assert!(steps >= 20, "only {steps} step texels on the ramp");
+        let path = kit::palette(Season::Summer).path;
+        let slope = tile_canvas(&w, rx, ry, 2);
+        let worn = count(&slope, |p| p == path);
+        assert!(worn >= 80, "only {worn} worn texels on the ramp");
+        // The slope cuts the ledge's face away down its middle: no ladder
+        // of risers, just a way down.
+        let faces = |c: &Canvas, x0: i32, x1: i32| {
+            (0..c.h)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .filter(|&(x, y)| FACE.contains(&c.rgb(x, y)))
+                .count()
+        };
+        let cut = faces(&slope, 5, 11);
+        assert!(cut <= 4, "{cut} face texels down the middle of the ramp");
         let plain = (2..62)
             .find(|&x| {
                 (0..w.len() - 64)
@@ -917,7 +929,31 @@ mod tests {
                     .all(|i| w.xy(i).0.abs_diff(x) > 2)
             })
             .unwrap();
-        assert_eq!(count(&tile_canvas(&w, plain, ry, 2), |p| p == STAIR), 0);
+        let wall = tile_canvas(&w, plain, ry, 2);
+        assert!(faces(&wall, 5, 11) >= 30, "a plain ledge has no face");
+        assert_eq!(count(&wall, |p| p == path), 0, "a slope where no ramp is");
+    }
+
+    #[test]
+    fn ramps_up_a_side_ledge_are_worn_slopes_too() {
+        // High land to the west.
+        let w = made(|x, _| (if x < 32 { 180 } else { 150 }, Terrain::Grass));
+        let ramp = (0..w.len() - 1)
+            .find(|&i| w.ramp_between(i, i + 1))
+            .expect("a ramp down the side ledge");
+        let (rx, ry) = w.xy(ramp);
+        let t = TILE_PX as i32;
+        let c = Painter::new(Season::Summer).paint_window(
+            &w,
+            &no_paths(&w),
+            rx as i32 * t,
+            ry as i32 * t,
+            2 * t,
+            t,
+        );
+        let path = kit::palette(Season::Summer).path;
+        let worn = count(&c, |p| p == path);
+        assert!(worn >= 60, "only {worn} worn texels on the side ramp");
     }
 
     #[test]

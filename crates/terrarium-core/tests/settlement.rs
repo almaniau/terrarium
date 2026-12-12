@@ -68,27 +68,25 @@ fn house_everyone(s: &mut SimState) {
     }
 }
 
-/// The 8 tiles around `t`, clipped to the map.
-fn around(s: &SimState, t: u32) -> Vec<usize> {
-    let (w, h) = (i64::from(s.world.width()), i64::from(s.world.height()));
-    let (x, y) = (i64::from(t) % w, i64::from(t) / w);
-    let mut out = Vec::new();
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let (nx, ny) = (x + dx, y + dy);
-            if (dx, dy) != (0, 0) && nx >= 0 && ny >= 0 && nx < w && ny < h {
-                out.push((ny * w + nx) as usize);
-            }
-        }
-    }
-    out
-}
-
+/// A farm's fields ring its whole 2 x 2 barn (W1c).
 fn fields(s: &SimState, farm: u32) -> Vec<usize> {
-    around(s, farm)
+    camp::around(&s.world, BuildingKind::Farm, farm)
         .into_iter()
+        .map(|t| t as usize)
         .filter(|&i| s.world.terrain_at(i) == Terrain::Farmland)
         .collect()
+}
+
+/// The fewest steps between any tile of one footprint and any of another.
+fn gap(s: &SimState, a: &[u32], b: &[u32]) -> u32 {
+    let w = s.world.width();
+    a.iter()
+        .flat_map(|&p| {
+            b.iter()
+                .map(move |&q| (p % w).abs_diff(q % w).max((p / w).abs_diff(q / w)))
+        })
+        .min()
+        .unwrap()
 }
 
 /// Run a quiet, housed, well-stocked sim until its first farm is finished.
@@ -313,7 +311,15 @@ fn a_finished_farm_lays_fields_and_is_chronicled() {
         assert_eq!(s.world.resource_at(i), Resource::Crop);
     }
     for b in &s.buildings {
-        assert!(!f.contains(&(b.tile as usize)), "a field under a building");
+        for t in camp::footprint(&s.world, b.kind, b.tile) {
+            assert!(!f.contains(&(t as usize)), "a field under a building");
+            assert_ne!(
+                s.world.terrain_at(t as usize),
+                Terrain::Farmland,
+                "a {:?} stands on a field",
+                b.kind
+            );
+        }
     }
     assert!(
         !f.contains(&(s.camp.tile as usize)),
@@ -329,15 +335,16 @@ fn a_finished_farm_lays_fields_and_is_chronicled() {
 #[test]
 fn farm_sites_leave_room_for_their_fields() {
     let (cfg, s, farm) = with_farm(7);
-    let w = s.world.width();
-    let cheb = |a: u32, b: u32| (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w));
+    let barn = camp::footprint(&s.world, BuildingKind::Farm, farm);
+    assert_eq!(barn.len(), 4, "a barn covers 2 x 2 tiles");
     for b in s.buildings.iter().filter(|b| b.tile != farm) {
+        let other = camp::footprint(&s.world, b.kind, b.tile);
         assert!(
-            cheb(b.tile, farm) > cfg.buildings.min_spacing,
+            gap(&s, &barn, &other) > cfg.buildings.min_spacing,
             "crowded farm"
         );
     }
-    assert!(cheb(s.camp.tile, farm) > cfg.buildings.min_spacing);
+    assert!(gap(&s, &barn, &[s.camp.tile]) > cfg.buildings.min_spacing);
 }
 
 #[test]

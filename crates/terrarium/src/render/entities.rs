@@ -177,6 +177,13 @@ pub fn tree_drawn(i: usize, stand: &Stand) -> Drawn {
     }
 }
 
+/// Building `i` in the depth order: it meets the ground along its
+/// footprint's south edge, and stands across the middle of its footprint.
+pub fn building_drawn(i: usize, b: &Building, world: &terrarium_core::World) -> Drawn {
+    let _ = (i, b, world);
+    todo!("W1c: building_drawn")
+}
+
 /// A sleeper beside their own hut is inside it, out of sight (`w` is the
 /// world's width in tiles).
 pub fn indoors(v: &Villager, buildings: &[Building], w: u32) -> bool {
@@ -663,6 +670,64 @@ mod tests {
         assert_eq!(pick_building(&sim, c + vec2(0.3, -0.4)), Some(7));
         assert_eq!(pick_building(&sim, c + vec2(1.0, 0.0)), None);
         assert_eq!(pick_building(&sim, vec2(-5.0, -5.0)), None);
+        // A hut is picked on any of its four tiles, and not beside them.
+        let hut = sim.camp.tile + 6 * w;
+        sim.buildings.push(Building {
+            id: 8,
+            kind: BuildingKind::Hut,
+            tile: hut,
+            progress: 0,
+            required: 10,
+            capacity: 2,
+            residents: Vec::new(),
+        });
+        let h = tile_center(hut, w);
+        for d in [
+            vec2(0.0, 0.0),
+            vec2(1.0, 0.0),
+            vec2(0.0, -1.0),
+            vec2(1.0, -1.0),
+        ] {
+            assert_eq!(pick_building(&sim, h + d), Some(8), "{d}");
+        }
+        assert_eq!(pick_building(&sim, h + vec2(2.0, -1.0)), None);
+        assert_eq!(pick_building(&sim, h + vec2(0.0, -2.0)), None);
+    }
+
+    #[test]
+    fn houses_stand_across_their_whole_footprint_in_the_depth_order() {
+        let cfg = SimConfig::embedded().unwrap();
+        let sim = SimState::new(42, &cfg).unwrap();
+        let world = &sim.world;
+        let t = world.idx(10, 10) as u32;
+        let b = |kind| Building {
+            id: 1,
+            kind,
+            tile: t,
+            progress: 1,
+            required: 1,
+            capacity: 0,
+            residents: Vec::new(),
+        };
+        let hut = building_drawn(3, &b(BuildingKind::Hut), world);
+        assert_eq!(hut.thing, Thing::Building(3));
+        assert_eq!((hut.base, hut.x), (11.0, 11.0));
+        let well = building_drawn(4, &b(BuildingKind::Well), world);
+        assert_eq!((well.base, well.x), (11.0, 10.5));
+        // Someone walking past the back wall (the row north of the house)
+        // goes behind it; someone on the row south of it, in front.
+        let at = |y: f32, i| Drawn {
+            base: y + 0.5 + FEET,
+            x: 11.0,
+            thing: Thing::Villager(i),
+        };
+        let mut v = vec![at(11.0, 1), hut, at(8.0, 0)];
+        depth_sort(&mut v);
+        let order: Vec<Thing> = v.iter().map(|d| d.thing).collect();
+        assert_eq!(
+            order,
+            [Thing::Villager(0), Thing::Building(3), Thing::Villager(1)]
+        );
     }
 
     #[test]

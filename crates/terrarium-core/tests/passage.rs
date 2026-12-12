@@ -3,6 +3,7 @@
 //! bridges, and work beside what they gather, build, or sleep in.
 
 use terrarium_core::ai::{Action, Stage};
+use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::passage::Object;
 use terrarium_core::path::passable;
 use terrarium_core::{SimConfig, SimState, World};
@@ -24,10 +25,11 @@ fn villagers_never_walk_onto_objects_cliffs_or_rivers() {
     let (cfg, mut s) = town(3, 24);
     for _ in 0..12_000 {
         let before: Vec<(u32, u32)> = s.villagers.iter().map(|v| (v.id, v.tile)).collect();
+        // A house's whole 2 x 2 footprint is walls, not just its own tile.
         let built: Vec<u32> = s
             .buildings
             .iter()
-            .map(|b| b.tile)
+            .flat_map(|b| camp::footprint(&s.world, b.kind, b.tile))
             .chain([s.camp.tile])
             .collect();
         s.step(&cfg);
@@ -144,15 +146,37 @@ fn buildings_stand_clear_of_crossings_and_keep_a_way_in() {
     }
     assert!(s.buildings.len() >= 3);
     let w = &s.world;
+    assert!(
+        s.buildings.iter().any(|b| b.kind != BuildingKind::Well),
+        "no house was built"
+    );
     for b in &s.buildings {
         let i = b.tile as usize;
-        assert_eq!(w.object_at(i), Some(Object::Structure));
-        assert_eq!(
-            w.crossing_at(i),
-            0,
-            "a building on a ramp or bridge at {:?}",
-            w.xy(i)
-        );
+        let foot = camp::footprint(w, b.kind, b.tile);
+        let want = if b.kind == BuildingKind::Well { 1 } else { 4 };
+        assert_eq!(foot.len(), want, "{:?} clipped at {:?}", b.kind, w.xy(i));
+        for &f in &foot {
+            let f = f as usize;
+            assert_eq!(
+                w.object_at(f),
+                Some(Object::Structure),
+                "{:?} at {:?}",
+                b.kind,
+                w.xy(f)
+            );
+            assert_eq!(
+                w.crossing_at(f),
+                0,
+                "a building on a ramp or bridge at {:?}",
+                w.xy(f)
+            );
+            assert_eq!(
+                w.level_at(f),
+                w.level_at(i),
+                "a house astride a ledge at {:?}",
+                w.xy(f)
+            );
+        }
         let (x, y) = w.xy(i);
         let door = (-1i32..=1)
             .flat_map(|dy| (-1i32..=1).map(move |dx| (dx, dy)))

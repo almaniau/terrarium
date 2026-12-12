@@ -1499,7 +1499,21 @@ mod tests {
             leaves(Species::Oak, Season::Summer),
             leaves(Species::Oak, Season::Winter),
         );
-        assert!(winter.len() * 10 < summer.len() * 4, "a winter oak is bare");
+        let green = |c: &&Rgb| {
+            let [r, g, b] = c.map(i32::from);
+            g > r + 20 && g > b + 10
+        };
+        assert_eq!(
+            winter.iter().filter(green).count(),
+            0,
+            "a winter oak is bare"
+        );
+        assert!(
+            winter.len() * 2 >= summer.len(),
+            "a winter oak's twigs keep its crown's shape: {} of {}",
+            winter.len(),
+            summer.len()
+        );
         let snow = leaves(Species::Pine, Season::Winter)
             .iter()
             .filter(|&&c| luma(c) > 220.0)
@@ -1510,6 +1524,45 @@ mod tests {
             .filter(|c| c[0] > 180 && c[1] < 130)
             .count();
         assert!(fruit >= 3, "no fruit in summer");
+    }
+
+    #[test]
+    fn winter_trees_keep_a_crown_of_twigs() {
+        // Bare oaks and birches read as trees beside a villager, not as
+        // posts with a scribble on top: a full crown of outlined twigs,
+        // with snow along its top.
+        for sp in [Species::Oak, Species::Birch, Species::Fruit] {
+            let t = bake_tree(sp, Season::Winter, Stage::Full, 9);
+            let summer = opaque(&bake_tree(sp, Season::Summer, Stage::Full, 9).canopy);
+            let crown = opaque(&t.canopy);
+            assert!(crown * 2 >= summer, "{sp:?}: {crown} of {summer}");
+            let px = pixels(&t.canopy);
+            assert!(px.contains(&O), "{sp:?}: the twigs have no outline");
+            let snow = px.iter().filter(|&&c| luma(c) > 225.0).count();
+            assert!(snow >= 8, "{sp:?}: only {snow} snow pixels");
+        }
+    }
+
+    #[test]
+    fn ledge_sides_are_soft_and_wider_than_a_hairline() {
+        // High ground to the west: its side shows on the low ground east
+        // of the step as a shaded band, not a one-pixel line.
+        let rows = vec!["......"; 6];
+        let m = map(&rows, &["111000"; 6]);
+        let c = bake_ground(&m, Season::Summer, 2);
+        let (mut side, mut dark) = (0, 0);
+        let rows_checked = 20..76;
+        for y in rows_checked.clone() {
+            let plain = luma(c.rgb(80, y));
+            side += (40..60).filter(|&x| FACE.contains(&c.rgb(x, y))).count();
+            dark += (40..60)
+                .filter(|&x| luma(c.rgb(x, y)) < 0.9 * plain)
+                .count();
+        }
+        let n = rows_checked.len() as f32;
+        let (side, dark) = (side as f32 / n, dark as f32 / n);
+        assert!(side >= 2.0, "the side's face is {side:.1} px wide");
+        assert!(dark >= 4.5, "the side and its shadow are {dark:.1} px wide");
     }
 
     #[test]

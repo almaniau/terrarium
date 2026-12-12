@@ -307,7 +307,8 @@ pub fn draw(
         match item.thing {
             Thing::Camp => {
                 let c = &sim.camp;
-                structures.draw_camp(camp, [c.food, c.wood, c.stone], t, cam, screen);
+                let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
+                structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
             }
             Thing::Tree(i) => trees.draw(&stands[i], cam, screen),
             Thing::Building(i) => {

@@ -914,6 +914,37 @@ mod tests {
     }
 
     #[test]
+    fn ramps_fade_into_the_ground_at_both_ends() {
+        // A ramp with no path through it: a worn slope that narrows to its
+        // ends, not a strip with square ends that reads as a cut-off path.
+        let w = made(|_, y| (if y < 32 { 180 } else { 150 }, Terrain::Grass));
+        let ramp = (0..w.len() - 64)
+            .find(|&i| w.ramp_between(i, i + 64))
+            .expect("a ramp down the ledge");
+        let (rx, ry) = w.xy(ramp);
+        let (path, rim) = kit::worn(Season::Summer);
+        let c = tile_canvas(&w, rx, ry, 2);
+        let worn_in_row = |y: i32| {
+            (0..c.w)
+                .filter(|&x| {
+                    let p = c.rgb(x, y);
+                    p == path || p == rim
+                })
+                .count()
+        };
+        let t = TILE_PX as i32;
+        let middle = worn_in_row(t);
+        assert!(middle >= 8, "only {middle} worn texels across the middle");
+        for end in [t / 2, t / 2 + t - 1] {
+            let n = worn_in_row(end);
+            assert!(
+                n * 10 <= middle * 6,
+                "{n} worn texels at the ramp's end (row {end}) against {middle} across its middle"
+            );
+        }
+    }
+
+    #[test]
     fn ramps_up_a_side_ledge_are_worn_slopes_too() {
         // High land to the west.
         let w = made(|x, _| (if x < 32 { 180 } else { 150 }, Terrain::Grass));

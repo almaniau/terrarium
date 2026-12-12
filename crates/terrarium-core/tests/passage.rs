@@ -196,6 +196,33 @@ fn buildings_stand_clear_of_crossings_and_keep_a_way_in() {
     }
 }
 
+/// Nothing stands right against water or a bridge: a sprite there hangs
+/// out over the river.
+#[test]
+fn buildings_keep_a_tile_clear_of_water_and_bridges() {
+    for seed in [9, 42] {
+        let (cfg, mut s) = town(seed, 24);
+        for _ in 0..4 * u64::from(cfg.time.ticks_per_day) {
+            s.step(&cfg);
+        }
+        assert!(s.buildings.len() >= 3, "seed {seed}: too few buildings");
+        let w = &s.world;
+        for b in &s.buildings {
+            for r in camp::around(w, b.kind, b.tile) {
+                let i = r as usize;
+                assert!(
+                    !w.terrain_at(i).is_water() && !w.bridge_at(i),
+                    "seed {seed}: {:?} at {:?} against {:?} at {:?}",
+                    b.kind,
+                    w.xy(b.tile as usize),
+                    w.terrain_at(i),
+                    w.xy(i)
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn someone_standing_where_a_tree_grew_walks_off() {
     let (cfg, mut s) = town(3, 8);

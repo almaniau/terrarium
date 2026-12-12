@@ -2,6 +2,7 @@
 //! season from `art::buildings` and drawn standing on their footprints.
 
 use macroquad::prelude::*;
+use terrarium_core::World;
 use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
 use terrarium_core::villager::Good;
@@ -129,22 +130,107 @@ impl StructureSprites {
     }
 
     /// The camp whose fire is on the tile centered at `center`: food,
-    /// wood, and stone piled behind the fire, then the fire, flickering
-    /// with `t`.
-    pub fn draw_camp(&self, center: Vec2, stock: [u32; 3], t: f64, cam: &Camera, screen: Vec2) {
+    /// wood, and stone piled behind the fire at `spots` (see
+    /// `pile_spots`), then the fire, flickering with `t`.
+    pub fn draw_camp(
+        &self,
+        center: Vec2,
+        spots: [Vec2; 3],
+        stock: [u32; 3],
+        t: f64,
+        cam: &Camera,
+        screen: Vec2,
+    ) {
         for (i, &n) in stock.iter().enumerate() {
             let level = n.div_ceil(10).min(PILE_LEVELS);
             if level == 0 {
                 continue;
             }
             if let Some(p) = self.piles.get(i).and_then(|v| v.get(level as usize - 1)) {
-                let dx = (i as f32 - 1.0) * 0.6;
-                p.draw(center + vec2(dx, -0.1), cam, screen);
+                p.draw(spots[i], cam, screen);
             }
         }
         let f = (t * 8.0) as usize % FIRE_FRAMES;
         if let Some(p) = self.fire.get(f) {
             p.draw(center + vec2(0.0, 0.45), cam, screen);
         }
+    }
+}
+
+/// Where the food, wood, and stone piles stand (their feet, in tiles) for
+/// the camp on `camp`: in a row behind the fire, centered on it, or slid
+/// away from water so that no pile hangs out over a river or the sea.
+pub fn pile_spots(world: &World, camp: u32) -> [Vec2; 3] {
+    let _ = (world, camp);
+    todo!("W1c: piles on land")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terrarium_core::{Resource, Terrain};
+
+    /// A 32 x 32 grass world with river tiles at `river` columns.
+    fn world(river: &[u32]) -> World {
+        let n = 32 * 32;
+        let mut terrain = vec![Terrain::Grass; n];
+        for i in 0..n {
+            if river.contains(&(i as u32 % 32)) {
+                terrain[i] = Terrain::River;
+            }
+        }
+        World::new(
+            32,
+            32,
+            terrarium_core::world::Layers {
+                elevation: vec![128; n],
+                moisture: vec![128; n],
+                terrain,
+                resource: vec![Resource::None; n],
+                amount: vec![0; n],
+                wood: vec![0; n],
+            },
+        )
+        .unwrap()
+    }
+
+    /// The tiles a pile with its foot at `p` covers: a tile wide, a tile
+    /// tall above its foot.
+    fn under(p: Vec2) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        for x in [p.x - 0.45, p.x + 0.45] {
+            for y in [p.y - 0.95, p.y - 0.05] {
+                out.push((x.floor() as i32, y.floor() as i32));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn camp_piles_stand_on_land_beside_a_river() {
+        for river in [vec![17], vec![15], vec![15, 17]] {
+            let w = world(&river);
+            let camp = w.idx(16, 16) as u32;
+            for p in pile_spots(&w, camp) {
+                for (x, y) in under(p) {
+                    let t = w.terrain(x as u32, y as u32);
+                    assert!(
+                        !t.is_water(),
+                        "river at {river:?}: a pile at {p:?} hangs over {t:?} at ({x}, {y})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn on_open_ground_the_piles_are_centered_on_the_fire() {
+        let w = world(&[]);
+        let camp = w.idx(16, 16) as u32;
+        let [a, b, c] = pile_spots(&w, camp);
+        assert!((b.x - 16.5).abs() < 1e-4, "the middle pile at {b:?}");
+        assert!((a.x + c.x - 33.0).abs() < 1e-4, "{a:?} and {c:?}");
+        assert!(a.x < b.x && b.x < c.x);
+        assert!(a.y == b.y && b.y == c.y && b.y < 17.0, "behind the fire");
     }
 }

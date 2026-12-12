@@ -1653,6 +1653,26 @@ mod tests {
     }
 
     #[test]
+    fn a_notch_in_the_back_of_a_ledge_casts_no_side_shadow() {
+        // Higher ground to the south, its back edge facing north, with a
+        // one-tile notch of low ground cut into it at (2, 2). Seen from
+        // above, a back edge shows no face, so the notch's sides cast no
+        // shadow either: alone on plain ground it read as a smudge or a
+        // post.
+        for season in [Season::Summer, Season::Winter] {
+            let rows = vec!["......"; 5];
+            let m = map(&rows, &["000000", "000000", "110111", "111111", "111111"]);
+            let c = bake_ground(&m, season, 2);
+            let plain = luma(c.rgb(40, 8));
+            let dark = (34..46)
+                .flat_map(|y| (34..46).map(move |x| (x, y)))
+                .filter(|&(x, y)| luma(c.rgb(x, y)) < 0.93 * plain)
+                .count();
+            assert!(dark <= 10, "{season:?}: {dark} shaded texels in the notch");
+        }
+    }
+
+    #[test]
     fn canopies_sway_one_pixel_out_of_step() {
         let mut apart = 0;
         for i in 0..2000 {

@@ -695,4 +695,66 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn sites_keep_a_tile_clear_of_water_and_bridges() {
+        // A river runs north to south two tiles east of the camp, with a
+        // bridge: nothing may stand right against it, or its sprite hangs
+        // out over the water.
+        let n = 64 * 64;
+        let mut terrain = vec![Terrain::Grass; n];
+        for y in 0..64 {
+            terrain[y * 64 + 35] = Terrain::River;
+        }
+        let w = World::new(
+            64,
+            64,
+            crate::world::Layers {
+                elevation: vec![128; n],
+                moisture: vec![128; n],
+                terrain,
+                resource: vec![Resource::None; n],
+                amount: vec![0; n],
+                wood: vec![0; n],
+            },
+        )
+        .unwrap();
+        let camp = Camp::new(w.idx(33, 32) as u32);
+        let cfg = crate::config::SimConfig::embedded().unwrap().buildings;
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let mut buildings: Vec<Building> = Vec::new();
+        let kinds = [
+            BuildingKind::Hut,
+            BuildingKind::Well,
+            BuildingKind::Hut,
+            BuildingKind::Farm,
+            BuildingKind::Storehouse,
+            BuildingKind::Hut,
+            BuildingKind::Hut,
+            BuildingKind::Well,
+        ];
+        for (id, kind) in kinds.into_iter().enumerate() {
+            let t = find_site(&w, &camp, &buildings, kind, &cfg, &mut pf)
+                .unwrap_or_else(|| panic!("no site for {kind:?}"));
+            for r in around(&w, kind, t) {
+                let i = r as usize;
+                assert!(
+                    !w.terrain_at(i).is_water() && w.crossing_at(i) == 0,
+                    "{kind:?} at {:?} stands against {:?} at {:?}",
+                    w.xy(t as usize),
+                    w.terrain_at(i),
+                    w.xy(i)
+                );
+            }
+            buildings.push(Building {
+                id: id as u32,
+                kind,
+                tile: t,
+                progress: 0,
+                required: 1,
+                capacity: 2,
+                residents: vec![],
+            });
+        }
+    }
 }

@@ -7,29 +7,59 @@
 //! ledges only on ramps), stepping edge to edge. Buildings are
 //! joined nearest-first, in tile order on ties, and tiles already worn cost
 //! less, so later routes merge into earlier ones like real desire lines.
+//!
+//! A route ends at the door: the open tiles just in front of a building
+//! (W1c). A building a route reaches stands on a worn yard, its whole
+//! footprint and that apron, so the house sits in the middle of its own
+//! trodden ground instead of beside a path that stops at one corner.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use terrarium_core::World;
+use terrarium_core::camp::BuildingKind;
 use terrarium_core::path::{passable, tile_cost};
 
 /// Walking a worn tile costs this many tenths of walking it fresh.
 const WORN_TENTHS: u32 = 6;
 
-/// The worn path tiles (one flag per world tile) joining `camp` to each of
-/// `buildings`, edge to edge and never on water. A building no route
-/// reaches (or none within `max_nodes` searched tiles) gets no path.
-pub fn worn_paths(world: &World, camp: u32, buildings: &[u32], max_nodes: u32) -> Vec<bool> {
+/// The open tiles just in front of a building of `kind` at `tile` (its
+/// south-west corner): the row below its footprint, where its door opens.
+pub fn front(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
+    let _ = (world, kind, tile);
+    todo!("W1c: the tiles before the door")
+}
+
+/// A building's worn yard: its footprint (off the water) and the open
+/// tiles in front of it.
+pub fn yard(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
+    let _ = (world, kind, tile);
+    todo!("W1c: the yard under and before a house")
+}
+
+/// The worn path tiles (one flag per world tile) joining `camp` to the door
+/// of each of `buildings` (kind and south-west tile), edge to edge and
+/// never on water, and the yard of each building a route reaches. A
+/// building no route reaches (or none within `max_nodes` searched tiles)
+/// gets no path and no yard.
+pub fn worn_paths(
+    world: &World,
+    camp: u32,
+    buildings: &[(BuildingKind, u32)],
+    max_nodes: u32,
+) -> Vec<bool> {
     let mut on = vec![false; world.len()];
     let w = world.width();
     let dist = |t: u32| (t % w).abs_diff(camp % w) + (t / w).abs_diff(camp / w);
-    let mut order: Vec<u32> = buildings.to_vec();
-    order.sort_by_key(|&t| (dist(t), t));
-    order.dedup();
-    for b in order {
-        if let Some(route) = route(world, &on, camp, b, max_nodes) {
-            for t in route {
+    let mut order: Vec<(BuildingKind, u32)> = buildings.to_vec();
+    order.sort_by_key(|&(_, t)| (dist(t), t));
+    order.dedup_by_key(|&mut (_, t)| t);
+    for (kind, b) in order {
+        let mut doors = front(world, kind, b);
+        doors.sort_by_key(|&t| (dist(t), t));
+        let to = doors.first().copied().unwrap_or(b);
+        if let Some(route) = route(world, &on, camp, to, max_nodes) {
+            for t in route.into_iter().chain(yard(world, kind, b)) {
                 on[t as usize] = true;
             }
         }
@@ -135,8 +165,14 @@ impl WornPaths {
     }
 
     /// Finds the paths again if the town changed; true if it did.
-    pub fn update(&mut self, world: &World, camp: u32, buildings: &[u32], max_nodes: u32) -> bool {
-        let mut tiles = buildings.to_vec();
+    pub fn update(
+        &mut self,
+        world: &World,
+        camp: u32,
+        buildings: &[(BuildingKind, u32)],
+        max_nodes: u32,
+    ) -> bool {
+        let mut tiles: Vec<u32> = buildings.iter().map(|&(_, t)| t).collect();
         tiles.sort_unstable();
         tiles.dedup();
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -164,8 +200,9 @@ mod tests {
         generate(3, &SimConfig::embedded().unwrap().worldgen).unwrap()
     }
 
-    /// A camp on open grass near the middle and five grass tiles around it.
-    fn town(w: &World) -> (u32, Vec<u32>) {
+    /// A camp on open grass near the middle and five wells (one tile each)
+    /// on open land around it.
+    fn town(w: &World) -> (u32, Vec<(BuildingKind, u32)>) {
         let (cx, cy) = (w.width() / 2, w.height() / 2);
         let grass = |x: u32, y: u32| w.terrain(x, y) == Terrain::Grass;
         let mut around = (0..40u32)
@@ -177,7 +214,7 @@ mod tests {
         for (dx, dy) in [(9i32, 2i32), (-7, 6), (3, -11), (-12, -4), (14, 12)] {
             let (bx, by) = ((x as i32 + dx) as u32, (y as i32 + dy) as u32);
             if passable(w, w.idx(bx, by) as u32) {
-                buildings.push(w.idx(bx, by) as u32);
+                buildings.push((BuildingKind::Well, w.idx(bx, by) as u32));
             }
         }
         assert!(buildings.len() >= 3, "too few buildings on land");
@@ -207,7 +244,7 @@ mod tests {
         let on = worn_paths(&w, camp, &buildings, 20_000);
         assert!(on[camp as usize], "the camp is on the path");
         let reach = joined(&w, &on, camp);
-        for &b in &buildings {
+        for &(_, b) in &buildings {
             assert!(
                 reach[b as usize],
                 "building at {b} is not joined edge to edge"
@@ -239,7 +276,7 @@ mod tests {
             .find(|&i| w.terrain_at(i) == Terrain::DeepWater)
             .unwrap() as u32;
         let base = worn_paths(&w, camp, &buildings, 20_000);
-        buildings.push(sea);
+        buildings.push((BuildingKind::Well, sea));
         assert_eq!(base, worn_paths(&w, camp, &buildings, 20_000));
         // No town at all: no paths.
         let none = worn_paths(&w, camp, &[], 20_000);
@@ -270,7 +307,11 @@ mod tests {
         let w = world();
         let (camp, buildings) = town(&w);
         let on = worn_paths(&w, camp, &buildings, 20_000);
-        let ends: Vec<u32> = buildings.iter().copied().chain([camp]).collect();
+        let ends: Vec<u32> = buildings
+            .iter()
+            .flat_map(|&(k, b)| yard(&w, k, b))
+            .chain([camp])
+            .collect();
         for i in (0..w.len()).filter(|&i| on[i] && !ends.contains(&(i as u32))) {
             assert!(
                 w.object_at(i).is_none(),
@@ -291,12 +332,70 @@ mod tests {
                 }
             }
         }
-        for &b in &buildings {
+        for &(_, b) in &buildings {
             assert!(
                 seen[b as usize],
                 "building at {:?} is joined only over a ledge or river",
                 w.xy(b as usize)
             );
         }
+    }
+
+    /// A 64 x 64 world of open grass.
+    fn meadow() -> World {
+        let n = 64 * 64;
+        World::new(
+            64,
+            64,
+            terrarium_core::world::Layers {
+                elevation: vec![128; n],
+                moisture: vec![128; n],
+                terrain: vec![Terrain::Grass; n],
+                resource: vec![terrarium_core::Resource::None; n],
+                amount: vec![0; n],
+                wood: vec![0; n],
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_reached_house_stands_on_a_worn_yard_with_an_apron_before_its_door() {
+        let w = meadow();
+        let camp = w.idx(20, 34) as u32;
+        // A hut whose south-west tile is (30, 32): it stands on (30..=31,
+        // 31..=32), and its door opens onto (30..=31, 33).
+        let hut = w.idx(30, 32) as u32;
+        let well = w.idx(24, 40) as u32;
+        let on = worn_paths(
+            &w,
+            camp,
+            &[(BuildingKind::Hut, hut), (BuildingKind::Well, well)],
+            20_000,
+        );
+        let worn = |x: u32, y: u32| on[w.idx(x, y)];
+        for (x, y) in [(30, 31), (31, 31), (30, 32), (31, 32)] {
+            assert!(worn(x, y), "no yard under the hut at ({x}, {y})");
+        }
+        for (x, y) in [(30, 33), (31, 33)] {
+            assert!(worn(x, y), "no apron before the door at ({x}, {y})");
+        }
+        // Nothing behind the house: the way in is at the front.
+        for (x, y) in [(29, 30), (30, 30), (31, 30), (32, 30)] {
+            assert!(!worn(x, y), "a path behind the hut at ({x}, {y})");
+        }
+        // The well: its own tile and the one before it.
+        assert!(worn(24, 40) && worn(24, 41), "no yard at the well");
+        let reach = joined(&w, &on, camp);
+        assert!(
+            reach[w.idx(30, 33)] && reach[w.idx(31, 33)],
+            "the apron is not joined"
+        );
+        let at = |x: u32, y: u32| w.idx(x, y) as u32;
+        assert_eq!(
+            front(&w, BuildingKind::Hut, hut),
+            vec![at(30, 33), at(31, 33)]
+        );
+        assert_eq!(front(&w, BuildingKind::Well, well), vec![at(24, 41)]);
     }
 }

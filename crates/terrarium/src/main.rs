@@ -873,7 +873,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             } else {
                 BAKES_PER_FRAME
             };
-            let built: Vec<u32> = sim.buildings.iter().map(|b| b.tile).collect();
+            let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
             worn.update(&sim.world, sim.camp.tile, &built, ground_rules.path_nodes);
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);

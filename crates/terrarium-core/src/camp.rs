@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::{BuildingConfig, BuildingCost};
-use crate::path::Pathfinder;
+use crate::path::{Pathfinder, passable};
 use crate::rng::SplitMix64;
 use crate::terrain::{Resource, Terrain};
 use crate::villager::{Good, Villager};
@@ -175,7 +175,7 @@ pub fn choose_camp_site(world: &World, rng: &mut SplitMix64) -> u32 {
     let mut best: Option<(u32, u32)> = None;
     for _ in 0..400 {
         let t = rng.below(n);
-        if world.terrain_at(t as usize) != Terrain::Grass {
+        if world.terrain_at(t as usize) != Terrain::Grass || world.crossing_at(t as usize) != 0 {
             continue;
         }
         let berries = count(t, 10, &|i| world.resource_at(i) == Resource::Berries);
@@ -205,9 +205,17 @@ fn tile_ok_for_camp(world: &World, i: usize) -> bool {
     )
 }
 
+/// Open grass or sand, clear of anything standing there, not the end of a
+/// ramp or bridge, and with a tile beside it on its level to work from.
 fn buildable(world: &World, t: u32) -> bool {
-    matches!(world.terrain_at(t as usize), Terrain::Grass | Terrain::Sand)
-        && world.resource_at(t as usize) == Resource::None
+    let i = t as usize;
+    matches!(world.terrain_at(i), Terrain::Grass | Terrain::Sand)
+        && world.resource_at(i) == Resource::None
+        && world.object_at(i).is_none()
+        && world.crossing_at(i) == 0
+        && neighbors8(world, t)
+            .into_iter()
+            .any(|n| passable(world, n) && world.level_at(n as usize) == world.level_at(i))
 }
 
 /// A tile a farm can till: open grass.

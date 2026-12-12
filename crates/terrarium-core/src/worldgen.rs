@@ -59,7 +59,7 @@ pub fn generate(seed: u64, cfg: &WorldGenConfig) -> Result<World, WorldError> {
         })
         .collect();
 
-    World::new(
+    let mut world = World::new(
         w,
         h,
         Layers {
@@ -70,7 +70,9 @@ pub fn generate(seed: u64, cfg: &WorldGenConfig) -> Result<World, WorldError> {
             amount,
             wood,
         },
-    )
+    )?;
+    world.clear_the_way();
+    Ok(world)
 }
 
 /// Fractal Brownian motion normalized to 0.0..=1.0.

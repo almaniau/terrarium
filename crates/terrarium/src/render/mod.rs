@@ -5,5 +5,6 @@ pub mod ground;
 pub mod lod;
 pub mod paint;
 pub mod paths;
+pub mod trees;
 
 pub use chunks::{ChunkCache, MapView};

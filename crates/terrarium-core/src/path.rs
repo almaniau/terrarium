@@ -4,9 +4,13 @@
 //! Determinism rules:
 //! - Budgets are counted (requests per tick, nodes per search), never timed.
 //! - Every accepted request completes in its tick, and the cache returns the
-//!   exact path a fresh search would, so the cache only changes speed. That
-//!   holds because move costs never change in M2 (grass and forest cost the
-//!   same; water never changes). Terraforming (M3) must call `invalidate`.
+//!   exact path a fresh search would, so the cache only changes speed. The
+//!   cache is dropped whenever the world's `passage_rev` moves (a tree
+//!   felled, a building placed, the land reshaped), so it never returns a
+//!   way that has since opened or closed.
+//! - Searches for a goal on another walk component than the start fail at
+//!   once: components are labeled per `passage_rev`, and a search across
+//!   them could only fail, so this changes speed, never a result.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -26,16 +30,48 @@ pub fn tile_cost(t: Terrain) -> Option<u32> {
     }
 }
 
+/// A tile a villager can stand on: dry land or a bridge, with nothing
+/// standing on it (no tree, boulder, bush, or building).
 pub fn passable(world: &World, idx: u32) -> bool {
-    tile_cost(world.terrain_at(idx as usize)).is_some()
+    let i = idx as usize;
+    let t = world.terrain_at(i);
+    tile_cost(t).is_some()
+        && (t != Terrain::River || world.bridge_at(i))
+        && world.object_at(i).is_none()
 }
 
-/// Cost of stepping from `from` into the adjacent `to`.
+/// Cost of stepping from `from` into the adjacent `to`, or None if the step
+/// is not allowed: `to` must be open, the land must allow it (ramps,
+/// bridges, level diagonals), and a diagonal step never cuts the corner of
+/// anything that blocks.
 pub fn step_cost(world: &World, from: u32, to: u32) -> Option<u32> {
-    let c = tile_cost(world.terrain_at(to as usize))?;
+    if !passable(world, to) || !world.step_ok(from as usize, to as usize) {
+        return None;
+    }
+    let ti = to as usize;
+    let c = if world.bridge_at(ti) {
+        tile_cost(Terrain::Grass)?
+    } else {
+        tile_cost(world.terrain_at(ti))?
+    };
     let w = world.width();
     let diagonal = from % w != to % w && from / w != to / w;
+    if diagonal {
+        let (side_a, side_b) = ((from / w) * w + to % w, (to / w) * w + from % w);
+        if !passable(world, side_a) || !passable(world, side_b) {
+            return None;
+        }
+    }
     Some(if diagonal { c * 14 / 10 } else { c })
+}
+
+/// `tile` is a place to stand and work at `object`: one of the 8 around
+/// it, open, and on the object's level.
+pub fn beside(world: &World, tile: u32, object: u32) -> bool {
+    let ((tx, ty), (ox, oy)) = (world.xy(tile as usize), world.xy(object as usize));
+    tx.abs_diff(ox).max(ty.abs_diff(oy)) == 1
+        && passable(world, tile)
+        && world.level_at(tile as usize) == world.level_at(object as usize)
 }
 
 /// Admissible octile heuristic for minimum tile cost 10.
@@ -63,7 +99,47 @@ pub struct Pathfinder {
     cache: HashMap<(u32, u32), Vec<u32>>,
     cache_order: VecDeque<(u32, u32)>,
     cache_cap: usize,
+    /// The world's `passage_rev` the cache was filled under.
+    rev: u64,
+    /// Walk component of every passable tile (`NO_LABEL` otherwise), and
+    /// the `passage_rev` it was labeled under.
+    label: Vec<u32>,
+    label_rev: Option<u64>,
     pub stats: PathStats,
+}
+
+/// Where a search ends.
+#[derive(Clone, Copy)]
+enum Goal {
+    At(u32),
+    /// Any tile `beside` this object.
+    Beside(u32),
+}
+
+/// Marks a cache key as a `Beside` search.
+const BESIDE_KEY: u32 = 1 << 31;
+/// The label of a tile nobody can stand on.
+const NO_LABEL: u32 = u32::MAX;
+/// Fixed neighbor order: N, E, S, W, NE, SE, SW, NW.
+const DIRS: [(i32, i32); 8] = [
+    (0, -1),
+    (1, 0),
+    (0, 1),
+    (-1, 0),
+    (1, -1),
+    (1, 1),
+    (-1, 1),
+    (-1, -1),
+];
+
+/// The in-bounds neighbors of `node` in `DIRS` order.
+fn around(world: &World, node: u32) -> impl Iterator<Item = u32> + use<> {
+    let (w, h) = (world.width() as i32, world.height() as i32);
+    let (x, y) = ((node % w as u32) as i32, (node / w as u32) as i32);
+    DIRS.into_iter().filter_map(move |(dx, dy)| {
+        let (nx, ny) = (x + dx, y + dy);
+        (nx >= 0 && ny >= 0 && nx < w && ny < h).then_some((ny * w + nx) as u32)
+    })
 }
 
 impl Pathfinder {
@@ -78,6 +154,9 @@ impl Pathfinder {
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             cache_cap,
+            rev: 0,
+            label: Vec::new(),
+            label_rev: None,
             stats: PathStats::default(),
         }
     }
@@ -97,17 +176,101 @@ impl Pathfinder {
             self.stats.failures += 1;
             return None;
         }
-        if let Some(p) = self.cache.get(&(from, to)) {
+        self.cached_search(world, from, Goal::At(to), (from, to), max_nodes)
+    }
+
+    /// Path from `from` to a tile beside `object` (8 around it, on its
+    /// level, open to walking): where a villager stands to chop, pick,
+    /// build, or knock. `Some(empty)` if already beside it.
+    pub fn find_beside(
+        &mut self,
+        world: &World,
+        from: u32,
+        object: u32,
+        max_nodes: u32,
+    ) -> Option<Vec<u32>> {
+        if beside(world, from, object) {
+            return Some(Vec::new());
+        }
+        let key = (from, object | BESIDE_KEY);
+        self.cached_search(world, from, Goal::Beside(object), key, max_nodes)
+    }
+
+    fn cached_search(
+        &mut self,
+        world: &World,
+        from: u32,
+        goal: Goal,
+        key: (u32, u32),
+        max_nodes: u32,
+    ) -> Option<Vec<u32>> {
+        if world.passage_rev() != self.rev {
+            self.invalidate();
+            self.rev = world.passage_rev();
+        }
+        if let Some(p) = self.cache.get(&key) {
             self.stats.cache_hits += 1;
             return Some(p.clone());
         }
         self.stats.searches += 1;
-        let result = self.search(world, from, to, max_nodes);
+        let result = if self.apart(world, from, goal) {
+            None
+        } else {
+            self.search(world, from, goal, max_nodes)
+        };
         match &result {
-            Some(p) => self.remember(from, to, p.clone()),
+            Some(p) => self.remember(key.0, key.1, p.clone()),
             None => self.stats.failures += 1,
         }
         result
+    }
+
+    /// `from` stands on open ground and no goal tile shares its walk
+    /// component, so no search could get there. Labels are rebuilt the
+    /// first time they are asked for after the way changes.
+    fn apart(&mut self, world: &World, from: u32, goal: Goal) -> bool {
+        if self.label_rev != Some(world.passage_rev()) {
+            self.relabel(world);
+            self.label_rev = Some(world.passage_rev());
+        }
+        let home = self.label[from as usize];
+        if home == NO_LABEL {
+            // Starting off the open ground (where a tree just grew):
+            // leave it to the search.
+            return false;
+        }
+        match goal {
+            Goal::At(to) => self.label[to as usize] != home,
+            Goal::Beside(o) => {
+                !around(world, o).any(|t| self.label[t as usize] == home && beside(world, t, o))
+            }
+        }
+    }
+
+    /// Label every passable tile with its walk component. Steps between
+    /// passable tiles go both ways, so these are true components.
+    fn relabel(&mut self, world: &World) {
+        let n = world.len();
+        self.label.clear();
+        self.label.resize(n, NO_LABEL);
+        let mut stack = Vec::new();
+        let mut next = 0u32;
+        for s in 0..n as u32 {
+            if self.label[s as usize] != NO_LABEL || !passable(world, s) {
+                continue;
+            }
+            self.label[s as usize] = next;
+            stack.push(s);
+            while let Some(node) = stack.pop() {
+                for nb in around(world, node) {
+                    if self.label[nb as usize] == NO_LABEL && step_cost(world, node, nb).is_some() {
+                        self.label[nb as usize] = next;
+                        stack.push(nb);
+                    }
+                }
+            }
+            next += 1;
+        }
     }
 
     fn remember(&mut self, from: u32, to: u32, path: Vec<u32>) {
@@ -124,7 +287,18 @@ impl Pathfinder {
         }
     }
 
-    fn search(&mut self, world: &World, from: u32, to: u32, max_nodes: u32) -> Option<Vec<u32>> {
+    fn search(&mut self, world: &World, from: u32, goal: Goal, max_nodes: u32) -> Option<Vec<u32>> {
+        let w = world.width();
+        // Admissible: a tile beside the object is at most one diagonal step
+        // (14) nearer than the object itself.
+        let h = |n: u32| match goal {
+            Goal::At(to) => heuristic(w, n, to),
+            Goal::Beside(o) => heuristic(w, n, o).saturating_sub(14),
+        };
+        let done = |n: u32| match goal {
+            Goal::At(to) => n == to,
+            Goal::Beside(o) => beside(world, n, o),
+        };
         self.current = self.current.wrapping_add(1);
         if self.current == 0 {
             // Stamp wrapped: reset so stale stamps cannot alias.
@@ -133,12 +307,10 @@ impl Pathfinder {
             self.current = 1;
         }
         let cur = self.current;
-        let w = world.width();
-        let h = world.height();
         self.heap.clear();
         self.g[from as usize] = 0;
         self.stamp[from as usize] = cur;
-        self.heap.push(Reverse((heuristic(w, from, to), 0, from)));
+        self.heap.push(Reverse((h(from), 0, from)));
         let mut expanded = 0u32;
 
         while let Some(Reverse((_, g, node))) = self.heap.pop() {
@@ -146,40 +318,16 @@ impl Pathfinder {
                 continue;
             }
             self.closed[node as usize] = cur;
-            if node == to {
-                return Some(self.reconstruct(from, to));
+            if done(node) {
+                return Some(self.reconstruct(from, node));
             }
             expanded += 1;
             self.stats.nodes_expanded += 1;
             if expanded > max_nodes {
                 return None;
             }
-            let (x, y) = (node % w, node / w);
-            // Fixed neighbor order: N, E, S, W, NE, SE, SW, NW.
-            const DIRS: [(i32, i32); 8] = [
-                (0, -1),
-                (1, 0),
-                (0, 1),
-                (-1, 0),
-                (1, -1),
-                (1, 1),
-                (-1, 1),
-                (-1, -1),
-            ];
-            for (dx, dy) in DIRS {
-                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
-                    continue;
-                }
-                let nb = ny as u32 * w + nx as u32;
-                if dx != 0 && dy != 0 {
-                    // No corner cutting past impassable tiles.
-                    let side_a = y * w + nx as u32;
-                    let side_b = ny as u32 * w + x;
-                    if !passable(world, side_a) || !passable(world, side_b) {
-                        continue;
-                    }
-                }
+            for nb in around(world, node) {
+                // Also refuses corner cutting past anything that blocks.
                 let Some(c) = step_cost(world, node, nb) else {
                     continue;
                 };
@@ -189,7 +337,7 @@ impl Pathfinder {
                     self.stamp[i] = cur;
                     self.g[i] = ng;
                     self.parent[i] = node;
-                    self.heap.push(Reverse((ng + heuristic(w, nb, to), ng, nb)));
+                    self.heap.push(Reverse((ng + h(nb), ng, nb)));
                 }
             }
         }
@@ -233,6 +381,37 @@ mod tests {
         let d = pf.find(&w, from, w.idx(5, 5) as u32, 10_000).unwrap();
         assert_eq!(d.len(), 5);
         assert_eq!(cost_of(&w, from, &d), 70);
+    }
+
+    #[test]
+    fn a_goal_walled_off_fails_without_searching() {
+        let mut w = flat(32, 32);
+        // A pond ring around (20, 20).
+        for y in 17..=23 {
+            for x in 17..=23 {
+                if x == 17 || x == 23 || y == 17 || y == 23 {
+                    let i = w.idx(x, y);
+                    w.set_terrain(i, Terrain::ShallowWater);
+                }
+            }
+        }
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let from = w.idx(2, 2) as u32;
+        assert!(pf.find(&w, from, w.idx(20, 20) as u32, 1_000_000).is_none());
+        assert!(
+            pf.find_beside(&w, from, w.idx(20, 20) as u32, 1_000_000)
+                .is_none()
+        );
+        assert_eq!(pf.stats.nodes_expanded, 0, "no search ran");
+        assert_eq!(pf.stats.failures, 2);
+        // Inside the ring it still finds its way.
+        let inside = w.idx(19, 19) as u32;
+        assert!(pf.find(&w, inside, w.idx(21, 21) as u32, 10_000).is_some());
+        // Drain one tile of the ring and the way opens.
+        let gap = w.idx(23, 20);
+        w.set_terrain(gap, Terrain::Grass);
+        w.refresh_passage();
+        assert!(pf.find(&w, from, w.idx(20, 20) as u32, 1_000_000).is_some());
     }
 
     #[test]
@@ -305,5 +484,88 @@ mod tests {
             .unwrap();
         // Must step S then E (or similar), never the diagonal past water.
         assert_eq!(p.len(), 2);
+    }
+
+    fn chebyshev(w: &World, a: u32, b: u32) -> u32 {
+        let ((ax, ay), (bx, by)) = (w.xy(a as usize), w.xy(b as usize));
+        ax.abs_diff(bx).max(ay.abs_diff(by))
+    }
+
+    #[test]
+    fn a_beside_path_ends_next_to_the_object() {
+        let mut w = flat(32, 32);
+        let hut = w.idx(10, 10) as u32;
+        w.set_structure(hut as usize, true);
+        let mut pf = Pathfinder::new(w.len(), 16);
+        let from = w.idx(2, 2) as u32;
+        assert!(
+            pf.find(&w, from, hut, 10_000).is_none(),
+            "nobody walks into the hut"
+        );
+        let p = pf.find_beside(&w, from, hut, 10_000).unwrap();
+        let end = p[0];
+        assert_eq!(chebyshev(&w, end, hut), 1);
+        assert!(p.iter().all(|&t| passable(&w, t)));
+        // The shortest way there: 7 diagonal steps to (9, 9).
+        assert_eq!(p.len(), 7);
+        let near = w.idx(9, 10) as u32;
+        assert_eq!(pf.find_beside(&w, near, hut, 10_000), Some(Vec::new()));
+    }
+
+    #[test]
+    fn beside_means_on_the_same_level() {
+        // A shelf one level up east of x = 16; the object sits on its rim.
+        let n = 32 * 32;
+        let mut l = crate::world::Layers {
+            elevation: vec![150; n],
+            moisture: vec![128; n],
+            terrain: vec![Terrain::Grass; n],
+            resource: vec![crate::terrain::Resource::None; n],
+            amount: vec![0; n],
+            wood: vec![0; n],
+        };
+        for (i, e) in l.elevation.iter_mut().enumerate() {
+            if i % 32 >= 16 {
+                *e = 180;
+            }
+        }
+        let mut w = World::new(32, 32, l).unwrap();
+        let obj = w.idx(17, 5);
+        w.set_structure(obj, true);
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let p = pf
+            .find_beside(&w, w.idx(2, 5) as u32, obj as u32, 50_000)
+            .unwrap();
+        assert_eq!(w.level_at(p[0] as usize), w.level_at(obj));
+    }
+
+    #[test]
+    fn paths_go_around_what_stands_in_the_way() {
+        let mut w = flat(32, 32);
+        for y in 0..30 {
+            w.set_structure(w.idx(16, y), true);
+        }
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let p = pf
+            .find(&w, w.idx(2, 5) as u32, w.idx(30, 5) as u32, 10_000)
+            .unwrap();
+        assert!(p.iter().all(|&t| passable(&w, t)));
+        assert!(p.iter().any(|&t| t / 32 >= 30), "around the end of the row");
+    }
+
+    #[test]
+    fn the_path_cache_forgets_when_the_way_changes() {
+        let mut w = flat(32, 32);
+        for y in 0..30 {
+            w.set_structure(w.idx(16, y), true);
+        }
+        let (a, b) = (w.idx(2, 5) as u32, w.idx(30, 5) as u32);
+        let mut cached = Pathfinder::new(w.len(), 8);
+        let long = cached.find(&w, a, b, 10_000).unwrap();
+        w.set_structure(w.idx(16, 5), false);
+        let fresh = Pathfinder::new(w.len(), 0).find(&w, a, b, 10_000).unwrap();
+        let again = cached.find(&w, a, b, 10_000).unwrap();
+        assert!(fresh.len() < long.len());
+        assert_eq!(again, fresh, "the old way is forgotten");
     }
 }

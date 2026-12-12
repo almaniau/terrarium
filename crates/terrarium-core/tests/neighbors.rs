@@ -506,7 +506,10 @@ fn friendships_and_requests_survive_save_and_load() {
     let (mut s, r) = with_request(53, &cfg);
     s.visit(r.villager, &cfg);
     let bytes = save::encode(&s, 1_800_000_000).unwrap();
-    assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 8);
+    assert_eq!(
+        u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+        save::FORMAT_VERSION
+    );
     let back = save::decode(&bytes, &cfg).unwrap().sim;
     assert_eq!(back.neighbors, s.neighbors);
     assert_eq!(back.hash(), s.hash());
@@ -528,9 +531,12 @@ fn v7_saves_load_with_no_friendships_or_requests() {
     for v in &s.villagers {
         assert_eq!(s.personality(v.id), personality(42, v.id));
     }
-    // It now saves as v8 and comes back the same.
+    // It now saves as the current format and comes back the same.
     let again = save::encode(&s, loaded.saved_at_unix).unwrap();
-    assert_eq!(u32::from_le_bytes(again[4..8].try_into().unwrap()), 8);
+    assert_eq!(
+        u32::from_le_bytes(again[4..8].try_into().unwrap()),
+        save::FORMAT_VERSION
+    );
     assert_eq!(save::decode(&again, &cfg).unwrap().sim.hash(), s.hash());
 }
 
@@ -558,8 +564,10 @@ fn v8_saves_load_exactly() {
     let cfg = fast();
     let loaded = save::decode(V8_FIXTURE, &cfg).expect("v8 fixture must load");
     let s = &loaded.sim;
-    // Printed by examples/write_fixture.rs when the fixture was made.
-    assert_eq!(s.hash(), 0x4EE6_3B22_9343_3064);
+    // Printed by examples/write_fixture.rs when the fixture was made was
+    // 0x4EE6_3B22_9343_3064. The whole-sim hash moved in v9, which counts
+    // the cuts through the woods; the land did not.
+    assert_eq!(s.hash(), 0xF6A8_DCF2_9777_7C8D);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!((s.tick, loaded.saved_at_unix), (9500, 1_796_130_000));
     assert_eq!(
@@ -574,6 +582,12 @@ fn v8_saves_load_exactly() {
     );
     assert_eq!(s.neighbors.friendship(0).points, 10);
     assert_eq!(s.neighbors.friendship(0).last_visit_day, 20788);
+    // It now saves as v9 (the v8 body plus the cuts through the woods)
+    // and comes back the same.
     let again = save::encode(s, loaded.saved_at_unix).unwrap();
-    assert_eq!(again, V8_FIXTURE, "re-encoding is byte for byte");
+    assert_eq!(
+        u32::from_le_bytes(again[4..8].try_into().unwrap()),
+        save::FORMAT_VERSION
+    );
+    assert_eq!(save::decode(&again, &cfg).unwrap().sim.hash(), s.hash());
 }

@@ -12,7 +12,9 @@ use crate::art::book::{HEIGHT, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
 use crate::render::folk::{ART_PER_TILE, FEET, Folk};
-use crate::render::lod::{self, Tier};
+use crate::render::lod::{self, Level, Tier};
+use crate::render::paint::{self, Stand, TILE_PX};
+use crate::render::trees::TreeSprites;
 use terrarium_core::ai::Stage;
 use terrarium_core::neighbors::personality;
 
@@ -153,6 +155,8 @@ pub enum Thing {
     Camp,
     Building(usize),
     Villager(usize),
+    /// A tree sprite: an index into this frame's stands.
+    Tree(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -161,6 +165,25 @@ pub struct Drawn {
     pub base: f32,
     pub x: f32,
     pub thing: Thing,
+}
+
+/// Tree stand `i` in the depth order: it touches the ground at its foot.
+pub fn tree_drawn(i: usize, stand: &Stand) -> Drawn {
+    let t = TILE_PX as f32;
+    Drawn {
+        base: stand.foot.1 as f32 / t,
+        x: stand.foot.0 as f32 / t,
+        thing: Thing::Tree(i),
+    }
+}
+
+/// A sleeper beside their own hut is inside it, out of sight (`w` is the
+/// world's width in tiles).
+pub fn indoors(v: &Villager, buildings: &[Building], w: u32) -> bool {
+    let near = |a: u32, b: u32| (a % w).abs_diff(b % w) <= 1 && (a / w).abs_diff(b / w) <= 1;
+    v.sleeping
+        && v.home
+            .is_some_and(|h| buildings.iter().any(|b| b.id == h && near(b.tile, v.tile)))
 }
 
 /// Back to front: whatever stands further north (smaller base) is drawn
@@ -184,6 +207,8 @@ pub fn draw(
     selected: Selection,
     t: f64,
     folk: &mut Folk,
+    trees: &mut TreeSprites,
+    season: terrarium_core::time::Season,
 ) {
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
@@ -213,10 +238,24 @@ pub fn draw(
             });
         }
     }
+    // At full size the woods' trees are sprites, sorted with everyone else.
+    let stands: Vec<Stand> = if lod::chunk_level(cam.scale) == Level::Full {
+        trees.prepare(season);
+        paint::stands(
+            &sim.world,
+            min.x as i32 - 2,
+            min.y as i32 - 1,
+            max.x as i32 + 2,
+            max.y as i32 + 4,
+        )
+    } else {
+        Vec::new()
+    };
+    items.extend(stands.iter().enumerate().map(|(i, s)| tree_drawn(i, s)));
     let mut variants = vec![None; sim.villagers.len()];
     for (i, v) in sim.villagers.iter().enumerate() {
         let p = villager_pos(v, w, alpha);
-        if !visible(p, min, max) {
+        if !visible(p, min, max) || indoors(v, &sim.buildings, w) {
             continue;
         }
         let who = personality(sim.seed, v.id);
@@ -244,6 +283,7 @@ pub fn draw(
     for item in &items {
         match item.thing {
             Thing::Camp => draw_camp(sim, &Sprite::at(camp - 0.5, cam, screen), t),
+            Thing::Tree(i) => trees.draw(&stands[i], cam, screen),
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
                 let c = tile_center(b.tile, w);
@@ -623,5 +663,67 @@ mod tests {
         assert_eq!(pick_building(&sim, c + vec2(0.3, -0.4)), Some(7));
         assert_eq!(pick_building(&sim, c + vec2(1.0, 0.0)), None);
         assert_eq!(pick_building(&sim, vec2(-5.0, -5.0)), None);
+    }
+
+    #[test]
+    fn trees_take_their_place_in_the_depth_order() {
+        let st = crate::render::paint::Stand {
+            tile: 5 * 64 + 3,
+            look: 0,
+            foot: (3 * 16 + 8, 5 * 16 + 12),
+        };
+        let tree = tree_drawn(4, &st);
+        assert_eq!(tree.thing, Thing::Tree(4));
+        assert!((5.0..6.0).contains(&tree.base), "{}", tree.base);
+        let d = |base, thing| Drawn {
+            base,
+            x: 3.5,
+            thing,
+        };
+        let mut v = vec![d(5.9, Thing::Villager(1)), tree, d(5.3, Thing::Villager(0))];
+        depth_sort(&mut v);
+        let order: Vec<Thing> = v.iter().map(|d| d.thing).collect();
+        assert_eq!(
+            order,
+            [Thing::Villager(0), Thing::Tree(4), Thing::Villager(1)]
+        );
+    }
+
+    #[test]
+    fn sleepers_beside_their_own_hut_are_indoors() {
+        let cfg = SimConfig::embedded().unwrap();
+        let sim = SimState::new(42, &cfg).unwrap();
+        let mut v = sim.villagers[0].clone();
+        let t = sim.camp.tile + 3;
+        let hut = Building {
+            id: 7,
+            kind: BuildingKind::Hut,
+            tile: t,
+            progress: 10,
+            required: 10,
+            capacity: 2,
+            residents: vec![v.id],
+        };
+        v.home = Some(7);
+        v.tile = t + 1;
+        v.sleeping = true;
+        assert!(indoors(&v, std::slice::from_ref(&hut), sim.world.width()));
+        v.sleeping = false;
+        assert!(
+            !indoors(&v, std::slice::from_ref(&hut), sim.world.width()),
+            "awake, they are out"
+        );
+        v.sleeping = true;
+        v.tile = t + 5;
+        assert!(
+            !indoors(&v, std::slice::from_ref(&hut), sim.world.width()),
+            "asleep far from home"
+        );
+        v.home = None;
+        v.tile = t + 1;
+        assert!(
+            !indoors(&v, std::slice::from_ref(&hut), sim.world.width()),
+            "not their hut"
+        );
     }
 }

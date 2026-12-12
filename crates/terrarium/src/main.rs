@@ -469,6 +469,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let ground_rules = render::ground::GroundRules::embedded();
     let mut map = MapView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
+    let mut tree_sprites = render::trees::TreeSprites::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
     let mut overlay = DebugOverlay::new(0.0);
@@ -882,7 +883,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 villager: selected,
                 building: selected_building,
             };
-            entities::draw(&sim, &cfg, &view, screen, alpha, selection, t, &mut folk);
+            entities::draw(
+                &sim,
+                &cfg,
+                &view,
+                screen,
+                alpha,
+                selection,
+                t,
+                &mut folk,
+                &mut tree_sprites,
+                cal.season,
+            );
             targeting::draw_effects(&sim, &view, screen);
 
             let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;

@@ -567,8 +567,9 @@ fn v7_saves_load_exactly() {
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made was
     // 0x68A9_40FC_F7FC_D782. The whole-sim hash moved in v8, which adds
-    // neighbors; the land did not.
-    assert_eq!(s.hash(), 0x6417_1C14_6D38_A128);
+    // neighbors, and again in v9, which counts the cuts through the woods;
+    // the land did not.
+    assert_eq!(s.hash(), 0xCFA1_EE9B_6FCE_4791);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!(s.tick, 9500);
     assert_eq!(loaded.saved_at_unix, 1_796_130_000);

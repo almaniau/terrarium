@@ -61,8 +61,19 @@ pub fn ping_pong(t: f32, speed: f32, len: f32) -> f32 {
 /// The frame of a looping animation `t` seconds in, where frame `i` shows
 /// for `durations_ms[i]` milliseconds (Aseprite's frame durations).
 pub fn frame_at(durations_ms: &[u32], t: f64) -> usize {
-    let _ = (durations_ms, t);
-    todo!()
+    let total: u64 = durations_ms.iter().map(|&d| u64::from(d)).sum();
+    if total == 0 {
+        return 0;
+    }
+    let ms = ((t * 1000.0).floor() as i64).rem_euclid(total as i64) as u64;
+    let mut end = 0;
+    for (i, &d) in durations_ms.iter().enumerate() {
+        end += u64::from(d);
+        if ms < end {
+            return i;
+        }
+    }
+    0
 }
 
 #[cfg(test)]

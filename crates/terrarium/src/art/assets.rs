@@ -110,6 +110,38 @@ impl Asset {
                 m.foot
             ));
         }
+        let n = m.frames.len();
+        if (!m.durations.is_empty() || !m.anims.is_empty()) && m.durations.len() != n {
+            return Err(format!(
+                "{file}.ron: {} durations for {n} frames",
+                m.durations.len()
+            ));
+        }
+        if let Some(i) = m.durations.iter().position(|&d| d == 0) {
+            return Err(format!(
+                "{file}.ron: frame {:?} shows for 0 ms",
+                m.frames[i]
+            ));
+        }
+        for a in &m.anims {
+            if a.from > a.to || a.to >= n {
+                return Err(format!(
+                    "{file}.ron: animation {:?} covers frames {} to {}, outside the {n} frames",
+                    a.name, a.from, a.to
+                ));
+            }
+            for (k, i) in (a.from..=a.to).enumerate() {
+                let want = anim_label(&a.name, k + 1);
+                if m.frames[i] != want {
+                    return Err(format!(
+                        "{file}.ron: animation {:?} frame {} is called {:?}, not {want:?}",
+                        a.name,
+                        k + 1,
+                        m.frames[i]
+                    ));
+                }
+            }
+        }
         let img = macroquad::texture::Image::from_file_with_format(png, None)
             .map_err(|e| format!("{file}.png: {e}"))?;
         let (iw, ih) = (i32::from(img.width), i32::from(img.height));
@@ -142,19 +174,26 @@ impl Asset {
 
     /// The named animation, its frames' layers drawn together.
     pub fn anim(&self, name: &str) -> Option<Animation> {
-        let _ = name;
-        todo!()
+        let &(_, from, to) = self.anims.iter().find(|a| a.0 == name)?;
+        Some(Animation {
+            frames: (from..=to).map(|f| flat(&self.cells(f))).collect(),
+            durations: self.durations[from..=to].to_vec(),
+            foot: self.foot,
+        })
     }
 
     /// The frame's layers, bottom first; `None` when the asset lacks it.
     pub fn frame(&self, label: &str) -> Option<Vec<Canvas>> {
-        let f = self.frames.iter().position(|x| x == label)? as i32;
+        let f = self.frames.iter().position(|x| x == label)?;
+        Some(self.cells(f))
+    }
+
+    /// The layers of frame `f` (in sheet order), bottom first.
+    fn cells(&self, f: usize) -> Vec<Canvas> {
         let (w, h) = self.size;
-        Some(
-            (0..self.layers.len() as i32)
-                .map(|l| self.sheet.crop(f * w, l * h, w, h))
-                .collect(),
-        )
+        (0..self.layers.len() as i32)
+            .map(|l| self.sheet.crop(f as i32 * w, l * h, w, h))
+            .collect()
     }
 
     /// The named layer of a frame.
@@ -220,19 +259,32 @@ impl Assets {
     /// The campfire burning: hand-drawn if its family has the animation,
     /// else the baked flame at `FIRE_MS` a frame.
     pub fn campfire(&self) -> Animation {
-        todo!()
+        let drawn = self.get("campfire").and_then(|a| a.anim("burn"));
+        drawn.unwrap_or_else(|| {
+            let frames: Vec<Canvas> = (0..buildings::FIRE_FRAMES)
+                .map(buildings::bake_campfire)
+                .collect();
+            let foot = (frames[0].w / 2, frames[0].h - 1);
+            Animation {
+                durations: vec![FIRE_MS; frames.len()],
+                frames,
+                foot,
+            }
+        })
     }
 
     /// Chimney smoke rising, if it is drawn: it has no bake.
     pub fn smoke(&self) -> Option<Animation> {
-        todo!()
+        self.get("smoke").and_then(|a| a.anim("rise"))
     }
 }
 
 /// How long each baked campfire frame shows: eight frames a second.
 pub const FIRE_MS: u32 = 125;
 /// The smoke's frame size and the texel that sits on the chimney.
+#[cfg_attr(not(test), allow(dead_code))]
 pub const SMOKE_SIZE: (i32, i32) = (10, 18);
+#[cfg_attr(not(test), allow(dead_code))]
 pub const SMOKE_FOOT: (i32, i32) = (4, 17);
 
 /// The animation a family plays, if it is animated.
@@ -262,7 +314,12 @@ macro_rules! family {
 
 /// Exported families, built into the game: (row, manifest, sheet). Add a
 /// line here after `scripts/import-art.ps1` makes a new family.
-const EMBEDDED: &[(&str, &str, &[u8])] = &[family!("hut", "hut"), family!("pine", "pine")];
+const EMBEDDED: &[(&str, &str, &[u8])] = &[
+    family!("hut", "hut"),
+    family!("pine", "pine"),
+    family!("campfire", "campfire"),
+    family!("smoke", "smoke"),
+];
 
 /// The game's art: every embedded family, read once.
 pub fn embedded() -> &'static Assets {
@@ -288,12 +345,15 @@ fn lower(x: impl std::fmt::Debug) -> String {
     format!("{x:?}").to_lowercase()
 }
 
-/// The rows that may be hand-drawn: building kinds, then tree species.
+/// The rows that may be hand-drawn starting from their bakes: building
+/// kinds, tree species, and the campfire. (Smoke has no bake: it is drawn
+/// from scratch in Aseprite.)
 pub fn families() -> Vec<String> {
     KINDS
         .iter()
         .map(|k| k.name().to_lowercase())
         .chain(kit::SPECIES.iter().map(|&s| lower(s)))
+        .chain(["campfire".to_string()])
         .collect()
 }
 

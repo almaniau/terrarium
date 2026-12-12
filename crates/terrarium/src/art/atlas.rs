@@ -13,7 +13,7 @@ use terrarium_core::villager::Good;
 use super::acts::{EMOTES, PROPS};
 use super::assets::{self, Assets};
 use super::book::{self, BODY_ROWS, HEAD_ROWS, HEIGHT, WIDTH};
-use super::buildings::{self, FIRE_FRAMES, PILE_LEVELS};
+use super::buildings::{self, PILE_LEVELS};
 use super::canvas::{Canvas, Rgb, hex};
 use super::kit::{SPECIES, STAGES, Stage, TREE_LOOKS, WOOD_SPECIES};
 use super::preview::save_png;
@@ -158,10 +158,24 @@ fn catalog(art: &Assets) -> Vec<Entry> {
             }
         }
     }
-    for f in 0..FIRE_FRAMES {
-        let c = buildings::bake_campfire(f);
-        let foot = bottom(&c);
-        push("campfire", format!("frame {}", f + 1), one(c), foot);
+    let fire = art.campfire();
+    for (i, c) in fire.frames.into_iter().enumerate() {
+        push(
+            "campfire",
+            assets::anim_label("burn", i + 1),
+            one(c),
+            fire.foot,
+        );
+    }
+    if let Some(smoke) = art.smoke() {
+        for (i, c) in smoke.frames.into_iter().enumerate() {
+            push(
+                "smoke",
+                assets::anim_label("rise", i + 1),
+                one(c),
+                smoke.foot,
+            );
+        }
     }
     for good in GOODS {
         let row = format!("{} pile", lower(good));
@@ -260,6 +274,20 @@ pub fn export_bakes(dir: &Path, rows: &[String]) -> Result<usize, String> {
                 save_png(&sub.join(format!("{i:02}-{name}.png")), layer)?;
             }
             written += 1;
+        }
+        if let Some(name) = assets::animation(row) {
+            // Only the campfire is an animated family with a bake.
+            let ms: Vec<String> = Assets::none()
+                .campfire()
+                .durations
+                .iter()
+                .map(u32::to_string)
+                .collect();
+            text.push_str(&format!(
+                "anim {name} 00 {:02} {}\n",
+                es.len() - 1,
+                ms.join(" ")
+            ));
         }
         let list = sub.join("frames.txt");
         std::fs::write(&list, text).map_err(|e| format!("{}: {e}", list.display()))?;

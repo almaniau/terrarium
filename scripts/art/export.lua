@@ -6,8 +6,11 @@
 --
 -- The sheet has one column per frame and one row per visible layer, bottom
 -- layer first, each cell the sprite's size (a cel past the canvas edge is
--- clipped). The manifest names the frames by their tags (one tag per frame,
--- one frame per tag), gives the foot from the one-texel slice "foot", and
+-- clipped). The manifest names the frames by their tags: a one-frame tag
+-- names its frame, and a tag over several frames is an animation whose
+-- frames are "<tag> 1", "<tag> 2", ... Every frame has exactly one tag. It
+-- lists each frame's duration in milliseconds and the animations, gives the
+-- foot from the one-texel slice "foot", and
 -- the FNV-1a hash of the source, so the game's tests notice a source edited
 -- without exporting. Hidden layers are left out (use them for reference).
 
@@ -51,16 +54,19 @@ if #layers == 0 then
   fail(src .. ": no visible layer")
 end
 
-local names = {}
+local names, anims = {}, {}
 for _, t in ipairs(spr.tags) do
   local a, b = t.fromFrame.frameNumber, t.toFrame.frameNumber
+  for f = a, b do
+    local name = (a == b) and t.name or (t.name .. " " .. (f - a + 1))
+    if names[f] then
+      fail(src .. ": frame " .. f .. " has two tags, \"" .. names[f] .. "\" and \"" .. t.name .. "\"")
+    end
+    names[f] = name
+  end
   if a ~= b then
-    fail(src .. ": tag \"" .. t.name .. "\" covers frames " .. a .. " to " .. b .. "; one frame each")
+    anims[#anims + 1] = { name = t.name, from = a - 1, to = b - 1 }
   end
-  if names[a] then
-    fail(src .. ": frame " .. a .. " has two tags, \"" .. names[a] .. "\" and \"" .. t.name .. "\"")
-  end
-  names[a] = t.name
 end
 for i = 1, #spr.frames do
   if not names[i] then
@@ -105,6 +111,14 @@ out:write("],\n    frames: [\n")
 for i = 1, #spr.frames do
   out:write("        " .. string.format("%q", names[i]) .. ",\n")
 end
-out:write("    ],\n)\n")
+out:write("    ],\n    durations: [")
+for i, fr in ipairs(spr.frames) do
+  out:write((i > 1 and ", " or "") .. math.floor(fr.duration * 1000 + 0.5))
+end
+out:write("],\n    anims: [")
+for i, a in ipairs(anims) do
+  out:write((i > 1 and ", " or "") .. string.format("(name: %q, from: %d, to: %d)", a.name, a.from, a.to))
+end
+out:write("],\n)\n")
 out:close()
 print("export-art: wrote " .. png .. " and " .. ron .. " (" .. #spr.frames .. " frames, " .. #layers .. " layers)")

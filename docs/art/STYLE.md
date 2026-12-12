@@ -346,3 +346,35 @@ Drawing only: the sim and the world hash are unchanged.
   land plus a flutter, so neighbors never move in step. Stumps stand still.
 
 ![W2a: the camp in summer (fruit trees with apples, saplings in the woods' gaps) and winter, then every tree at every stage and season](w2a.png)
+
+## Ground clutter (W2b)
+
+Small things on the ground, from the world, the worn paths, the camp, and
+the season (`render/clutter.rs`). Drawing only: the sim and the world hash
+are unchanged.
+
+- **Where.** Each tile's hash picks at most one thing and jitters it inside
+  the tile, so nothing lines up on a grid and no two bits touch. Clutter
+  keeps off worn paths, fields, and any tile with a tree, rock, bush, or
+  building. Calm ground: well under one bit per open tile.
+- **What.** Flower clusters of 2 to 5 blooms on grass and hills (a fifth of
+  them another kind), thickest within 12 tiles of camp
+  (`clutter::TOWN_RADIUS`); tall-grass tufts; reeds on banks; small rocks;
+  mushrooms in the woods; lily pads on still water by the shore.
+- **Seasons.** Flowers bloom in spring and summer, thin out in autumn, and
+  are gone in winter. Mushrooms peak in autumn and are gone in winter.
+  Lilies flower in spring and summer and leave with winter. Tufts and reeds
+  dry to straw in autumn and winter, fewer tufts in the snow. Winter rocks
+  wear a snow cap.
+- **Motion.** Flowers, tufts, and reeds sway: a still base with a top that
+  leans up to a texel in the same gust wave as the tree crowns
+  (`clutter::lean`), out of step with its neighbors. Rocks, mushrooms, and
+  lilies lie still and are baked into the ground.
+- **Sizes.** At full size swaying bits are sprites (at most
+  `clutter::SWAY_BUDGET`, 2000, in a frame); at half and quarter size they
+  are baked upright into the chunk; on the map there is none.
+- **Falling leaves.** In autumn a third of the full and young broadleaf
+  trees (never pines) drop a leaf now and then, which drifts down to the
+  tree's foot in orange, red, or gold.
+
+![W2b: the camp in summer and winter, then one shore in spring, summer, autumn, and winter (flowers, tufts, reeds, lilies, rocks, a falling leaf)](w2b.png)

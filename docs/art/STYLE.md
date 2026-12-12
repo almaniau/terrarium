@@ -360,5 +360,7 @@ Villagers must never melt into the land (`render/folk.rs`, `data/art/looks.ron`)
   within 24 delta E (CIE76) of any season's grass or tufts. Bram's shirt and
   swap 3 are now rust, and Tove's shirt and swap 6 navy. The colored dots
   that stand in for villagers far off follow the same rule.
+- **Idle bob.** On an out-breath the head and body dip one row together
+  over planted feet, so the head never comes loose from the shoulders.
 
 ![Readable villagers: before, after in summer, and after in winter at the start zoom, then the camp close up](folk-readable.png)

@@ -89,3 +89,29 @@ Commands and results:
 - Below: the camp close up at 48 px a tile.
 
 All game shots used a scratch `--save`.
+
+## Follow-up: the idle bob
+
+User report: "the idle on the villagers unattaches their head from their
+body, it should instead remain on the body but bob down instead."
+
+- **Cause.** An out-breath (`Pose::breath` = 1) lowered only the head one
+  row, over the top of the shirt, so the head moved on its own like a
+  bobblehead.
+- **Fix.** Head and body dip one row together, and the legs stay planted:
+  the body covers the top leg row. `Look::draw` does it for the atlas and
+  previews. `Folk` bakes an out-breath lower half for each walk frame
+  (8 parts a variant, up from 5) and picks it by the pose.
+
+| Test | RED | GREEN |
+|------|-----|-------|
+| `art::book::a_breath_lowers_head_and_body_one_row_and_the_feet_stay` (every look: rows 0 to 15 shift down one, top row empties, bottom row unchanged) | FAIL: "Pip at (1, 14)", the seam between head and body | PASS |
+| `render::folk::a_breath_dips_the_body_with_the_head_and_keeps_the_feet` (the baked lower half) | FAIL: slot not baked | PASS |
+| `render::folk::a_variant_is_baked_once` (now 8 parts, 16 with the elder) | FAIL: 5 != 8 | PASS |
+
+- RED: terrarium 338 passed, 3 failed.
+- GREEN: terrarium 341 passed and the workspace is green.
+- Clippy and fmt are clean.
+- Bench passes and the world hash is unchanged (0xB4D373D7222DCB84).
+- `a_town_fits_on_the_sheet` still passes with 500 villagers.
+

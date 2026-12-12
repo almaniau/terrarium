@@ -156,21 +156,26 @@ impl Folk {
                 return false;
             }
         }
-        for (leg, legs) in look.legs().iter().enumerate() {
-            let body = look.body();
-            let key = Key::Part(
-                v,
-                Part::Lower {
-                    leg: leg as u8,
-                    breath: false,
-                },
-            );
-            let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
-                body.draw(c, x, y, &pal);
-                legs.draw(c, x, y + BODY_ROWS, &pal);
-            });
-            if placed.is_none() {
-                return false;
+        // The out-breath frames first, so the standing walk frame 2 (checked
+        // above) is the last part baked.
+        for breath in [true, false] {
+            for (leg, legs) in look.legs().iter().enumerate() {
+                let body = look.body();
+                let key = Key::Part(
+                    v,
+                    Part::Lower {
+                        leg: leg as u8,
+                        breath,
+                    },
+                );
+                let dip = i32::from(breath);
+                let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
+                    legs.draw(c, x, y + BODY_ROWS, &pal);
+                    body.draw(c, x, y + dip, &pal);
+                });
+                if placed.is_none() {
+                    return false;
+                }
             }
         }
         true
@@ -210,9 +215,13 @@ impl Folk {
             .sheet
             .get(&Key::Part(v, Part::Head { blink: pose.blink }));
         let leg = pose.leg as u8;
-        let lower = self
-            .sheet
-            .get(&Key::Part(v, Part::Lower { leg, breath: false }));
+        let lower = self.sheet.get(&Key::Part(
+            v,
+            Part::Lower {
+                leg,
+                breath: pose.breath > 0,
+            },
+        ));
         let (Some(head), Some(lower)) = (head, lower) else {
             return;
         };

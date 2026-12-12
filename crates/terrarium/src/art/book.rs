@@ -121,7 +121,8 @@ impl Look {
             let leg = legs.get(pose.leg).unwrap_or(&legs[0]);
             leg.draw(c, x, y + HEAD_ROWS + BODY_ROWS, &pal);
         }
-        self.body().draw(c, x, y + HEAD_ROWS, &pal);
+        // On an out-breath head and body dip together; the feet stay.
+        self.body().draw(c, x, y + HEAD_ROWS + pose.breath, &pal);
         self.head(pose.blink).draw(c, x, y + pose.breath, &pal);
     }
 

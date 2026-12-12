@@ -8,11 +8,14 @@
 //! Still bits (rocks, mushrooms, lilies) are baked into the ground; bits
 //! that sway are sprites at full size and baked still when smaller.
 
+use macroquad::prelude::*;
+use terrarium_core::passage;
 use terrarium_core::time::Season;
 use terrarium_core::{Terrain, World};
 
-use crate::art::canvas::Canvas;
-use crate::art::kit::{Flower, Stage};
+use crate::art::canvas::{Canvas, hex};
+use crate::art::kit::{self, Flower, O, Stage, TREE_LOOKS};
+use crate::camera::Camera;
 use crate::render::paint::{Stand, TILE_PX};
 
 type Rgb = [u8; 3];
@@ -35,10 +38,35 @@ pub enum Kind {
     Lily,
 }
 
+/// Every kind, in atlas order (`Kind::index`).
+pub const KINDS: [Kind; 9] = [
+    Kind::Flower(Flower::Daisy),
+    Kind::Flower(Flower::Buttercup),
+    Kind::Flower(Flower::Bluebell),
+    Kind::Flower(Flower::Rose),
+    Kind::Tuft,
+    Kind::Reed,
+    Kind::Rock,
+    Kind::Mushroom,
+    Kind::Lily,
+];
+
+const BLOOMS: [Flower; 4] = [
+    Flower::Daisy,
+    Flower::Buttercup,
+    Flower::Bluebell,
+    Flower::Rose,
+];
+
 impl Kind {
     /// Tufts, reeds, and flowers stir in the wind; the rest lie still.
     pub fn sways(self) -> bool {
         matches!(self, Kind::Flower(_) | Kind::Tuft | Kind::Reed)
+    }
+
+    /// Where the kind sits in `KINDS`.
+    pub fn index(self) -> usize {
+        KINDS.iter().position(|&k| k == self).unwrap_or(0)
     }
 }
 
@@ -49,6 +77,44 @@ pub struct Bit {
     pub kind: Kind,
     pub foot: (i32, i32),
 }
+
+#[inline]
+fn mix(mut h: u32) -> u32 {
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb_352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846c_a68b);
+    h ^ (h >> 16)
+}
+
+fn water(t: Terrain) -> bool {
+    matches!(
+        t,
+        Terrain::ShallowWater | Terrain::DeepWater | Terrain::River
+    )
+}
+
+/// Chances per thousand tiles.
+fn flower_pm(season: Season, near_town: bool) -> u32 {
+    let base = if near_town { 200 } else { 30 };
+    match season {
+        Season::Spring | Season::Summer => base,
+        Season::Autumn => base * 3 / 10,
+        Season::Winter => 0,
+    }
+}
+
+fn mushroom_pm(season: Season) -> u32 {
+    match season {
+        Season::Spring => 30,
+        Season::Summer => 80,
+        Season::Autumn => 260,
+        Season::Winter => 0,
+    }
+}
+
+/// Bloom offsets in a cluster, two texels apart at least.
+const CLUSTER: [(i32, i32); 5] = [(0, 0), (3, 1), (-2, 2), (1, -2), (-3, -1)];
 
 /// The clutter on tiles `tx0..=tx1` x `ty0..=ty1` (clipped to the world),
 /// back to front. `paths` has one flag per tile (worn paths stay bare);
@@ -64,29 +130,324 @@ pub fn scatter(
     tx1: i32,
     ty1: i32,
 ) -> Vec<Bit> {
-    let _ = (world, paths, town, season, tx0, ty0, tx1, ty1);
-    todo!()
+    let (ww, wh) = (world.width() as i32, world.height() as i32);
+    let ts = TILE_PX as i32;
+    let camp = town.map(|c| world.xy(c as usize));
+    let mut out = Vec::new();
+    for ty in ty0.max(0)..=ty1.min(wh - 1) {
+        for tx in tx0.max(0)..=tx1.min(ww - 1) {
+            let i = world.idx(tx as u32, ty as u32);
+            let t = world.terrain_at(i);
+            if paths.get(i).copied().unwrap_or(false)
+                || world.object_at(i).is_some()
+                || matches!(t, Terrain::Farmland | Terrain::DeepWater | Terrain::River)
+            {
+                continue;
+            }
+            let r = mix(passage::tile_hash(tx as u32, ty as u32) ^ 0xc107_7e55);
+            let pm = |salt: u32| mix(r ^ salt) % 1000;
+            let spot = |salt: u32| {
+                let q = mix(r ^ salt);
+                (
+                    tx * ts + 3 + (q % 10) as i32,
+                    ty * ts + 4 + ((q >> 8) % 10) as i32,
+                )
+            };
+            let bit = |kind, foot| Bit {
+                tile: i as u32,
+                kind,
+                foot,
+            };
+            if t == Terrain::ShallowWater {
+                let by_land = world.neighbors4(i).any(|n| !water(world.terrain_at(n)));
+                if season != Season::Winter && by_land && pm(1) < 160 {
+                    out.push(bit(Kind::Lily, spot(11)));
+                }
+                continue;
+            }
+            let by_water = world.neighbors4(i).any(|n| water(world.terrain_at(n)));
+            let green = matches!(t, Terrain::Grass | Terrain::Hills | Terrain::Forest);
+            let near_town = camp.is_some_and(|(cx, cy)| {
+                (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= TOWN_RADIUS
+            });
+            if by_water && (green || t == Terrain::Sand) && pm(2) < 400 {
+                out.push(bit(Kind::Reed, spot(12)));
+            } else if t == Terrain::Forest && pm(3) < mushroom_pm(season) {
+                out.push(bit(Kind::Mushroom, spot(13)));
+            } else if matches!(t, Terrain::Grass | Terrain::Hills)
+                && pm(4) < flower_pm(season, near_town)
+            {
+                let q = mix(r ^ 14);
+                let kind = BLOOMS[(q % 4) as usize];
+                let n = 2 + ((q >> 4) % 4) as usize;
+                let (cx, cy) = (
+                    tx * ts + 4 + ((q >> 8) % 8) as i32,
+                    ty * ts + 4 + ((q >> 12) % 9) as i32,
+                );
+                for (k, &(dx, dy)) in CLUSTER.iter().take(n).enumerate() {
+                    // A fifth of the blooms are another kind.
+                    let other = mix(q ^ k as u32).is_multiple_of(5);
+                    let f = if other {
+                        BLOOMS[(mix(q ^ 0x99 ^ k as u32) % 4) as usize]
+                    } else {
+                        kind
+                    };
+                    out.push(bit(Kind::Flower(f), (cx + dx, cy + dy)));
+                }
+            } else if (green || t == Terrain::Sand)
+                && pm(5) < if season == Season::Winter { 40 } else { 100 }
+            {
+                out.push(bit(Kind::Tuft, spot(15)));
+            } else if !water(t) && pm(6) < 25 {
+                out.push(bit(Kind::Rock, spot(16)));
+            }
+        }
+    }
+    out.sort_by_key(|b| (b.foot.1, b.foot.0));
+    out
 }
 
 /// How far a bit's top leans at `t`, in texels (still bits never lean).
 pub fn lean(bit: &Bit, t: f32) -> i32 {
-    let _ = (bit, t);
-    todo!()
+    if !bit.kind.sways() {
+        return 0;
+    }
+    kit::canopy_sway(bit.foot.0.div_euclid(8), bit.foot.1.div_euclid(8), t + 0.6)
+}
+
+/// A canvas from rows of characters, '.' clear, colors by `pal`.
+fn grid(rows: &[&str], pal: &[(char, Rgb)]) -> Canvas {
+    let w = rows.iter().map(|r| r.len()).max().unwrap_or(1) as i32;
+    let mut c = Canvas::new(w, rows.len() as i32);
+    for (y, row) in rows.iter().enumerate() {
+        for (x, ch) in row.chars().enumerate() {
+            if let Some(&(_, col)) = pal.iter().find(|(k, _)| *k == ch) {
+                c.put(x as i32, y as i32, col);
+            }
+        }
+    }
+    c
+}
+
+/// Rows `0..split` of `c` (the part that sways), and the rest.
+fn split(c: &Canvas, at: i32) -> (Canvas, Canvas) {
+    let (mut base, mut top) = (Canvas::new(c.w, c.h), Canvas::new(c.w, c.h));
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if let Some(p) = c.get(x, y)
+                && p[3] > 0
+            {
+                let into = if y < at { &mut top } else { &mut base };
+                into.put(x, y, [p[0], p[1], p[2]]);
+            }
+        }
+    }
+    (base, top)
+}
+
+fn shade(c: Rgb, d: i32) -> Rgb {
+    c.map(|v| (i32::from(v) + d).clamp(0, 255) as u8)
 }
 
 /// A bit's look in `season`: its base, the part above that sways (empty
 /// for still bits), and its foot inside them. Both canvases share a size.
 pub fn art(kind: Kind, season: Season) -> (Canvas, Canvas, (i32, i32)) {
-    let _ = (kind, season);
-    todo!()
+    let winter = season == Season::Winter;
+    let grass = if winter {
+        hex(0xb8a47a)
+    } else if season == Season::Autumn {
+        hex(0x9a9a4e)
+    } else {
+        kit::palette(season).tuft
+    };
+    match kind {
+        Kind::Flower(f) => {
+            let (petal, middle) = kit::flower_colors(f);
+            let c = grid(
+                &[".p.", "pcp", ".p.", ".g.", ".g."],
+                &[('p', petal), ('c', middle), ('g', hex(0x4f8a3c))],
+            );
+            let (base, top) = split(&c, 3);
+            (base, top, (1, 4))
+        }
+        Kind::Tuft => {
+            let c = grid(
+                &["d...d", "l.d.l", ".ldl.", ".lll.", "..d.."],
+                &[('l', shade(grass, 16)), ('d', shade(grass, -34))],
+            );
+            let (base, top) = split(&c, 3);
+            (base, top, (2, 4))
+        }
+        Kind::Reed => {
+            let stem = match season {
+                Season::Winter => hex(0xb8a47a),
+                Season::Autumn => hex(0xa08a4a),
+                _ => hex(0x5a8a3c),
+            };
+            let c = grid(
+                &[
+                    ".b...", ".b.b.", ".s.b.", ".s.s.", "s.ss.", "s.s.s", "s.s.s", ".sss.", "..d..",
+                ],
+                &[('b', hex(0x7a4a2a)), ('s', stem), ('d', shade(stem, -40))],
+            );
+            let (base, top) = split(&c, 6);
+            (base, top, (2, 8))
+        }
+        Kind::Rock => {
+            let rows: &[&str] = if winter {
+                &[".ooo.", "oWWMo", "oMMSo", ".ooo."]
+            } else {
+                &[".ooo.", "oLMMo", "oMMSo", ".ooo."]
+            };
+            let c = grid(
+                rows,
+                &[
+                    ('o', O),
+                    ('L', hex(0xc8bcae)),
+                    ('M', hex(0xa89a8c)),
+                    ('S', hex(0x857a70)),
+                    ('W', hex(0xf4f8fc)),
+                ],
+            );
+            (c.clone(), Canvas::new(c.w, c.h), (2, 3))
+        }
+        Kind::Mushroom => {
+            let c = grid(
+                &[".ooo.", "oRwRo", "ooooo", ".oso.", ".ooo."],
+                &[
+                    ('o', O),
+                    ('R', hex(0xd04848)),
+                    ('w', hex(0xfff6e8)),
+                    ('s', hex(0xf0e0c8)),
+                ],
+            );
+            (c.clone(), Canvas::new(c.w, c.h), (2, 4))
+        }
+        Kind::Lily => {
+            let bloom = matches!(season, Season::Spring | Season::Summer);
+            let rows: &[&str] = if bloom {
+                &["..ooo..", ".oGfGo.", "oGGgGGo", ".ooooo."]
+            } else {
+                &["..ooo..", ".oGGGo.", "oGGgGGo", ".ooooo."]
+            };
+            let c = grid(
+                rows,
+                &[
+                    ('o', O),
+                    ('G', hex(0x6aa84f)),
+                    ('g', hex(0x4f8a3c)),
+                    ('f', hex(0xf4a6c8)),
+                ],
+            );
+            (c.clone(), Canvas::new(c.w, c.h), (3, 3))
+        }
+    }
 }
 
 /// A leaf falling from a tree at `t`, if one is in the air: where it is in
 /// world texels, and its color. Only broadleaf trees (not pines), only
 /// full or young ones, only in autumn, and only some trees at a time.
 pub fn leaf(stand: &Stand, season: Season, t: f32) -> Option<((f32, f32), Rgb)> {
-    let _ = (stand, season, t, Stage::Full, TILE_PX);
-    todo!()
+    if season != Season::Autumn
+        || stand.look / TREE_LOOKS == 2
+        || !matches!(stand.stage, Stage::Full | Stage::Young)
+    {
+        return None;
+    }
+    let r = mix(stand.tile ^ 0x1eaf);
+    if !r.is_multiple_of(3) {
+        return None;
+    }
+    let period = 4.0 + ((r >> 4) % 3) as f32;
+    let life = 2.6;
+    let phase = ((r >> 8) % 1000) as f32 / 1000.0 * period;
+    let u = (t + phase).rem_euclid(period);
+    if u > life {
+        return None;
+    }
+    let p = u / life;
+    let (fx, fy) = (stand.foot.0 as f32, stand.foot.1 as f32);
+    let top = fy
+        - if stand.stage == Stage::Full {
+            26.0
+        } else {
+            18.0
+        };
+    let x = fx + ((r >> 12) % 9) as f32 - 4.0 + 3.0 * (u * 3.0).sin();
+    let y = top + p * (fy - top);
+    let color = [hex(0xe0803a), hex(0xd04a3a), hex(0xe8b84a)][((r >> 16) % 3) as usize];
+    Some(((x, y), color))
+}
+
+/// Swaying clutter as sprites at full size: bases on one atlas row, tops
+/// on the next, so a top can lean over a still base.
+#[derive(Default)]
+pub struct ClutterSprites {
+    season: Option<Season>,
+    atlas: Option<Texture2D>,
+    /// Per kind (`Kind::index`): left edge, size, and foot.
+    looks: Vec<(f32, Vec2, (i32, i32))>,
+    row: f32,
+}
+
+impl ClutterSprites {
+    /// Bake the season's looks into one texture, once per season.
+    pub fn prepare(&mut self, season: Season) {
+        if self.season == Some(season) {
+            return;
+        }
+        let arts: Vec<_> = KINDS.iter().map(|&k| art(k, season)).collect();
+        let w: i32 = arts.iter().map(|a| a.0.w + 1).sum();
+        let h = arts.iter().map(|a| a.0.h).max().unwrap_or(1);
+        let mut sheet = Canvas::new(w, 2 * h);
+        let mut x = 0;
+        self.looks.clear();
+        for (base, top, foot) in arts {
+            sheet.draw(&base, x, 0);
+            sheet.draw(&top, x, h);
+            self.looks
+                .push((x as f32, vec2(base.w as f32, base.h as f32), foot));
+            x += base.w + 1;
+        }
+        let tex = Texture2D::from_rgba8(w as u16, (2 * h) as u16, &sheet.rgba());
+        tex.set_filter(FilterMode::Nearest);
+        self.atlas = Some(tex);
+        self.row = h as f32;
+        self.season = Some(season);
+    }
+
+    /// Draw the swaying bits among `bits` at `t` seconds, at most
+    /// `SWAY_BUDGET` of them.
+    pub fn draw(&self, bits: &[Bit], t: f32, cam: &Camera, screen: Vec2) {
+        let Some(atlas) = &self.atlas else {
+            return;
+        };
+        let tile = TILE_PX as f32;
+        let texel = cam.scale / tile;
+        for b in bits.iter().filter(|b| b.kind.sways()).take(SWAY_BUDGET) {
+            let Some(&(left, size, foot)) = self.looks.get(b.kind.index()) else {
+                continue;
+            };
+            let top_left = vec2(
+                (b.foot.0 - foot.0) as f32 / tile,
+                (b.foot.1 - foot.1) as f32 / tile,
+            );
+            let a = cam.world_to_screen(top_left, screen).round();
+            for (row, dx) in [(0.0, 0.0), (self.row, lean(b, t) as f32 * texel)] {
+                draw_texture_ex(
+                    atlas,
+                    (a.x + dx).round(),
+                    a.y,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(size * texel),
+                        source: Some(Rect::new(left, row, size.x, size.y)),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+    }
 }
 
 /// Every tile of the world as one window.
@@ -107,7 +468,6 @@ fn everywhere(world: &World, paths: &[bool], town: Option<u32>, season: Season) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::art::kit::TREE_LOOKS;
     use crate::render::paint::stands;
     use terrarium_core::SimConfig;
     use terrarium_core::worldgen::generate;

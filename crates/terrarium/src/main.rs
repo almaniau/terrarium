@@ -510,6 +510,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut map = MapView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
+    let mut clutter_sprites = render::clutter::ClutterSprites::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
@@ -918,9 +919,27 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.set_town(Some(sim.camp.tile));
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
+            let t = get_time();
+            // Close up, tufts, reeds, and flowers sway as sprites.
+            if render::lod::chunk_level(view.scale) == render::lod::Level::Full
+                && render::lod::tier(view.scale) != render::lod::Tier::Far
+            {
+                let (min, max) = view.visible_world(screen);
+                let bits = render::clutter::scatter(
+                    &sim.world,
+                    &worn.on,
+                    Some(sim.camp.tile),
+                    cal.season,
+                    min.x as i32 - 1,
+                    min.y as i32 - 1,
+                    max.x as i32 + 1,
+                    max.y as i32 + 1,
+                );
+                clutter_sprites.prepare(cal.season);
+                clutter_sprites.draw(&bits, t as f32, &view, screen);
+            }
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);
-            let t = get_time();
             let selection = Selection {
                 villager: selected,
                 building: selected_building,

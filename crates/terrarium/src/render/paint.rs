@@ -9,6 +9,7 @@ use terrarium_core::passage;
 use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
 
+use super::clutter;
 use super::ground::{GroundRules, MARGIN, WorldGround};
 use crate::art::assets;
 use crate::art::canvas::{Canvas, hex};
@@ -118,6 +119,9 @@ pub struct Painter {
     trees: Vec<TreeArt>,
     /// The camp, for the fruit trees around it.
     town: Option<u32>,
+    /// Every kind of clutter's look (`clutter::KINDS` order): base, top,
+    /// and foot.
+    clutter: Vec<(Canvas, Canvas, (i32, i32))>,
 }
 
 /// Bridge planks over a river.
@@ -257,6 +261,29 @@ impl Painter {
         Painter::with_town(season, None)
     }
 
+    /// Draw the clutter reaching the window at (`x0`, `y0`) onto `c`: the
+    /// bits that lie still, or (`swaying`) the bits that sway, upright.
+    fn stamp_clutter(
+        &self,
+        c: &mut Canvas,
+        world: &World,
+        paths: &[bool],
+        x0: i32,
+        y0: i32,
+        swaying: bool,
+    ) {
+        let t = TILE_PX as i32;
+        let (tx0, ty0) = (x0.div_euclid(t) - 1, y0.div_euclid(t) - 1);
+        let (tx1, ty1) = ((x0 + c.w).div_euclid(t) + 1, (y0 + c.h).div_euclid(t) + 1);
+        let bits = clutter::scatter(world, paths, self.town, self.season, tx0, ty0, tx1, ty1);
+        for b in bits.iter().filter(|b| b.kind.sways() == swaying) {
+            let (base, top, foot) = &self.clutter[b.kind.index()];
+            let (ox, oy) = (b.foot.0 - foot.0 - x0, b.foot.1 - foot.1 - y0);
+            c.draw(base, ox, oy);
+            c.draw(top, ox, oy);
+        }
+    }
+
     pub fn season(&self) -> Season {
         self.season
     }
@@ -280,6 +307,10 @@ impl Painter {
             rules: GroundRules::embedded(),
             trees,
             town,
+            clutter: clutter::KINDS
+                .iter()
+                .map(|&k| clutter::art(k, season))
+                .collect(),
         }
     }
 
@@ -358,6 +389,11 @@ impl Painter {
             }
         }
 
+        // Clutter that lies still (rocks, mushrooms, lilies) is part of the
+        // ground; what sways is a sprite at full size (`stamp_swaying` adds
+        // it, still, for the small sizes).
+        self.stamp_clutter(&mut c, world, paths, x0, y0, false);
+
         // Trees are sprites at full size (`stamp_trees` adds their bodies
         // for the small sizes), but their shadows lie on the ground.
         for s in stands_for(world, self.town, x0, y0, w, h) {
@@ -390,6 +426,7 @@ impl Painter {
         let (x0, y0) = (cx as i32 * side, cy as i32 * side);
         let mut c = self.paint_window(world, paths, x0, y0, side, side);
         ground.copy_from_slice(&c.rgba());
+        self.stamp_clutter(&mut c, world, paths, x0, y0, true);
         self.stamp_trees(&mut c, world, x0, y0);
         wooded.copy_from_slice(&c.rgba());
     }
@@ -715,7 +752,15 @@ mod tests {
         let (cx, cy) = (w.chunks_x() / 2, w.chunks_y() / 2);
         let mut buf = vec![0u8; CHUNK_BYTES];
         paint_chunk(&w, Season::Spring, cx, cy, &mut buf);
-        assert_eq!(buf, chunk(&w, Season::Spring, &no_paths(&w), cx, cy).rgba());
+        // The small sizes see the window with what stands on it stamped in.
+        let paths = no_paths(&w);
+        let mut c = chunk(&w, Season::Spring, &paths, cx, cy);
+        let side = CHUNK_PX as i32;
+        let (x0, y0) = (cx as i32 * side, cy as i32 * side);
+        let p = Painter::new(Season::Spring);
+        p.stamp_clutter(&mut c, &w, &paths, x0, y0, true);
+        p.stamp_trees(&mut c, &w, x0, y0);
+        assert_eq!(buf, c.rgba());
     }
 
     #[test]

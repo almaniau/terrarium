@@ -7,7 +7,9 @@
 -- The sprite gets one layer per baked layer (bottom first), one frame per
 -- baked frame, a one-frame tag per frame named by its label ("summer",
 -- "winter site", "autumn full 2"), and a one-texel slice "foot" on the
--- texel the sprite stands on. scripts/art/export.lua reads those back.
+-- texel the sprite stands on. Frames in an animation ("anim NAME FROM TO
+-- MS..." in frames.txt) get one tag over them all and their durations
+-- instead. scripts/art/export.lua reads those back.
 
 local function fail(msg)
   error("import-art: " .. msg, 0)
@@ -25,7 +27,7 @@ if not list then
 end
 
 local w, h, fx, fy
-local layers, frames = {}, {}
+local layers, frames, anims = {}, {}, {}
 for line in list:lines() do
   local key, rest = line:match("^(%S+)%s+(.*)$")
   if key == "size" then
@@ -38,6 +40,19 @@ for line in list:lines() do
     for name in rest:gmatch("%S+") do
       layers[#layers + 1] = name
     end
+  elseif key == "anim" then
+    local name, from, to, ms = rest:match("^(%S+) (%d+) (%d+) (.+)$")
+    if not name then
+      fail("frames.txt: cannot read \"" .. line .. "\"")
+    end
+    local a = { name = name, from = tonumber(from) + 1, to = tonumber(to) + 1, ms = {} }
+    for d in ms:gmatch("%d+") do
+      a.ms[#a.ms + 1] = tonumber(d)
+    end
+    if #a.ms ~= a.to - a.from + 1 then
+      fail("frames.txt: \"" .. line .. "\" needs a duration per frame")
+    end
+    anims[#anims + 1] = a
   elseif key == "frame" then
     local nn, label = rest:match("^(%d+) (.+)$")
     frames[#frames + 1] = { nn = nn, label = label }
@@ -69,8 +84,21 @@ for f, fr in ipairs(frames) do
     end
     spr:newCel(made[i], f, Image { fromFile = path }, Point(0, 0))
   end
-  local tag = spr:newTag(f, f)
-  tag.name = fr.label
+end
+local animated = {}
+for _, a in ipairs(anims) do
+  local tag = spr:newTag(a.from, a.to)
+  tag.name = a.name
+  for f = a.from, a.to do
+    animated[f] = true
+    spr.frames[f].duration = a.ms[f - a.from + 1] / 1000
+  end
+end
+for f, fr in ipairs(frames) do
+  if not animated[f] then
+    local tag = spr:newTag(f, f)
+    tag.name = fr.label
+  end
 end
 local foot = spr:newSlice(Rectangle(fx, fy, 1, 1))
 foot.name = "foot"

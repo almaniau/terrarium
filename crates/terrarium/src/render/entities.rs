@@ -316,6 +316,11 @@ pub fn draw(
                 let (base, x) = footing(b, &sim.world);
                 let foot = vec2(x, base);
                 let top = structures.draw_building(b.kind, b.complete(), foot, cam, screen);
+                if b.kind == BuildingKind::Hut && b.complete() {
+                    // Each chimney puffs on its own beat.
+                    let beat = f64::from(b.tile % 7) * 0.37;
+                    structures.draw_smoke(foot, t + beat, cam, screen);
+                }
                 if !b.complete() {
                     // How far along the build is, over the frame.
                     let frac = b.progress as f32 / b.required.max(1) as f32;

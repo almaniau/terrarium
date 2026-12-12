@@ -58,9 +58,55 @@ pub fn ping_pong(t: f32, speed: f32, len: f32) -> f32 {
     if d <= len { d } else { 2.0 * len - d }
 }
 
+/// The frame of a looping animation `t` seconds in, where frame `i` shows
+/// for `durations_ms[i]` milliseconds (Aseprite's frame durations).
+pub fn frame_at(durations_ms: &[u32], t: f64) -> usize {
+    let total: u64 = durations_ms.iter().map(|&d| u64::from(d)).sum();
+    if total == 0 {
+        return 0;
+    }
+    let ms = ((t * 1000.0).floor() as i64).rem_euclid(total as i64) as u64;
+    let mut end = 0;
+    for (i, &d) in durations_ms.iter().enumerate() {
+        end += u64::from(d);
+        if ms < end {
+            return i;
+        }
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_follow_their_durations_and_loop() {
+        let d = [100, 200, 100];
+        for (t, f) in [
+            (0.0, 0),
+            (0.099, 0),
+            (0.1, 1),
+            (0.299, 1),
+            (0.3, 2),
+            (0.399, 2),
+            (0.4, 0),
+            (0.55, 1),
+            (-0.05, 2),
+        ] {
+            assert_eq!(frame_at(&d, t), f, "at {t} s");
+        }
+        assert_eq!(frame_at(&[], 3.0), 0, "no frames: the first");
+        assert_eq!(frame_at(&[0, 0], 3.0), 0, "no time: the first");
+    }
+
+    #[test]
+    fn eight_frames_a_second_is_the_old_campfire_flicker() {
+        for i in 0..400 {
+            let t = i as f64 * 0.0137 + 0.003;
+            assert_eq!(frame_at(&[125; 4], t), (t * 8.0) as usize % 4, "at {t} s");
+        }
+    }
 
     #[test]
     fn walk_cycle_is_stride_together_stride_together() {

@@ -1,5 +1,7 @@
 //! The buildings, campfire, and stockpiles as textures (W1c), baked once a
-//! season from `art::buildings` and drawn standing on their footprints.
+//! season from `art::buildings` (or hand-drawn, `art::assets`) and drawn
+//! standing on their footprints; the campfire burns and huts' chimneys
+//! smoke as Aseprite animations, played by `art::anim::frame_at`.
 
 use macroquad::prelude::*;
 use terrarium_core::World;
@@ -7,8 +9,9 @@ use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
 use terrarium_core::villager::Good;
 
-use crate::art::assets;
-use crate::art::buildings::{self, FIRE_FRAMES, PILE_LEVELS};
+use crate::art::anim;
+use crate::art::assets::{self, Animation};
+use crate::art::buildings::{self, HUT_CHIMNEY, PILE_LEVELS};
 use crate::art::canvas::Canvas;
 use crate::camera::Camera;
 use crate::render::paint::TILE_PX;
@@ -67,6 +70,12 @@ pub struct StructureSprites {
     /// Per kind (in `KINDS` order): built, then site.
     buildings: Vec<(Piece, Piece)>,
     fire: Vec<Piece>,
+    fire_ms: Vec<u32>,
+    /// Chimney smoke, if it is drawn, and how long each frame shows.
+    smoke: Vec<Piece>,
+    smoke_ms: Vec<u32>,
+    /// The texel a finished hut stands on, for its chimney.
+    hut_foot: (i32, i32),
     /// Per good (in `GOODS` order): levels 1 to `PILE_LEVELS`.
     piles: Vec<Vec<Piece>>,
 }
@@ -91,13 +100,20 @@ impl StructureSprites {
                 (Piece::new(&a.canvas, a.foot), Piece::new(&b.canvas, b.foot))
             })
             .collect();
+        self.hut_foot = assets::embedded()
+            .building(BuildingKind::Hut, season, true)
+            .foot;
         let bottom = |c: &Canvas| (c.w / 2, c.h - 1);
-        self.fire = (0..FIRE_FRAMES)
-            .map(|f| {
-                let c = buildings::bake_campfire(f);
-                Piece::new(&c, bottom(&c))
-            })
-            .collect();
+        let pieces = |a: &Animation| -> Vec<Piece> {
+            a.frames.iter().map(|c| Piece::new(c, a.foot)).collect()
+        };
+        let fire = assets::embedded().campfire();
+        self.fire = pieces(&fire);
+        self.fire_ms = fire.durations;
+        if let Some(smoke) = assets::embedded().smoke() {
+            self.smoke = pieces(&smoke);
+            self.smoke_ms = smoke.durations;
+        }
         self.piles = GOODS
             .iter()
             .map(|&g| {
@@ -151,11 +167,29 @@ impl StructureSprites {
                 p.draw(spots[i], cam, screen);
             }
         }
-        let f = (t * 8.0) as usize % FIRE_FRAMES;
+        let f = anim::frame_at(&self.fire_ms, t);
         if let Some(p) = self.fire.get(f) {
             p.draw(center + vec2(0.0, 0.45), cam, screen);
         }
     }
+
+    /// Smoke rising from the chimney of the finished hut whose foot is at
+    /// `at`, `t` seconds into its loop.
+    pub fn draw_smoke(&self, at: Vec2, t: f64, cam: &Camera, screen: Vec2) {
+        let f = anim::frame_at(&self.smoke_ms, t);
+        if let Some(p) = self.smoke.get(f) {
+            p.draw(smoke_foot(at, self.hut_foot), cam, screen);
+        }
+    }
+}
+
+/// Where smoke stands (its foot, in tiles) over the chimney of a hut whose
+/// foot is at `at` and whose sprite stands on texel `hut_foot`: just above
+/// the chimney's top.
+pub fn smoke_foot(at: Vec2, hut_foot: (i32, i32)) -> Vec2 {
+    let (cx, cy) = HUT_CHIMNEY;
+    let t = TILE_PX as f32;
+    at + vec2((cx - hut_foot.0) as f32, (cy - 1 - hut_foot.1) as f32) / t
 }
 
 /// Where the food, wood, and stone piles stand (their feet, in tiles) for
@@ -232,6 +266,35 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn smoke_rises_from_the_top_of_every_hut_chimney() {
+        use crate::art::assets;
+        use crate::art::buildings::HUT_CHIMNEY;
+        for season in [
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn,
+            Season::Winter,
+        ] {
+            let hut = assets::embedded().building(BuildingKind::Hut, season, true);
+            let (x, y) = HUT_CHIMNEY;
+            let at = |x, y| hut.canvas.get(x, y).map_or(0, |p| p[3]);
+            assert_eq!(
+                at(x, y),
+                255,
+                "{season:?}: the chimney top at {HUT_CHIMNEY:?}"
+            );
+            assert_eq!(at(x, y - 1), 0, "{season:?}: nothing above the chimney");
+            for dy in 1..4 {
+                assert_eq!(at(x, y + dy), 255, "{season:?}: the chimney below its top");
+            }
+        }
+        let f = smoke_foot(vec2(10.0, 20.0), (17, 42));
+        let t = TILE_PX as f32;
+        let want = vec2(10.0 + 7.0 / t, 20.0 - 43.0 / t);
+        assert!((f - want).length() < 1e-5, "{f:?}, not {want:?}");
     }
 
     #[test]

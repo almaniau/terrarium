@@ -595,6 +595,54 @@ mod tests {
     }
 
     #[test]
+    fn a_hut_front_is_symmetric_about_its_door() {
+        // The door stands in the middle of the front and the windows mirror
+        // each other across it, both on the lit wall. A window a texel out
+        // of step, or one sitting on a shaded band, reads as a crooked house.
+        for season in SEASONS {
+            let art = bake(BuildingKind::Hut, season, true);
+            let (c, fx) = (&art.canvas, art.foot.0);
+            let is = |x: i32, y: i32, cols: &[Rgb]| {
+                c.get(x, y)
+                    .is_some_and(|p| p[3] > 0 && cols.contains(&[p[0], p[1], p[2]]))
+            };
+            let window = [GLASS, FRAME, GLINT];
+            let (mut d0, mut d1, mut panes) = (i32::MAX, i32::MIN, 0);
+            let (mut w0, mut w1) = (i32::MAX, i32::MIN);
+            for y in 0..c.h {
+                for x in 0..c.w {
+                    if is(x, y, &DOOR) {
+                        (d0, d1) = (d0.min(x), d1.max(x));
+                    }
+                    if is(x, y, &window) {
+                        panes += 1;
+                        (w0, w1) = (w0.min(y), w1.max(y));
+                        let m = 2 * fx - 1 - x;
+                        assert!(
+                            is(m, y, &window),
+                            "{season:?}: the window texel at ({x}, {y}) has no mirror at ({m}, {y})"
+                        );
+                    }
+                }
+            }
+            assert!(panes > 0, "{season:?}: a hut with no windows");
+            assert_eq!(
+                d0 + d1 + 1,
+                2 * fx,
+                "{season:?}: the door spans {d0}..={d1}, off the middle at {fx}"
+            );
+            let shade = (w0..=w1)
+                .map(|y| (0..c.w).filter(|&x| is(x, y, &[WALL_SHADE])).count())
+                .max()
+                .unwrap_or(0);
+            assert!(
+                shade <= 1,
+                "{season:?}: the shaded side of the wall is {shade} texels wide beside the windows"
+            );
+        }
+    }
+
+    #[test]
     fn every_building_bakes_outlined_in_every_season_and_stage() {
         for kind in KINDS {
             for season in SEASONS {

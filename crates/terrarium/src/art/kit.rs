@@ -1710,6 +1710,84 @@ mod tests {
         }
     }
 
+    /// The pine's foliage: opaque texels with foliage on all four sides,
+    /// so the plum outline is left out.
+    fn needles(c: &Canvas) -> impl Fn(i32, i32) -> bool + '_ {
+        let on = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] > 0);
+        move |x, y| on(x, y) && on(x - 1, y) && on(x + 1, y) && on(x, y - 1) && on(x, y + 1)
+    }
+
+    #[test]
+    fn pine_tones_follow_each_tier_not_a_stripe_down_the_tree() {
+        // A pine's shading belongs to its tiers: each skirt is lit on its
+        // upper left and darkens toward its lower right. Tones split by
+        // straight vertical lines down the whole tree read as a flat paper
+        // cone, not as boughs.
+        for season in [
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn,
+            Season::Winter,
+        ] {
+            for seed in [3, 11] {
+                let t = bake_tree(Species::Pine, season, Stage::Full, seed);
+                let c = &t.canopy;
+                let inner = needles(c);
+                let mut longest = 0;
+                for x in 0..c.w - 1 {
+                    let mut run = 0;
+                    for y in 0..c.h {
+                        let seam = inner(x, y) && inner(x + 1, y) && c.rgb(x, y) != c.rgb(x + 1, y);
+                        run = if seam { run + 1 } else { 0 };
+                        longest = longest.max(run);
+                    }
+                }
+                assert!(
+                    longest <= 5,
+                    "{season:?} seed {seed}: a tone seam runs {longest} rows straight down the pine"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_pine_tier_shades_the_one_below() {
+        // Each tier's skirt casts a shadow on the boughs just under it, so
+        // the tiers read as layers.
+        for season in [Season::Spring, Season::Summer, Season::Autumn] {
+            let t = bake_tree(Species::Pine, season, Stage::Full, 3);
+            let c = &t.canopy;
+            let inner = needles(c);
+            let width = |y: i32| (0..c.w).filter(|&x| inner(x, y)).count() as i32;
+            let mean = |rows: &mut dyn Iterator<Item = i32>| {
+                let v: Vec<f32> = rows
+                    .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+                    .filter(|&(x, y)| inner(x, y))
+                    .map(|(x, y)| luma(c.rgb(x, y)))
+                    .collect();
+                (v.iter().sum::<f32>() / v.len().max(1) as f32, v.len())
+            };
+            let (all, _) = mean(&mut (0..c.h));
+            let skirts: Vec<i32> = (0..c.h - 2)
+                .filter(|&y| width(y) - width(y + 1) >= 2 && width(y + 2) > 0)
+                .collect();
+            assert!(
+                skirts.len() >= 2,
+                "{season:?}: the pine shows {} tiers: {:?}",
+                skirts.len() + 1,
+                (0..c.h).map(width).collect::<Vec<_>>()
+            );
+            for y in skirts {
+                let (under, n) = mean(&mut (y + 1..=y + 2));
+                assert!(n > 0, "{season:?}: nothing under the skirt at row {y}");
+                assert!(
+                    under < all * 0.9,
+                    "{season:?}: under the skirt at row {y} the boughs are {under:.0}, the pine {all:.0}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn canopies_sway_one_pixel_out_of_step() {
         let mut apart = 0;

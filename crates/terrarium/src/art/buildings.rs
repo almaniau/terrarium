@@ -191,16 +191,17 @@ fn hut(season: Season) -> BuildingArt {
     c.rect(22, 2, 1, 11, STONE[0]);
     c.rect(26, 2, 1, 11, STONE[2]);
     c.rect(21, 1, 7, 2, STONE[2]);
-    // Plank walls, shaded away from the light, on a stone footing.
+    // Plank walls on a stone footing, shaded only at the far corner so the
+    // front stays even about the door.
     c.rect(4, 24, 26, 18, WALL);
-    c.rect(25, 24, 5, 18, WALL_SHADE);
+    c.rect(29, 24, 1, 18, WALL_SHADE);
     for y in [28, 32, 36] {
-        c.rect(4, y, 21, 1, WALL_LINE);
-        c.rect(25, y, 5, 1, STONE[1]);
+        c.rect(4, y, 25, 1, WALL_LINE);
+        c.put(29, y, STONE[1]);
     }
     c.rect(4, 39, 26, 3, STONE[1]);
     c.rect(4, 39, 26, 1, STONE[0]);
-    for x in (6..30).step_by(5) {
+    for x in [7, 10, 23, 26] {
         c.put(x, 40, STONE[3]);
     }
     gable(&mut c, 7, 25, 0, 34, 12, &ROOF);
@@ -214,9 +215,11 @@ fn hut(season: Season) -> BuildingArt {
     c.put(20, 30, WALL);
     c.put(18, 36, BRASS);
     c.rect(14, 41, 6, 1, DOOR[1]);
-    window(&mut c, 7, 30, 5, 5);
+    // Windows mirror each other across the door, a texel from it and from
+    // the corners.
+    window(&mut c, 6, 30, 5, 5);
     window(&mut c, 23, 30, 5, 5);
-    flower_box(&mut c, 7, 36, 5, season);
+    flower_box(&mut c, 6, 36, 5, season);
     flower_box(&mut c, 23, 36, 5, season);
     if season == Season::Winter {
         snow_on(&mut c, &ROOF, 10, 25);

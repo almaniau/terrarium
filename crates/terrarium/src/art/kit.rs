@@ -845,31 +845,44 @@ fn twigs(
 fn pine(c: &mut Canvas, base: i32, s: f32, ramp: &[Rgb; 5], snowy: bool) {
     let fx = FOOT.0 as f32;
     let tiers = [(10.0, 9.0), (8.0, 8.0), (6.5, 8.0), (4.0, 7.0)];
-    let inside = |x: i32, y: i32| {
-        tiers.iter().enumerate().any(|(i, &(hw, ht))| {
-            let bottom = base as f32 - i as f32 * 6.0 * s;
+    let bottom = |i: usize| base as f32 - i as f32 * 6.0 * s;
+    // The tier a texel shows (the highest one over it), how far down that
+    // tier it is (0 at the tip, 1 at the skirt), and how far across (-1 at
+    // the left edge, 1 at the right).
+    let tier = |x: i32, y: i32| {
+        tiers.iter().enumerate().rev().find_map(|(i, &(hw, ht))| {
             let (hw, ht) = (hw * s, ht * s);
-            let f = (y as f32 + 0.5 - (bottom - ht)) / ht;
-            (0.0..=1.0).contains(&f) && (x as f32 + 0.5 - fx).abs() <= hw * f + 0.5
+            let f = (y as f32 + 0.5 - (bottom(i) - ht)) / ht;
+            let dx = x as f32 + 0.5 - fx;
+            let reach = hw * f + 0.5;
+            ((0.0..=1.0).contains(&f) && dx.abs() <= reach).then_some((i, f, dx / reach))
         })
     };
+    let inside = |x: i32, y: i32| tier(x, y).is_some();
+    let shadow = (2.0 * s).round().max(1.0);
     for y in 0..c.h {
         for x in 0..c.w {
-            if inside(x, y) {
-                let dx = x as f32 + 0.5 - fx;
+            if let Some((i, f, u)) = tier(x, y) {
+                // Each skirt shades the boughs just under it.
+                let under = i + 1 < tiers.len() && {
+                    let d = y as f32 + 0.5 - bottom(i + 1);
+                    d > 0.0 && d <= shadow
+                };
                 let below = !inside(x, y + 1);
-                let col = if below {
+                // Lit from the upper left, darker down each tier, with a
+                // little grain so the tones meet in a ragged line.
+                let grain = ((x * 7 + y * 13).rem_euclid(5) as f32 / 4.0 - 0.5) * 0.2;
+                let b = -0.8 * u - 0.4 * f + 0.5 + grain;
+                let col = if below || under || b < -0.2 {
                     ramp[1]
-                } else if dx < -2.0 * s {
+                } else if b > 0.55 {
                     ramp[3]
-                } else if dx > 2.5 * s {
-                    ramp[1]
                 } else {
                     ramp[2]
                 };
                 let top = !inside(x, y - 1);
                 c.put(x, y, if snowy && top { SNOW } else { col });
-                if !snowy && top && dx < 0.0 {
+                if !snowy && top && u < 0.0 {
                     c.put(x, y, ramp[4]);
                 }
             } else if inside(x + 1, y) || inside(x - 1, y) || inside(x, y + 1) || inside(x, y - 1) {
@@ -1768,8 +1781,11 @@ mod tests {
                 (v.iter().sum::<f32>() / v.len().max(1) as f32, v.len())
             };
             let (all, _) = mean(&mut (0..c.h));
-            let skirts: Vec<i32> = (0..c.h - 2)
-                .filter(|&y| width(y) - width(y + 1) >= 2 && width(y + 2) > 0)
+            // A skirt's last row: the foliage narrows below it (the first row
+            // of the narrowing, as it can take two rows).
+            let narrows = |y: i32| width(y) - width(y + 1) >= 2 && width(y + 2) > 0;
+            let skirts: Vec<i32> = (1..c.h - 2)
+                .filter(|&y| narrows(y) && !narrows(y - 1))
                 .collect();
             assert!(
                 skirts.len() >= 2,

@@ -117,8 +117,8 @@ controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to cent
           click a villager to inspect, F to follow them, Esc to close,
           C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
           pause, 1/2/3 for 1x/2x/4x speed)
-desktop:  Ctrl+Alt+T (set in settings.ron) or the tray icon switches between
-          the desktop and playing; Esc or the close button goes back to the
+desktop:  Ctrl+Alt+T (set in settings.ron) or the tray icon brings the world
+          forward full screen to play; Ctrl+Alt+T or Esc sends it back to the
           desktop; quit from the tray menu
 powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
           8 send traveler; aimed powers: click to use (Shift+click lowers

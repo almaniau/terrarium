@@ -167,14 +167,6 @@ fn desktop_style(style: isize) -> isize {
     (style & !((WS_OVERLAPPEDWINDOW | WS_POPUP) as isize)) | WS_CHILD as isize
 }
 
-/// The extended style for playing. The window stays layered, as on the
-/// desktop: a plain frameless window covering the monitor is handed to the
-/// driver's direct full-screen path, and after going back into the desktop
-/// it drew nothing (the wallpaper showed instead of the world).
-fn play_ex_style(ex: isize) -> isize {
-    ex | WS_EX_LAYERED as isize
-}
-
 /// Where the window goes to play: the whole primary monitor, the same
 /// place it covers as the wallpaper.
 fn play_rect() -> RECT {
@@ -236,12 +228,8 @@ pub fn detach_from_desktop() {
     // SAFETY: valid window handle; style values are plain integers.
     unsafe {
         SetParent(me, null_mut());
-        SetWindowLongPtrW(
-            me,
-            GWL_EXSTYLE,
-            play_ex_style(GetWindowLongPtrW(me, GWL_EXSTYLE)),
-        );
-        SetLayeredWindowAttributes(me, 0, 255, LWA_ALPHA);
+        let ex = GetWindowLongPtrW(me, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize);
+        SetWindowLongPtrW(me, GWL_EXSTYLE, ex);
         SetWindowLongPtrW(me, GWL_STYLE, play_style(GetWindowLongPtrW(me, GWL_STYLE)));
         SetWindowPos(
             me,
@@ -384,9 +372,7 @@ pub fn sync_autostart(enabled: bool, command: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        WS_CAPTION, WS_EX_APPWINDOW, WS_THICKFRAME, WS_VISIBLE,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME, WS_VISIBLE};
 
     const fn has(style: isize, bits: u32) -> bool {
         style & bits as isize == bits as isize
@@ -411,15 +397,6 @@ mod tests {
             (m.left, m.top, m.right, m.bottom)
         );
         assert!(p.right > p.left && p.bottom > p.top);
-    }
-
-    #[test]
-    fn playing_stays_layered_so_the_way_back_to_the_desktop_still_draws() {
-        let on_desktop = (WS_EX_LAYERED | WS_EX_APPWINDOW) as isize;
-        let s = play_ex_style(on_desktop);
-        assert!(s & WS_EX_LAYERED as isize != 0, "never leaves composition");
-        assert!(s & WS_EX_APPWINDOW as isize != 0, "other bits are kept");
-        assert!(play_ex_style(0) & WS_EX_LAYERED as isize != 0);
     }
 
     #[test]

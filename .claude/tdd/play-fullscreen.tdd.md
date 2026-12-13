@@ -110,3 +110,46 @@ checked by the user on the real desktop. The cover check runs every
 judged by the state just before. Clicking the tray icon makes the taskbar
 the front window, which counts as the desktop showing even with a window
 behind it.
+
+## Follow-up 2: the real cause, and the minimize-all fix reverted
+
+The user tried the minimize-all fix: "Still disappears".
+
+- Logging build with screen captures (uncommitted; patch kept outside the
+  repo): "minimize all" was sent and accepted, and for 1.5 s after Esc no
+  window covered the desktop. The screen captures at that moment showed the
+  plain Windows wallpaper, not the world. So windows coming back was never
+  the cause, and the first black `PrintWindow` capture had been right.
+- Self-test (uncommitted): the game made one round trip on its own on a
+  copy of the save and captured its own window with `PrintWindow` at each
+  step. Window exactly the monitor's size: drawn before playing (mean 202)
+  and while playing (196), black after going back (0) in 3 of 3 runs. Play
+  window one row taller: drawn after going back (202) in 3 of 3 runs. A
+  screen capture while playing showed the taskbar still hidden.
+- Cause (the effect is measured; the mechanism is our best reading): a
+  borderless window exactly the size of the monitor is shown by the
+  graphics driver directly rather than through the desktop compositor, and
+  it does not switch back once the window is inside the desktop.
+- Fix: `play_rect_for` makes the play window one row taller than the
+  monitor. The extra row is off screen.
+- The minimize-all change (a0ffbcd, 93987f7) is reverted in b8ce1d0: its
+  premise was wrong, and in the self-test it minimized windows it should
+  have left alone. Rows 5 to 7 above no longer apply.
+
+| Step | Command | Result |
+|------|---------|--------|
+| RED (see `git log`) | `cargo test --release -p terrarium platform::windows` | 3 passed, 1 failed |
+| GREEN (27eb6eb) | same | 4 passed |
+| Workspace | `cargo test --workspace --release --no-fail-fast` | 595 passed, 0 failed |
+| Lint | clippy `-D warnings`, `cargo fmt --all --check` | clean |
+| Bench | `terrarium --bench 36000` | PASS, world hash 0xB4D373D7222DCB84 unchanged |
+
+| # | What is guaranteed | Test | Type | Result |
+|---|--------------------|------|------|--------|
+| 8 | The play window covers the monitor edge to edge and one row past the bottom | `platform::windows::tests::the_play_window_reaches_one_row_past_the_monitor_so_the_desktop_can_show_it_again` | unit | PASS |
+| 9 | The play window still covers the whole primary monitor | `platform::windows::tests::playing_covers_the_whole_monitor_like_the_wallpaper` | unit | PASS |
+
+Gaps: the unit test fixes the rectangle, not the driver behavior; the
+self-test that shows the driver behavior needs the real desktop and is not
+in the suite. Tested on one machine (RTX 5070 Ti Laptop, OpenGL); other
+drivers may not need the extra row, and it does no harm there.

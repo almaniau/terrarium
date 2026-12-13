@@ -170,7 +170,11 @@ fn desktop_style(style: isize) -> isize {
 /// Where the window goes to play: the whole primary monitor, the same
 /// place it covers as the wallpaper.
 fn play_rect() -> RECT {
-    primary_rect()
+    play_rect_for(primary_rect())
+}
+
+fn play_rect_for(monitor: RECT) -> RECT {
+    monitor
 }
 
 /// Move the game window into the desktop, covering the primary monitor.
@@ -392,11 +396,24 @@ mod tests {
     #[test]
     fn playing_covers_the_whole_monitor_like_the_wallpaper() {
         let (p, m) = (play_rect(), primary_rect());
-        assert_eq!(
-            (p.left, p.top, p.right, p.bottom),
-            (m.left, m.top, m.right, m.bottom)
-        );
+        assert!(p.left <= m.left && p.top <= m.top && p.right >= m.right && p.bottom >= m.bottom);
         assert!(p.right > p.left && p.bottom > p.top);
+    }
+
+    #[test]
+    fn the_play_window_reaches_one_row_past_the_monitor_so_the_desktop_can_show_it_again() {
+        // A window exactly the size of the monitor makes the graphics driver
+        // send its frames straight to the screen, and after going back into
+        // the desktop they never reach it again: the plain wallpaper shows.
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        let p = play_rect_for(monitor);
+        assert_eq!((p.left, p.top, p.right), (0, 0, 3840), "edge to edge");
+        assert_eq!(p.bottom, 2161, "one row past the bottom of the monitor");
     }
 
     #[test]

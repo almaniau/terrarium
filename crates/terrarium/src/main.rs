@@ -427,6 +427,9 @@ fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f6
         Effect::None => false,
         Effect::Attach | Effect::AttachClearingDesktop => {
             if platform::attach_to_desktop() {
+                if effect == Effect::AttachClearingDesktop {
+                    platform::clear_desktop();
+                }
                 false
             } else {
                 *notice = Some((DESKTOP_REFUSED.into(), get_time() + NOTICE_SECONDS));
@@ -556,6 +559,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         let on_desktop = desk.mode() == Mode::Wallpaper;
         if on_desktop && last_cover_check.elapsed() >= COVER_CHECK_EVERY {
             covered = platform::desktop_covered();
+            desk.set_desktop_showing(!covered);
             last_cover_check = Instant::now();
         }
         if last_battery_check.elapsed() >= BATTERY_CHECK_EVERY {

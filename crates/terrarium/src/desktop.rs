@@ -102,8 +102,11 @@ impl ModeMachine {
     }
 
     /// Whether the desktop is in plain view, from the cover check.
+    /// Only counts on the desktop: while playing, the game covers it.
     pub fn set_desktop_showing(&mut self, showing: bool) {
-        self.desktop_showing = showing;
+        if self.mode == Mode::Wallpaper {
+            self.desktop_showing = showing;
+        }
     }
 
     pub fn handle(&mut self, event: Event) -> Effect {
@@ -120,6 +123,7 @@ impl ModeMachine {
                 self.mode = Mode::Play;
                 self.rendering_paused = false;
                 self.from_wallpaper = true;
+                self.clear_on_return = self.desktop_showing;
                 Effect::Detach
             }
             (Mode::Wallpaper, E::TrayToggleRendering) => {
@@ -143,7 +147,11 @@ impl ModeMachine {
 
     fn go_to_wallpaper(&mut self) -> Effect {
         self.mode = Mode::Wallpaper;
-        Effect::Attach
+        if std::mem::take(&mut self.clear_on_return) {
+            Effect::AttachClearingDesktop
+        } else {
+            Effect::Attach
+        }
     }
 }
 

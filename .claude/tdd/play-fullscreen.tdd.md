@@ -64,3 +64,49 @@ the wallpaper waking up.
 - Only the primary monitor is used, as for the wallpaper.
 - A player who wants a framed window after visiting the desktop must
   restart with `--window`; no setting for it (not asked for).
+
+## Follow-up: the world vanished on the way back
+
+The user tried it: "It does but when I presssed it again it disappeared",
+then "Still disappears" after a first fix.
+
+- First fix, wrong and reverted (25eccc2, f0a555e, reverted in 2b01870):
+  a `PrintWindow` capture of the desktop window was all black, read as the
+  driver dropping a layered window after full screen, so play was kept
+  layered. It changed nothing for the user.
+- Diagnosis with a temporary logging build (uncommitted): after Esc the
+  window drew about 30 frames a second for 2.5 s with the desktop
+  uncovered, then a maximized Discord window became the front window and
+  drawing stopped as covered. The black capture had only shown a window
+  that was not drawing because it was covered. The user confirmed "Discord
+  comes back".
+- Cause: Windows' "show desktop" only hides windows until another window
+  takes focus; the full-screen game taking focus ends it, so the windows
+  come back behind the game and are in front of the world on return.
+- Fix: the cover check tells `ModeMachine` whether the desktop is in plain
+  view (`set_desktop_showing`, only counted on the desktop). Play begun
+  from a clear desktop comes back with `Effect::AttachClearingDesktop`,
+  which attaches and then posts the taskbar's "minimize all" (`WM_COMMAND`
+  419 to `Shell_TrayWnd`). Play begun over a window comes back with plain
+  `Attach`, leaving windows alone.
+
+| Step | Command | Result |
+|------|---------|--------|
+| RED (a0ffbcd) | `cargo test --release -p terrarium desktop::` | 14 passed, 2 failed |
+| GREEN (93987f7) | same | 16 passed |
+| Workspace | `cargo test --workspace --release --no-fail-fast` | 597 passed, 0 failed |
+| Lint | clippy `-D warnings`, `cargo fmt --all --check` | clean |
+| Bench | `terrarium --bench 36000` | PASS, world hash 0xB4D373D7222DCB84 unchanged |
+
+| # | What is guaranteed | Test | Type | Result |
+|---|--------------------|------|------|--------|
+| 5 | Play begun from a clear desktop (hotkey or tray) returns clearing it again | `desktop::tests::coming_back_to_a_clear_desktop_clears_it_again` | unit | PASS |
+| 6 | Play begun over a window returns leaving windows alone | `desktop::tests::coming_back_over_a_window_leaves_the_windows_alone` | unit | PASS |
+| 7 | The desktop as it was when play began decides, not what is seen while playing | `desktop::tests::the_desktop_as_it_was_when_play_began_decides` | unit | PASS |
+
+Gaps: that "minimize all" (419) still works on this Windows 11 build is
+checked by the user on the real desktop. The cover check runs every
+0.5 s, so a press within half a second of uncovering the desktop may be
+judged by the state just before. Clicking the tray icon makes the taskbar
+the front window, which counts as the desktop showing even with a window
+behind it.

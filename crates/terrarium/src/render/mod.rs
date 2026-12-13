@@ -1,4 +1,5 @@
 pub mod chunks;
+pub mod clutter;
 pub mod entities;
 pub mod folk;
 pub mod ground;

@@ -396,6 +396,23 @@ pub fn draw(
             }
         }
     }
+
+    // Autumn leaves drift down from the broadleaf trees in view.
+    let texel = cam.scale / TILE_PX as f32;
+    for s in &stands {
+        if let Some(((x, y), c)) = crate::render::clutter::leaf(s, season, t as f32) {
+            let p = cam
+                .world_to_screen(vec2(x, y) / TILE_PX as f32, screen)
+                .round();
+            draw_rectangle(
+                p.x,
+                p.y,
+                2.0 * texel,
+                texel,
+                Color::from_rgba(c[0], c[1], c[2], 255),
+            );
+        }
+    }
 }
 
 /// Far out: the town as a soft marker under a cluster of roofs, instead of

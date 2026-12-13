@@ -36,7 +36,7 @@ light) or `terrarium --art-shot out.png --at 6.3 --light night`.
    (a strong peach one turns the grass olive). Night is a blue tint with warm
    pools of light from windows and lanterns, and fireflies.
 10. **Cheap to draw.** The sample renders a frame in about 86 us on the CPU,
-    so the desktop at 15 fps costs well under 1% of a core.
+    so the desktop at 30 fps costs well under 1% of a core.
 
 ## Golden hour and night
 

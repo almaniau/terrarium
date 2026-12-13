@@ -425,7 +425,7 @@ fn modal_view(
 fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f64)>) -> bool {
     match effect {
         Effect::None => false,
-        Effect::Attach => {
+        Effect::Attach | Effect::AttachClearingDesktop => {
             if platform::attach_to_desktop() {
                 false
             } else {

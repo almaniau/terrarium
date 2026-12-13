@@ -173,8 +173,15 @@ fn play_rect() -> RECT {
     play_rect_for(primary_rect())
 }
 
+/// One row taller than the monitor. A window exactly the monitor's size
+/// is shown by the graphics driver directly instead of through the desktop
+/// compositor, and once back inside the desktop its frames no longer reach
+/// the screen. The extra row is off screen and the taskbar still hides.
 fn play_rect_for(monitor: RECT) -> RECT {
-    monitor
+    RECT {
+        bottom: monitor.bottom + 1,
+        ..monitor
+    }
 }
 
 /// Move the game window into the desktop, covering the primary monitor.

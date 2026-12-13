@@ -64,3 +64,36 @@ the wallpaper waking up.
 - Only the primary monitor is used, as for the wallpaper.
 - A player who wants a framed window after visiting the desktop must
   restart with `--window`; no setting for it (not asked for).
+
+## Follow-up: the way back drew nothing
+
+The user tried it: "It does but when I presssed it again it disappeared",
+then picked "Gone from desktop" (going back showed the plain Windows
+wallpaper, not the world).
+
+- Diagnosis: the window was in place (child of Progman between
+  `SHELLDLL_DefView` and `WorkerW`, layered, alpha 255, 2560x1440), but a
+  `PrintWindow` capture of it was all black. A throwaway `--window` copy on
+  a scratch save captured fine (173 colors), so the capture works and the
+  desktop window was not getting frames.
+- Cause (confidence: likely, not proven): `detach_from_desktop` dropped
+  `WS_EX_LAYERED`, and a plain frameless window exactly covering the
+  monitor is handed to the driver's direct full-screen path; after
+  reparenting into the desktop it did not come back to composition.
+- Fix: `play_ex_style` keeps the window layered (alpha 255) while playing,
+  so it never leaves the composited path.
+
+| Step | Command | Result |
+|------|---------|--------|
+| RED (25eccc2) | `cargo test --release -p terrarium platform::windows` | 3 passed, 1 failed (todo stub) |
+| GREEN | `cargo test --release -p terrarium platform` | 5 passed |
+| Workspace | `cargo test --workspace --release --no-fail-fast` | 595 passed, 0 failed |
+| Bench | `terrarium --bench 36000` | PASS, world hash unchanged |
+
+| # | What is guaranteed | Test | Type | Result |
+|---|--------------------|------|------|--------|
+| 5 | Playing keeps the window layered, so going back to the desktop still draws | `platform::windows::tests::playing_stays_layered_so_the_way_back_to_the_desktop_still_draws` | unit | PASS |
+
+Gap: whether the world now shows after a round trip is checked by the
+user on the real desktop; it cannot be checked here while another window
+covers the desktop (the game draws nothing then).

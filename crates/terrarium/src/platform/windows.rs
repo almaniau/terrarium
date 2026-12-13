@@ -172,8 +172,7 @@ fn desktop_style(style: isize) -> isize {
 /// driver's direct full-screen path, and after going back into the desktop
 /// it drew nothing (the wallpaper showed instead of the world).
 fn play_ex_style(ex: isize) -> isize {
-    let _ = ex;
-    todo!("keep the window on the composited path")
+    ex | WS_EX_LAYERED as isize
 }
 
 /// Where the window goes to play: the whole primary monitor, the same
@@ -237,8 +236,12 @@ pub fn detach_from_desktop() {
     // SAFETY: valid window handle; style values are plain integers.
     unsafe {
         SetParent(me, null_mut());
-        let ex = GetWindowLongPtrW(me, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize);
-        SetWindowLongPtrW(me, GWL_EXSTYLE, ex);
+        SetWindowLongPtrW(
+            me,
+            GWL_EXSTYLE,
+            play_ex_style(GetWindowLongPtrW(me, GWL_EXSTYLE)),
+        );
+        SetLayeredWindowAttributes(me, 0, 255, LWA_ALPHA);
         SetWindowLongPtrW(me, GWL_STYLE, play_style(GetWindowLongPtrW(me, GWL_STYLE)));
         SetWindowPos(
             me,

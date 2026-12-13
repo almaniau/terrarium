@@ -74,14 +74,7 @@ pub fn attach_to_desktop() -> bool {
     }
 }
 
-/// Put the desktop back in plain view: minimize the windows in front of it,
-/// as "show desktop" had before play took focus.
-pub fn clear_desktop() {
-    #[cfg(windows)]
-    windows::clear_desktop();
-}
-
-/// Bring the game window forward to play.
+/// Bring the game window back as a normal, focused window.
 pub fn detach_from_desktop() {
     #[cfg(windows)]
     windows::detach_from_desktop();

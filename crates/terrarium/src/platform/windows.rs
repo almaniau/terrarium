@@ -17,10 +17,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
     GetClassNameW, GetForegroundWindow, GetParent, GetSystemMetrics, GetWindowLongPtrW,
     GetWindowRect, HWND_BOTTOM, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA,
-    PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_COMMAND,
-    WS_CHILD, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CHILD, WS_EX_LAYERED,
+    WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
 use crate::desktop::{Foreground, Rect};
@@ -242,21 +242,6 @@ pub fn detach_from_desktop() {
         );
     }
     raise_window();
-}
-
-/// Minimize every window in front of the desktop, the taskbar's own
-/// "minimize all" command. The game, inside the desktop, is not touched.
-pub fn clear_desktop() {
-    const MINIMIZE_ALL: usize = 419;
-    let tray = wide("Shell_TrayWnd");
-    // SAFETY: a plain lookup and a posted message; a missing taskbar makes
-    // both calls no-ops.
-    unsafe {
-        let h = FindWindowW(tray.as_ptr(), null());
-        if !h.is_null() {
-            PostMessageW(h, WM_COMMAND, MINIMIZE_ALL, 0);
-        }
-    }
 }
 
 /// Restore and focus the game window.

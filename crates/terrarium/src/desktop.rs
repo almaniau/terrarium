@@ -43,10 +43,6 @@ pub enum Effect {
     None,
     /// Move the window into the desktop.
     Attach,
-    /// Move the window into the desktop, then clear the desktop again:
-    /// play began from a clear desktop, and the windows Windows hid for
-    /// "show desktop" came back in front while the game had focus.
-    AttachClearingDesktop,
     /// Bring the window forward full screen and focus it.
     Detach,
     /// Already a window: bring it to the front.
@@ -62,10 +58,6 @@ pub struct ModeMachine {
     rendering_paused: bool,
     /// Play was opened from the desktop, so Esc and close go back there.
     from_wallpaper: bool,
-    /// Nothing covers the desktop right now (kept up to date while on it).
-    desktop_showing: bool,
-    /// Play began from a clear desktop, so the way back clears it again.
-    clear_on_return: bool,
 }
 
 impl ModeMachine {
@@ -80,8 +72,6 @@ impl ModeMachine {
             wallpaper_ok: true,
             rendering_paused: false,
             from_wallpaper: false,
-            desktop_showing: false,
-            clear_on_return: false,
         };
         (m, effect)
     }
@@ -101,14 +91,6 @@ impl ModeMachine {
         self.rendering_paused
     }
 
-    /// Whether the desktop is in plain view, from the cover check.
-    /// Only counts on the desktop: while playing, the game covers it.
-    pub fn set_desktop_showing(&mut self, showing: bool) {
-        if self.mode == Mode::Wallpaper {
-            self.desktop_showing = showing;
-        }
-    }
-
     pub fn handle(&mut self, event: Event) -> Effect {
         use Event as E;
         match (self.mode, event) {
@@ -123,7 +105,6 @@ impl ModeMachine {
                 self.mode = Mode::Play;
                 self.rendering_paused = false;
                 self.from_wallpaper = true;
-                self.clear_on_return = self.desktop_showing;
                 Effect::Detach
             }
             (Mode::Wallpaper, E::TrayToggleRendering) => {
@@ -147,11 +128,7 @@ impl ModeMachine {
 
     fn go_to_wallpaper(&mut self) -> Effect {
         self.mode = Mode::Wallpaper;
-        if std::mem::take(&mut self.clear_on_return) {
-            Effect::AttachClearingDesktop
-        } else {
-            Effect::Attach
-        }
+        Effect::Attach
     }
 }
 
@@ -254,40 +231,6 @@ mod tests {
         assert_eq!(m.mode(), Mode::Wallpaper);
         // Esc cannot reach the wallpaper, but if it did, nothing happens.
         assert_eq!(m.handle(Event::Escape), Effect::None);
-    }
-
-    #[test]
-    fn coming_back_to_a_clear_desktop_clears_it_again() {
-        let mut m = machine(StartMode::Wallpaper);
-        m.set_desktop_showing(true);
-        assert_eq!(m.handle(Event::Hotkey), Effect::Detach);
-        assert_eq!(m.handle(Event::Escape), Effect::AttachClearingDesktop);
-        m.set_desktop_showing(true);
-        assert_eq!(m.handle(Event::TrayPlay), Effect::Detach);
-        assert_eq!(m.handle(Event::Hotkey), Effect::AttachClearingDesktop);
-        assert_eq!(m.mode(), Mode::Wallpaper);
-    }
-
-    #[test]
-    fn coming_back_over_a_window_leaves_the_windows_alone() {
-        let mut m = machine(StartMode::Wallpaper);
-        m.set_desktop_showing(false);
-        m.handle(Event::Hotkey);
-        assert_eq!(m.handle(Event::Escape), Effect::Attach);
-    }
-
-    #[test]
-    fn the_desktop_as_it_was_when_play_began_decides() {
-        let mut m = machine(StartMode::Wallpaper);
-        m.set_desktop_showing(true);
-        m.handle(Event::Hotkey);
-        // While playing the game covers everything; that does not count.
-        m.set_desktop_showing(false);
-        assert_eq!(m.handle(Event::Escape), Effect::AttachClearingDesktop);
-        m.set_desktop_showing(false);
-        m.handle(Event::Hotkey);
-        m.set_desktop_showing(true);
-        assert_eq!(m.handle(Event::Escape), Effect::Attach);
     }
 
     #[test]

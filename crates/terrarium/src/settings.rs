@@ -31,10 +31,19 @@ pub struct Settings {
     pub battery_fps: u32,
     /// Start with the computer. Off unless the player turns it on.
     pub autostart: bool,
+    /// Which defaults the file was written under. Files from before the
+    /// field existed read as 0.
+    #[serde(default)]
+    pub version: u32,
 }
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+T";
 pub const MAX_FPS: u32 = 60;
+/// The settings version this build writes.
+pub const VERSION: u32 = 1;
+/// The desktop and battery rates the game wrote for itself before version 1.
+/// Motion looked choppy at 15, so a file still on them moves to the new ones.
+const OLD_RATES: (u32, u32) = (15, 5);
 const UNREADABLE: &str = "Your settings file could not be read, so defaults are in use.";
 
 impl Default for Settings {
@@ -42,9 +51,10 @@ impl Default for Settings {
         Self {
             start_in: StartMode::Wallpaper,
             hotkey: DEFAULT_HOTKEY.into(),
-            wallpaper_fps: 15,
-            battery_fps: 5,
+            wallpaper_fps: 30,
+            battery_fps: 10,
             autostart: false,
+            version: VERSION,
         }
     }
 }
@@ -53,10 +63,24 @@ impl Settings {
     /// Clamp rates into range and replace an unusable hotkey with the
     /// default.
     pub fn sanitized(mut self) -> Self {
+        self = self.upgraded();
         self.wallpaper_fps = self.wallpaper_fps.clamp(1, MAX_FPS);
         self.battery_fps = self.battery_fps.clamp(1, self.wallpaper_fps);
         if Hotkey::parse(&self.hotkey).is_err() {
             self.hotkey = DEFAULT_HOTKEY.into();
+        }
+        self
+    }
+
+    /// Bring a file from an older version up to this one. Only rates the
+    /// game chose for itself change; rates the player picked are kept.
+    fn upgraded(mut self) -> Self {
+        if self.version < VERSION {
+            if (self.wallpaper_fps, self.battery_fps) == OLD_RATES {
+                let new = Self::default();
+                (self.wallpaper_fps, self.battery_fps) = (new.wallpaper_fps, new.battery_fps);
+            }
+            self.version = VERSION;
         }
         self
     }
@@ -82,7 +106,17 @@ impl Settings {
             }
         };
         match Self::from_ron(&text) {
-            Ok(s) => (s.sanitized(), None),
+            Ok(s) => {
+                let old_rates = (s.version < VERSION).then_some((s.wallpaper_fps, s.battery_fps));
+                let s = s.sanitized();
+                // Write the new rates back so the file says what is in use.
+                if old_rates == Some(OLD_RATES)
+                    && let Err(e) = s.save(path)
+                {
+                    eprintln!("settings: could not update {}: {e}", path.display());
+                }
+                (s, None)
+            }
             Err(e) => {
                 eprintln!("settings: {} is not valid: {e}", path.display());
                 (Self::default(), Some(UNREADABLE.into()))
@@ -271,7 +305,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.start_in, StartMode::Wallpaper);
         assert_eq!(s.hotkey, DEFAULT_HOTKEY);
-        assert_eq!((s.wallpaper_fps, s.battery_fps), (15, 5));
+        assert_eq!((s.wallpaper_fps, s.battery_fps), (30, 10));
         assert!(!s.autostart);
     }
 
@@ -283,6 +317,7 @@ mod tests {
             wallpaper_fps: 24,
             battery_fps: 4,
             autostart: true,
+            version: VERSION,
         };
         assert_eq!(Settings::from_ron(&s.to_ron()).unwrap(), s);
     }
@@ -292,7 +327,7 @@ mod tests {
         let s = Settings::from_ron("(start_in: Window)").unwrap();
         assert_eq!(s.start_in, StartMode::Window);
         assert_eq!(s.hotkey, DEFAULT_HOTKEY);
-        assert_eq!(s.wallpaper_fps, 15);
+        assert_eq!(s.wallpaper_fps, 30);
     }
 
     #[test]
@@ -324,8 +359,46 @@ mod tests {
     #[test]
     fn battery_lowers_the_desktop_rate() {
         let s = Settings::default();
-        assert_eq!(s.wallpaper_rate(false), 15);
-        assert_eq!(s.wallpaper_rate(true), 5);
+        assert_eq!(s.wallpaper_rate(false), 30);
+        assert_eq!(s.wallpaper_rate(true), 10);
+    }
+
+    /// The file the game wrote for itself before version 1, byte for byte.
+    const OLD_DEFAULTS: &str = "(\r\n    start_in: Wallpaper,\r\n    hotkey: \"Ctrl+Alt+T\",\r\n    wallpaper_fps: 15,\r\n    battery_fps: 5,\r\n    autostart: false,\r\n)";
+
+    #[test]
+    fn a_file_still_on_the_old_default_rates_moves_to_the_smoother_ones_and_is_saved() {
+        let d = temp_dir("old-defaults");
+        let p = d.join("settings.ron");
+        std::fs::write(&p, OLD_DEFAULTS).unwrap();
+        let (s, note) = Settings::load(&p);
+        assert!(note.is_none());
+        assert_eq!((s.wallpaper_fps, s.battery_fps), (30, 10));
+        assert_eq!(s.version, VERSION);
+        let (again, _) = Settings::load(&p);
+        assert_eq!(again, s, "the new rates are written back");
+        assert_eq!(again.start_in, StartMode::Wallpaper);
+    }
+
+    #[test]
+    fn rates_the_player_chose_are_kept() {
+        let d = temp_dir("chosen");
+        let p = d.join("settings.ron");
+        let old = OLD_DEFAULTS
+            .replace("wallpaper_fps: 15", "wallpaper_fps: 24")
+            .replace("battery_fps: 5", "battery_fps: 4");
+        std::fs::write(&p, &old).unwrap();
+        let (s, _) = Settings::load(&p);
+        assert_eq!((s.wallpaper_fps, s.battery_fps), (24, 4));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), old, "left untouched");
+        // Choosing 15 and 5 again after the move is respected too.
+        let chosen = Settings {
+            wallpaper_fps: 15,
+            battery_fps: 5,
+            ..Settings::default()
+        };
+        chosen.save(&p).unwrap();
+        assert_eq!(Settings::load(&p).0, chosen);
     }
 
     #[test]

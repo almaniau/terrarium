@@ -159,6 +159,26 @@ fn primary_rect() -> RECT {
     }
 }
 
+/// The window style for playing: a frameless popup, so the window can
+/// cover the whole monitor like the wallpaper it came from.
+fn play_style(style: isize) -> isize {
+    let _ = style;
+    todo!("frameless popup style")
+}
+
+/// The window style on the desktop: a child of the desktop window, with no
+/// frame and no popup bit left over from playing.
+fn desktop_style(style: isize) -> isize {
+    let _ = style;
+    todo!("desktop child style")
+}
+
+/// Where the window goes to play: the whole primary monitor, the same
+/// place it covers as the wallpaper.
+fn play_rect() -> RECT {
+    todo!("the primary monitor")
+}
+
 /// Move the game window into the desktop, covering the primary monitor.
 /// False when the desktop cannot host it; the window is then unchanged.
 pub fn attach_to_desktop() -> bool {
@@ -374,5 +394,46 @@ pub fn sync_autostart(enabled: bool, command: &str) -> Result<(), String> {
         } else {
             Err(format!("could not update the Run key (error {r})"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME, WS_VISIBLE};
+
+    const fn has(style: isize, bits: u32) -> bool {
+        style & bits as isize == bits as isize
+    }
+
+    #[test]
+    fn playing_from_the_desktop_leaves_no_frame_around_the_world() {
+        let on_desktop = (WS_CHILD | WS_VISIBLE) as isize;
+        let s = play_style(on_desktop);
+        assert!(has(s, WS_POPUP), "a popup can cover the monitor");
+        assert!(!has(s, WS_CHILD), "no longer part of the desktop");
+        assert!(s & WS_CAPTION as isize == 0, "no title bar");
+        assert!(s & WS_THICKFRAME as isize == 0, "no resize border");
+        assert!(has(s, WS_VISIBLE), "other bits are kept");
+    }
+
+    #[test]
+    fn playing_covers_the_whole_monitor_like_the_wallpaper() {
+        let (p, m) = (play_rect(), primary_rect());
+        assert_eq!(
+            (p.left, p.top, p.right, p.bottom),
+            (m.left, m.top, m.right, m.bottom)
+        );
+        assert!(p.right > p.left && p.bottom > p.top);
+    }
+
+    #[test]
+    fn going_back_to_the_desktop_drops_the_play_style() {
+        let playing = play_style((WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
+        let s = desktop_style(playing);
+        assert!(has(s, WS_CHILD));
+        assert!(s & WS_POPUP as isize == 0);
+        assert!(s & WS_OVERLAPPEDWINDOW as isize == 0);
+        assert!(has(s, WS_VISIBLE));
     }
 }

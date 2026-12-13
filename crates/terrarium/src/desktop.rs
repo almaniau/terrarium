@@ -14,7 +14,8 @@ use crate::settings::StartMode;
 pub enum Mode {
     /// Behind the desktop icons; no input.
     Wallpaper,
-    /// A normal, focused window.
+    /// Focused and taking input: full screen when it came from the
+    /// desktop, a normal window when started as one.
     Play,
 }
 
@@ -42,7 +43,7 @@ pub enum Effect {
     None,
     /// Move the window into the desktop.
     Attach,
-    /// Bring the window out as a normal window and focus it.
+    /// Bring the window forward full screen and focus it.
     Detach,
     /// Already a window: bring it to the front.
     Raise,

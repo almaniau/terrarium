@@ -1,5 +1,4 @@
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
@@ -91,9 +90,6 @@ pub fn initial_window_size(logical_w: i32, logical_h: i32) -> (i32, i32) {
     super::fit_window(logical_w, logical_h, scale, screen)
 }
 
-/// Where the window was as a normal window, to go back there on detach.
-static NORMAL_RECT: Mutex<Option<RECT>> = Mutex::new(None);
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -159,6 +155,35 @@ fn primary_rect() -> RECT {
     }
 }
 
+/// The window style for playing: a frameless popup, so the window can
+/// cover the whole monitor like the wallpaper it came from.
+fn play_style(style: isize) -> isize {
+    (style & !((WS_CHILD | WS_OVERLAPPEDWINDOW) as isize)) | WS_POPUP as isize
+}
+
+/// The window style on the desktop: a child of the desktop window, with no
+/// frame and no popup bit left over from playing.
+fn desktop_style(style: isize) -> isize {
+    (style & !((WS_OVERLAPPEDWINDOW | WS_POPUP) as isize)) | WS_CHILD as isize
+}
+
+/// Where the window goes to play: the whole primary monitor, the same
+/// place it covers as the wallpaper.
+fn play_rect() -> RECT {
+    play_rect_for(primary_rect())
+}
+
+/// One row taller than the monitor. A window exactly the monitor's size
+/// is shown by the graphics driver directly instead of through the desktop
+/// compositor, and once back inside the desktop its frames no longer reach
+/// the screen. The extra row is off screen and the taskbar still hides.
+fn play_rect_for(monitor: RECT) -> RECT {
+    RECT {
+        bottom: monitor.bottom + 1,
+        ..monitor
+    }
+}
+
 /// Move the game window into the desktop, covering the primary monitor.
 /// False when the desktop cannot host it; the window is then unchanged.
 pub fn attach_to_desktop() -> bool {
@@ -171,20 +196,11 @@ pub fn attach_to_desktop() -> bool {
     let r = primary_rect();
     // SAFETY: valid window handles; style values are plain integers.
     unsafe {
-        if GetParent(me).is_null() {
-            let mut now = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if GetWindowRect(me, &mut now) != 0 && IsIconic(me) == 0 {
-                *NORMAL_RECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
-            }
-        }
-        let style = GetWindowLongPtrW(me, GWL_STYLE);
-        let style = (style & !((WS_OVERLAPPEDWINDOW | WS_POPUP) as isize)) | WS_CHILD as isize;
-        SetWindowLongPtrW(me, GWL_STYLE, style);
+        SetWindowLongPtrW(
+            me,
+            GWL_STYLE,
+            desktop_style(GetWindowLongPtrW(me, GWL_STYLE)),
+        );
         // A plain child of Progman never reaches the screen on 24H2; a
         // layered one at full opacity does.
         let ex = GetWindowLongPtrW(me, GWL_EXSTYLE) | WS_EX_LAYERED as isize;
@@ -212,40 +228,27 @@ pub fn attach_to_desktop() -> bool {
     }
 }
 
-/// Bring the game window back as a normal, focused window where it was.
+/// Bring the game window forward to play: frameless and covering the
+/// primary monitor, so the wallpaper itself seems to come to the front.
+/// The taskbar hides while it has focus.
 pub fn detach_from_desktop() {
     let Some(me) = game_hwnd() else {
         return;
     };
-    let rect = NORMAL_RECT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .unwrap_or_else(|| {
-            let (w, h) = initial_window_size(1280, 720);
-            let s = primary_rect();
-            let (x, y) = ((s.right - w) / 2, (s.bottom - h) / 2);
-            RECT {
-                left: x,
-                top: y,
-                right: x + w,
-                bottom: y + h,
-            }
-        });
+    let r = play_rect();
     // SAFETY: valid window handle; style values are plain integers.
     unsafe {
         SetParent(me, null_mut());
         let ex = GetWindowLongPtrW(me, GWL_EXSTYLE) & !(WS_EX_LAYERED as isize);
         SetWindowLongPtrW(me, GWL_EXSTYLE, ex);
-        let style = GetWindowLongPtrW(me, GWL_STYLE);
-        let style = (style & !(WS_CHILD as isize)) | WS_OVERLAPPEDWINDOW as isize;
-        SetWindowLongPtrW(me, GWL_STYLE, style);
+        SetWindowLongPtrW(me, GWL_STYLE, play_style(GetWindowLongPtrW(me, GWL_STYLE)));
         SetWindowPos(
             me,
             HWND_TOP,
-            rect.left,
-            rect.top,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
             SWP_FRAMECHANGED | SWP_SHOWWINDOW,
         );
     }
@@ -374,5 +377,59 @@ pub fn sync_autostart(enabled: bool, command: &str) -> Result<(), String> {
         } else {
             Err(format!("could not update the Run key (error {r})"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_THICKFRAME, WS_VISIBLE};
+
+    const fn has(style: isize, bits: u32) -> bool {
+        style & bits as isize == bits as isize
+    }
+
+    #[test]
+    fn playing_from_the_desktop_leaves_no_frame_around_the_world() {
+        let on_desktop = (WS_CHILD | WS_VISIBLE) as isize;
+        let s = play_style(on_desktop);
+        assert!(has(s, WS_POPUP), "a popup can cover the monitor");
+        assert!(!has(s, WS_CHILD), "no longer part of the desktop");
+        assert!(s & WS_CAPTION as isize == 0, "no title bar");
+        assert!(s & WS_THICKFRAME as isize == 0, "no resize border");
+        assert!(has(s, WS_VISIBLE), "other bits are kept");
+    }
+
+    #[test]
+    fn playing_covers_the_whole_monitor_like_the_wallpaper() {
+        let (p, m) = (play_rect(), primary_rect());
+        assert!(p.left <= m.left && p.top <= m.top && p.right >= m.right && p.bottom >= m.bottom);
+        assert!(p.right > p.left && p.bottom > p.top);
+    }
+
+    #[test]
+    fn the_play_window_reaches_one_row_past_the_monitor_so_the_desktop_can_show_it_again() {
+        // A window exactly the size of the monitor makes the graphics driver
+        // send its frames straight to the screen, and after going back into
+        // the desktop they never reach it again: the plain wallpaper shows.
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 3840,
+            bottom: 2160,
+        };
+        let p = play_rect_for(monitor);
+        assert_eq!((p.left, p.top, p.right), (0, 0, 3840), "edge to edge");
+        assert_eq!(p.bottom, 2161, "one row past the bottom of the monitor");
+    }
+
+    #[test]
+    fn going_back_to_the_desktop_drops_the_play_style() {
+        let playing = play_style((WS_OVERLAPPEDWINDOW | WS_VISIBLE) as isize);
+        let s = desktop_style(playing);
+        assert!(has(s, WS_CHILD));
+        assert!(s & WS_POPUP as isize == 0);
+        assert!(s & WS_OVERLAPPEDWINDOW as isize == 0);
+        assert!(has(s, WS_VISIBLE));
     }
 }

@@ -904,6 +904,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     desk_camera.clamp_to(world_size, screen);
                 }
             }
+            // The screen can change size (going to play, a new monitor).
+            camera.clamp_to(world_size, screen);
+            desk_camera.clamp_to(world_size, screen);
             let view = if playing { camera } else { desk_camera };
             let cal = sim.calendar(&cfg);
             // Beyond the world lies the same open sea as in it.

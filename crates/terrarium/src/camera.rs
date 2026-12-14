@@ -70,8 +70,13 @@ impl Camera {
     }
 
     /// Keep the view on the world: nothing past its edge is ever shown.
-    pub fn clamp_to(&mut self, world_size: Vec2, _screen: Vec2) {
-        self.center = self.center.clamp(Vec2::ZERO, world_size);
+    /// Zooming out stops once the world fills the screen one way, and the
+    /// view slides no further than its own edge meeting the world's.
+    pub fn clamp_to(&mut self, world_size: Vec2, screen: Vec2) {
+        let fill = (screen / world_size).max_element();
+        self.scale = self.scale.max(fill).min(MAX_SCALE.max(fill));
+        let half = (screen * 0.5 / self.scale).min(world_size * 0.5);
+        self.center = self.center.clamp(half, world_size - half);
     }
 
     /// Visible world rectangle in tiles: (min, max).

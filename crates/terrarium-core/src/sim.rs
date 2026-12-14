@@ -990,6 +990,11 @@ impl SimState {
         self.path_queue.len()
     }
 
+    /// Path searches waiting their turn.
+    pub fn queued_paths(&self) -> impl Iterator<Item = &crate::ai::PathRequest> {
+        self.path_queue.iter()
+    }
+
     /// Hash of every saved field, via the canonical save encoding, so no
     /// field can be forgotten. Runtime state is excluded by construction.
     pub fn hash(&self) -> u64 {

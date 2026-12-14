@@ -1602,6 +1602,39 @@ mod tests {
     }
 
     #[test]
+    fn the_home_island_draws_the_same_inside_the_grid_of_islands() {
+        let cfg = SimConfig::embedded().unwrap();
+        let home = generate(42, &cfg.worldgen).unwrap();
+        let grid = terrarium_core::SimState::new(42, &cfg).unwrap().world;
+        assert!(grid.width() > home.width(), "a grid of islands");
+        let (ox, oy) = grid.origin();
+        let (dx, dy) = (ox / CHUNK_SIZE, oy / CHUNK_SIZE);
+        let side = CHUNK_PX as i32;
+        for (cx, cy) in [(3, 3), (4, 4), (3, 4), (4, 3)] {
+            for season in [Season::Summer, Season::Winter] {
+                let a = chunk(&home, season, &no_paths(&home), cx, cy);
+                let b = chunk(&grid, season, &no_paths(&grid), cx + dx, cy + dy);
+                for y in 0..side {
+                    for x in 0..side {
+                        assert_eq!(
+                            a.get(x, y),
+                            b.get(x, y),
+                            "chunk ({cx}, {cy}) texel ({x}, {y})"
+                        );
+                    }
+                }
+                let (mut sa, mut sb) = (vec![0u8; CHUNK_BYTES], vec![0u8; CHUNK_BYTES]);
+                paint_chunk(&home, season, cx, cy, &mut sa);
+                paint_chunk(&grid, season, cx + dx, cy + dy, &mut sb);
+                assert!(
+                    sa == sb,
+                    "chunk ({cx}, {cy}) at the small sizes, trees included"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn icon_has_transparent_corners_and_opaque_center() {
         let icon: [u8; 32 * 32 * 4] = icon_rgba(32);
         assert_eq!(icon[3], 0);

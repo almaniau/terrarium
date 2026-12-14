@@ -1,0 +1,282 @@
+//! P1 of the explore-and-fog plan: the world is a grid of islands, the home
+//! island in the middle exactly as a one-island world of the same seed, the
+//! new ones joined to it by sandbars and not yet known.
+
+use std::collections::VecDeque;
+
+use terrarium_core::path::passable;
+use terrarium_core::regions::{GRID, region_seed};
+use terrarium_core::save::{self, FORMAT_VERSION};
+use terrarium_core::{SimConfig, SimState, Terrain, World, worldgen};
+
+const V9_FIXTURE: &[u8] = include_bytes!("fixtures/v9_seed42.sav");
+
+fn cfg() -> SimConfig {
+    SimConfig::embedded().unwrap()
+}
+
+fn fast() -> SimConfig {
+    SimConfig::embedded().unwrap().with_fast_clock()
+}
+
+/// Grid position of a tile's island.
+fn region(w: &World, i: usize, side: u32) -> (u32, u32) {
+    let (x, y) = w.xy(i);
+    (x / side, y / side)
+}
+
+#[test]
+fn a_new_world_is_a_grid_of_islands_with_home_in_the_middle() {
+    let c = cfg();
+    let s = SimState::new(42, &c).unwrap();
+    let (rw, rh) = (c.worldgen.width, c.worldgen.height);
+    assert_eq!((s.world.width(), s.world.height()), (rw * GRID, rh * GRID));
+    assert_eq!(s.world.origin(), (rw * (GRID / 2), rh * (GRID / 2)));
+    let camp = s.world.map_xy(s.camp.tile as usize);
+    assert!(
+        camp.0 >= 0 && camp.1 >= 0 && camp.0 < rw as i32 && camp.1 < rh as i32,
+        "the camp is on the home island: {camp:?}"
+    );
+}
+
+#[test]
+fn the_home_island_is_kept_tile_for_tile() {
+    let c = cfg();
+    let home = worldgen::generate(42, &c.worldgen).unwrap();
+    let s = SimState::new(42, &c).unwrap();
+    let (ox, oy) = s.world.origin();
+    let (mut carved, mut trees, mut lost) = (0, 0, 0);
+    for i in 0..home.len() {
+        let (x, y) = home.xy(i);
+        let j = s.world.idx(x + ox, y + oy);
+        assert_eq!(s.world.map_xy(j), (x as i32, y as i32));
+        let (was, now) = (home.terrain_at(i), s.world.terrain_at(j));
+        if was != now {
+            assert!(
+                was.is_water() && was != Terrain::River && now == Terrain::Sand,
+                "only open water becomes sandbar: {was:?} -> {now:?} at ({x}, {y})"
+            );
+            carved += 1;
+            continue;
+        }
+        assert_eq!(
+            (
+                home.elevation_at(i),
+                home.moisture_at(i),
+                home.resource_at(i),
+                home.amount_at(i),
+                home.wood_at(i)
+            ),
+            (
+                s.world.elevation_at(j),
+                s.world.moisture_at(j),
+                s.world.resource_at(j),
+                s.world.amount_at(j),
+                s.world.wood_at(j)
+            ),
+            "home tile ({x}, {y})"
+        );
+        if home.tree_at(i) {
+            trees += 1;
+            lost += usize::from(!s.world.tree_at(j));
+        }
+        assert!(
+            !s.world.tree_at(j) || home.tree_at(i),
+            "no tree appears at ({x}, {y})"
+        );
+    }
+    assert!(carved > 0, "sandbars leave from the home coast");
+    assert!(
+        trees > 1000 && lost * 1000 <= trees,
+        "{lost} of {trees} home trees moved"
+    );
+}
+
+#[test]
+fn the_new_islands_come_from_the_seed() {
+    assert_eq!(region_seed(42, GRID / 2, GRID / 2), 42);
+    let mut seeds: Vec<u64> = (0..GRID * GRID)
+        .map(|k| region_seed(42, k % GRID, k / GRID))
+        .collect();
+    seeds.sort_unstable();
+    seeds.dedup();
+    assert_eq!(
+        seeds.len(),
+        (GRID * GRID) as usize,
+        "every island has its own seed"
+    );
+
+    let c = cfg();
+    let (a, b) = (
+        SimState::new(42, &c).unwrap(),
+        SimState::new(42, &c).unwrap(),
+    );
+    assert_eq!(a.world.hash(), b.world.hash());
+    let other = SimState::new(43, &c).unwrap();
+    assert_ne!(a.world.hash(), other.world.hash());
+
+    let side = c.worldgen.width;
+    let mut land = vec![0usize; (GRID * GRID) as usize];
+    for i in 0..a.world.len() {
+        if !a.world.terrain_at(i).is_water() {
+            let (gx, gy) = region(&a.world, i, side);
+            land[(gy * GRID + gx) as usize] += 1;
+        }
+    }
+    let area = (side * side) as usize;
+    for (k, &n) in land.iter().enumerate() {
+        assert!(n * 10 >= area, "island {k} has land: {n} of {area} tiles");
+    }
+}
+
+#[test]
+fn every_new_island_can_be_walked_to_from_camp() {
+    let c = cfg();
+    let s = SimState::new(42, &c).unwrap();
+    let w = &s.world;
+    let side = c.worldgen.width;
+    assert_eq!(w.width(), side * GRID, "a grid of islands to walk to");
+    let mut seen = vec![false; w.len()];
+    let mut queue = VecDeque::from([s.camp.tile as usize]);
+    seen[s.camp.tile as usize] = true;
+    while let Some(i) = queue.pop_front() {
+        for j in w.neighbors4(i) {
+            if !seen[j] && passable(w, j as u32) && w.step_ok(i, j) {
+                seen[j] = true;
+                queue.push_back(j);
+            }
+        }
+    }
+    let k = |i: usize| {
+        let (gx, gy) = region(w, i, side);
+        (gy * GRID + gx) as usize
+    };
+    let (mut land, mut reached) = (vec![0usize; 9], vec![0usize; 9]);
+    for i in 0..w.len() {
+        if passable(w, i as u32) {
+            land[k(i)] += 1;
+            reached[k(i)] += usize::from(seen[i]);
+        }
+    }
+    for r in 0..9 {
+        assert!(
+            reached[r] * 2 >= land[r],
+            "island {r}: {} of {} walkable tiles reached from camp",
+            reached[r],
+            land[r]
+        );
+    }
+}
+
+#[test]
+fn the_home_island_is_known_and_the_new_land_is_not() {
+    let c = cfg();
+    let s = SimState::new(42, &c).unwrap();
+    let side = c.worldgen.width;
+    for i in 0..s.world.len() {
+        let home = region(&s.world, i, side) == (GRID / 2, GRID / 2);
+        assert_eq!(s.world.is_known(i), home, "tile {:?}", s.world.xy(i));
+    }
+}
+
+#[test]
+fn a_v9_save_moves_into_the_middle_with_everything_in_place() {
+    let c = fast();
+    let old = save::decode_unmoved(V9_FIXTURE, &c).unwrap().sim;
+    let new = save::decode(V9_FIXTURE, &c).unwrap().sim;
+    let side = c.worldgen.width;
+    assert_eq!(old.world.width(), side, "the fixture is a one-island world");
+    assert_eq!(new.world.width(), side * GRID);
+
+    let at_old = |t: u32| ((t % side) as i32, (t / side) as i32);
+    let at = |t: u32| new.world.map_xy(t as usize);
+    let same = |a: u32, b: u32| assert_eq!(at_old(a), at(b), "tile {a} -> {b}");
+
+    assert_eq!((new.seed, new.tick), (old.seed, old.tick));
+    same(old.camp.tile, new.camp.tile);
+    assert_eq!(
+        (old.camp.food, old.camp.wood, old.camp.stone),
+        (new.camp.food, new.camp.wood, new.camp.stone)
+    );
+    assert_eq!(old.buildings.len(), new.buildings.len());
+    for (a, b) in old.buildings.iter().zip(&new.buildings) {
+        assert_eq!((a.id, a.kind, a.progress), (b.id, b.kind, b.progress));
+        same(a.tile, b.tile);
+    }
+    assert_eq!(old.villagers.len(), new.villagers.len());
+    for (a, b) in old.villagers.iter().zip(&new.villagers) {
+        assert_eq!((a.id, &a.name, a.needs), (b.id, &b.name, b.needs));
+        same(a.tile, b.tile);
+        assert_eq!(a.next.map(at_old), b.next.map(at));
+        assert_eq!(a.task.target.map(at_old), b.task.target.map(at));
+        assert_eq!(
+            a.path.iter().map(|&t| at_old(t)).collect::<Vec<_>>(),
+            b.path.iter().map(|&t| at(t)).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            a.failed_targets
+                .iter()
+                .map(|&t| at_old(t))
+                .collect::<Vec<_>>(),
+            b.failed_targets.iter().map(|&t| at(t)).collect::<Vec<_>>()
+        );
+    }
+    let reqs = |s: &SimState| s.neighbors.requests().to_vec();
+    assert_eq!(reqs(&old).len(), 1, "the fixture has an open request");
+    for (a, b) in reqs(&old).iter().zip(&reqs(&new)) {
+        same(a.tile, b.tile);
+    }
+    let founded = |s: &SimState| {
+        s.chronicle.entries().find_map(|e| match e.event {
+            terrarium_core::chronicle::Event::Founded { camp } => Some(camp),
+            _ => None,
+        })
+    };
+    same(founded(&old).unwrap(), founded(&new).unwrap());
+    let pending = |s: &SimState| {
+        s.player
+            .pending()
+            .filter_map(|c| c.tile())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pending(&old).len(), pending(&new).len());
+    for (a, b) in pending(&old).into_iter().zip(pending(&new)) {
+        same(a, b);
+    }
+    assert_eq!(old.player.effects().len(), new.player.effects().len());
+    for (a, b) in old.player.effects().iter().zip(new.player.effects()) {
+        same(a.center, b.center);
+    }
+    let paths = |s: &SimState| s.queued_paths().map(|p| (p.from, p.to)).collect::<Vec<_>>();
+    for ((a0, a1), (b0, b1)) in paths(&old).into_iter().zip(paths(&new)) {
+        same(a0, b0);
+        same(a1, b1);
+    }
+
+    let mut moved = new.clone();
+    for _ in 0..500 {
+        moved.step(&c);
+    }
+    assert!(
+        moved
+            .villagers
+            .iter()
+            .all(|v| (v.tile as usize) < moved.world.len())
+    );
+}
+
+#[test]
+fn a_moved_save_keeps_everything_through_a_round_trip() {
+    let c = fast();
+    let s = save::decode(V9_FIXTURE, &c).unwrap().sim;
+    let bytes = save::encode(&s, 1_796_130_000).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+        FORMAT_VERSION
+    );
+    assert_eq!(FORMAT_VERSION, 10);
+    let again = save::decode(&bytes, &c).unwrap().sim;
+    assert_eq!(again.hash(), s.hash());
+    assert_eq!(again.world.origin(), s.world.origin());
+    assert!((0..s.world.len()).all(|i| again.world.is_known(i) == s.world.is_known(i)));
+}

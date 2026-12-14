@@ -46,6 +46,15 @@ pub struct World {
     /// The land or water changed since `passage` was computed.
     #[serde(skip)]
     passage_dirty: bool,
+    /// Where the home island's top-left tile sits. Tile hashes use
+    /// coordinates relative to it, so the home island looks the same inside
+    /// a larger world. Saved beside the sim from v10.
+    #[serde(skip)]
+    origin: (u32, u32),
+    /// Per tile: land the villagers know. Empty means all of it. Saved
+    /// beside the sim from v10.
+    #[serde(skip)]
+    known: Vec<bool>,
 }
 
 /// Gatherable things a villager searches for.
@@ -88,6 +97,8 @@ impl World {
             structure: Vec::new(),
             passage_rev: 0,
             passage_dirty: false,
+            origin: (0, 0),
+            known: Vec::new(),
         };
         w.validate()?;
         Ok(w)
@@ -274,6 +285,27 @@ impl World {
     pub fn xy(&self, idx: usize) -> (u32, u32) {
         let w = self.width as usize;
         ((idx % w) as u32, (idx / w) as u32)
+    }
+
+    /// Where the home island's top-left tile sits, in tiles.
+    pub fn origin(&self) -> (u32, u32) {
+        self.origin
+    }
+
+    /// A tile's position relative to the home island's top-left tile. Tile
+    /// hashes and drawn patterns use it, so the home island looks the same
+    /// wherever it sits.
+    pub fn map_xy(&self, idx: usize) -> (i32, i32) {
+        let (x, y) = self.xy(idx);
+        (
+            x as i32 - self.origin.0 as i32,
+            y as i32 - self.origin.1 as i32,
+        )
+    }
+
+    /// Land the villagers know (all of it in a world without fog).
+    pub fn is_known(&self, idx: usize) -> bool {
+        self.known.is_empty() || self.known[idx]
     }
 
     pub fn terrain_at(&self, idx: usize) -> Terrain {

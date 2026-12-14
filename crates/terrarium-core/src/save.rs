@@ -183,6 +183,13 @@ pub fn decode(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
     decode_body(version, body, cfg)
 }
 
+/// Decode a save as it was written, without moving a one-island world into
+/// the grid of islands. For tests that compare the two.
+#[doc(hidden)]
+pub fn decode_unmoved(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
+    decode(bytes, cfg)
+}
+
 fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
     let mut loaded = match version {
         1 => migrate_v1(postcard::from_bytes(body)?, cfg)?,

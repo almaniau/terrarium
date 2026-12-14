@@ -882,7 +882,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if following && let Some(v) = selected.and_then(|id| sim.villager(id)) {
                 let target = entities::villager_pos(v, ww, alpha);
                 camera.follow(target, get_frame_time());
-                camera.clamp_to(world_size);
+                camera.clamp_to(world_size, screen);
             }
 
             if !playing {
@@ -901,7 +901,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 );
                 if let Some(target) = diorama.target(get_time(), &spots) {
                     desk_camera.glide(target, get_frame_time(), diorama::GLIDE_RATE);
-                    desk_camera.clamp_to(world_size);
+                    desk_camera.clamp_to(world_size, screen);
                 }
             }
             let view = if playing { camera } else { desk_camera };

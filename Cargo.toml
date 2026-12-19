@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/terrarium-core", "crates/terrarium"]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
@@ -16,3 +17,8 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# miniquad 0.4.11 with one change, so the wallpaper leaves the mouse lock of
+# other games alone: see vendor/miniquad/TERRARIUM.md.
+[patch.crates-io]
+miniquad = { path = "vendor/miniquad" }

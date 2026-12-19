@@ -681,16 +681,20 @@ impl World {
             match passage::cuts_after(self, i as usize) {
                 passage::Cuts::Stand => {}
                 passage::Cuts::Unknown => return true,
-                passage::Cuts::Add(tiles) => {
-                    for t in tiles {
-                        let t = t as usize;
-                        self.edit(t, |w| w.passage.clear[t] = true);
-                        self.touch(t);
-                    }
-                }
+                passage::Cuts::Add(tiles) => self.cut_through(&tiles),
             }
         }
         false
+    }
+
+    /// Keep these wooded tiles clear from now on, as a cut through the woods
+    /// (saved with the others).
+    pub(crate) fn cut_through(&mut self, tiles: &[u32]) {
+        for &t in tiles {
+            let i = t as usize;
+            self.edit(i, |w| w.passage.clear[i] = true);
+            self.touch(i);
+        }
     }
 
     /// Lift any deposit off a cleared tile, so nothing stands on a cut

@@ -985,7 +985,7 @@ impl SimState {
             &mut self.villagers,
             &mut self.path_queue,
             self.rt.pf.as_mut().expect("runtime initialized"),
-            &self.world,
+            &mut self.world,
             &mut self.rt.claims,
             cfg,
         );

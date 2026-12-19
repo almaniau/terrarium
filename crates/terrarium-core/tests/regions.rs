@@ -26,6 +26,22 @@ fn region(w: &World, i: usize, side: u32) -> (u32, u32) {
     (x / side, y / side)
 }
 
+/// Every tile that can be walked to from `from`, known or not.
+fn walked_from(w: &World, from: usize) -> Vec<bool> {
+    let mut seen = vec![false; w.len()];
+    let mut queue = VecDeque::from([from]);
+    seen[from] = true;
+    while let Some(i) = queue.pop_front() {
+        for j in w.neighbors4(i) {
+            if !seen[j] && passable(w, j as u32) && w.step_ok(i, j) {
+                seen[j] = true;
+                queue.push_back(j);
+            }
+        }
+    }
+    seen
+}
+
 #[test]
 fn a_new_world_is_a_grid_of_islands_with_home_in_the_middle() {
     let c = cfg();
@@ -143,17 +159,7 @@ fn every_new_island_can_be_walked_to_from_camp() {
     let w = &s.world;
     let side = c.worldgen.width;
     assert_eq!(w.width(), side * GRID, "a grid of islands to walk to");
-    let mut seen = vec![false; w.len()];
-    let mut queue = VecDeque::from([s.camp.tile as usize]);
-    seen[s.camp.tile as usize] = true;
-    while let Some(i) = queue.pop_front() {
-        for j in w.neighbors4(i) {
-            if !seen[j] && passable(w, j as u32) && w.step_ok(i, j) {
-                seen[j] = true;
-                queue.push_back(j);
-            }
-        }
-    }
+    let seen = walked_from(w, s.camp.tile as usize);
     let k = |i: usize| {
         let (gx, gy) = region(w, i, side);
         (gy * GRID + gx) as usize
@@ -377,4 +383,21 @@ fn nobody_looks_for_work_on_land_not_yet_known() {
         );
     }
     assert!(!unseen_offers);
+}
+
+#[test]
+fn no_trees_are_cleared_for_a_way_over_land_not_yet_known() {
+    let c = cfg();
+    let s = SimState::new(42, &c).unwrap();
+    let w = &s.world;
+    let seen = walked_from(w, s.camp.tile as usize);
+    // It can be walked to, so only not knowing the way stops the search.
+    let side = c.worldgen.width;
+    let there = (0..w.len())
+        .find(|&t| seen[t] && region(w, t, side) == (1, 0))
+        .unwrap() as u32;
+    assert_eq!(
+        terrarium_core::path::trees_in_the_way(w, s.camp.tile, there),
+        None
+    );
 }

@@ -25,7 +25,9 @@ fn v1_save_migrates_with_terrain_intact_and_a_band() {
     assert_eq!((s.seed, s.tick), (42, 100));
 
     // Checksums recorded from the M1 binary when the fixture was written.
-    let w = &s.world;
+    // They hold for the save as written, before it moves into the grid.
+    let unmoved = save::decode_unmoved(V1_FIXTURE, &cfg).unwrap().sim;
+    let w = &unmoved.world;
     assert_eq!(
         layer_hash(w, |i| w.terrain_at(i) as u8),
         0xBD58_F178_327D_C736

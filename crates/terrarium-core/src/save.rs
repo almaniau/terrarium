@@ -29,7 +29,7 @@
 //! makes the world a grid of islands and appends where the home island
 //! sits and the land the villagers know (one bit per tile) after the v9
 //! body; older saves are one island, moved into the middle of the grid when
-//! loaded (`SimState::into_regions`).
+//! loaded (`SimState::move_into_grid`).
 
 use std::fs;
 use std::io::{self, Write};
@@ -310,7 +310,7 @@ fn decode_body(
     }
     loaded.sim.validate()?;
     if version < 10 && regions {
-        loaded.sim.into_regions(cfg)?;
+        loaded.sim.move_into_grid(cfg)?;
     }
     Ok(loaded)
 }

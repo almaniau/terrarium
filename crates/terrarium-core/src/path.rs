@@ -132,6 +132,16 @@ const DIRS: [(i32, i32); 8] = [
     (-1, -1),
 ];
 
+/// `step_cost`, for villagers going about their day: they keep to land they
+/// know.
+fn known_step(world: &World, from: u32, to: u32) -> Option<u32> {
+    if world.is_known(to as usize) {
+        step_cost(world, from, to)
+    } else {
+        None
+    }
+}
+
 /// The in-bounds neighbors of `node` in `DIRS` order.
 fn around(world: &World, node: u32) -> impl Iterator<Item = u32> + use<> {
     let (w, h) = (world.width() as i32, world.height() as i32);
@@ -240,7 +250,7 @@ impl Pathfinder {
         homes[0] = self.label[from as usize];
         if homes[0] == NO_LABEL {
             for (k, n) in around(world, from).enumerate() {
-                if step_cost(world, from, n).is_some() {
+                if known_step(world, from, n).is_some() {
                     homes[k + 1] = self.label[n as usize];
                 }
             }
@@ -254,7 +264,7 @@ impl Pathfinder {
         }
     }
 
-    /// Label every passable tile with its walk component. Steps between
+    /// Label every passable, known tile with its walk component. Steps between
     /// passable tiles go both ways, so these are true components.
     fn relabel(&mut self, world: &World) {
         let n = world.len();
@@ -263,14 +273,18 @@ impl Pathfinder {
         let mut stack = Vec::new();
         let mut next = 0u32;
         for s in 0..n as u32 {
-            if self.label[s as usize] != NO_LABEL || !passable(world, s) {
+            if self.label[s as usize] != NO_LABEL
+                || !world.is_known(s as usize)
+                || !passable(world, s)
+            {
                 continue;
             }
             self.label[s as usize] = next;
             stack.push(s);
             while let Some(node) = stack.pop() {
                 for nb in around(world, node) {
-                    if self.label[nb as usize] == NO_LABEL && step_cost(world, node, nb).is_some() {
+                    if self.label[nb as usize] == NO_LABEL && known_step(world, node, nb).is_some()
+                    {
                         self.label[nb as usize] = next;
                         stack.push(nb);
                     }
@@ -335,7 +349,7 @@ impl Pathfinder {
             }
             for nb in around(world, node) {
                 // Also refuses corner cutting past anything that blocks.
-                let Some(c) = step_cost(world, node, nb) else {
+                let Some(c) = known_step(world, node, nb) else {
                     continue;
                 };
                 let ng = g + c;

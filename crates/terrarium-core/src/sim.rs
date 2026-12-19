@@ -9,7 +9,7 @@ use crate::ai::{self, Ctx, PathRequest, Seen};
 use crate::away::Mailbox;
 use crate::camp::{self, Building, Camp};
 use crate::chronicle::{Chronicle, Event};
-use crate::config::{EcologyConfig, SimConfig};
+use crate::config::SimConfig;
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
 use crate::path::{Pathfinder, passable};
@@ -132,7 +132,7 @@ impl SimState {
         // every later sim random draw.
         let rng = SplitMix64::new(seed ^ SIM_SALT);
         let mut s = Self::with_band(seed, 0, world, rng, cfg);
-        s.into_regions(cfg)?;
+        s.move_into_grid(cfg)?;
         Ok(s)
     }
 
@@ -146,7 +146,7 @@ impl SimState {
     /// Move a one-island world into the middle of a grid of islands (see
     /// `regions`), moving every tile the sim names with it. A world of any
     /// other size is left as it is.
-    pub(crate) fn into_regions(&mut self, cfg: &SimConfig) -> Result<(), WorldError> {
+    pub(crate) fn move_into_grid(&mut self, cfg: &SimConfig) -> Result<(), WorldError> {
         let (rw, rh) = (cfg.worldgen.width, cfg.worldgen.height);
         if (self.world.width(), self.world.height()) != (rw, rh) {
             return Ok(());
@@ -670,7 +670,6 @@ impl SimState {
         let t = &cfg.time;
         let pace = u64::from(t.pace.max(1));
         let end = self.tick + u64::from(t.ticks_per_day);
-        let berry_max = berry_max(cfg);
         // What decides whether calendar events fire between two ticks.
         let marks = |s: &Self, tick: u64| {
             let c = s.clock.calendar(tick, t);
@@ -709,14 +708,15 @@ impl SimState {
                     &mut self.world,
                     &mut self.rng,
                     islands,
-                    &cfg.ecology,
+                    cfg,
                     cal.season,
-                    berry_max,
-                    cfg.worldgen.forest_wood,
                     &self.player,
                 );
             }
         }
+        // Nobody walks on a quiet day, so one look at the next step does for
+        // all its trees (and is the look a save made now would get).
+        self.world.look_again();
     }
 
     /// A quiet day's meals: the camp gathers ripe fields and berries nearest
@@ -899,7 +899,6 @@ impl SimState {
             cfg.time.ticks_per_day,
         );
 
-        let berry_max = berry_max(cfg);
         // The land changes on slow ticks only.
         if self.tick.is_multiple_of(u64::from(t.pace.max(1))) {
             let islands = self.islands(cfg);
@@ -907,10 +906,8 @@ impl SimState {
                 &mut self.world,
                 &mut self.rng,
                 islands,
-                &cfg.ecology,
+                cfg,
                 cal.season,
-                berry_max,
-                cfg.worldgen.forest_wood,
                 &self.player,
             );
         }
@@ -1075,17 +1072,22 @@ fn ecology_step(
     world: &mut World,
     rng: &mut SplitMix64,
     islands: u32,
-    cfg: &EcologyConfig,
+    cfg: &SimConfig,
     season: Season,
-    berry_max: u8,
-    forest_wood: u8,
     player: &PlayerState,
 ) {
+    let berry_max = berry_max(cfg);
+    let forest_wood = cfg.worldgen.forest_wood;
+    let cfg = &cfg.ecology;
     let n = world.len() as u32;
     let w = world.width();
     let season_pct = cfg.berry_season_pct[season as usize];
     for _ in 0..cfg.samples_per_tick * islands {
         let i = rng.below(n) as usize;
+        // Time stands still on land nobody has seen.
+        if !world.is_known(i) {
+            continue;
+        }
         if world.resource_at(i) == Resource::Berries {
             let boost = player.berry_regrow_pct(w, i as u32);
             let ppm = cfg.berry_regrow_ppm * season_pct / 100 * boost / 100;

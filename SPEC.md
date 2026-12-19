@@ -51,7 +51,7 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Speed controls are for developers only (`--dev`): the world keeps the player's time.
 
 ### 5.2 World
-- Tile grid, default 256x256, chunked for culling and dirty-region rendering.
+- Tile grid, chunked for culling and dirty-region rendering: a 3 x 3 grid of islands, each 256x256 and generated on its own, with the home island in the middle exactly as a one-island world of the same seed (explore and fog, P1). Sandbars two tiles wide join the islands. Only land the villagers know is theirs to walk on and gather from; at first that is the home island, and time stands still on the rest. Saves move to format v10, which adds where the home island sits and the known land; a one-island save is placed in the middle of the grid with everything where it was. The fog, exploring trips, and first-sighting letters come in P2 and P3 (`.claude/plans/explore-fog.plan.md`).
 - Terrain can change: forests regrow, rivers can flood, land erodes slowly, farmland expands.
 
 ### 5.3 Villagers

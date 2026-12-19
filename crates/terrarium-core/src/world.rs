@@ -46,6 +46,10 @@ pub struct World {
     /// The land or water changed since `passage` was computed.
     #[serde(skip)]
     passage_dirty: bool,
+    /// Tiles that became forest, or stopped being it, since the last
+    /// `refresh_passage`.
+    #[serde(skip)]
+    woods_changed: Vec<u32>,
     /// Where the home island's top-left tile sits. Tile hashes use
     /// coordinates relative to it, so the home island looks the same inside
     /// a larger world. Saved beside the sim from v10.
@@ -112,6 +116,7 @@ impl World {
             structure: Vec::new(),
             passage_rev: 0,
             passage_dirty: false,
+            woods_changed: Vec::new(),
             origin,
             known,
         };
@@ -152,6 +157,7 @@ impl World {
         self.structure = vec![false; n];
         self.passage = passage::compute(self);
         self.passage_dirty = false;
+        self.woods_changed.clear();
         self.passage_rev = self.passage_rev.wrapping_add(1);
         self.chunk_rev = vec![0; (self.chunks_x() * self.chunks_y()) as usize];
         self.avail = vec![[0; 3]; self.chunk_rev.len()];
@@ -169,6 +175,10 @@ impl World {
 
     /// Bit k set if the tile currently offers `ResKind` k.
     fn flags(&self, i: usize) -> u8 {
+        // Nobody looks for work on land nobody has seen.
+        if !self.is_known(i) {
+            return 0;
+        }
         let r = self.resource[i];
         let a = self.amount[i] > 0;
         u8::from(matches!(r, Resource::Berries | Resource::Crop) && a)
@@ -193,13 +203,15 @@ impl World {
         }
         if (land.is_water() != self.terrain[i].is_water())
             || ((land == Terrain::River) != (self.terrain[i] == Terrain::River))
-            || ((land == Terrain::Forest) != (self.terrain[i] == Terrain::Forest))
         {
             // Regions, ramps, bridges, and cuts through the woods follow
-            // the water and the forest's edge: rebuilt by
-            // `refresh_passage` once the edit is done.
+            // the water: rebuilt by `refresh_passage` once the edit is
+            // done.
             self.passage_dirty = true;
             self.passage_rev = self.passage_rev.wrapping_add(1);
+        } else if (land == Terrain::Forest) != (self.terrain[i] == Terrain::Forest) {
+            // The cuts follow the forest's edge too.
+            self.woods_changed.push(i as u32);
         }
         if before != after {
             let c = self.chunk_of(i);
@@ -240,8 +252,9 @@ impl World {
             }
         };
         let mut chunks: Vec<(u32, u32, u32)> = Vec::new();
-        for cy in 0..self.chunks_y() {
-            for cx in 0..self.chunks_x() {
+        let last = |v: u32, count: u32| (v.saturating_add(radius) / cs).min(count - 1);
+        for cy in fy.saturating_sub(radius) / cs..=last(fy, self.chunks_y()) {
+            for cx in fx.saturating_sub(radius) / cs..=last(fx, self.chunks_x()) {
                 let d = gap(cx * cs, fx).max(gap(cy * cs, fy));
                 if d <= radius
                     && self.avail[(cy * self.chunks_x() + cx) as usize][kind as usize] > 0
@@ -613,7 +626,8 @@ impl World {
     /// counts follow them (exactly as a fresh load would count them), and
     /// every chunk whose ground changed is re-baked.
     pub fn refresh_passage(&mut self) {
-        if !self.passage_dirty {
+        let woods = std::mem::take(&mut self.woods_changed);
+        if !self.passage_dirty && !self.mend_cuts(&woods) {
             return;
         }
         let before: Vec<u8> = (0..self.len()).map(|i| self.flags(i)).collect();
@@ -642,6 +656,41 @@ impl World {
                 self.touch(i);
             }
         }
+    }
+
+    /// Have the next `refresh_passage` look at the whole map if any trees
+    /// came or went.
+    pub(crate) fn look_again(&mut self) {
+        self.passage_dirty |= !self.woods_changed.is_empty();
+    }
+
+    /// Add the cuts that trees come or gone at `woods` call for, one tile at
+    /// a time. True when they are too close together to take one by one (a
+    /// patch planted at once), so the whole map needs a new look.
+    fn mend_cuts(&mut self, woods: &[u32]) -> bool {
+        let close = |a: u32, b: u32| {
+            let ((ax, ay), (bx, by)) = (self.xy(a as usize), self.xy(b as usize));
+            ax.abs_diff(bx).max(ay.abs_diff(by)) <= 2
+        };
+        if woods.len() > 8
+            || (1..woods.len()).any(|k| woods[..k].iter().any(|&b| close(woods[k], b)))
+        {
+            return true;
+        }
+        for &i in woods {
+            match passage::cuts_after(self, i as usize) {
+                passage::Cuts::Stand => {}
+                passage::Cuts::Unknown => return true,
+                passage::Cuts::Add(tiles) => {
+                    for t in tiles {
+                        let t = t as usize;
+                        self.edit(t, |w| w.passage.clear[t] = true);
+                        self.touch(t);
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Lift any deposit off a cleared tile, so nothing stands on a cut
@@ -916,23 +965,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn most_trees_grow_and_fall_without_a_new_look_at_the_whole_map() {
+    fn a_tree_grows_or_falls_without_a_new_look_at_the_whole_map() {
         let cfg = crate::config::SimConfig::embedded().unwrap();
         let mut w = crate::worldgen::generate(5, &cfg.worldgen).unwrap();
         let mut rng = SplitMix64::new(11);
-        let (mut changes, mut looks) = (0, 0);
+        let mut changes = 0;
         while changes < 400 {
             if shuffle_woods(&mut w, &mut rng).is_some() {
                 changes += 1;
-                looks += usize::from(w.passage_dirty);
-                w.refresh_passage();
+                assert!(!w.passage_dirty, "change {changes}");
+                let woods = std::mem::take(&mut w.woods_changed);
+                assert!(!w.mend_cuts(&woods), "change {changes}");
             }
         }
-        assert!(looks * 2 < changes, "{looks} of {changes} changes");
     }
 
     #[test]
-    fn skipping_the_look_never_changes_where_anyone_can_walk() {
+    fn a_fresh_look_never_has_a_cut_to_add_after_a_tree_grows_or_falls() {
         let cfg = crate::config::SimConfig::embedded().unwrap();
         for seed in [3, 5, 8] {
             let mut w = crate::worldgen::generate(seed, &cfg.worldgen).unwrap();
@@ -943,6 +992,10 @@ pub(crate) mod tests {
                     continue;
                 };
                 changes += 1;
+                // Several trees in one tick, now and then.
+                if changes % 3 != 0 {
+                    continue;
+                }
                 w.refresh_passage();
                 let full = passage::compute(&w);
                 let at = w.xy(i);

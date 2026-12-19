@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use terrarium_core::path::passable;
 use terrarium_core::regions::{GRID, region_seed};
 use terrarium_core::save::{self, FORMAT_VERSION};
+use terrarium_core::world::ResKind;
 use terrarium_core::{SimConfig, SimState, Terrain, World, worldgen};
 
 const V9_FIXTURE: &[u8] = include_bytes!("fixtures/v9_seed42.sav");
@@ -292,7 +293,8 @@ fn a_moved_save_keeps_everything_through_a_round_trip() {
 #[test]
 fn every_older_save_moves_into_the_grid_and_lives_on() {
     let c = fast();
-    let fixtures: [&[u8]; 8] = [
+    let fixtures: [&[u8]; 9] = [
+        include_bytes!("fixtures/v1_seed42.sav"),
         include_bytes!("fixtures/v2_seed42.sav"),
         include_bytes!("fixtures/v3_seed42.sav"),
         include_bytes!("fixtures/v4_seed42.sav"),
@@ -302,7 +304,7 @@ fn every_older_save_moves_into_the_grid_and_lives_on() {
         include_bytes!("fixtures/v8_seed42.sav"),
         V9_FIXTURE,
     ];
-    for (bytes, version) in fixtures.iter().zip(2..) {
+    for (bytes, version) in fixtures.iter().zip(1..) {
         let old = save::decode_unmoved(bytes, &c).unwrap().sim;
         let mut new = save::decode(bytes, &c).unwrap().sim;
         assert_eq!(new.world.width(), old.world.width() * GRID, "v{version}");
@@ -352,4 +354,27 @@ fn nobody_finds_a_way_into_land_not_yet_known() {
         .unwrap() as u32;
     let mut pf = terrarium_core::path::Pathfinder::new(w.len(), 16);
     assert_eq!(pf.find(w, home, over, 20_000), None);
+}
+
+#[test]
+fn nobody_looks_for_work_on_land_not_yet_known() {
+    let c = cfg();
+    let s = SimState::new(42, &c).unwrap();
+    let w = &s.world;
+    let far = w.width();
+    let mut unseen_offers = false;
+    for kind in [ResKind::Food, ResKind::Wood, ResKind::Stone] {
+        let found = |t: u32| w.is_known(t as usize);
+        unseen_offers |= (0..w.len()).any(|t| !w.is_known(t) && w.offers(t, kind));
+        assert_eq!(
+            w.nearest_offering(kind, s.camp.tile, far, |t| !found(t)),
+            None,
+            "{kind:?} is offered on unseen land"
+        );
+        assert!(
+            w.nearest_offering(kind, s.camp.tile, far, found).is_some(),
+            "{kind:?} is still found at home"
+        );
+    }
+    assert!(!unseen_offers);
 }

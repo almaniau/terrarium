@@ -373,7 +373,7 @@ fn life_is_deterministic_across_save_and_load() {
 #[test]
 fn v3_save_migrates_with_empty_lineage() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-    let s = save::decode(V3_FIXTURE, &cfg)
+    let s = save::decode_unmoved(V3_FIXTURE, &cfg)
         .expect("v3 fixture must load")
         .sim;
     // Checksums printed by examples/write_fixture.rs when the fixture was made.
@@ -399,7 +399,7 @@ fn v3_save_migrates_with_empty_lineage() {
 #[test]
 fn v4_save_keeps_lineage_and_chronicle() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-    let loaded = save::decode(V4_FIXTURE, &cfg).expect("v4 fixture must load");
+    let loaded = save::decode_unmoved(V4_FIXTURE, &cfg).expect("v4 fixture must load");
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made.
     assert_eq!(s.world.hash(), 0x20C8_C2A6_C91B_0715);

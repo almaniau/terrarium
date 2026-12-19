@@ -518,7 +518,7 @@ fn friendships_and_requests_survive_save_and_load() {
 #[test]
 fn v7_saves_load_with_no_friendships_or_requests() {
     let cfg = fast();
-    let loaded = save::decode(V7_FIXTURE, &cfg).expect("v7 fixture must load");
+    let loaded = save::decode_unmoved(V7_FIXTURE, &cfg).expect("v7 fixture must load");
     let s = loaded.sim;
     assert_eq!(s.tick, 9500);
     assert_eq!(
@@ -562,7 +562,7 @@ const V8_FIXTURE: &[u8] = include_bytes!("fixtures/v8_seed42.sav");
 #[test]
 fn v8_saves_load_exactly() {
     let cfg = fast();
-    let loaded = save::decode(V8_FIXTURE, &cfg).expect("v8 fixture must load");
+    let loaded = save::decode_unmoved(V8_FIXTURE, &cfg).expect("v8 fixture must load");
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made was
     // 0x4EE6_3B22_9343_3064. The whole-sim hash moved in v9, which counts

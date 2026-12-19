@@ -115,6 +115,13 @@ pub struct Neighbors {
 }
 
 impl Neighbors {
+    /// Move every tile a request names (the world grew around its land).
+    pub(crate) fn move_tiles(&mut self, f: impl Fn(u32) -> u32) {
+        for r in &mut self.requests {
+            r.tile = f(r.tile);
+        }
+    }
+
     pub fn friendship(&self, id: u32) -> Friendship {
         self.friends
             .binary_search_by_key(&id, |e| e.0)

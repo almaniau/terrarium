@@ -25,7 +25,11 @@
 //! (friendships with the player and open requests), two chronicle events,
 //! and three letter kinds; the v7 body is frozen in `v7`. v9 (W1b) appends
 //! the cuts through the woods (one bit per tile) after the v8 body, whose
-//! shape is unchanged; v8 saves find their cuts afresh.
+//! shape is unchanged; v8 saves find their cuts afresh. v10 (explore P1)
+//! makes the world a grid of islands and appends where the home island
+//! sits and the land the villagers know (one bit per tile) after the v9
+//! body; older saves are one island, moved into the middle of the grid when
+//! loaded (`SimState::move_into_grid`).
 
 use std::fs;
 use std::io::{self, Write};
@@ -48,7 +52,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 9;
+pub const FORMAT_VERSION: u32 = 10;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -57,6 +61,8 @@ struct SaveRef<'a> {
     sim: &'a SimState,
     player: &'a PlayerState,
     woods_cut: Vec<u8>,
+    origin: (u32, u32),
+    known: Vec<u8>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +121,16 @@ struct SaveV9 {
     woods_cut: Vec<u8>,
 }
 
+#[derive(Deserialize)]
+struct SaveV10 {
+    saved_at_unix: u64,
+    sim: SimState,
+    player: PlayerState,
+    woods_cut: Vec<u8>,
+    origin: (u32, u32),
+    known: Vec<u8>,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -147,6 +163,8 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         sim,
         player: &sim.player,
         woods_cut: sim.world.woods_cut(),
+        origin: sim.world.origin(),
+        known: sim.world.known_bits(),
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -158,6 +176,17 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
 }
 
 pub fn decode(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
+    decode_as(bytes, cfg, true)
+}
+
+/// Decode a save as it was written, without moving a one-island world into
+/// the grid of islands. For tests that compare the two.
+#[doc(hidden)]
+pub fn decode_unmoved(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
+    decode_as(bytes, cfg, false)
+}
+
+fn decode_as(bytes: &[u8], cfg: &SimConfig, regions: bool) -> Result<Loaded, SaveError> {
     if bytes.len() < HEADER_LEN {
         return Err(if bytes.starts_with(&MAGIC) || bytes.len() < 4 {
             SaveError::Truncated
@@ -180,10 +209,15 @@ pub fn decode(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
     if actual != expected {
         return Err(SaveError::Checksum { expected, actual });
     }
-    decode_body(version, body, cfg)
+    decode_body(version, body, cfg, regions)
 }
 
-fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
+fn decode_body(
+    version: u32,
+    body: &[u8],
+    cfg: &SimConfig,
+    regions: bool,
+) -> Result<Loaded, SaveError> {
     let mut loaded = match version {
         1 => migrate_v1(postcard::from_bytes(body)?, cfg)?,
         2 => {
@@ -257,6 +291,17 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
                 saved_at_unix: s.saved_at_unix,
             }
         }
+        10 => {
+            let s: SaveV10 = postcard::from_bytes(body)?;
+            let mut sim = s.sim;
+            sim.player = s.player;
+            sim.world.restore_woods_cut(&s.woods_cut);
+            sim.world.restore_regions(s.origin, &s.known);
+            Loaded {
+                sim,
+                saved_at_unix: s.saved_at_unix,
+            }
+        }
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
         v => return Err(SaveError::Unsupported(v)),
     };
@@ -264,6 +309,9 @@ fn decode_body(version: u32, body: &[u8], cfg: &SimConfig) -> Result<Loaded, Sav
         loaded.sim.adopt_clock(loaded.saved_at_unix, cfg);
     }
     loaded.sim.validate()?;
+    if version < 10 && regions {
+        loaded.sim.move_into_grid(cfg)?;
+    }
     Ok(loaded)
 }
 

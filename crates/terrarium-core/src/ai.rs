@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
-use crate::path::{Pathfinder, beside, passable, step_cost, trees_in_the_way};
+use crate::path::{Pathfinder, beside, passable, step_cost};
 use crate::rng::SplitMix64;
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
@@ -893,7 +893,7 @@ pub fn process_paths(
                 // it is only trees (woods grown shut around the villager),
                 // they clear the fewest and set out again.
                 if searched_to_the_end(v.task.action, leg)
-                    && let Some(trees) = trees_in_the_way(world, req.from, req.to)
+                    && let Some(trees) = pf.trees_in_the_way(world, req.from, req.to)
                     && !trees.is_empty()
                 {
                     world.cut_through(&trees);

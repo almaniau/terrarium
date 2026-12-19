@@ -194,7 +194,10 @@ impl Villager {
             return;
         }
         if self.affinity.len() >= slots as usize
-            && let Some(i) = (0..self.affinity.len()).min_by_key(|&i| self.affinity[i])
+            && let Some(i) = (0..self.affinity.len()).min_by_key(|&i| {
+                let (id, count) = self.affinity[i];
+                (count, id)
+            })
         {
             self.affinity.swap_remove(i);
         }
@@ -264,6 +267,14 @@ mod tests {
 
     fn cfg() -> VillagerConfig {
         SimConfig::embedded().unwrap().villagers
+    }
+
+    #[test]
+    fn a_full_list_of_friends_forgets_the_weakest_not_the_closest() {
+        let mut v = Villager::spawn(9, 10, 0, 256, &mut SplitMix64::new(5), &cfg());
+        v.affinity = vec![(0, 7), (2, 3), (3, 1), (4, 1)];
+        v.bump_affinity(5, 4);
+        assert_eq!(v.affinity, [(0, 7), (2, 3), (4, 1), (5, 1)]);
     }
 
     #[test]

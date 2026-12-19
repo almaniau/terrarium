@@ -49,7 +49,12 @@ fn loaded_sim_continues_identically() {
 fn save_is_compact() {
     let (_, s) = sim(0);
     let bytes = save::encode(&s, 0).unwrap();
-    assert!(bytes.len() < 400 * 1024, "save is {} bytes", bytes.len());
+    // Nine islands of about 400 KB each.
+    assert!(
+        bytes.len() < 9 * 420 * 1024,
+        "save is {} bytes",
+        bytes.len()
+    );
 }
 
 #[test]

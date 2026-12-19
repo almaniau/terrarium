@@ -46,6 +46,19 @@ pub struct World {
     /// The land or water changed since `passage` was computed.
     #[serde(skip)]
     passage_dirty: bool,
+    /// Tiles that became forest, or stopped being it, since the last
+    /// `refresh_passage`.
+    #[serde(skip)]
+    woods_changed: Vec<u32>,
+    /// Where the home island's top-left tile sits. Tile hashes use
+    /// coordinates relative to it, so the home island looks the same inside
+    /// a larger world. Saved beside the sim from v10.
+    #[serde(skip)]
+    origin: (u32, u32),
+    /// Per tile: land the villagers know. Empty means all of it. Saved
+    /// beside the sim from v10.
+    #[serde(skip)]
+    known: Vec<bool>,
 }
 
 /// Gatherable things a villager searches for.
@@ -73,6 +86,21 @@ pub struct Layers {
 
 impl World {
     pub fn new(width: u32, height: u32, l: Layers) -> Result<Self, WorldError> {
+        Self::assemble(width, height, l, (0, 0), Vec::new(), Vec::new())
+    }
+
+    /// A world whose home island's top-left tile is at `origin`, with the
+    /// cuts through the woods it keeps (`clear`, one per tile, or empty to
+    /// find them afresh) and the land the villagers know (`known`, one per
+    /// tile, or empty for all of it).
+    pub(crate) fn assemble(
+        width: u32,
+        height: u32,
+        l: Layers,
+        origin: (u32, u32),
+        clear: Vec<bool>,
+        known: Vec<bool>,
+    ) -> Result<Self, WorldError> {
         let mut w = Self {
             width,
             height,
@@ -88,7 +116,11 @@ impl World {
             structure: Vec::new(),
             passage_rev: 0,
             passage_dirty: false,
+            woods_changed: Vec::new(),
+            origin,
+            known,
         };
+        w.passage.clear = clear;
         w.validate()?;
         Ok(w)
     }
@@ -116,9 +148,16 @@ impl World {
         if lens.iter().any(|&l| l != n) {
             return Err(WorldError(format!("layer lengths {lens:?}, expected {n}")));
         }
+        if !self.known.is_empty() && self.known.len() != n {
+            return Err(WorldError(format!(
+                "{} known tiles, expected {n}",
+                self.known.len()
+            )));
+        }
         self.structure = vec![false; n];
         self.passage = passage::compute(self);
         self.passage_dirty = false;
+        self.woods_changed.clear();
         self.passage_rev = self.passage_rev.wrapping_add(1);
         self.chunk_rev = vec![0; (self.chunks_x() * self.chunks_y()) as usize];
         self.avail = vec![[0; 3]; self.chunk_rev.len()];
@@ -136,6 +175,10 @@ impl World {
 
     /// Bit k set if the tile currently offers `ResKind` k.
     fn flags(&self, i: usize) -> u8 {
+        // Nobody looks for work on land nobody has seen.
+        if !self.is_known(i) {
+            return 0;
+        }
         let r = self.resource[i];
         let a = self.amount[i] > 0;
         u8::from(matches!(r, Resource::Berries | Resource::Crop) && a)
@@ -160,13 +203,15 @@ impl World {
         }
         if (land.is_water() != self.terrain[i].is_water())
             || ((land == Terrain::River) != (self.terrain[i] == Terrain::River))
-            || ((land == Terrain::Forest) != (self.terrain[i] == Terrain::Forest))
         {
             // Regions, ramps, bridges, and cuts through the woods follow
-            // the water and the forest's edge: rebuilt by
-            // `refresh_passage` once the edit is done.
+            // the water: rebuilt by `refresh_passage` once the edit is
+            // done.
             self.passage_dirty = true;
             self.passage_rev = self.passage_rev.wrapping_add(1);
+        } else if (land == Terrain::Forest) != (self.terrain[i] == Terrain::Forest) {
+            // The cuts follow the forest's edge too.
+            self.woods_changed.push(i as u32);
         }
         if before != after {
             let c = self.chunk_of(i);
@@ -207,8 +252,9 @@ impl World {
             }
         };
         let mut chunks: Vec<(u32, u32, u32)> = Vec::new();
-        for cy in 0..self.chunks_y() {
-            for cx in 0..self.chunks_x() {
+        let last = |v: u32, count: u32| (v.saturating_add(radius) / cs).min(count - 1);
+        for cy in fy.saturating_sub(radius) / cs..=last(fy, self.chunks_y()) {
+            for cx in fx.saturating_sub(radius) / cs..=last(fx, self.chunks_x()) {
                 let d = gap(cx * cs, fx).max(gap(cy * cs, fy));
                 if d <= radius
                     && self.avail[(cy * self.chunks_x() + cx) as usize][kind as usize] > 0
@@ -274,6 +320,27 @@ impl World {
     pub fn xy(&self, idx: usize) -> (u32, u32) {
         let w = self.width as usize;
         ((idx % w) as u32, (idx / w) as u32)
+    }
+
+    /// Where the home island's top-left tile sits, in tiles.
+    pub fn origin(&self) -> (u32, u32) {
+        self.origin
+    }
+
+    /// A tile's position relative to the home island's top-left tile. Tile
+    /// hashes and drawn patterns use it, so the home island looks the same
+    /// wherever it sits.
+    pub fn map_xy(&self, idx: usize) -> (i32, i32) {
+        let (x, y) = self.xy(idx);
+        (
+            x as i32 - self.origin.0 as i32,
+            y as i32 - self.origin.1 as i32,
+        )
+    }
+
+    /// Land the villagers know (all of it in a world without fog).
+    pub fn is_known(&self, idx: usize) -> bool {
+        self.known.is_empty() || self.known[idx]
     }
 
     pub fn terrain_at(&self, idx: usize) -> Terrain {
@@ -491,8 +558,15 @@ impl World {
         if self.passage.clear.get(idx).copied().unwrap_or(false) {
             return false;
         }
-        let (x, y) = self.xy(idx);
-        passage::tile_hash(x, y) % 100 < passage::TREE_PCT
+        self.tile_hash_at(idx) % 100 < passage::TREE_PCT
+    }
+
+    /// The tile hash of a tile, from its position relative to the home
+    /// island, so the home island's trees and crossings stay put wherever
+    /// it sits.
+    pub fn tile_hash_at(&self, idx: usize) -> u32 {
+        let (x, y) = self.map_xy(idx);
+        passage::tile_hash(x as u32, y as u32)
     }
 
     /// What stands on the tile and blocks it, if anything.
@@ -552,7 +626,8 @@ impl World {
     /// counts follow them (exactly as a fresh load would count them), and
     /// every chunk whose ground changed is re-baked.
     pub fn refresh_passage(&mut self) {
-        if !self.passage_dirty {
+        let woods = std::mem::take(&mut self.woods_changed);
+        if !self.passage_dirty && !self.mend_cuts(&woods) {
             return;
         }
         let before: Vec<u8> = (0..self.len()).map(|i| self.flags(i)).collect();
@@ -581,6 +656,35 @@ impl World {
                 self.touch(i);
             }
         }
+    }
+
+    /// Have the next `refresh_passage` look at the whole map if any trees
+    /// came or went.
+    pub(crate) fn look_again(&mut self) {
+        self.passage_dirty |= !self.woods_changed.is_empty();
+    }
+
+    /// Add the cuts that trees come or gone at `woods` call for, one tile at
+    /// a time. True when they are too close together to take one by one (a
+    /// patch planted at once), so the whole map needs a new look.
+    fn mend_cuts(&mut self, woods: &[u32]) -> bool {
+        let close = |a: u32, b: u32| {
+            let ((ax, ay), (bx, by)) = (self.xy(a as usize), self.xy(b as usize));
+            ax.abs_diff(bx).max(ay.abs_diff(by)) <= 2
+        };
+        if woods.len() > 8
+            || (1..woods.len()).any(|k| woods[..k].iter().any(|&b| close(woods[k], b)))
+        {
+            return true;
+        }
+        for &i in woods {
+            match passage::cuts_after(self, i as usize) {
+                passage::Cuts::Stand => {}
+                passage::Cuts::Unknown => return true,
+                passage::Cuts::Add(tiles) => self.cut_through(&tiles),
+            }
+        }
+        false
     }
 
     /// Keep these wooded tiles clear from now on, as a cut through the woods
@@ -665,6 +769,30 @@ impl World {
         }
     }
 
+    /// The land the villagers know, one bit per tile (saved from v10), or
+    /// nothing when they know all of it.
+    pub(crate) fn known_bits(&self) -> Vec<u8> {
+        let mut bits = vec![0u8; self.known.len().div_ceil(8)];
+        for (i, &k) in self.known.iter().enumerate() {
+            if k {
+                bits[i / 8] |= 1 << (i % 8);
+            }
+        }
+        bits
+    }
+
+    /// Restore where the home island sits and the known land before
+    /// `validate`. Known land of the wrong size means all of it is known.
+    pub(crate) fn restore_regions(&mut self, origin: (u32, u32), known: &[u8]) {
+        self.origin = origin;
+        let n = self.elevation.len();
+        self.known = if known.len() == n.div_ceil(8) {
+            (0..n).map(|i| known[i / 8] & (1 << (i % 8)) != 0).collect()
+        } else {
+            Vec::new()
+        };
+    }
+
     pub fn hash(&self) -> u64 {
         let mut h = Fnv64::new();
         self.hash_into(&mut h);
@@ -675,6 +803,7 @@ impl World {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::rng::SplitMix64;
 
     pub(crate) fn flat(w: u32, h: u32) -> World {
         let n = (w * h) as usize;
@@ -822,6 +951,61 @@ pub(crate) mod tests {
                     .min()
                     .map(|(_, t)| t);
                 assert_eq!(got, want, "{kind:?} from {from}");
+            }
+        }
+    }
+
+    /// Plant and fell all over a real island, as the woods do over time.
+    fn shuffle_woods(w: &mut World, rng: &mut SplitMix64) -> Option<usize> {
+        let i = rng.below(w.len() as u32) as usize;
+        match w.terrain_at(i) {
+            Terrain::Grass if w.neighbors4(i).any(|n| w.terrain_at(n) == Terrain::Forest) => {
+                w.plant_forest(i, 5);
+            }
+            Terrain::Forest => w.set_terrain(i, Terrain::Grass),
+            _ => return None,
+        }
+        Some(i)
+    }
+
+    #[test]
+    fn a_tree_grows_or_falls_without_a_new_look_at_the_whole_map() {
+        let cfg = crate::config::SimConfig::embedded().unwrap();
+        let mut w = crate::worldgen::generate(5, &cfg.worldgen).unwrap();
+        let mut rng = SplitMix64::new(11);
+        let mut changes = 0;
+        while changes < 400 {
+            if shuffle_woods(&mut w, &mut rng).is_some() {
+                changes += 1;
+                assert!(!w.passage_dirty, "change {changes}");
+                let woods = std::mem::take(&mut w.woods_changed);
+                assert!(!w.mend_cuts(&woods), "change {changes}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fresh_look_never_has_a_cut_to_add_after_a_tree_grows_or_falls() {
+        let cfg = crate::config::SimConfig::embedded().unwrap();
+        for seed in [3, 5, 8] {
+            let mut w = crate::worldgen::generate(seed, &cfg.worldgen).unwrap();
+            let mut rng = SplitMix64::new(seed);
+            let mut changes = 0;
+            while changes < 300 {
+                let Some(i) = shuffle_woods(&mut w, &mut rng) else {
+                    continue;
+                };
+                changes += 1;
+                // Several trees in one tick, now and then.
+                if changes % 3 != 0 {
+                    continue;
+                }
+                w.refresh_passage();
+                let full = passage::compute(&w);
+                let at = w.xy(i);
+                assert!(full.level == w.passage.level, "levels after {at:?}");
+                assert!(full.cross == w.passage.cross, "crossings after {at:?}");
+                assert!(full.clear == w.passage.clear, "cuts after {at:?}");
             }
         }
     }

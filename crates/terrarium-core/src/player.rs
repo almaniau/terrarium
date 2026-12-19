@@ -180,6 +180,20 @@ impl PlayerState {
             .min(cap);
     }
 
+    /// Move every tile a queued command or an effect names (the world grew
+    /// around its land).
+    pub(crate) fn move_tiles(&mut self, f: impl Fn(u32) -> u32) {
+        for (_, c) in &mut self.pending {
+            match c {
+                Command::Terraform { tile, .. } | Command::PlantForest { tile } => *tile = f(*tile),
+                _ => {}
+            }
+        }
+        for e in &mut self.effects {
+            e.center = f(e.center);
+        }
+    }
+
     pub fn effects(&self) -> &[Effect] {
         &self.effects
     }

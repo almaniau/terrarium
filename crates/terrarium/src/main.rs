@@ -39,6 +39,7 @@ use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
 use platform::{DesktopLink, Signal};
 use render::entities::{self, Selection};
+use render::fog::FogView;
 use render::paint::{icon_rgba, sea};
 use render::{ChunkCache, MapView};
 use settings::Settings;
@@ -109,6 +110,7 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
                   --season spring|summer|autumn|winter, S cycles it in the preview)
   --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
+  --look X,Y      start looking X tiles east and Y tiles south of the camp
   --atlas PATH    write every sprite on one labeled sheet to a PNG and exit;
                   --scale K sets image pixels per art pixel (1 to 16; default 4)
   --export-bakes DIR FAMILY...
@@ -143,6 +145,8 @@ struct Args {
     shot: Option<PathBuf>,
     /// `--zoom PX`: start zoom in screen pixels per tile.
     zoom: Option<f32>,
+    /// `--look X,Y`: where to look first, in tiles from the camp.
+    look: Option<(f32, f32)>,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
     /// `--scene cottage|world`: which style sample.
@@ -227,6 +231,15 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let v = it.next().ok_or("--zoom needs pixels per tile")?;
                 let z = v.parse::<f32>().ok().filter(|z| z.is_finite() && *z > 0.0);
                 a.zoom = Some(z.ok_or_else(|| format!("bad zoom: {v}"))?);
+            }
+            "--look" => {
+                let v = it.next().ok_or("--look needs X,Y in tiles from the camp")?;
+                let at = v
+                    .split_once(',')
+                    .and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)))
+                    .filter(|(x, y)| x.is_finite() && y.is_finite())
+                    .ok_or(format!("invalid place to look: {v}"))?;
+                a.look = Some(at);
             }
             "--scene" => {
                 let v = it.next().ok_or("--scene needs cottage or world")?;
@@ -499,7 +512,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         (sim.camp.tile % w) as f32 + 0.5,
         (sim.camp.tile / w) as f32 + 0.5,
     );
-    let mut camera = Camera::new(camp, args.zoom.unwrap_or(START_SCALE));
+    let look = args.look.map_or(Vec2::ZERO, Vec2::from);
+    let mut camera = Camera::new(camp + look, args.zoom.unwrap_or(START_SCALE));
     // The desktop has its own view, so playing picks up where you left off.
     let mut desk_camera = camera;
     let mut diorama = Diorama::new(random_seed());
@@ -508,6 +522,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut worn = render::paths::WornPaths::new(&sim.world);
     let ground_rules = render::ground::GroundRules::embedded();
     let mut map = MapView::new(&sim.world);
+    let mut fog = FogView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
@@ -960,6 +975,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &mut structure_sprites,
                 cal.season,
             );
+            // Over everything on the ground, and under the night.
+            fog.update(&sim.world, get_frame_time());
+            fog.draw(&view, screen, t);
             targeting::draw_effects(&sim, &view, screen);
 
             let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
@@ -1228,6 +1246,10 @@ mod tests {
         assert!(parse("--zoom").is_err());
         assert!(parse("--zoom far").is_err());
         assert!(parse("--zoom -2").is_err());
+        assert_eq!(parse("--look -40,12.5").unwrap().look, Some((-40.0, 12.5)));
+        assert!(parse("--look").is_err());
+        assert!(parse("--look 4").is_err());
+        assert!(parse("--look a,b").is_err());
     }
 
     #[test]

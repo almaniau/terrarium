@@ -7,7 +7,8 @@
 //! seeds derived from it. Sandbars are carved across open water: each island
 //! beside the home island to the land the camp stands on, and each corner
 //! island to the island above or below the home island in its column, so no
-//! way between two home tiles leads off the home island.
+//! sandbar is a shortcut between two home tiles. Near the lines where
+//! islands meet, the newer one is shaped so the land runs on across.
 
 use std::collections::VecDeque;
 
@@ -156,33 +157,38 @@ pub(crate) fn compose(
         }
     }
 
-    // Land stretches: the camp's first, then each island's largest.
+    meet_neighbors(&mut l, &mut clear, (rw, rh), cfg);
+
+    // Land stretches, the camp's first, and each island's largest. Two
+    // islands may share one, where their land meets.
     let mut land_of = vec![u32::MAX; n];
-    let mut largest = vec![u32::MAX; (GRID * GRID) as usize];
     let (cx, cy) = home.xy(camp as usize);
-    if flood(&l.terrain, gw, gh, at(HOME, cx, cy), 0, &mut land_of) > 0 {
-        largest[(HOME.1 * GRID + HOME.0) as usize] = 0;
+    let mut next = u32::from(flood(&l.terrain, gw, gh, at(HOME, cx, cy), 0, &mut land_of) > 0);
+    for j in 0..n {
+        if land_of[j] == u32::MAX && walkable(l.terrain[j]) {
+            flood(&l.terrain, gw, gh, j, next, &mut land_of);
+            next += 1;
+        }
     }
-    let mut next = 1;
+    let mut largest = vec![u32::MAX; (GRID * GRID) as usize];
     for gy in 0..GRID {
         for gx in 0..GRID {
-            if (gx, gy) == HOME {
-                continue;
-            }
-            let mut best = (0usize, u32::MAX);
+            let mut sizes = vec![0u32; next as usize];
             for y in 0..rh {
                 for x in 0..rw {
-                    let j = at((gx, gy), x, y);
-                    if land_of[j] == u32::MAX && walkable(l.terrain[j]) {
-                        let size = flood(&l.terrain, gw, gh, j, next, &mut land_of);
-                        if size > best.0 {
-                            best = (size, next);
-                        }
-                        next += 1;
+                    if let Some(size) = sizes.get_mut(land_of[at((gx, gy), x, y)] as usize) {
+                        *size += 1;
                     }
                 }
             }
-            largest[(gy * GRID + gx) as usize] = best.1;
+            let k = (gy * GRID + gx) as usize;
+            largest[k] = (0..next)
+                .filter(|&id| sizes[id as usize] > 0)
+                .max_by_key(|&id| (sizes[id as usize], std::cmp::Reverse(id)))
+                .unwrap_or(u32::MAX);
+            if (gx, gy) == HOME && land_of[at(HOME, cx, cy)] == 0 {
+                largest[k] = 0;
+            }
         }
     }
 
@@ -198,7 +204,7 @@ pub(crate) fn compose(
             largest[(g.1 * GRID + g.0) as usize],
             largest[(to.1 * GRID + to.0) as usize],
         );
-        if a == u32::MAX || b == u32::MAX {
+        if a == u32::MAX || b == u32::MAX || a == b {
             continue;
         }
         let bounds = (
@@ -227,6 +233,81 @@ pub(crate) fn compose(
         }
     }
     World::assemble(gw, gh, l, origin, clear, known)
+}
+
+/// How far from the line between two islands the land is shaped to meet.
+const SEAM: u32 = 28;
+
+/// Each island is made on its own, so its coasts and woods would stop dead
+/// at the line where its square meets the next. Near such a line, the island
+/// further from home takes on its neighbor's heights and moisture, mirrored
+/// in the line, and eases back to its own over [`SEAM`] tiles. The home
+/// island never changes.
+fn meet_neighbors(l: &mut Layers, clear: &mut [bool], (rw, rh): (u32, u32), cfg: &WorldGenConfig) {
+    let gw = rw * GRID;
+    let far = |g: (u32, u32)| g.0.abs_diff(HOME.0) + g.1.abs_diff(HOME.1);
+    let mut order: Vec<(u32, u32)> = (0..GRID * GRID).map(|k| (k % GRID, k / GRID)).collect();
+    order.sort_by_key(|&g| far(g));
+    for g in order {
+        // The neighbor nearer home to each side: -1, 1, or none.
+        let toward = |at: u32, home: u32| match at.cmp(&home) {
+            std::cmp::Ordering::Less => Some(true),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(false),
+        };
+        // Tiles from the line, and the tile mirrored in it.
+        let mirror = |after: bool, v: u32, size: u32, start: u32| {
+            if after {
+                (size - 1 - v, start + 2 * size - 1 - v)
+            } else {
+                (v, start - 1 - v)
+            }
+        };
+        for y in 0..rh {
+            for x in 0..rw {
+                let (wx, wy) = (g.0 * rw + x, g.1 * rh + y);
+                let j = (wy * gw + wx) as usize;
+                let side = toward(g.0, HOME.0).map(|a| mirror(a, x, rw, g.0 * rw));
+                let end = toward(g.1, HOME.1).map(|a| mirror(a, y, rh, g.1 * rh));
+                let side = side.filter(|s| s.0 < SEAM).map(|s| (s.0, wy * gw + s.1));
+                let end = end.filter(|e| e.0 < SEAM).map(|e| (e.0, e.1 * gw + wx));
+                let shape = |layer: &[u8]| -> Option<u8> {
+                    let of = |t: (u32, u32)| (t.0, u32::from(layer[t.1 as usize]));
+                    let (d, theirs) = match (side.map(of), end.map(of)) {
+                        (None, None) => return None,
+                        (Some(a), None) | (None, Some(a)) => a,
+                        // Near both lines, the nearer one counts for more.
+                        (Some((da, a)), Some((db, b))) => {
+                            let (pa, pb) = (2 * db + 1, 2 * da + 1);
+                            (da.min(db), (a * pa + b * pb) / (pa + pb))
+                        }
+                    };
+                    // 256 at the line, easing to 0 at `SEAM`.
+                    let t = 256 * (SEAM - d) / SEAM;
+                    let t = t * t * (768 - 2 * t) / 65_536;
+                    Some(((u32::from(layer[j]) * (256 - t) + theirs * t) / 256) as u8)
+                };
+                let (Some(e), Some(m)) = (shape(&l.elevation), shape(&l.moisture)) else {
+                    continue;
+                };
+                l.elevation[j] = e;
+                l.moisture[j] = m;
+                let (was, now) = (l.terrain[j], worldgen::classify(e, m, cfg));
+                if was == now || (was == Terrain::River && !now.is_water()) {
+                    continue;
+                }
+                l.terrain[j] = now;
+                l.resource[j] = Resource::None;
+                l.amount[j] = 0;
+                l.wood[j] = if now == Terrain::Forest {
+                    cfg.forest_wood
+                } else {
+                    0
+                };
+                clear[j] = false;
+            }
+        }
+    }
 }
 
 /// Mark the walkable land 4-joined to `start` as stretch `id`; its size.

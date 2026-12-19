@@ -43,6 +43,9 @@ pub struct World {
     /// are dropped. Not saved or hashed.
     #[serde(skip)]
     passage_rev: u64,
+    /// Bumped when land becomes known, for the fog.
+    #[serde(skip)]
+    known_rev: u32,
     /// The land or water changed since `passage` was computed.
     #[serde(skip)]
     passage_dirty: bool,
@@ -115,6 +118,7 @@ impl World {
             passage: Passage::default(),
             structure: Vec::new(),
             passage_rev: 0,
+            known_rev: 0,
             passage_dirty: false,
             woods_changed: Vec::new(),
             origin,
@@ -368,6 +372,11 @@ impl World {
         out
     }
 
+    /// Changes whenever land becomes known.
+    pub fn known_revision(&self) -> u32 {
+        self.known_rev
+    }
+
     /// These tiles are known from now on: what grows there is offered, and
     /// ways lead over them.
     pub(crate) fn reveal(&mut self, tiles: &[u32]) {
@@ -377,6 +386,7 @@ impl World {
         }
         if !tiles.is_empty() {
             self.passage_rev = self.passage_rev.wrapping_add(1);
+            self.known_rev = self.known_rev.wrapping_add(1);
         }
     }
 

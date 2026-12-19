@@ -1011,6 +1011,137 @@ mod tests {
         assert!(failed.is_empty(), "failed searches home: {failed:?}");
     }
 
+    /// Everywhere a villager could walk from `from`.
+    fn walk_from(w: &World, from: u32) -> Vec<bool> {
+        let mut seen = vec![false; w.len()];
+        seen[from as usize] = true;
+        let mut stack = vec![from];
+        while let Some(i) = stack.pop() {
+            let (x, y) = w.xy(i as usize);
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let (a, b) = (x as i32 + dx, y as i32 + dy);
+                    if a < 0 || b < 0 || a >= w.width() as i32 || b >= w.height() as i32 {
+                        continue;
+                    }
+                    let j = w.idx(a as u32, b as u32);
+                    if !seen[j] && crate::path::step_cost(w, i, j as u32).is_some() {
+                        seen[j] = true;
+                        stack.push(j as u32);
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    /// A town with a thick wood grown over a corner of the map, and an open
+    /// tile deep inside it that no way leads out of.
+    fn town_with_a_sealed_gap() -> (SimConfig, SimState, u32) {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let (x0, y0) = (if cx < 64 { 84 } else { 4 }, if cy < 64 { 84 } else { 4 });
+        for y in y0..y0 + 40 {
+            for x in x0..x0 + 40 {
+                let i = s.world.idx(x, y);
+                s.world.plant_forest(i, 5);
+            }
+        }
+        s.world.refresh_passage();
+        let beside_camp = (0..s.world.len() as u32)
+            .find(|&t| beside(&s.world, t, s.camp.tile))
+            .unwrap();
+        let open = walk_from(&s.world, beside_camp);
+        let gap = (y0 + 10..y0 + 30)
+            .flat_map(|y| (x0 + 10..x0 + 30).map(move |x| (x, y)))
+            .map(|(x, y)| s.world.idx(x, y) as u32)
+            .find(|&t| passable(&s.world, t) && !open[t as usize])
+            .expect("a gap in the woods with no way out");
+        (cfg, s, gap)
+    }
+
+    fn strand(s: &mut SimState, tile: u32) -> u32 {
+        s.camp.food = 200;
+        let v = &mut s.villagers[0];
+        v.tile = tile;
+        v.next = None;
+        v.path.clear();
+        v.progress = 0;
+        v.task = Task::idle();
+        v.needs = [NEED_MAX; 4];
+        v.needs[NeedKind::Food as usize] = 0;
+        v.carrying = None;
+        v.failed_targets.clear();
+        v.id
+    }
+
+    #[test]
+    fn a_villager_the_woods_closed_around_clears_a_way_home_to_eat() {
+        let (cfg, mut s, gap) = town_with_a_sealed_gap();
+        let id = strand(&mut s, gap);
+        let trees = |w: &World| (0..w.len()).filter(|&i| w.tree_at(i)).count();
+        let before = trees(&s.world);
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id)
+                .is_some_and(|v| v.need(NeedKind::Food) > NEED_MAX / 4)
+        });
+        let v = s.villager(id).unwrap();
+        assert!(ate, "still stuck at {:?}", s.world.xy(v.tile as usize));
+        // A way out, not a clearing: the wood stands.
+        let cut = before - trees(&s.world).min(before);
+        assert!(cut <= 60, "{cut} of {before} trees gone");
+    }
+
+    #[test]
+    fn a_villager_a_tree_grew_on_top_of_gets_home_too() {
+        let (cfg, mut s, gap) = town_with_a_sealed_gap();
+        let (x, y) = s.world.xy(gap as usize);
+        let tree = (0..8u32)
+            .flat_map(|d| [s.world.idx(x + d, y), s.world.idx(x, y + d)])
+            .find(|&i| s.world.tree_at(i))
+            .unwrap() as u32;
+        let id = strand(&mut s, tree);
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id)
+                .is_some_and(|v| v.need(NeedKind::Food) > NEED_MAX / 4)
+        });
+        assert!(ate, "still stuck under the tree");
+    }
+
+    #[test]
+    fn no_tree_is_cleared_when_water_is_in_the_way() {
+        let (cfg, mut s, gap) = town_with_a_sealed_gap();
+        let (x, y) = s.world.xy(gap as usize);
+        // A moat around the gap and the trees beside it.
+        for d in 0..=12 {
+            for (a, b) in [
+                (x - 6 + d, y - 6),
+                (x - 6 + d, y + 6),
+                (x - 6, y - 6 + d),
+                (x + 6, y - 6 + d),
+            ] {
+                let i = s.world.idx(a, b);
+                s.world.set_terrain(i, Terrain::ShallowWater);
+            }
+        }
+        s.world.refresh_passage();
+        strand(&mut s, gap);
+        let islet = |w: &World| {
+            (y - 5..=y + 5)
+                .flat_map(|b| (x - 5..=x + 5).map(move |a| (a, b)))
+                .filter(|&(a, b)| w.tree_at(w.idx(a, b)))
+                .count()
+        };
+        let before = islet(&s.world);
+        assert!(before > 0);
+        for _ in 0..300 {
+            s.step(&cfg);
+        }
+        assert_eq!(islet(&s.world), before, "cut trees for nothing");
+    }
+
     #[test]
     fn pressure_scales() {
         assert_eq!(pressure(0, 10), 1000);

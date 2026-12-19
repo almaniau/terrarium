@@ -97,6 +97,20 @@ the seed. Fixed in its own commit, with
 The town stands where it did, and the far map shows the new islands around
 the home island.
 
+## After merging main (#26, #27, #28)
+
+The numbers above are from before this merge.
+
+- The rescue from #27 (trees cleared for a villager sealed in) could have led
+  over land not yet known. RED: `no_trees_are_cleared_for_a_way_over_land_not_yet_known`
+  failed without the check; GREEN: regions tests 12 passed.
+- It also set up two lists the size of the world on every try, which took
+  catch-up to 19.3 s. It now reuses the path finder's own: 5.2 s, same hash.
+- Workspace: 619 passed, 0 failed. Clippy and fmt clean.
+- Bench: PASS, mean 1,499 us (main 1,640), p99 4,425 us (main 5,486),
+  slowest tick 70 ms (main 15), catch-up 5.2 s (main 5.2). World hash
+  0x20BBAAB3B35E4BC2.
+
 ## Known gaps
 
 - **Straight coasts**: where an island reaches the edge of its square, the

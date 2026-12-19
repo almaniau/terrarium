@@ -59,7 +59,7 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Utility-based AI: score candidate actions each decision tick, pick the best. Decisions run at a lower frequency than movement (staggered across agents to spread CPU load).
 - Life cycle: birth, aging, relationships, and (since M7) retirement in place of death: elders leave town with a farewell letter. Family lineage tracked.
 - Neighbors (M7): each villager has one of six original personalities (Cheery, Bookish, Gruff, Dreamy, Sporty, Gentle), fixed by the seed and their id. Friendship with the player is counted in hearts (100 points each, up to 5): opening a villager's panel is a visit worth 10 points once per game day, and granting a wish is worth 60. Each villager has a line of chatter for the day. On lived days a neighbor may wish for something (at most 2 open, each for 3 game days): trees near home (Plant forest), a fuller larder (Drop cache or Bless harvest), the ground reshaped (Terraform), or a new face (Send traveler, only while there is room). Targeted powers must land within 8 tiles of the wisher's home. A granted wish brings a thank-you letter; friends with 2 or more hearts sometimes write notes. Tunable in `data/neighbors.ron`.
-- Pathfinding: A* on the tile grid with a path cache and a per-tick budget.
+- Pathfinding: A* on the tile grid with a path cache and a per-tick budget. Nobody stays sealed in by the woods: when a trip to the camp, a home, or a building site fails and only trees stand in it, the villager clears the fewest and goes, and the way stays open (a saved cut).
 
 ### 5.4 Settlements and progression
 - Settlement tiers: Camp, Hamlet, Village, Town, City. Unlocked by population and buildings.

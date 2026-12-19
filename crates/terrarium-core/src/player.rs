@@ -96,6 +96,8 @@ pub enum Rejection {
     NoReachableCoast,
     /// The town already holds `town_cap` villagers.
     TownFull,
+    /// Nobody has seen that land yet.
+    Unseen,
 }
 
 impl Rejection {
@@ -106,6 +108,7 @@ impl Rejection {
             Rejection::OutOfBounds => "That is beyond the edge of the world",
             Rejection::NothingToChange => "Nothing there would change",
             Rejection::NoReachableCoast => "No shore the camp can reach",
+            Rejection::Unseen => "Nobody has seen that land yet",
             Rejection::TownFull => "The town is full: every home has its neighbor",
         }
     }

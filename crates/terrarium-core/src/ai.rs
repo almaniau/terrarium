@@ -29,6 +29,9 @@ pub enum Action {
     Socialize,
     Build,
     Wander,
+    // P2 of explore and fog. Appended so older saves still decode. Never
+    // scored: `explore` sends villagers out.
+    Explore,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -56,6 +59,7 @@ impl Action {
             Action::Socialize => "Chatting",
             Action::Build => "Building",
             Action::Wander => "Wandering",
+            Action::Explore => "Exploring",
         }
     }
 
@@ -355,6 +359,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             420 + homeless_bonus
         }
         Action::Wander => 40,
+        Action::Explore => return None,
     };
     if base == 0 {
         return None;
@@ -492,7 +497,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
     match a {
-        Action::Idle => false,
+        Action::Idle | Action::Explore => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -739,7 +744,7 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             deposit(v, ctx.camp);
             end_task(v, ctx.claims);
         }
-        Action::Wander | Action::Idle => end_task(v, ctx.claims),
+        Action::Explore | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
 }
 
@@ -841,7 +846,9 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                 None => end_task(v, ctx.claims),
             }
         }
-        Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
+        Action::Deliver | Action::Wander | Action::Explore | Action::Idle => {
+            end_task(v, ctx.claims);
+        }
     }
 }
 

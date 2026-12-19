@@ -275,6 +275,7 @@ const LIFE_RON: &str = include_str!("../../../data/life.ron");
 const SETTLEMENT_RON: &str = include_str!("../../../data/settlement.ron");
 const AWAY_RON: &str = include_str!("../../../data/away.ron");
 const NEIGHBORS_RON: &str = include_str!("../../../data/neighbors.ron");
+const EXPLORE_RON: &str = include_str!("../../../data/explore.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -524,6 +525,7 @@ pub struct SimConfig {
     pub settlement: SettlementConfig,
     pub away: AwayConfig,
     pub neighbors: NeighborsConfig,
+    pub explore: crate::explore::ExploreConfig,
 }
 
 impl SimConfig {
@@ -539,6 +541,7 @@ impl SimConfig {
             settlement: parse_ron(SETTLEMENT_RON, "settlement.ron")?,
             away: parse_ron(AWAY_RON, "away.ron")?,
             neighbors: parse_ron(NEIGHBORS_RON, "neighbors.ron")?,
+            explore: parse_ron(EXPLORE_RON, "explore.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -555,6 +558,10 @@ impl SimConfig {
         self.time
             .validate()
             .map_err(|why| invalid("time.ron", &why))?;
+        let e = &self.explore;
+        if e.sight == 0 || e.trip_tiles == 0 || e.town_per_trip == 0 || e.max_trips_per_day == 0 {
+            return Err(invalid("explore.ron", "every value must be > 0"));
+        }
         let v = &self.villagers;
         if v.band_size == 0
             || v.decide_every_ticks == 0

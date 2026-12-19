@@ -189,7 +189,7 @@ pub fn stands(
             if !tree && !sapling {
                 continue;
             }
-            let r = hash2(tx as u32, ty as u32);
+            let r = world.tile_hash_at(i);
             let near_town = town.is_some_and(|c| {
                 let (cx, cy) = world.xy(c as usize);
                 (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= FRUIT_RADIUS
@@ -344,7 +344,20 @@ impl Painter {
             tx1 - tx0 + 1 + 2 * m,
             ty1 - ty0 + 1 + 2 * m,
         );
-        let mut c = kit::bake_window(&ground, self.season, self.rules.seed, x0, y0, w, h);
+        // The ground's noise runs from the home island's corner, so the
+        // home island looks the same wherever it sits in the world.
+        let (mx, my) = world.origin();
+        let (px, py) = (mx as i32 * t, my as i32 * t);
+        let ground = ground.shifted(-(mx as i32), -(my as i32));
+        let mut c = kit::bake_window(
+            &ground,
+            self.season,
+            self.rules.seed,
+            x0 - px,
+            y0 - py,
+            w,
+            h,
+        );
         let (ww, wh) = (world.width() as i32, world.height() as i32);
         let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < ww && y < wh;
 
@@ -385,7 +398,8 @@ impl Painter {
                 }
                 let i = world.idx(tx as u32, ty as u32);
                 let (r, n) = (world.resource_at(i), world.amount_at(i));
-                resource(&mut c, self.season, r, n, tx * t - x0, ty * t - y0, tx, ty);
+                let (mx, my) = world.map_xy(i);
+                resource(&mut c, self.season, r, n, tx * t - x0, ty * t - y0, mx, my);
             }
         }
 
@@ -642,7 +656,9 @@ pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mu
                 base = shade(base, step);
             }
             // Woods: one canopy color per patch of a few tiles.
-            let canopy = pal.trees[(hash2(wx / 3, wy / 3) >> 5) as usize % 3];
+            let (mx, my) = world.map_xy(idx);
+            let patch = hash2(mx.div_euclid(3) as u32, my.div_euclid(3) as u32);
+            let canopy = pal.trees[(patch >> 5) as usize % 3];
             let wood = |n: Option<Terrain>| n.is_none_or(|n| n == Terrain::Forest);
             let open = near.map(|n| !wood(n));
             let shore = near.map(|n| water && n.is_some_and(|n| !n.is_water()));

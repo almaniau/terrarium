@@ -65,11 +65,6 @@ pub struct Passage {
     pub clear: Vec<bool>,
 }
 
-/// A tree could ever stand here (if it were forest and not cleared).
-fn may_hold_tree(x: u32, y: u32) -> bool {
-    tile_hash(x, y) % 100 < TREE_PCT
-}
-
 /// The level of every tile: 0 for water, else how many of `LEDGE_CUTS`
 /// the mean elevation of its 3 x 3 block reaches.
 fn levels(world: &World) -> Vec<u8> {
@@ -165,10 +160,7 @@ pub fn compute(world: &World) -> Passage {
 
     // Only the land's shape decides crossings (never what stands on it
     // now), so a loaded world finds exactly the ones it was saved with.
-    let blocked = |i: usize| {
-        let (x, y) = world.xy(i);
-        u32::from(may_hold_tree(x, y))
-    };
+    let blocked = |i: usize| u32::from(world.tile_hash_at(i) % 100 < TREE_PCT);
     let at = |x: usize, y: usize| y * w + x;
     let mut cands = Vec::new();
     for y in 0..h {
@@ -189,7 +181,7 @@ pub fn compute(world: &World) -> Passage {
                             key: (
                                 steep * 3,
                                 blocked(a) + blocked(b),
-                                tile_hash(x as u32, y as u32),
+                                world.tile_hash_at(at(x, y)),
                             ),
                             a,
                             b,
@@ -231,7 +223,7 @@ pub fn compute(world: &World) -> Passage {
                     key: (
                         run.len() as u32 - 1,
                         blocked(bank) + blocked(far),
-                        tile_hash(x as u32, y as u32),
+                        world.tile_hash_at(at(x, y)),
                     ),
                     a: bank,
                     b: far,
@@ -344,10 +336,8 @@ fn clearings(world: &World, region: &[u32], cross: &[u8], cleared: &[bool]) -> V
             }
         }
     }
-    let wooded = |i: usize| {
-        let (x, y) = world.xy(i);
-        world.terrain_at(i) == Terrain::Forest && may_hold_tree(x, y)
-    };
+    let wooded =
+        |i: usize| world.terrain_at(i) == Terrain::Forest && world.tile_hash_at(i) % 100 < TREE_PCT;
     let open = |i: usize, clear: &[bool]| region[i] != NONE && (clear[i] || !wooded(i));
     for i in 0..n {
         if region[i] != NONE && world.terrain_at(i) != Terrain::Forest {

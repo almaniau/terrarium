@@ -98,6 +98,13 @@ impl WorldGround {
         }
     }
 
+    /// The same ground, read with tile positions moved by (`dx`, `dy`).
+    pub fn shifted(mut self, dx: i32, dy: i32) -> WorldGround {
+        self.x0 += dx;
+        self.y0 += dy;
+        self
+    }
+
     fn idx(&self, x: i32, y: i32) -> usize {
         let (x, y) = (
             (x - self.x0).clamp(0, self.w - 1),

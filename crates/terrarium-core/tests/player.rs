@@ -382,7 +382,7 @@ fn queued_command_survives_save_and_load() {
 #[test]
 fn v2_save_loads_with_default_player_state() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-    let loaded = save::decode(V2_FIXTURE, &cfg).expect("v2 fixture must still load");
+    let loaded = save::decode_unmoved(V2_FIXTURE, &cfg).expect("v2 fixture must still load");
     let s = &loaded.sim;
     assert_eq!(loaded.saved_at_unix, 1_765_000_000);
     assert_eq!(
@@ -411,7 +411,7 @@ fn v2_save_loads_with_default_player_state() {
 #[test]
 fn v3_save_keeps_player_state_exactly() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-    let loaded = save::decode(V3_FIXTURE, &cfg).expect("v3 fixture must load");
+    let loaded = save::decode_unmoved(V3_FIXTURE, &cfg).expect("v3 fixture must load");
     let mut s = loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made. (The
     // whole-sim hash changed in v4, which adds lineage and the chronicle.)

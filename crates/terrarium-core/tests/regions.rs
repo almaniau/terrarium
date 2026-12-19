@@ -78,7 +78,13 @@ fn the_home_island_is_kept_tile_for_tile() {
         );
         if home.tree_at(i) {
             trees += 1;
-            lost += usize::from(!s.world.tree_at(j));
+            if !s.world.tree_at(j) {
+                lost += 1;
+                // Only where the home island's land now runs on into
+                // another island's, and a way is cut through to join them.
+                let edge = x == 0 || y == 0 || x + 1 == home.width() || y + 1 == home.height();
+                assert!(edge, "tree at ({x}, {y}) moved inland");
+            }
         }
         assert!(
             !s.world.tree_at(j) || home.tree_at(i),
@@ -87,7 +93,7 @@ fn the_home_island_is_kept_tile_for_tile() {
     }
     assert!(carved > 0, "sandbars leave from the home coast");
     assert!(
-        trees > 1000 && lost * 1000 <= trees,
+        trees > 1000 && lost * 100 <= trees,
         "{lost} of {trees} home trees moved"
     );
 }
@@ -279,4 +285,71 @@ fn a_moved_save_keeps_everything_through_a_round_trip() {
     assert_eq!(again.hash(), s.hash());
     assert_eq!(again.world.origin(), s.world.origin());
     assert!((0..s.world.len()).all(|i| again.world.is_known(i) == s.world.is_known(i)));
+}
+
+/// Each format's own tests pin what it decodes to, as it was written; here
+/// the oldest to the newest one-island save moves into the grid and lives on.
+#[test]
+fn every_older_save_moves_into_the_grid_and_lives_on() {
+    let c = fast();
+    let fixtures: [&[u8]; 8] = [
+        include_bytes!("fixtures/v2_seed42.sav"),
+        include_bytes!("fixtures/v3_seed42.sav"),
+        include_bytes!("fixtures/v4_seed42.sav"),
+        include_bytes!("fixtures/v5_seed42.sav"),
+        include_bytes!("fixtures/v6_seed42.sav"),
+        include_bytes!("fixtures/v7_seed42.sav"),
+        include_bytes!("fixtures/v8_seed42.sav"),
+        V9_FIXTURE,
+    ];
+    for (bytes, version) in fixtures.iter().zip(2..) {
+        let old = save::decode_unmoved(bytes, &c).unwrap().sim;
+        let mut new = save::decode(bytes, &c).unwrap().sim;
+        assert_eq!(new.world.width(), old.world.width() * GRID, "v{version}");
+        assert_eq!(new.villagers.len(), old.villagers.len(), "v{version}");
+        let (a, b) = (old.camp.tile as usize, new.camp.tile as usize);
+        assert_eq!(old.world.map_xy(a), new.world.map_xy(b), "v{version}");
+        for _ in 0..200 {
+            new.step(&c);
+        }
+    }
+}
+
+#[test]
+fn time_stands_still_on_land_nobody_has_seen() {
+    let c = fast();
+    let mut s = SimState::new(42, &c).unwrap();
+    let before = s.world.clone();
+    for _ in 0..4_000 {
+        s.step(&c);
+    }
+    let same = |i: usize| {
+        before.terrain_at(i) == s.world.terrain_at(i)
+            && before.amount_at(i) == s.world.amount_at(i)
+            && before.wood_at(i) == s.world.wood_at(i)
+    };
+    let changed = (0..s.world.len()).filter(|&i| !same(i));
+    let (home, unseen): (Vec<_>, Vec<_>) = changed.partition(|&i| s.world.is_known(i));
+    assert!(!home.is_empty(), "the home island lives on");
+    assert!(unseen.is_empty(), "{} unseen tiles changed", unseen.len());
+}
+
+#[test]
+fn nobody_finds_a_way_into_land_not_yet_known() {
+    let c = cfg();
+    let s = SimState::new(42, &c).unwrap();
+    let w = &s.world;
+    let home = (0..w.len() as u32)
+        .filter(|&i| passable(w, i) && w.is_known(i as usize))
+        .find(|&i| {
+            w.neighbors4(i as usize)
+                .any(|j| !w.is_known(j) && passable(w, j as u32) && w.step_ok(i as usize, j))
+        })
+        .expect("a sandbar leaves the home island");
+    let over = w
+        .neighbors4(home as usize)
+        .find(|&j| !w.is_known(j) && passable(w, j as u32) && w.step_ok(home as usize, j))
+        .unwrap() as u32;
+    let mut pf = terrarium_core::path::Pathfinder::new(w.len(), 16);
+    assert_eq!(pf.find(w, home, over, 20_000), None);
 }

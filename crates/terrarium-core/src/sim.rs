@@ -131,7 +131,51 @@ impl SimState {
         // Separate stream from worldgen so tuning worldgen does not shift
         // every later sim random draw.
         let rng = SplitMix64::new(seed ^ SIM_SALT);
-        Ok(Self::with_band(seed, 0, world, rng, cfg))
+        let mut s = Self::with_band(seed, 0, world, rng, cfg);
+        s.into_regions(cfg)?;
+        Ok(s)
+    }
+
+    /// How many islands' worth of land the world holds, so the land
+    /// changes at the same pace on each however many there are.
+    fn islands(&self, cfg: &SimConfig) -> u32 {
+        let island = (cfg.worldgen.width * cfg.worldgen.height) as usize;
+        (self.world.len() / island.max(1)).max(1) as u32
+    }
+
+    /// Move a one-island world into the middle of a grid of islands (see
+    /// `regions`), moving every tile the sim names with it. A world of any
+    /// other size is left as it is.
+    pub(crate) fn into_regions(&mut self, cfg: &SimConfig) -> Result<(), WorldError> {
+        let (rw, rh) = (cfg.worldgen.width, cfg.worldgen.height);
+        if (self.world.width(), self.world.height()) != (rw, rh) {
+            return Ok(());
+        }
+        let grid = crate::regions::compose(&self.world, self.seed, self.camp.tile, &cfg.worldgen)?;
+        let ((ox, oy), gw) = (grid.origin(), grid.width());
+        let to = move |t: u32| (t / rw + oy) * gw + t % rw + ox;
+        self.camp.tile = to(self.camp.tile);
+        for b in &mut self.buildings {
+            b.tile = to(b.tile);
+        }
+        for v in &mut self.villagers {
+            v.tile = to(v.tile);
+            v.next = v.next.map(to);
+            v.task.target = v.task.target.map(to);
+            for t in v.path.iter_mut().chain(&mut v.failed_targets) {
+                *t = to(*t);
+            }
+        }
+        for r in &mut self.path_queue {
+            (r.from, r.to) = (to(r.from), to(r.to));
+        }
+        self.neighbors.move_tiles(to);
+        self.chronicle.move_tiles(to);
+        self.player.move_tiles(to);
+        self.world = grid;
+        // Runtime state is sized by the world: rebuilt on the next step.
+        self.rt = Runtime::default();
+        Ok(())
     }
 
     /// Place the camp and spawn the starting band. Used for new worlds and
@@ -660,9 +704,11 @@ impl SimState {
                 next - prev,
             );
             if self.tick.is_multiple_of(pace) {
+                let islands = self.islands(cfg);
                 ecology_step(
                     &mut self.world,
                     &mut self.rng,
+                    islands,
                     &cfg.ecology,
                     cal.season,
                     berry_max,
@@ -856,9 +902,11 @@ impl SimState {
         let berry_max = berry_max(cfg);
         // The land changes on slow ticks only.
         if self.tick.is_multiple_of(u64::from(t.pace.max(1))) {
+            let islands = self.islands(cfg);
             ecology_step(
                 &mut self.world,
                 &mut self.rng,
+                islands,
                 &cfg.ecology,
                 cal.season,
                 berry_max,
@@ -1003,6 +1051,13 @@ impl SimState {
         h.bytes(&postcard::to_stdvec(&self.player).expect("player state always serializes"));
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());
+        // Saved beside the sim from v10, when the world is a grid of islands.
+        let (ox, oy) = self.world.origin();
+        if (ox, oy) != (0, 0) {
+            h.u32(ox);
+            h.u32(oy);
+            h.bytes(&self.world.known_bits());
+        }
         h.finish()
     }
 }
@@ -1019,6 +1074,7 @@ fn berry_max(cfg: &SimConfig) -> u8 {
 fn ecology_step(
     world: &mut World,
     rng: &mut SplitMix64,
+    islands: u32,
     cfg: &EcologyConfig,
     season: Season,
     berry_max: u8,
@@ -1028,7 +1084,7 @@ fn ecology_step(
     let n = world.len() as u32;
     let w = world.width();
     let season_pct = cfg.berry_season_pct[season as usize];
-    for _ in 0..cfg.samples_per_tick {
+    for _ in 0..cfg.samples_per_tick * islands {
         let i = rng.below(n) as usize;
         if world.resource_at(i) == Resource::Berries {
             let boost = player.berry_regrow_pct(w, i as u32);

@@ -193,6 +193,23 @@ pub fn fit_window(w: i32, h: i32, scale: f32, screen: (i32, i32)) -> (i32, i32) 
 mod tests {
     use super::*;
 
+    /// macroquad frees the mouse every frame "so it stays grabbed", and on
+    /// Windows that frees it for every program: a game on top of the
+    /// wallpaper could not hold its own mouse lock. Our copy of miniquad
+    /// only frees a mouse this game grabbed, so it must be the one built.
+    #[test]
+    fn the_window_layer_is_our_copy_that_leaves_other_games_mouse_lock_alone() {
+        let lock = include_str!("../../../../Cargo.lock").replace("\r\n", "\n");
+        let entry = lock
+            .split("\n\n")
+            .find(|e| e.contains("name = \"miniquad\""))
+            .expect("miniquad is in Cargo.lock");
+        assert!(
+            !entry.contains("source ="),
+            "built from crates.io, not vendor/miniquad:\n{entry}"
+        );
+    }
+
     #[test]
     fn scales_with_dpi_and_fits_screen() {
         assert_eq!(fit_window(1280, 720, 1.5, (3840, 2160)), (1920, 1080));

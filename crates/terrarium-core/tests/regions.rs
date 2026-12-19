@@ -115,6 +115,36 @@ fn the_home_island_is_kept_tile_for_tile() {
     );
 }
 
+/// P3: where two islands' squares meet, coasts, shallows, and woods run on
+/// across the line, so no square edge shows on the map.
+#[test]
+fn coasts_and_woods_run_on_from_one_island_to_the_next() {
+    let c = cfg();
+    let side = c.worldgen.width;
+    for seed in [42, 7, 1234] {
+        let w = SimState::new(seed, &c).unwrap().world;
+        let kind = |x: u32, y: u32| match w.terrain(x, y) {
+            Terrain::DeepWater => 0,
+            Terrain::ShallowWater => 1,
+            Terrain::Forest => 2,
+            // Rivers end at the line, and sandbars cross it.
+            _ => 3,
+        };
+        let (mut breaks, mut pairs) = (0, 0);
+        for k in 1..GRID {
+            for i in 0..side * GRID {
+                pairs += 2;
+                breaks += u32::from(kind(k * side - 1, i) != kind(k * side, i));
+                breaks += u32::from(kind(i, k * side - 1) != kind(i, k * side));
+            }
+        }
+        assert!(
+            breaks * 100 <= pairs * 3,
+            "seed {seed}: the land changes at {breaks} of {pairs} places along the lines"
+        );
+    }
+}
+
 #[test]
 fn the_new_islands_come_from_the_seed() {
     assert_eq!(region_seed(42, GRID / 2, GRID / 2), 42);

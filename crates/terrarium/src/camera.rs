@@ -69,8 +69,14 @@ impl Camera {
         self.center -= delta / self.scale;
     }
 
-    pub fn clamp_to(&mut self, world_size: Vec2) {
-        self.center = self.center.clamp(Vec2::ZERO, world_size);
+    /// Keep the view on the world: nothing past its edge is ever shown.
+    /// Zooming out stops once the world fills the screen one way, and the
+    /// view slides no further than its own edge meeting the world's.
+    pub fn clamp_to(&mut self, world_size: Vec2, screen: Vec2) {
+        let fill = (screen / world_size).max_element();
+        self.scale = self.scale.max(fill).min(MAX_SCALE.max(fill));
+        let half = (screen * 0.5 / self.scale).min(world_size * 0.5);
+        self.center = self.center.clamp(half, world_size - half);
     }
 
     /// Visible world rectangle in tiles: (min, max).
@@ -203,7 +209,7 @@ impl CameraController {
             cam.zoom_at(mouse, factor, screen);
         }
 
-        cam.clamp_to(world_size);
+        cam.clamp_to(world_size, screen);
         clicked
     }
 
@@ -369,10 +375,50 @@ mod tests {
         assert!((s1 - s0 - vec2(30.0, -20.0)).length() < 1e-3);
     }
 
+    const WORLD: Vec2 = Vec2::new(256.0, 256.0);
+
+    fn inside_world(c: &Camera, screen: Vec2) -> bool {
+        let (min, max) = c.visible_world(screen);
+        let eps = 1e-3;
+        min.x >= -eps && min.y >= -eps && max.x <= WORLD.x + eps && max.y <= WORLD.y + eps
+    }
+
     #[test]
-    fn clamp_keeps_center_in_world() {
-        let mut c = Camera::new(vec2(-10.0, 300.0), 8.0);
-        c.clamp_to(vec2(256.0, 256.0));
-        assert_eq!(c.center, vec2(0.0, 256.0));
+    fn the_view_stops_at_the_edge_of_the_world() {
+        for start in [
+            vec2(-10.0, 300.0),
+            vec2(0.0, 0.0),
+            vec2(256.0, 128.0),
+            vec2(3.0, 250.0),
+        ] {
+            let mut c = Camera::new(start, 8.0);
+            c.clamp_to(WORLD, SCREEN);
+            assert!(
+                inside_world(&c, SCREEN),
+                "from {start}: {:?}",
+                c.visible_world(SCREEN)
+            );
+            assert_eq!(c.scale, 8.0, "panning alone keeps the zoom");
+        }
+    }
+
+    #[test]
+    fn zooming_out_stops_when_the_world_fills_the_screen() {
+        let screen = vec2(3840.0, 2161.0);
+        let mut c = Camera::new(vec2(128.0, 128.0), MIN_SCALE);
+        c.clamp_to(WORLD, screen);
+        assert!(inside_world(&c, screen), "{:?}", c.visible_world(screen));
+        let (min, max) = c.visible_world(screen);
+        assert!(
+            (max.x - min.x - WORLD.x).abs() < 1e-2 || (max.y - min.y - WORLD.y).abs() < 1e-2,
+            "fully zoomed out, the world just fills the screen one way"
+        );
+    }
+
+    #[test]
+    fn a_view_well_inside_the_world_is_left_alone() {
+        let mut c = Camera::new(vec2(128.0, 120.0), 16.0);
+        c.clamp_to(WORLD, SCREEN);
+        assert_eq!((c.center, c.scale), (vec2(128.0, 120.0), 16.0));
     }
 }

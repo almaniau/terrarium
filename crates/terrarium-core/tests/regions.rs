@@ -396,8 +396,6 @@ fn no_trees_are_cleared_for_a_way_over_land_not_yet_known() {
     let there = (0..w.len())
         .find(|&t| seen[t] && region(w, t, side) == (1, 0))
         .unwrap() as u32;
-    assert_eq!(
-        terrarium_core::path::trees_in_the_way(w, s.camp.tile, there),
-        None
-    );
+    let mut pf = terrarium_core::path::Pathfinder::new(w.len(), 16);
+    assert_eq!(pf.trees_in_the_way(w, s.camp.tile, there), None);
 }

@@ -382,7 +382,7 @@ fn write_note(s: &mut SimState, cfg: &SimConfig) {
     deliver(s, LetterBody::Note { id, name, text }, cfg);
 }
 
-fn deliver(s: &mut SimState, body: LetterBody, cfg: &SimConfig) {
+pub(crate) fn deliver(s: &mut SimState, body: LetterBody, cfg: &SimConfig) {
     let letter = Letter {
         tick: s.tick,
         read: false,

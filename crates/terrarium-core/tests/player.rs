@@ -32,7 +32,8 @@ fn far_grass(s: &SimState, min_dist: u32) -> u32 {
     let w = s.world.width();
     (0..s.world.len() as u32)
         .find(|&t| {
-            s.world.terrain_at(t as usize) == Terrain::Grass
+            s.world.is_known(t as usize)
+                && s.world.terrain_at(t as usize) == Terrain::Grass
                 && chebyshev(w, t, s.camp.tile) >= min_dist
         })
         .expect("a grass tile far from camp")
@@ -265,6 +266,7 @@ fn plant_forest_only_converts_bare_grass() {
 fn planting_with_nothing_to_plant_is_rejected_and_free() {
     let (cfg, mut s) = new_sim(42);
     let sea = (0..s.world.len() as u32)
+        .filter(|&t| s.world.is_known(t as usize))
         .find(|&t| s.world.terrain_at(t as usize) == Terrain::DeepWater)
         .unwrap();
     let before = s.player.influence();

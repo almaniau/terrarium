@@ -10,6 +10,7 @@ use crate::away::Mailbox;
 use crate::camp::{self, Building, Camp};
 use crate::chronicle::{Chronicle, Event};
 use crate::config::SimConfig;
+use crate::explore;
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
 use crate::path::{Pathfinder, passable};
@@ -70,7 +71,7 @@ pub struct SimState {
     pub camp: Camp,
     pub buildings: Vec<Building>,
     pub next_building_id: u32,
-    path_queue: VecDeque<PathRequest>,
+    pub(crate) path_queue: VecDeque<PathRequest>,
     /// History of the settlement (save v4+).
     pub chronicle: Chronicle,
     /// Name and tier (save v5+).
@@ -88,18 +89,22 @@ pub struct SimState {
     /// v2 saves still decode; `hash()` includes it.
     #[serde(skip)]
     pub player: PlayerState,
+    /// The tick the next exploring trip is due (saved beside the sim from
+    /// v10).
     #[serde(skip)]
-    rt: Runtime,
+    pub(crate) next_trip: u64,
+    #[serde(skip)]
+    pub(crate) rt: Runtime,
 }
 
 /// Derived, rebuildable state: never saved or hashed. Cloning yields an empty
 /// runtime that is rebuilt on the next step, exactly like loading a save.
 #[derive(Default)]
-struct Runtime {
-    pf: Option<Pathfinder>,
+pub(crate) struct Runtime {
+    pub(crate) pf: Option<Pathfinder>,
     spatial: Option<SpatialHash>,
     /// Per tile: 0 = free, else (villager id + 1) gathering there.
-    claims: Vec<u32>,
+    pub(crate) claims: Vec<u32>,
     /// Results of commands applied since the last `take_outcomes`.
     outcomes: Vec<Outcome>,
     seen: Vec<Seen>,
@@ -200,6 +205,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            next_trip: 0,
             rt: Runtime::default(),
         };
         s.chronicle.push(tick, Event::Founded { camp: s.camp.tile });
@@ -209,6 +215,8 @@ impl SimState {
             &mut band_rng,
             cfg,
         );
+        // Settle in first.
+        s.next_trip = tick + explore::pause(&s, cfg);
         s
     }
 
@@ -288,6 +296,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            next_trip: 0,
             rt: Runtime::default(),
         }
     }
@@ -311,6 +320,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            next_trip: 0,
             rt: Runtime::default(),
         }
     }
@@ -336,6 +346,7 @@ impl SimState {
             mailbox: old.mailbox,
             neighbors: Neighbors::default(),
             player: PlayerState::default(),
+            next_trip: 0,
             rt: Runtime::default(),
         }
     }
@@ -363,6 +374,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            next_trip: 0,
             rt: Runtime::default(),
         }
     }
@@ -453,6 +465,9 @@ impl SimState {
         let kind = cmd.power();
         if cmd.tile().is_some_and(|t| t as usize >= self.world.len()) {
             return Err(Rejection::OutOfBounds);
+        }
+        if cmd.tile().is_some_and(|t| !self.world.is_known(t as usize)) {
+            return Err(Rejection::Unseen);
         }
         self.player.check(kind, self.tick, &cfg.powers)?;
         match cmd {
@@ -717,6 +732,7 @@ impl SimState {
         // Nobody walks on a quiet day, so one look at the next step does for
         // all its trees (and is the look a save made now would get).
         self.world.look_again();
+        explore::quiet_day(self, cfg);
     }
 
     /// A quiet day's meals: the camp gathers ripe fields and berries nearest
@@ -868,7 +884,7 @@ impl SimState {
 
     /// Mark the campfire and every building (sites too) as standing on its
     /// tile, so nobody walks through them.
-    fn sync_structures(&mut self) {
+    pub(crate) fn sync_structures(&mut self) {
         mark_structures(
             &mut self.world,
             &self.camp,
@@ -1025,6 +1041,7 @@ impl SimState {
         }
         self.rt.sites = sites;
         self.world.refresh_passage();
+        explore::step(self, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1054,6 +1071,7 @@ impl SimState {
             h.u32(ox);
             h.u32(oy);
             h.bytes(&self.world.known_bits());
+            h.u64(self.next_trip);
         }
         h.finish()
     }

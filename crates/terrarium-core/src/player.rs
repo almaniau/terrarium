@@ -379,7 +379,7 @@ pub(crate) fn terraform(
     let r2 = tc.radius * tc.radius;
     let mut changed = 0;
     for (t, d2) in brush(world, center, tc.radius) {
-        if protected.binary_search(&t).is_ok() {
+        if protected.binary_search(&t).is_ok() || !world.is_known(t as usize) {
             continue;
         }
         let delta = (u32::from(tc.step) * (r2 + 1 - d2) / (r2 + 1)).max(1) as u8;
@@ -412,6 +412,7 @@ pub(crate) fn plant_forest(
         if world.terrain_at(i) == Terrain::Grass
             && world.resource_at(i) == Resource::None
             && protected.binary_search(&t).is_err()
+            && world.is_known(i)
         {
             world.plant_forest(i, cfg.worldgen.forest_wood);
             planted += 1;

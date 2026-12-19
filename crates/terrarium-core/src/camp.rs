@@ -266,11 +266,12 @@ fn tile_ok_for_camp(world: &World, i: usize) -> bool {
     )
 }
 
-/// Open grass or sand, clear of anything standing there, and not the end
+/// Known open grass or sand, clear of anything standing there, and not the end
 /// of a ramp or bridge.
 fn buildable(world: &World, t: u32) -> bool {
     let i = t as usize;
-    matches!(world.terrain_at(i), Terrain::Grass | Terrain::Sand)
+    world.is_known(i)
+        && matches!(world.terrain_at(i), Terrain::Grass | Terrain::Sand)
         && world.resource_at(i) == Resource::None
         && world.object_at(i).is_none()
         && world.crossing_at(i) == 0
@@ -299,9 +300,10 @@ fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
         })
 }
 
-/// A tile a farm can till: open grass.
+/// A tile a farm can till: known open grass.
 pub fn fieldable(world: &World, t: u32) -> bool {
-    world.terrain_at(t as usize) == Terrain::Grass
+    world.is_known(t as usize)
+        && world.terrain_at(t as usize) == Terrain::Grass
         && world.resource_at(t as usize) == Resource::None
 }
 

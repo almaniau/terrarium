@@ -63,6 +63,7 @@ struct SaveRef<'a> {
     woods_cut: Vec<u8>,
     origin: (u32, u32),
     known: Vec<u8>,
+    next_trip: u64,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +130,7 @@ struct SaveV10 {
     woods_cut: Vec<u8>,
     origin: (u32, u32),
     known: Vec<u8>,
+    next_trip: u64,
 }
 
 #[derive(Debug)]
@@ -165,6 +167,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         woods_cut: sim.world.woods_cut(),
         origin: sim.world.origin(),
         known: sim.world.known_bits(),
+        next_trip: sim.next_trip,
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -297,6 +300,7 @@ fn decode_body(
             sim.player = s.player;
             sim.world.restore_woods_cut(&s.woods_cut);
             sim.world.restore_regions(s.origin, &s.known);
+            sim.next_trip = s.next_trip;
             Loaded {
                 sim,
                 saved_at_unix: s.saved_at_unix,

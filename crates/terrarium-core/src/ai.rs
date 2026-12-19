@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
-use crate::path::{Pathfinder, beside, passable, step_cost};
+use crate::path::{Pathfinder, beside, passable, step_cost, trees_in_the_way};
 use crate::rng::SplitMix64;
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
@@ -852,7 +852,7 @@ pub fn process_paths(
     villagers: &mut [Villager],
     queue: &mut VecDeque<PathRequest>,
     pf: &mut Pathfinder,
-    world: &World,
+    world: &mut World,
     claims: &mut [u32],
     cfg: &SimConfig,
 ) {
@@ -889,6 +889,17 @@ pub fn process_paths(
                 v.task.stage = Stage::Walk(leg);
             }
             None => {
+                // The whole way was searched, so something stands in it. If
+                // it is only trees (woods grown shut around the villager),
+                // they clear the fewest and set out again.
+                if searched_to_the_end(v.task.action, leg)
+                    && let Some(trees) = trees_in_the_way(world, req.from, req.to)
+                    && !trees.is_empty()
+                {
+                    world.cut_through(&trees);
+                    end_task(v, claims);
+                    continue;
+                }
                 if v.failed_targets.len() >= MAX_FAILED {
                     v.failed_targets.remove(0);
                 }

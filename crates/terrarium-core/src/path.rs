@@ -15,7 +15,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 
-use crate::terrain::Terrain;
+use crate::terrain::{Resource, Terrain};
 use crate::world::World;
 
 /// Cost to enter a tile on a straight step, or None if impassable.
@@ -75,6 +75,56 @@ pub fn beside(world: &World, tile: u32, object: u32) -> bool {
 }
 
 /// Admissible octile heuristic for minimum tile cost 10.
+/// The trees to clear (as few as can be) so that a villager at `from`
+/// can walk to a tile beside `object`. None when no way exists even through
+/// the trees (water, a ledge, or a building is in the way).
+pub fn trees_in_the_way(world: &World, from: u32, object: u32) -> Option<Vec<u32>> {
+    let tree =
+        |t: u32| world.tree_at(t as usize) && world.resource_at(t as usize) == Resource::None;
+    let mut cut = vec![u32::MAX; world.len()];
+    let mut came = vec![from; world.len()];
+    let mut queue = VecDeque::from([from]);
+    cut[from as usize] = 0;
+    while let Some(i) = queue.pop_front() {
+        // A tree tile is stood on once cleared, but `beside` wants it open.
+        if beside(world, i, object) {
+            let mut way = Vec::new();
+            let mut t = i;
+            loop {
+                if tree(t) {
+                    way.push(t);
+                }
+                if t == from {
+                    return Some(way);
+                }
+                t = came[t as usize];
+            }
+        }
+        for n in around(world, i) {
+            let straight = world.xy(i as usize).0 == world.xy(n as usize).0
+                || world.xy(i as usize).1 == world.xy(n as usize).1;
+            let trees = if step_cost(world, i, n).is_some() {
+                0
+            } else if straight && tree(n) && world.step_ok(i as usize, n as usize) {
+                1
+            } else {
+                continue;
+            };
+            let d = cut[i as usize] + trees;
+            if d < cut[n as usize] {
+                cut[n as usize] = d;
+                came[n as usize] = i;
+                if trees == 0 {
+                    queue.push_front(n);
+                } else {
+                    queue.push_back(n);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn heuristic(w: u32, a: u32, b: u32) -> u32 {
     let dx = (a % w).abs_diff(b % w);
     let dy = (a / w).abs_diff(b / w);

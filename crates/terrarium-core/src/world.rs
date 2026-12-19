@@ -583,6 +583,16 @@ impl World {
         }
     }
 
+    /// Keep these wooded tiles clear from now on, as a cut through the woods
+    /// (saved with the others).
+    pub(crate) fn cut_through(&mut self, tiles: &[u32]) {
+        for &t in tiles {
+            let i = t as usize;
+            self.edit(i, |w| w.passage.clear[i] = true);
+            self.touch(i);
+        }
+    }
+
     /// Lift any deposit off a cleared tile, so nothing stands on a cut
     /// through the woods or at a crossing. Worldgen calls this once.
     pub(crate) fn clear_the_way(&mut self) {

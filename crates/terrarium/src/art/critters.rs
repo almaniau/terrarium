@@ -48,7 +48,7 @@ const WINGS: [[Rgb; 3]; 4] = [
     [hex(0xf49ac1), hex(0x9c4a78), hex(0xfde3ee)],
     [hex(0xffc94a), hex(0xa8622a), hex(0xfff0b0)],
     [hex(0x86b8f0), hex(0x41619c), hex(0xe4f2ff)],
-    [hex(0xfbf3e4), hex(0x927c78), hex(0xf0a860)],
+    [hex(0xfbf3e4), hex(0x7a6460), hex(0xf0a860)],
 ];
 /// Back, wing, breast, and its shade.
 const BIRDS: [[Rgb; 4]; 3] = [
@@ -58,8 +58,8 @@ const BIRDS: [[Rgb; 4]; 3] = [
 ];
 /// Body, its bands, its wings, and their edge.
 const DRAGONS: [[Rgb; 4]; 2] = [
-    [hex(0x2f9a98), hex(0x1f5f6c), hex(0xe2f6f8), hex(0x4a7f94)],
-    [hex(0xd8583e), hex(0x8e3038), hex(0xfbe9dc), hex(0x9a6258)],
+    [hex(0x2f9a98), hex(0x1f5f6c), hex(0xe2f6f8), hex(0x3f7088)],
+    [hex(0xd8583e), hex(0x8e3038), hex(0xfbe9dc), hex(0x8a5250)],
 ];
 const BEAK: Rgb = hex(0xf0a040);
 const CRAB: [Rgb; 3] = [hex(0xe0603e), hex(0xf79a68), hex(0xa63c36)];

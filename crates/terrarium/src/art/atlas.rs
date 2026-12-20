@@ -15,7 +15,8 @@ use super::assets::{self, Assets};
 use super::book::{self, BODY_ROWS, HEAD_ROWS, HEIGHT, WIDTH};
 use super::buildings::{self, PILE_LEVELS};
 use super::canvas::{Canvas, Rgb, hex};
-use super::kit::{SPECIES, STAGES, Stage, TREE_LOOKS, WOOD_SPECIES};
+use super::critters::{self, Pose};
+use super::kit::{CRITTERS, Critter, SPECIES, STAGES, Stage, TREE_LOOKS, WOOD_SPECIES};
 use super::preview::save_png;
 use super::props;
 use super::sprite::Grid;
@@ -103,6 +104,16 @@ pub fn entries() -> Vec<Entry> {
 /// Every sprite as baked in code, before any hand-drawn asset.
 pub fn bakes() -> Vec<Entry> {
     catalog(&Assets::none())
+}
+
+/// A critter's cell: its coloring, counted from 1, and its pose.
+pub fn critter_label(look: u8, pose: Pose) -> String {
+    format!("{} {}", look + 1, lower(pose))
+}
+
+/// A critter stands just under its picture; the sheet marks its last row.
+fn on_canvas(a: &critters::CritterArt) -> (i32, i32) {
+    (a.foot.0, a.foot.1.min(a.canvas.h - 1))
 }
 
 fn one(c: Canvas) -> Vec<(&'static str, Canvas)> {
@@ -226,6 +237,28 @@ fn catalog(art: &Assets) -> Vec<Entry> {
         let c = grid_canvas(p.emote(e), &pal);
         let foot = bottom(&c);
         push("emotes", props::emote_name(e).to_string(), one(c), foot);
+    }
+    for who in CRITTERS {
+        let row = lower(who);
+        for look in 0..critters::looks(who) {
+            for &pose in critters::poses(who) {
+                let a = critters::art(who, look, pose, Season::Summer);
+                let foot = on_canvas(&a);
+                push(&row, critter_label(look, pose), one(a.canvas), foot);
+            }
+        }
+        if who == Critter::Bird {
+            for look in 0..critters::looks(who) {
+                let a = critters::art(who, look, Pose::Rest, Season::Winter);
+                let foot = on_canvas(&a);
+                push(&row, format!("{} winter", look + 1), one(a.canvas), foot);
+            }
+        }
+        if who == Critter::Owl {
+            let c = critters::hoo();
+            let foot = bottom(&c);
+            push(&row, "hoo".to_string(), one(c), foot);
+        }
     }
     out
 }
@@ -768,7 +801,8 @@ mod tests {
                     let label = critter_label(look, pose);
                     let a = critters::art(c, look, pose, Season::Summer);
                     let x = find(&row, &label);
-                    assert_eq!((&x.canvas, x.foot), (&a.canvas, a.foot), "{row} {label}");
+                    let foot = (a.foot.0, a.foot.1.min(a.canvas.h - 1));
+                    assert_eq!((&x.canvas, x.foot), (&a.canvas, foot), "{row} {label}");
                 }
             }
         }

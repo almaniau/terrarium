@@ -1881,6 +1881,11 @@ mod tests {
         assert!(!critter_awake(Bird, Season::Summer, Light::Night));
         assert!(critter_awake(Fish, Season::Winter, Light::Night));
         assert!(!critter_awake(Dragonfly, Season::Autumn, Light::Day));
+        assert!(critter_awake(Crab, Season::Autumn, Light::Day));
+        assert!(!critter_awake(Crab, Season::Winter, Light::Day));
+        assert!(!critter_awake(Crab, Season::Summer, Light::Night));
+        assert!(critter_awake(Owl, Season::Winter, Light::Night));
+        assert!(!critter_awake(Owl, Season::Summer, Light::Day));
     }
 
     #[test]

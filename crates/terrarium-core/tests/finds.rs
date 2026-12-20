@@ -204,6 +204,33 @@ fn a_covered_find_moves_to_a_free_spot() {
     assert!(s.world.object_at(moved as usize).is_none());
 }
 
+/// Trees are two tiles wide and nearly two tall, so one right beside a
+/// thing, or just south of it, would hide it.
+#[test]
+fn nothing_tall_hides_what_there_is_to_find() {
+    for seed in SEEDS {
+        let (cfg, mut s) = today(seed);
+        for _ in 0..4 {
+            let treasure = s.finds.treasure().expect("a treasure every day").tile;
+            let tiles = s.finds.items().iter().map(|f| f.tile).chain([treasure]);
+            for t in tiles {
+                let (x, y) = s.world.xy(t as usize);
+                for (dx, dy) in [(-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (0, 2)] {
+                    let at = (x.checked_add_signed(dx), y + dy);
+                    if let (Some(x), y) = at
+                        && x < s.world.width()
+                        && y < s.world.height()
+                    {
+                        let there = s.world.object_at(s.world.idx(x, y));
+                        assert_eq!(there, None, "seed {seed}: {dx},{dy} of {t}");
+                    }
+                }
+            }
+            next_day(&mut s, &cfg);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- the treasure
 
 #[test]

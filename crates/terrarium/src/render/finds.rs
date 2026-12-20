@@ -7,10 +7,10 @@ use terrarium_core::finds::{FindKind, KINDS};
 use terrarium_core::{SimConfig, SimState};
 
 use crate::art::canvas::{Canvas, Rgb, hex};
-use crate::art::kit::O;
+use crate::art::kit::{O, Stage};
 use crate::camera::Camera;
 use crate::render::lod::{self, Tier};
-use crate::render::paint::TILE_PX;
+use crate::render::paint::{Stand, TILE_PX};
 
 /// How something to find looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +49,42 @@ pub struct Mark {
 
 /// Everything there is to see.
 pub fn marks(sim: &SimState, cfg: &SimConfig) -> Vec<Mark> {
-    let _ = (sim, cfg);
-    Vec::new()
+    let mut out: Vec<Mark> = sim
+        .finds
+        .items()
+        .iter()
+        .map(|f| Mark {
+            tile: f.tile,
+            look: Look::Find(f.kind),
+            ready: true,
+        })
+        .collect();
+    if let Some(t) = sim.finds.treasure() {
+        let open = sim.hole_open(cfg);
+        out.push(Mark {
+            tile: t.tile,
+            look: if open {
+                Look::Hole
+            } else {
+                Look::Mound(t.dug.min(MOUNDS - 1))
+            },
+            ready: !open,
+        });
+    }
+    for p in sim.finds.plantings() {
+        let left = sim.days_to_ripe(p, cfg);
+        out.push(Mark {
+            tile: p.tile,
+            look: Look::Plant(stage(left, cfg.finds.planting.days)),
+            ready: left == 0,
+        });
+    }
+    out
+}
+
+/// Saplings are only scenery: none is drawn on top of something to find.
+pub fn clear_saplings(stands: &mut Vec<Stand>, marks: &[Mark]) {
+    stands.retain(|s| s.stage != Stage::Sapling || !marks.iter().any(|m| m.tile == s.tile));
 }
 
 /// How far a planting with `left` of `days` to go has grown.
@@ -101,20 +135,61 @@ pub fn reach(scale: f32) -> f32 {
 /// Take, dig, or look at `target`. Returns what to tell the player; nothing
 /// for an open hole, which asks first (`hole_lines`).
 pub fn act(sim: &mut SimState, cfg: &SimConfig, target: Target) -> Option<String> {
-    let _ = (sim, cfg, target);
-    None
+    let name = &cfg.economy.name;
+    match target {
+        Target::Find(tile) => {
+            let favorite = sim.finds.favorite();
+            let (kind, paid) = sim.pick_find(tile, cfg)?;
+            let what = &cfg.finds.def(kind).name;
+            Some(if favorite == Some(kind) {
+                format!("{what}: {paid} {name}, today's favorite")
+            } else {
+                format!("{what}: {paid} {name}")
+            })
+        }
+        Target::Treasure => {
+            let paid = sim.dig(cfg)?;
+            Some(if sim.hole_open(cfg) {
+                format!("The last of the treasure: {paid} {name}")
+            } else {
+                format!("You dig up {paid} {name}. There is more")
+            })
+        }
+        Target::Hole => None,
+        Target::Plant(tile) => {
+            if let Some(got) = sim.gather(tile, cfg) {
+                return Some(format!("You gather {got} {name}"));
+            }
+            let p = sim.finds.plantings().iter().find(|p| p.tile == tile)?;
+            Some(match sim.days_to_ripe(p, cfg) {
+                1 => format!("Planted {name}: ready tomorrow"),
+                n => format!("Planted {name}: ready in {n} days"),
+            })
+        }
+    }
 }
 
 /// What the panel over an open hole says.
 pub fn hole_lines(cfg: &SimConfig) -> Vec<String> {
-    let _ = cfg;
-    Vec::new()
+    let (p, name) = (cfg.finds.planting, &cfg.economy.name);
+    vec![
+        "An empty hole, just right for planting".into(),
+        format!("Plant {} {name} here?", p.cost),
+        format!("In {} days they give back {}.", p.days, p.gives),
+        "They wait for you, however long you take.".into(),
+    ]
 }
 
 /// What planting in the open hole comes to say.
 pub fn plant(sim: &mut SimState, cfg: &SimConfig) -> String {
-    let _ = (sim, cfg);
-    String::new()
+    let (p, name) = (cfg.finds.planting, &cfg.economy.name);
+    if !sim.hole_open(cfg) {
+        "The hole has closed".into()
+    } else if sim.plant(cfg) {
+        format!("You plant {} {name}", p.cost)
+    } else {
+        format!("Not enough {name}")
+    }
 }
 
 /// Rows of characters, '.' clear, `o` the dark outline, the rest by `pal`.
@@ -148,19 +223,249 @@ const EARTH: [(char, u32); 6] = [
 /// The picture of `look`, 16 pixels to a tile.
 #[rustfmt::skip]
 fn art(look: Look) -> Canvas {
-let _ = (look, EARTH, grid); Canvas::new(1, 1)
+    match look {
+        Look::Find(kind) => find_art(kind),
+        Look::Mound(0) => grid(&[
+            "....oooo....",
+            "..ooeeEEoo..",
+            ".oeeEEeEEEo.",
+            "oeEEeEEEEEEo",
+            "oEEEEEEeEEDo",
+            ".oDEEEDDDDo.",
+            "..oooooooo..",
+        ], &EARTH),
+        Look::Mound(1) => grid(&[
+            "....o..o....",
+            "..ooeooeoo..",
+            ".oeeEhhEEEo.",
+            "oeEEEhhEEEEo",
+            "oEEEEEEeEEDo",
+            ".oDEEEDDDDo.",
+            "..oooooooo..",
+        ], &EARTH),
+        Look::Mound(2) => grid(&[
+            "...o....o...",
+            "..oeo..oeo..",
+            ".oeEhoohEEo.",
+            "oeEEhlhhEEEo",
+            "oEEEEhhEEEDo",
+            ".oDEEEDDDDo.",
+            "..oooooooo..",
+        ], &EARTH),
+        Look::Mound(3) => grid(&[
+            "..ooo..ooo..",
+            ".oeeooooEEo.",
+            "oeEhhlhhhEEo",
+            "oeEhldhlhEEo",
+            "oEEEhhhhEEDo",
+            ".oDEEEDDDDo.",
+            "..oooooooo..",
+        ], &EARTH),
+        Look::Mound(_) => grid(&[
+            "..oooooooo..",
+            ".oeehlhheEo.",
+            "oeEhldhlhEEo",
+            "oeEhhlhldhEo",
+            "oEEEhhhhhEDo",
+            ".oDEEEDDDDo.",
+            "..oooooooo..",
+        ], &EARTH),
+        Look::Hole => grid(&[
+            "..oooooooo..",
+            ".oeeeeEEEEo.",
+            "oeEoooooohEo",
+            "oeohhhhhhoEo",
+            "oEohhhhhhoDo",
+            ".oEooooooDo.",
+            "..oooooooo..",
+        ], &EARTH),
+        Look::Plant(0) => grid(&[
+            "....oo....",
+            "...ollo...",
+            "...oldo...",
+            "..oodooo..",
+            ".oeEdEEEo.",
+            "oeEEEEEEDo",
+            ".oDDDDDDo.",
+            "..oooooo..",
+        ], &EARTH),
+        Look::Plant(1) => grid(&[
+            "..oo..oo..",
+            ".olloollo.",
+            ".oldoodlo.",
+            "..oddddo..",
+            "...oddo...",
+            "..oodooo..",
+            ".oeEdEEEo.",
+            "oeEEEEEEDo",
+            ".oDDDDDDo.",
+            "..oooooo..",
+        ], &EARTH),
+        Look::Plant(2) => grid(&[
+            "....oo....",
+            "...ollo...",
+            ".ooolldoo.",
+            "ollooddllo",
+            "olldodlldo",
+            ".oddddddo.",
+            "..ooddoo..",
+            "...oddo...",
+            "..oodooo..",
+            ".oeEdEEEo.",
+            "oeEEEEEEDo",
+            ".oDDDDDDo.",
+            "..oooooo..",
+        ], &EARTH),
+        Look::Plant(_) => {
+            let mut pal = EARTH.to_vec();
+            pal.extend([('y', 0xffd85a), ('Y', 0xf0a83a)]);
+            grid(&[
+                "....oooo....",
+                "...oyyYlo...",
+                "..oloyYolo..",
+                ".oyyolloyyo.",
+                "olyYldlldYYo",
+                "ollldoyylddo",
+                ".olddoyYddo.",
+                "..oooddooo..",
+                "....oddo....",
+                "...oodooo...",
+                "..oeEdEEEo..",
+                ".oeEEEEEEDo.",
+                "..oDDDDDDo..",
+                "...oooooo...",
+            ], &pal)
+        }
+    }
 }
 
 #[rustfmt::skip]
 fn find_art(kind: FindKind) -> Canvas {
-let _ = kind; Canvas::new(1, 1)
+    match kind {
+        FindKind::Shell => grid(&[
+            "..ooooo..",
+            ".opwpwpo.",
+            "opwpwpwpo",
+            "oPwPwPwPo",
+            ".oPwPwPo.",
+            "..oPPPo..",
+            "...ooo...",
+        ], &[('p', 0xffa9b8), ('P', 0xee7f96), ('w', 0xfff0ea)]),
+        FindKind::SeaGlass => grid(&[
+            "..oooo..",
+            ".ogwggo.",
+            "ogwgggGo",
+            "oggggGGo",
+            ".ogggGo.",
+            "..ogGo..",
+            "...oo...",
+        ], &[('g', 0x4fd0c0), ('G', 0x2a9c98), ('w', 0xd8fff6)]),
+        FindKind::Pearl => grid(&[
+            "...ooo...",
+            "..owwpo..",
+            ".oowppoo.",
+            "osoooooSo",
+            "osSsSsSSo",
+            ".osSsSSo.",
+            "..ooooo..",
+        ], &[('w', 0xffffff), ('p', 0xd9d4f0), ('s', 0xb8a5d8), ('S', 0x8d78b8)]),
+        FindKind::Button => grid(&[
+            "..oooo..",
+            ".orrrRo.",
+            "oroRRoRo",
+            "orRRRRRo",
+            "oroRRoRo",
+            ".oRRRRo.",
+            "..oooo..",
+        ], &[('r', 0xff6b5e), ('R', 0xd63f48)]),
+        FindKind::Clover => grid(&[
+            ".oo.oo.",
+            "oggoggo",
+            "oggwgGo",
+            ".owywo.",
+            "oggwgGo",
+            "ogGogGo",
+            ".oogoo.",
+            "...oGo.",
+            "....o..",
+        ], &[('g', 0x2fa65a), ('G', 0x1c7a45), ('w', 0xb6f0a8), ('y', 0xf4ffd0)]),
+        FindKind::OldCoin => grid(&[
+            "..oooo..",
+            ".owwsso.",
+            "owsSSsso",
+            "owSwsSso",
+            "osSssSSo",
+            ".ossSSo.",
+            "..oooo..",
+        ], &[('w', 0xffffff), ('s', 0xcfd8e2), ('S', 0x8f9db0)]),
+        FindKind::Pinecone => grid(&[
+            "...o...",
+            "..obo..",
+            ".obBbo.",
+            "obBbBbo",
+            "oBbBbBo",
+            "obBbBbo",
+            ".oBbBo.",
+            "..ooo..",
+        ], &[('b', 0xc98a55), ('B', 0x83512f)]),
+        FindKind::Feather => grid(&[
+            "......oo.",
+            "....oobbo",
+            "...obbwbo",
+            "..obbwbo.",
+            ".obbwbBo.",
+            ".obwbBo..",
+            ".owBBo...",
+            "owooo....",
+            ".o.......",
+        ], &[('b', 0x4aa8f0), ('B', 0x2b6fc4), ('w', 0xe6f6ff)]),
+        FindKind::Amber => grid(&[
+            "...oo...",
+            "..oaao..",
+            ".oawaAo.",
+            "oawaaaAo",
+            "oaaaoaAo",
+            "oaaaaAAo",
+            ".oaAAAo.",
+            "..oooo..",
+        ], &[('a', 0xffb13b), ('A', 0xd9781e), ('w', 0xfff0b8)]),
+        FindKind::Pebble => grid(&[
+            "..ooooo..",
+            ".ollllLo.",
+            "olwwwwwLo",
+            "ollllLLLo",
+            ".olLLLLo.",
+            "..ooooo..",
+        ], &[('l', 0x8fb0cc), ('L', 0x5f7f9f), ('w', 0xf2f7fb)]),
+        FindKind::Quartz => grid(&[
+            "...oo....",
+            "..owlo...",
+            "..owlooo.",
+            ".oowlowlo",
+            "owowlowLo",
+            "olLowLlLo",
+            "olLwlLLLo",
+            ".ooooooo.",
+        ], &[('w', 0xffffff), ('l', 0xf0c4ee), ('L', 0xc588cf)]),
+        FindKind::Geode => grid(&[
+            "..ooooo..",
+            ".ogggggo.",
+            "ogvvVvvgo",
+            "ogvwVVvGo",
+            "ogvVVwvGo",
+            "oGvvVvvGo",
+            ".oGGGGGo.",
+            "..ooooo..",
+        ], &[('g', 0x9c9aa6), ('G', 0x6b6878), ('v', 0xb06be0), ('V', 0x6f35ad), ('w', 0xf6dcff)]),
+    }
 }
 
 /// The glint at `t` for whatever lies on `tile`: 0 none, 1 full. Each has
 /// its own beat, and it never goes out altogether.
 fn glint(tile: u32, t: f64) -> f32 {
-    let _ = (tile, t);
-    0.0
+    let beat = f64::from(tile.wrapping_mul(0x9e37_79b1) >> 16) / 65_536.0;
+    let wave = ((t * 0.45 + beat) * std::f64::consts::TAU).sin() as f32;
+    0.45 + 0.55 * wave.max(0.0).powi(2)
 }
 
 /// The glint's arms in screen pixels: the same at every zoom.
@@ -238,13 +543,17 @@ pub fn draw_glints(marks: &[Mark], w: u32, cam: &Camera, screen: Vec2, t: f64, s
         if p.x < 0.0 || p.y < 0.0 || p.x > screen.x || p.y > screen.y {
             continue;
         }
-        // At the thing's upper right, or right on it when it is tiny.
-        let off = cam.scale * 0.22;
+        // At the thing's upper right, or right on it where the map shows none.
+        let off = if lod::tier(cam.scale) == Tier::Far {
+            0.0
+        } else {
+            (cam.scale * 0.25).max(GLINT_PX * s)
+        };
         let p = (p + vec2(off, -off)).round();
         let shine = glint(m.tile, t);
         let r = (GLINT_PX * s * (0.6 + 0.4 * shine)).round();
-        let dark = Color::from_rgba(O[0], O[1], O[2], (150.0 * shine) as u8);
-        let light = Color::new(1.0, 1.0, 1.0, shine);
+        let dark = Color::from_rgba(O[0], O[1], O[2], (130.0 * shine) as u8);
+        let light = Color::new(1.0, 1.0, 1.0, 0.5 + 0.5 * shine);
         for (arm, thick, c) in [(r + s, 3.0 * s, dark), (r, s, light)] {
             draw_rectangle(p.x - arm, p.y - thick * 0.5, 2.0 * arm, thick, c);
             draw_rectangle(p.x - thick * 0.5, p.y - arm, thick, 2.0 * arm, c);
@@ -369,6 +678,28 @@ mod tests {
         }
         let m = mark_at(&s, &cfg, t);
         assert_eq!((m.look, m.ready), (Look::Plant(RIPE), true));
+    }
+
+    #[test]
+    fn no_sapling_grows_over_something_to_find() {
+        let stand = |tile, stage| Stand {
+            tile,
+            look: 0,
+            stage,
+            foot: (0, 0),
+        };
+        let mark = Mark {
+            tile: 7,
+            look: Look::Find(FindKind::Pinecone),
+            ready: true,
+        };
+        let mut all = vec![
+            stand(6, Stage::Sapling),
+            stand(7, Stage::Sapling),
+            stand(7, Stage::Full),
+        ];
+        clear_saplings(&mut all, &[mark]);
+        assert_eq!(all, [stand(6, Stage::Sapling), stand(7, Stage::Full)]);
     }
 
     #[test]

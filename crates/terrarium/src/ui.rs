@@ -168,7 +168,11 @@ impl Modal {
                 ("Newer", UiAction::NewerLetter),
                 ("Close", UiAction::CloseModal),
             ],
-            Modal::Ledger | Modal::Hole => &[("Close", UiAction::CloseModal)],
+            Modal::Ledger => &[("Close", UiAction::CloseModal)],
+            Modal::Hole => &[
+                ("Plant", UiAction::Plant),
+                ("Leave it", UiAction::CloseModal),
+            ],
             Modal::Card => &[
                 ("Claim gift", UiAction::ClaimGift),
                 ("Later", UiAction::CloseModal),

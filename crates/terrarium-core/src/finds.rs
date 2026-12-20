@@ -248,14 +248,20 @@ fn open(world: &World, tile: usize) -> bool {
     world.is_known(tile) && land_at(world, tile).is_some() && world.object_at(tile).is_none()
 }
 
-/// Open land in plain sight: nothing tall stands just south of it, where a
-/// tree or a roof would hide it.
+/// Open land in plain sight: no tree or roof beside it, or just south of it,
+/// stands in front.
 fn in_sight(world: &World, tile: usize) -> bool {
-    let row = world.width() as usize;
+    const FRONT: [(i32, u32); 6] = [(-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (0, 2)];
+    let (x, y) = world.xy(tile);
     open(world, tile)
-        && (1..=2).all(|n| {
-            let south = tile + n * row;
-            south >= world.len() || world.object_at(south).is_none()
+        && FRONT.iter().all(|&(dx, dy)| {
+            let (x, y) = (x.checked_add_signed(dx), y + dy);
+            match x {
+                Some(x) if x < world.width() && y < world.height() => {
+                    world.object_at(world.idx(x, y)).is_none()
+                }
+                _ => true,
+            }
         })
 }
 

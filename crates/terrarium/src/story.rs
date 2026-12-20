@@ -295,6 +295,18 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
             v.age_years(sim.tick, &cfg.time)
         )
     });
+    let left = sim.finds.items().len();
+    if left > 0 {
+        let things = if left == 1 { "thing" } else { "things" };
+        lines.push(format!("{left} {things} to find today"));
+        if let Some(best) = sim.finds.favorite() {
+            let times = match cfg.finds.favorite_pays {
+                2 => "double".into(),
+                n => format!("{n} times as much"),
+            };
+            lines.push(format!("{} pay {times}", cfg.finds.def(best).plural));
+        }
+    }
     lines.push(format!(
         "A gift of {} {} is waiting",
         cfg.economy.gift, cfg.economy.name
@@ -332,7 +344,7 @@ pub fn ledger_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         "Paid when the day turns at {}.",
         time_label(cfg.time.rollover_hour * 60)
     ));
-    lines.push("The morning gift is paid when you claim it.".into());
+    lines.push("The gift and what you do by hand pay at once.".into());
     lines
 }
 

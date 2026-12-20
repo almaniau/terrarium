@@ -11,6 +11,7 @@ use crate::art::acts::{self, Age};
 use crate::art::book::{HEIGHT, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
+use crate::render::finds::{self, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::paint::{self, Stand, TILE_PX};
@@ -233,6 +234,7 @@ pub fn draw(
     trees: &mut TreeSprites,
     structures: &mut StructureSprites,
     season: terrarium_core::time::Season,
+    found: &[Mark],
 ) {
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
@@ -260,7 +262,7 @@ pub fn draw(
         }
     }
     // At full size the woods' trees are sprites, sorted with everyone else.
-    let stands: Vec<Stand> = if lod::chunk_level(cam.scale) == Level::Full {
+    let mut stands: Vec<Stand> = if lod::chunk_level(cam.scale) == Level::Full {
         trees.prepare(season);
         paint::stands(
             &sim.world,
@@ -273,6 +275,7 @@ pub fn draw(
     } else {
         Vec::new()
     };
+    finds::clear_saplings(&mut stands, found);
     items.extend(stands.iter().enumerate().map(|(i, s)| tree_drawn(i, s)));
     let mut variants = vec![None; sim.villagers.len()];
     for (i, v) in sim.villagers.iter().enumerate() {

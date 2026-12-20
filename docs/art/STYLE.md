@@ -396,3 +396,24 @@ Villagers must never melt into the land (`render/folk.rs`, `data/art/looks.ron`)
   over planted feet, so the head never comes loose from the shoulders.
 
 ![Readable villagers: before, after in summer, and after in winter at the start zoom, then the camp close up](folk-readable.png)
+
+## Fog over unseen land
+
+Land nobody has seen lies under a bank of fog (`render/fog.rs`).
+
+- **Where.** Only on unseen land. The edge wanders up to 15 tiles into the
+  unseen side, never onto known land, so the home island's square does not
+  show as straight lines.
+- **Tones.** Four flat blue-grays, from `#9CA9C6` in the hollows to `#CED7E8`
+  on the lit tops, light from the top left. Darker than snow, so the edge
+  reads in winter. The edge fades in five steps.
+- **Grain.** Blocks of 2 art pixels close up, 4 further out, and 8 on the
+  map: never smaller than a pixel on screen.
+- **Form.** Round, overlapping puffs close up; broad billows on the map,
+  where single puffs would be specks.
+- **Motion.** A slow drift. Found land is uncovered at about 4 tiles a
+  second.
+- **Light.** The fog lies under the night, like the ground.
+- **Without the shader** the same fog is drawn plain: one tone, soft edge.
+
+![Fog: a fresh save and the same save 25 days on, then close to the edge by day and at night](fog.png)

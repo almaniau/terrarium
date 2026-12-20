@@ -88,6 +88,8 @@ The shop (B, or its button) is a plain panel with no shopkeeper: 11 things alway
 
 Things go on known, level, open ground. A spot is refused, with the reason, on water, rock, ramps, fields, buildings, trees, or the treasure; where it would cut anybody off from the fire, a home, or a field; and where the town's next buildings would lose their site. At most 120 things in any 32 by 32 tiles and 1,000 in all. Villagers walk on paths and around the rest, and nothing is built, farmed, or grown over a placed thing. On the desktop everything shows and lamps glow at night, but nothing can be clicked.
 
+Town projects stand on the shop's Town page: a fountain (500), a pavilion (1,200), a windmill (2,500), and a clock tower (5,000). The town builds them in that order, one at a time. Marking out the site is free, under the same rules as any other thing. From then on the player pays towards it whenever they like, 50, 250, or all that is missing, with no deadline and no interest. The site shows three stages, at a third and two thirds of the price, before the finished building. Moving is free, and taking one away pays back all that went in, finished or not; undo never takes away what was paid into. Finished, the sails turn, the fountain runs (it stands frozen in winter), and the clock shows the time of day. A project is a placed thing not fully paid yet, so saves did not change.
+
 No direct control of villagers. Powers nudge; villagers decide.
 
 ### 5.6 Events

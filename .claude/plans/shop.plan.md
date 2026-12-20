@@ -5,7 +5,8 @@
 **Complexity**: Large (4 steps, S1 to S4; two PRs).
 **Status**: approved 2026-12-19 ("Approve the plan"). S1 look approved the same day;
 S1 to S3 are merged (PR #34, 2026-12-19). S4 started the same day ("Yes, start
-projects"); its look has its own approval. Each merge needs its own yes.
+projects"), its look was approved on 2026-12-20, and it is built (second PR). Each
+merge needs its own yes.
 **Place in the roadmap**: now, ahead of W4 (critters).
 
 ## Summary

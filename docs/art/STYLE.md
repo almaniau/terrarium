@@ -462,3 +462,17 @@ and the powers' prices); sentences spell the name out.
   leaves the screen.
 - **The shop's cards** show each thing on the season's ground, at the size of the
   text around it.
+
+### Town projects
+
+![Every stage of the four projects, paying, and the finish](projects.png)
+
+- **Two tiles by two, and tall.** The windmill's sails reach five tiles up. Windmill and
+  clock tower are the tallest things in the town.
+- **Built from the ground up.** First the site, roped off, with planks, stones, and a
+  sign. Then the lower part of the finished picture inside two poles and a plank,
+  so every stage is made from the building it becomes. No light until it is done.
+- **Small motion.** Sails and water go through 8 pictures, 0.18 seconds each. The
+  stone of the fountain never moves.
+- **The clock** is drawn once. Only its face is laid over it, every five minutes.
+- **On a card** a project shows from its top down, over its price, its bar, or Done.

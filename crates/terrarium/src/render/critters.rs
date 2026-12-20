@@ -99,7 +99,7 @@ const KINDS: [Habits; 8] = [
     },
     habits(Critter::Fish, 10, 500, 3, 2),
     habits(Critter::Dragonfly, 10, 700, 8, 2),
-    habits(Critter::Firefly, 12, 500, 3, 3),
+    habits(Critter::Firefly, 12, 600, 3, 3),
     habits(Critter::Crab, 9, 700, 6, 2),
     habits(Critter::Owl, 18, 450, 12, 1),
 ];
@@ -385,9 +385,9 @@ fn calls(seed: u32, t: f64) -> bool {
     f64::from(cycle(t, 1.0 / every, seed)) * every < 3.0
 }
 
-/// How bright a firefly is, 0 to 1.
+/// How bright a firefly is, 0.2 to 1: mostly lit, dark only a moment.
 fn flicker(t: f64, seed: u32) -> f32 {
-    0.5 + 0.5 * (cycle(t, 0.37, seed) * std::f32::consts::TAU).sin()
+    0.6 + 0.4 * (cycle(t, 0.37, seed) * std::f32::consts::TAU).sin()
 }
 
 /// How much of the animals shows at this zoom: none from far, where they
@@ -423,7 +423,7 @@ fn show(h: &Home, flight: Option<&Flight>, t: f64) -> Option<Shown> {
         }
         Critter::Fish => s.pose = beat(t, 3.0, h.seed),
         Critter::Firefly => {
-            s.pose = if flicker(t, h.seed) > 0.25 {
+            s.pose = if flicker(t, h.seed) > 0.3 {
                 Pose::Up
             } else {
                 Pose::Down
@@ -608,7 +608,7 @@ impl Critters {
         let see = presence(cam.scale);
         for b in self.on(Layer::Light) {
             let on = flicker(t, b.seed);
-            glow(b.at, 7.0, 0.5 * on * b.alpha * see, cam, screen);
+            glow(b.at, 7.0, 0.7 * on * b.alpha * see, cam, screen);
             self.sprites.draw(b, 1.0, cam, screen);
         }
         for b in self.shown.iter().filter(|b| b.who == Critter::Owl) {

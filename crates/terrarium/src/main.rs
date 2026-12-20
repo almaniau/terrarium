@@ -1308,6 +1308,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             // The desktop shows only the world.
             if playing {
                 hud.draw(&layout, &font, &sim, &cfg, &st);
+                let mut shop_top = None;
                 if modal.is_none() && catch_up.is_none() {
                     if let Some(a) = &aim {
                         let top = ghost.map_or(Vec2::ZERO, |p| p.foot - vec2(0.0, 2.5));
@@ -1324,13 +1325,16 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         let panel = Panel::new(&shop, &layout, screen, &sim, &cfg);
                         decor_sprites.prepare(cal.season, &[], &panel.items());
                         decor_sprites.upload();
+                        shop_top = Some(panel.rect.y - s);
                         panel.draw(&shop, &font, &decor_sprites, &sim, &cfg, mouse);
                     }
                 }
                 overlay.draw(&font, &layout, &sim, chunks.stats, window, &camera);
                 if let Some((text, until)) = &notice {
                     if t < *until {
-                        draw_notice(&font, s, text, screen, layout.notice_bottom());
+                        // Over the shop's panel, not on its cards.
+                        let bottom = shop_top.unwrap_or(layout.notice_bottom());
+                        draw_notice(&font, s, text, screen, bottom);
                     } else {
                         notice = None;
                     }

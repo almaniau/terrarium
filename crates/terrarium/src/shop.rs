@@ -259,11 +259,12 @@ impl Shop {
             };
         }
         let done = sim.place(hand.item, tile, hand.turn, cfg);
-        let drawing = self.drawing();
-        // A line can start on one that is there.
-        if drawing && matches!(done, Ok(_) | Err(Refusal::Taken)) {
+        // A line can start on one that is there, or where nothing can go.
+        if self.drawing() {
             self.line = Some(tile);
-            return None;
+            if done == Err(Refusal::Taken) {
+                return None;
+            }
         }
         done.err().map(|why| why.message().into())
     }
@@ -454,7 +455,7 @@ impl Panel {
         let s = l.s;
         let gap = 3.0;
         // All in font pixels until the end.
-        let room = vec2(screen.x, screen.y - l.bar.h) / s - 2.0 * gap;
+        let room = vec2(screen.x, l.power_top() - l.bar.h) / s - 2.0 * gap;
         let fit = |room: f32, card: f32, most: f32| (room / card).floor().clamp(1.0, most);
         let cols = fit(room.x - 2.0 * EDGE + CARD_GAP, CARD.x, MOST_COLS);
         let rows = fit(room.y - HEAD - FOOT, CARD.y, MOST_ROWS);
@@ -775,6 +776,7 @@ mod tests {
                 for _ in 0..20 {
                     let p = Panel::new(&shop, &l, screen, &sim, &cfg);
                     assert!(inside(&p.rect, &whole), "{screen} {tab:?}");
+                    assert!(p.rect.bottom() <= l.power_top(), "over the powers");
                     let mut parts: Vec<Rect> = p.cards.iter().map(|c| c.1).collect();
                     parts.extend(p.tabs);
                     parts.extend(p.earlier);
@@ -931,6 +933,20 @@ mod tests {
         assert_eq!(shop.put(over(&sim, t), &mut sim, &cfg), None);
         assert_eq!(shop.draw_to(over(&sim, t + 1), &mut sim, &cfg), None);
         assert_eq!(sim.overseer.placed.len(), 5);
+        shop.end_line();
+
+        // It can start where nothing can go: it begins at the first spot
+        // that will have it.
+        let blocked = (t - 8 * sim.world.width()..t)
+            .rev()
+            .find(|&x| {
+                sim.can_place(path, x, 0, None, &cfg).is_err()
+                    && sim.can_place(path, x + 1, 0, None, &cfg).is_ok()
+            })
+            .unwrap();
+        assert!(shop.put(over(&sim, blocked), &mut sim, &cfg).is_some());
+        assert_eq!(shop.draw_to(over(&sim, blocked + 1), &mut sim, &cfg), None);
+        assert_eq!(sim.overseer.placed.len(), 6);
     }
 
     #[test]

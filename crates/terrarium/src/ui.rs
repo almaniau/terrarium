@@ -496,6 +496,11 @@ impl Layout {
             .map(|i| POWERS[i])
     }
 
+    /// The top of the power bar.
+    pub fn power_top(&self) -> f32 {
+        self.power_bar.y
+    }
+
     /// Where the line of hints just above the power bar goes.
     pub fn hint_y(&self) -> f32 {
         self.power_bar.y - LINE * self.s - self.pad

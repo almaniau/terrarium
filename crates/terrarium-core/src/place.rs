@@ -49,7 +49,7 @@ impl Refusal {
             Refusal::OffTheMap => "That is beyond the edge of the world",
             Refusal::Unseen => "Nobody has seen that land yet",
             Refusal::Water => "That would get wet",
-            Refusal::Ground => "It needs level grass, sand, or forest floor",
+            Refusal::Ground => "It needs level, open ground",
             Refusal::Field => "Food grows there",
             Refusal::Wild => "Something grows or lies there",
             Refusal::Taken => "Something is in the way",
@@ -147,7 +147,10 @@ fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
         return Err(Refusal::Wild);
     }
     if world.crossing_at(i) != 0
-        || !matches!(land, Terrain::Grass | Terrain::Sand | Terrain::Forest)
+        || !matches!(
+            land,
+            Terrain::Grass | Terrain::Sand | Terrain::Forest | Terrain::Hills
+        )
     {
         return Err(Refusal::Ground);
     }

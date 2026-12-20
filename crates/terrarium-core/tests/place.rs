@@ -302,7 +302,7 @@ fn land_says(s: &SimState, t: u32) -> Option<Refusal> {
         Some(Refusal::Taken)
     } else if w.object_at(i).is_some() {
         Some(Refusal::Wild)
-    } else if w.crossing_at(i) != 0 || matches!(land, Terrain::Hills | Terrain::Mountain) {
+    } else if w.crossing_at(i) != 0 || land == Terrain::Mountain {
         Some(Refusal::Ground)
     } else {
         None
@@ -755,6 +755,42 @@ fn the_ground_is_drawn_again_where_something_was_placed() {
     was = chunk(&s, a);
     s.undo(&cfg).unwrap();
     assert_ne!(chunk(&s, a), was, "put back");
+}
+
+/// A hilltop is as flat as a meadow, so it takes things too; a ramp and bare
+/// mountain rock do not.
+#[test]
+fn hilltops_take_things_but_ramps_and_rock_do_not() {
+    let path = 1;
+    let (mut hills, mut ramps, mut rock) = (0, 0, 0);
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        for t in near_camp(&s, 30) {
+            let i = t as usize;
+            let bare = s.world.object_at(i).is_none()
+                && s.world.resource_at(i) == terrarium_core::terrain::Resource::None
+                && s.world.is_known(i);
+            let land = s.world.terrain_at(i);
+            if !bare || land.is_water() {
+                continue;
+            }
+            let can = s.can_place(path, t, 0, None, &cfg);
+            if s.world.crossing_at(i) != 0 {
+                assert_eq!(can, Err(Refusal::Ground), "a ramp at {t}");
+                ramps += 1;
+            } else if land == Terrain::Mountain {
+                assert_eq!(can, Err(Refusal::Ground), "rock at {t}");
+                rock += 1;
+            } else if land == Terrain::Hills {
+                assert_ne!(can, Err(Refusal::Ground), "a hilltop at {t}");
+                hills += 1;
+            }
+        }
+    }
+    assert!(
+        hills > 500 && ramps > 10 && rock > 100,
+        "{hills} {ramps} {rock}"
+    );
 }
 
 #[test]

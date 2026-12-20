@@ -73,9 +73,14 @@ pub fn pieces(
     let joining = out.iter().filter(|p| p.item.joins());
     let on: HashMap<u32, Item> = joining.map(|p| (p.tile, p.item)).collect();
     for p in out.iter_mut().filter(|p| p.item.joins()) {
-        let (x, meets) = (p.tile % w, |t: Option<u32>| {
-            t.and_then(|t| on.get(&t)).is_some_and(|&o| p.item.meets(o))
-        });
+        let x = p.tile % w;
+        // Nothing goes on across a ledge nobody can step over.
+        let meets = |t: Option<u32>| {
+            t.is_some_and(|t| {
+                on.get(&t).is_some_and(|&o| p.item.meets(o))
+                    && sim.world.step_ok(p.tile as usize, t as usize)
+            })
+        };
         let sides = [
             (N, p.tile.checked_sub(w)),
             (E, (x + 1 < w).then(|| p.tile + 1)),
@@ -332,6 +337,31 @@ mod tests {
         assert_eq!((with[2].id, with[2].tile), (0, t + 2));
         let moving = pieces(&sim, &cfg, Some(a), None);
         assert_eq!(joins(&moving), [0], "the one being moved is not there");
+    }
+
+    /// Where nobody can step from one to the other, a path does not go on.
+    #[test]
+    fn paths_do_not_reach_across_a_ledge() {
+        let (cfg, mut sim) = town();
+        let w = sim.world.width();
+        let camp = sim.camp.tile;
+        let ledge = (0..60 * 60)
+            .map(|k| camp - 30 * w - 30 + k / 60 * w + k % 60)
+            .find(|&t| {
+                let (a, b) = (t as usize, t as usize + 1);
+                sim.world.level_at(a) != sim.world.level_at(b)
+                    && [t, t + 1]
+                        .iter()
+                        .all(|&t| sim.can_place(1, t, 0, None, &cfg).is_ok())
+            });
+        let t = ledge.expect("a ledge with room on both sides");
+        sim.place(1, t, 0, &cfg).unwrap();
+        sim.place(1, t + 1, 0, &cfg).unwrap();
+        let joins: Vec<u8> = pieces(&sim, &cfg, None, None)
+            .iter()
+            .map(|p| p.joins)
+            .collect();
+        assert_eq!(joins, [0, 0]);
     }
 
     #[test]

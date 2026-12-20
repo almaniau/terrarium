@@ -3,6 +3,7 @@
 use serde::Deserialize;
 
 use crate::config::SimConfig;
+use crate::overseer::Placed;
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::time::Season;
@@ -16,6 +17,8 @@ pub enum Sale {
     /// On some days.
     Special,
     Season(Season),
+    /// Built by the town, one after another, for what you pay towards it.
+    Project,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -86,6 +89,12 @@ impl CatalogConfig {
         Ok(())
     }
 
+    /// What is still to be paid for a placed project; 0 for all else.
+    pub fn missing(&self, p: &Placed) -> u32 {
+        let project = self.thing(p.item).filter(|t| t.sale == Sale::Project);
+        project.map_or(0, |t| t.price.saturating_sub(p.paid))
+    }
+
     pub fn thing(&self, id: u16) -> Option<&Thing> {
         self.things.iter().find(|t| t.id == id)
     }
@@ -110,17 +119,41 @@ impl SimState {
             .collect()
     }
 
+    /// The project the town is building, or the one it could build next.
+    pub fn next_project(&self, cfg: &SimConfig) -> Option<u16> {
+        if let Some(p) = self.under_way(cfg) {
+            return Some(p.item);
+        }
+        let stands = |t: &&Thing| self.overseer.placed.iter().any(|p| p.item == t.id);
+        let mut projects = cfg
+            .catalog
+            .things
+            .iter()
+            .filter(|t| t.sale == Sale::Project);
+        projects.find(|t| !stands(t)).map(|t| t.id)
+    }
+
+    /// The project that still needs paying for.
+    pub fn under_way(&self, cfg: &SimConfig) -> Option<&Placed> {
+        let placed = self.overseer.placed.iter();
+        placed.into_iter().find(|p| cfg.catalog.missing(p) > 0)
+    }
+
     /// For sale now: always, today, this season, or because you have bought
     /// it before.
     pub fn for_sale(&self, id: u16, cfg: &SimConfig) -> bool {
         let Some(thing) = cfg.catalog.thing(id) else {
             return false;
         };
+        if thing.sale == Sale::Project {
+            return self.under_way(cfg).is_none() && self.next_project(cfg) == Some(id);
+        }
         self.overseer.owned.contains(&id)
             || match thing.sale {
                 Sale::Always => true,
                 Sale::Special => self.specials(cfg).contains(&id),
                 Sale::Season(season) => self.calendar(cfg).season == season,
+                Sale::Project => false,
             }
     }
 }
@@ -141,6 +174,7 @@ mod tests {
         assert_eq!(of(|s| *s == Sale::Always), 11);
         assert_eq!(of(|s| *s == Sale::Special), 8);
         assert_eq!(of(|s| matches!(s, Sale::Season(_))), 4);
+        assert_eq!(of(|s| *s == Sale::Project), 4);
         for season in [
             Season::Spring,
             Season::Summer,

@@ -42,5 +42,12 @@
         (id: 21, key: "paper_lanterns", name: "Paper lanterns", price: 140, size: (2, 1), turns: 1, sale: Season(Summer)),
         (id: 22, key: "pumpkin_stack", name: "Pumpkin stack", price: 120, size: (1, 1), turns: 1, sale: Season(Autumn)),
         (id: 23, key: "candle_arch", name: "Candle arch", price: 260, size: (2, 1), turns: 1, sale: Season(Winter)),
+
+        // Town projects, in the order the town builds them. A site costs nothing;
+        // you pay towards it.
+        (id: 24, key: "fountain", name: "Fountain", price: 500, size: (2, 2), turns: 1, sale: Project),
+        (id: 25, key: "pavilion", name: "Pavilion", price: 1200, size: (2, 2), turns: 1, sale: Project),
+        (id: 26, key: "windmill", name: "Windmill", price: 2500, size: (2, 2), turns: 1, sale: Project),
+        (id: 27, key: "clock_tower", name: "Clock tower", price: 5000, size: (2, 2), turns: 1, sale: Project),
     ],
 )

@@ -132,7 +132,8 @@ desktop:  Ctrl+Alt+T (set in settings.ron) or the tray icon brings the world
           desktop; quit from the tray menu
 shop:     pick a thing, then click where it goes (drag for paths, fences,
           and hedges); R turns it, Ctrl+Z undoes, right-click or Esc puts it
-          away; click a placed thing to move it or take it away
+          away; click a placed thing to move it or take it away. Town
+          projects take a free site: pay towards them as you like
 powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
           8 send traveler; aimed powers: click to use (Shift+click lowers
           land), right-click or Esc to stop";
@@ -168,7 +169,7 @@ struct Args {
     art_at: Option<f32>,
     /// `--scene cottage|world`: which style sample.
     art_scene: Option<art::world_sample::SampleScene>,
-    /// `--scene decor|corner|shop|today|placing`: a picture of the shop.
+    /// `--scene decor|corner|projects`: a picture of the shop's things.
     decor_scene: Option<art::decor_sample::Scene>,
     /// `--season spring|summer|autumn|winter` for the world sample.
     art_season: Option<terrarium_core::time::Season>,
@@ -269,7 +270,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.decor_scene = art::decor_sample::Scene::parse(&v);
                 if a.art_scene.is_none() && a.decor_scene.is_none() {
                     return Err(format!(
-                        "bad scene: {v} (cottage, world, decor, corner, shop, today, or placing)"
+                        "bad scene: {v} (cottage, world, decor, corner, or projects)"
                     ));
                 }
             }
@@ -960,6 +961,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 let pressed = pressed.or(bubble.as_ref().and_then(|x| x.press(mouse_now)));
                 if let Some(p) = pressed {
                     say = shop.press(p, &mut sim, &cfg).or(say);
+                    if let Some(there) = shop.visit(&sim, &cfg) {
+                        camera.center = there;
+                        following = false;
+                    }
                 } else {
                     ui_action = layout.click(mouse_now).or(ui_action);
                 }
@@ -1165,10 +1170,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             placed = decor::pieces(&sim, &cfg, hidden, fits);
             let ghost = match (fits, aim) {
                 (Some(_), _) => placed.pop(),
-                (None, Some(a)) => art::decor::Item::of(a.hand.item)
-                    .map(|item| Piece::new(0, item, a.tile, a.hand.turn, ww)),
+                (None, Some(a)) => {
+                    let hand = (a.hand.item, a.tile, a.hand.turn);
+                    decor::held(&sim, &cfg, hand, a.hand.moving)
+                }
                 _ => None,
             };
+            decor::stir(&mut placed, get_time());
             decor_sprites.prepare(cal.season, &placed, &[]);
             decor_sprites.prepare(cal.season, ghost.as_slice(), &[]);
             decor_sprites.upload();

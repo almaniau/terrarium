@@ -7,7 +7,7 @@
 //! stands also blocks the way.
 
 use crate::camp::{self, BuildingKind, chebyshev};
-use crate::catalog::Thing;
+use crate::catalog::{Sale, Thing};
 use crate::config::SimConfig;
 use crate::overseer::{Edit, Placed};
 use crate::passage::Object;
@@ -20,6 +20,8 @@ use crate::world::World;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Refusal {
     NotForSale,
+    /// The town builds its projects in order, one at a time.
+    OneAtATime,
     NotEnoughSprigs,
     OffTheMap,
     Unseen,
@@ -45,6 +47,7 @@ impl Refusal {
     pub fn message(self) -> &'static str {
         match self {
             Refusal::NotForSale => "That is not for sale today",
+            Refusal::OneAtATime => "The town builds one thing at a time",
             Refusal::NotEnoughSprigs => "You have not saved up enough for that",
             Refusal::OffTheMap => "That is beyond the edge of the world",
             Refusal::Unseen => "Nobody has seen that land yet",
@@ -62,6 +65,13 @@ impl Refusal {
             Refusal::NothingToUndo => "There is nothing to undo",
         }
     }
+}
+
+/// What went into a project, and whether that finished it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paid {
+    pub amount: u32,
+    pub done: bool,
 }
 
 /// What `undo` did.
@@ -397,7 +407,7 @@ impl SimState {
         j.drain(..over);
     }
 
-    /// Buy a thing and put it down. Returns its id; takes nothing if refused.
+    /// Buy a thing, or mark out a project's site, and put it down. Returns its id; takes nothing if refused.
     pub fn place(
         &mut self,
         item: u16,
@@ -405,13 +415,20 @@ impl SimState {
         turn: u8,
         cfg: &SimConfig,
     ) -> Result<u32, Refusal> {
-        if !self.for_sale(item, cfg) {
-            return Err(Refusal::NotForSale);
-        }
         let thing = cfg.catalog.thing(item).ok_or(Refusal::NotForSale)?;
+        let project = thing.sale == Sale::Project;
+        if !self.for_sale(item, cfg) {
+            return Err(if project {
+                Refusal::OneAtATime
+            } else {
+                Refusal::NotForSale
+            });
+        }
+        // A project's site is free: it is paid for bit by bit.
+        let price = if project { 0 } else { thing.price };
         let turn = turn % thing.turns;
         let tiles = self.check(item, tile, turn, None, false, cfg)?;
-        if !self.overseer.spend(thing.price) {
+        if !self.overseer.spend(price) {
             return Err(Refusal::NotEnoughSprigs);
         }
         settle(&mut self.world, &tiles, Some(thing.flat));
@@ -423,9 +440,9 @@ impl SimState {
             item,
             tile,
             turn,
-            paid: thing.price,
+            paid: price,
         });
-        if !o.owned.contains(&item) {
+        if !project && !o.owned.contains(&item) {
             o.owned.push(item);
         }
         self.note(Edit::Placed { id }, cfg);
@@ -488,6 +505,28 @@ impl SimState {
         p
     }
 
+    /// Pay `amount` towards project `id`, or only what is missing if that is
+    /// less. Takes nothing if refused.
+    pub fn pay_towards(&mut self, id: u32, amount: u32, cfg: &SimConfig) -> Result<Paid, Refusal> {
+        let i = self.index_of(id).ok_or(Refusal::NotForSale)?;
+        let missing = cfg.catalog.missing(&self.overseer.placed[i]);
+        let amount = amount.min(missing);
+        if amount == 0 {
+            return Err(Refusal::NotForSale);
+        }
+        if !self.overseer.spend(amount) {
+            return Err(Refusal::NotEnoughSprigs);
+        }
+        let o = &mut self.overseer;
+        o.placed[i].paid += amount;
+        // Undo must not sweep away what has been paid into.
+        o.journal.retain(|e| *e != Edit::Placed { id });
+        Ok(Paid {
+            amount,
+            done: amount == missing,
+        })
+    }
+
     /// Take a placed thing away. Returns the Sprigs paid back: all of them.
     pub fn take_away(&mut self, id: u32, cfg: &SimConfig) -> Option<u32> {
         let i = self.index_of(id)?;
@@ -541,6 +580,12 @@ impl SimState {
     }
 
     fn put_back(&mut self, p: &Placed, flat: bool, cfg: &SimConfig) -> Result<Undone, Refusal> {
+        let project = cfg.catalog.thing(p.item).map(|t| t.sale) == Some(Sale::Project);
+        let again = self.overseer.placed.iter().any(|o| o.item == p.item);
+        let half = cfg.catalog.missing(p) > 0;
+        if project && (again || half && self.under_way(cfg).is_some()) {
+            return Err(Refusal::OneAtATime);
+        }
         let tiles = self.check(p.item, p.tile, p.turn, None, true, cfg)?;
         if !self.overseer.spend(p.paid) {
             return Err(Refusal::NotEnoughSprigs);

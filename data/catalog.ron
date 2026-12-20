@@ -1,0 +1,46 @@
+// What the shop sells. A thing's number is saved, so it never changes and is
+// never used again; the order here is the order in the shop. `size` is tiles
+// wide and deep, `turns` how many ways R turns it (a flower bed's are its
+// colors), and `flat` things lie on the ground for anyone to walk over.
+// Embedded at build time.
+(
+    // How many specials there are each game day.
+    specials: 3,
+    // The most things in all, and within 16 tiles of a spot, so a busy town
+    // still draws quickly.
+    most: 1000,
+    most_near: 120,
+    // Placements, moves, and removals that can be undone.
+    undo: 100,
+    // A corner may be fenced off if it is no bigger than this many tiles and
+    // nobody needs to get in.
+    pocket: 24,
+
+    things: [
+        (id: 1, key: "dirt_path", name: "Dirt path", price: 4, size: (1, 1), turns: 1, flat: true, sale: Always),
+        (id: 2, key: "gravel_path", name: "Gravel path", price: 6, size: (1, 1), turns: 1, flat: true, sale: Always),
+        (id: 3, key: "stone_path", name: "Stone path", price: 10, size: (1, 1), turns: 1, flat: true, sale: Always),
+        (id: 4, key: "rail_fence", name: "Rail fence", price: 6, size: (1, 1), turns: 2, sale: Always),
+        (id: 5, key: "picket_fence", name: "Picket fence", price: 8, size: (1, 1), turns: 2, sale: Always),
+        (id: 6, key: "flower_bed", name: "Flower bed", price: 40, size: (1, 1), turns: 4, sale: Always),
+        (id: 7, key: "bench", name: "Bench", price: 60, size: (2, 1), turns: 2, sale: Always),
+        (id: 8, key: "lamp", name: "Lamp", price: 90, size: (1, 1), turns: 1, sale: Always),
+        (id: 9, key: "oak", name: "Oak", price: 30, size: (1, 1), turns: 1, sale: Always),
+        (id: 10, key: "pine", name: "Pine", price: 30, size: (1, 1), turns: 1, sale: Always),
+        (id: 11, key: "birch", name: "Birch", price: 30, size: (1, 1), turns: 1, sale: Always),
+
+        (id: 12, key: "stepping_stones", name: "Stepping stones", price: 12, size: (1, 1), turns: 1, flat: true, sale: Special),
+        (id: 13, key: "brick_path", name: "Brick path", price: 14, size: (1, 1), turns: 1, flat: true, sale: Special),
+        (id: 14, key: "hedge", name: "Hedge", price: 14, size: (1, 1), turns: 1, sale: Special),
+        (id: 15, key: "signpost", name: "Signpost", price: 70, size: (1, 1), turns: 1, sale: Special),
+        (id: 16, key: "fruit_tree", name: "Fruit tree", price: 80, size: (1, 1), turns: 1, sale: Special),
+        (id: 17, key: "birdbath", name: "Birdbath", price: 120, size: (1, 1), turns: 1, sale: Special),
+        (id: 18, key: "swing", name: "Swing", price: 180, size: (2, 1), turns: 1, sale: Special),
+        (id: 19, key: "picnic_table", name: "Picnic table", price: 220, size: (2, 2), turns: 1, sale: Special),
+
+        (id: 20, key: "blossom_tree", name: "Blossom tree", price: 150, size: (1, 1), turns: 1, sale: Season(Spring)),
+        (id: 21, key: "paper_lanterns", name: "Paper lanterns", price: 140, size: (2, 1), turns: 1, sale: Season(Summer)),
+        (id: 22, key: "pumpkin_stack", name: "Pumpkin stack", price: 120, size: (1, 1), turns: 1, sale: Season(Autumn)),
+        (id: 23, key: "candle_arch", name: "Candle arch", price: 260, size: (2, 1), turns: 1, sale: Season(Winter)),
+    ],
+)

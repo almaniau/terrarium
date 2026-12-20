@@ -4,6 +4,7 @@
 pub mod ai;
 pub mod away;
 pub mod camp;
+pub mod catalog;
 pub mod chronicle;
 pub mod config;
 pub mod explore;
@@ -14,6 +15,7 @@ pub mod neighbors;
 pub mod overseer;
 pub mod passage;
 pub mod path;
+pub mod place;
 pub mod player;
 pub mod regions;
 pub mod rng;

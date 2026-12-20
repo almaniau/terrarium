@@ -1,0 +1,1169 @@
+//! The shop (B): a panel of things to buy, the thing in hand, and the small
+//! bubble over a placed thing. What a click or a drag does is decided here,
+//! so it is tested without a window.
+
+use macroquad::prelude::*;
+use terrarium_core::catalog::{Sale, Thing};
+use terrarium_core::place::{Refusal, Undone};
+use terrarium_core::time::Season;
+use terrarium_core::{SimConfig, SimState};
+
+use crate::art::decor::Item;
+use crate::camera::Camera;
+use crate::font::{ADVANCE, Font, LINE};
+use crate::render::decor::{BAD, DecorSprites, Piece};
+use crate::ui::{BUTTON_BG, BUTTON_ON, DIM, Layout, TEXT, draw_price, price_width};
+
+/// A card with the gap after it, in font pixels.
+const CARD: Vec2 = Vec2::new(60.0, 66.0);
+const CARD_GAP: f32 = 3.0;
+/// Above the cards (tabs and page buttons), and below them (two lines and
+/// Close).
+const HEAD: f32 = 22.0;
+const FOOT: f32 = 26.0;
+const EDGE: f32 = 5.0;
+/// Fewer cards side by side leave no room for the text under them.
+const LEAST_COLS: f32 = 5.0;
+const MOST_COLS: f32 = 6.0;
+const MOST_ROWS: f32 = 2.0;
+const BUTTON_H: f32 = 13.0;
+/// Characters on a line of the tag by the thing in hand.
+const TAG_CHARS: usize = 18;
+/// How long what is known about a spot holds, in ticks: somebody may walk
+/// onto it.
+const FRESH_TICKS: u64 = 20;
+
+const PANEL_BG: Color = Color::new(0.08, 0.09, 0.11, 0.9);
+const CARD_BG: Color = Color::new(0.165, 0.18, 0.212, 1.0);
+const HELP: &str = "R turns   Ctrl+Z undoes   Esc puts it away";
+const HELP_LINES: &str = "Drag to draw   Ctrl+Z undoes   Esc puts it away";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Always,
+    Today,
+    Yours,
+}
+
+const TABS: [(Tab, &str); 3] = [
+    (Tab::Always, "Always"),
+    (Tab::Today, "Today"),
+    (Tab::Yours, "Yours"),
+];
+
+/// What is in hand, waiting for a spot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hand {
+    pub item: u16,
+    pub turn: u8,
+    /// The placed thing being moved; none for a new one.
+    pub moving: Option<u32>,
+}
+
+/// The thing in hand over the map: where it would go, and whether it can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Aim {
+    pub hand: Hand,
+    pub tile: u32,
+    pub can: Result<(), Refusal>,
+}
+
+/// What can be clicked in the shop's panel and bubble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Tab(Tab),
+    Card(u16),
+    Earlier,
+    Later,
+    Close,
+    Move,
+    TakeAway,
+    /// The panel itself.
+    Nothing,
+}
+
+#[derive(Debug, Default)]
+pub struct Shop {
+    pub open: bool,
+    pub tab: Tab,
+    page: usize,
+    hand: Option<Hand>,
+    /// The placed thing whose bubble is open.
+    picked: Option<u32>,
+    /// The last tile of the line being drawn.
+    line: Option<u32>,
+    /// What is known about the spot under the mouse, and since when.
+    known: Option<(Aim, u64)>,
+}
+
+/// What `tab` offers, in the shop's order.
+pub fn goods(tab: Tab, sim: &SimState, cfg: &SimConfig) -> Vec<u16> {
+    let specials = sim.specials(cfg);
+    let season = sim.calendar(cfg).season;
+    let shown = |t: &&Thing| match tab {
+        Tab::Always => t.sale == Sale::Always,
+        Tab::Today => t.sale == Sale::Season(season) || specials.contains(&t.id),
+        Tab::Yours => sim.overseer.owned.contains(&t.id),
+    };
+    let things = cfg.catalog.things.iter();
+    things.filter(shown).map(|t| t.id).collect()
+}
+
+/// Things that make lines: drawn by dragging.
+fn lines(item: u16) -> bool {
+    Item::of(item).is_some_and(|i| i.flat() || i.joins())
+}
+
+/// The north-west tile of something `size` tiles wide and deep held over
+/// `at` (in tiles), centered on it, if all of it is on the map.
+pub fn corner(at: Vec2, size: (u32, u32), map: (u32, u32)) -> Option<u32> {
+    let half = vec2(size.0 as f32 - 1.0, size.1 as f32 - 1.0) * 0.5;
+    let nw = (at - half).floor();
+    if nw.x < 0.0 || nw.y < 0.0 {
+        return None;
+    }
+    let (x, y) = (nw.x as u32, nw.y as u32);
+    (x + size.0 <= map.0 && y + size.1 <= map.1).then(|| y * map.0 + x)
+}
+
+/// The tiles after `a` on the way to `b`, one straight step at a time, so a
+/// path drawn with a quick hand has no gaps.
+pub fn steps(a: u32, b: u32, w: u32) -> Vec<u32> {
+    let (mut x, mut y) = (a % w, a / w);
+    let (bx, by) = (b % w, b / w);
+    let mut out = Vec::new();
+    while (x, y) != (bx, by) {
+        if x.abs_diff(bx) >= y.abs_diff(by) {
+            x = if x < bx { x + 1 } else { x - 1 };
+        } else {
+            y = if y < by { y + 1 } else { y - 1 };
+        }
+        out.push(y * w + x);
+    }
+    out
+}
+
+impl Shop {
+    pub fn hand(&self) -> Option<Hand> {
+        self.hand
+    }
+
+    pub fn picked(&self) -> Option<u32> {
+        self.picked
+    }
+
+    /// The mouse draws lines now: it does not move the view.
+    pub fn drawing(&self) -> bool {
+        self.hand
+            .is_some_and(|h| h.moving.is_none() && lines(h.item))
+    }
+
+    pub fn toggle(&mut self) {
+        self.put_away();
+        self.open = !self.open;
+    }
+
+    /// Nothing in hand, no line, and no bubble.
+    pub fn put_away(&mut self) {
+        self.hand = None;
+        self.picked = None;
+        self.line = None;
+        self.known = None;
+    }
+
+    /// Esc or a right click: close the last thing opened. False if there was
+    /// nothing to close.
+    pub fn back(&mut self) -> bool {
+        if self.hand.is_some() || self.picked.is_some() {
+            self.put_away();
+            return true;
+        }
+        std::mem::take(&mut self.open)
+    }
+
+    pub fn show(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.page = 0;
+    }
+
+    /// Take a new thing in hand, or say why not.
+    pub fn take(&mut self, item: u16, sim: &SimState, cfg: &SimConfig) -> Option<String> {
+        let price = cfg.catalog.thing(item)?.price;
+        if !sim.for_sale(item, cfg) {
+            return Some(Refusal::NotForSale.message().into());
+        }
+        let short = price.saturating_sub(sim.overseer.sprigs());
+        if short > 0 {
+            let name = &cfg.economy.name;
+            return Some(format!("You need {short} more {name} for that"));
+        }
+        self.put_away();
+        self.open = false;
+        self.hand = Some(Hand {
+            item,
+            turn: 0,
+            moving: None,
+        });
+        None
+    }
+
+    pub fn turn(&mut self, cfg: &SimConfig) {
+        if let Some(h) = self.hand.as_mut() {
+            let turns = cfg.catalog.thing(h.item).map_or(1, |t| t.turns.max(1));
+            h.turn = (h.turn + 1) % turns;
+        }
+    }
+
+    /// Open the bubble over a placed thing.
+    pub fn pick(&mut self, id: u32) {
+        self.put_away();
+        self.picked = Some(id);
+    }
+
+    fn under(&self, at: Vec2, sim: &SimState, cfg: &SimConfig) -> Option<(Hand, u32)> {
+        let hand = self.hand?;
+        let size = cfg.catalog.thing(hand.item)?.size(hand.turn);
+        let map = (sim.world.width(), sim.world.height());
+        Some((hand, corner(at, size, map)?))
+    }
+
+    /// Where the thing in hand would go with the mouse at `at` (in tiles).
+    pub fn aim(&mut self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) -> Option<Aim> {
+        let (hand, tile) = self.under(at, sim, cfg)?;
+        if let Some((aim, since)) = self.known
+            && (aim.hand, aim.tile) == (hand, tile)
+            && sim.tick.abs_diff(since) < FRESH_TICKS
+        {
+            return Some(aim);
+        }
+        let mut can = sim.can_place(hand.item, tile, hand.turn, hand.moving, cfg);
+        let price = cfg.catalog.thing(hand.item).map_or(0, |t| t.price);
+        if can.is_ok() && hand.moving.is_none() && price > sim.overseer.sprigs() {
+            can = Err(Refusal::NotEnoughSprigs);
+        }
+        let aim = Aim { hand, tile, can };
+        self.known = Some((aim, sim.tick));
+        Some(aim)
+    }
+
+    /// A click on the map with something in hand. Returns what to say.
+    pub fn put(&mut self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) -> Option<String> {
+        let (hand, tile) = self.under(at, sim, cfg)?;
+        self.known = None;
+        if let Some(id) = hand.moving {
+            return match sim.move_placed(id, tile, hand.turn, cfg) {
+                Ok(()) => {
+                    self.put_away();
+                    None
+                }
+                Err(why) => Some(why.message().into()),
+            };
+        }
+        let done = sim.place(hand.item, tile, hand.turn, cfg);
+        // A line can start on one that is there, or where nothing can go.
+        if self.drawing() {
+            self.line = Some(tile);
+            if done == Err(Refusal::Taken) {
+                return None;
+            }
+        }
+        done.err().map(|why| why.message().into())
+    }
+
+    /// The mouse moved with the button down, drawing a line.
+    pub fn draw_to(&mut self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) -> Option<String> {
+        let from = self.line?;
+        let (hand, to) = self.under(at, sim, cfg)?;
+        for t in steps(from, to, sim.world.width()) {
+            self.known = None;
+            self.line = Some(t);
+            if let Err(why @ (Refusal::NotEnoughSprigs | Refusal::TooMany)) =
+                sim.place(hand.item, t, hand.turn, cfg)
+            {
+                self.line = None;
+                return Some(why.message().into());
+            }
+        }
+        None
+    }
+
+    /// Draw a line with the mouse at `at`: it was pressed just now (`begun`),
+    /// and is it still down? Returns what to say.
+    pub fn mouse(
+        &mut self,
+        at: Vec2,
+        begun: bool,
+        down: bool,
+        sim: &mut SimState,
+        cfg: &SimConfig,
+    ) -> Option<String> {
+        if !self.drawing() {
+            self.line = None;
+            return None;
+        }
+        let says = if begun {
+            self.put(at, sim, cfg)
+        } else {
+            self.draw_to(at, sim, cfg)
+        };
+        if !down {
+            self.line = None;
+        }
+        says
+    }
+
+    /// Do what was clicked in the panel or the bubble. Returns what to say.
+    pub fn press(&mut self, p: Press, sim: &mut SimState, cfg: &SimConfig) -> Option<String> {
+        match p {
+            Press::Tab(tab) => self.show(tab),
+            Press::Card(item) => return self.take(item, sim, cfg),
+            Press::Earlier => self.page = self.page.saturating_sub(1),
+            Press::Later => self.page += 1,
+            Press::Close => self.open = false,
+            Press::Move => {
+                let id = self.picked.take()?;
+                let p = sim.overseer.placed.iter().find(|p| p.id == id)?;
+                self.hand = Some(Hand {
+                    item: p.item,
+                    turn: p.turn,
+                    moving: Some(id),
+                });
+            }
+            Press::TakeAway => {
+                let id = self.picked.take()?;
+                let p = sim.overseer.placed.iter().find(|p| p.id == id)?;
+                let what = name(p.item, cfg);
+                let back = sim.take_away(id, cfg)?;
+                let sprigs = &cfg.economy.name;
+                return Some(format!("Took away the {what}: {back} {sprigs} returned"));
+            }
+            Press::Nothing => {}
+        }
+        None
+    }
+
+    /// Undo, and say what was done.
+    pub fn undo(&mut self, sim: &mut SimState, cfg: &SimConfig) -> String {
+        self.known = None;
+        undo(sim, cfg)
+    }
+
+    /// Forget a picked thing that is gone.
+    pub fn tidy(&mut self, sim: &SimState) {
+        let gone = |id: u32| !sim.overseer.placed.iter().any(|p| p.id == id);
+        let held = self.hand.and_then(|h| h.moving);
+        if self.picked.is_some_and(gone) || held.is_some_and(gone) {
+            self.put_away();
+        }
+    }
+}
+
+/// Undo, and what to say about it.
+fn undo(sim: &mut SimState, cfg: &SimConfig) -> String {
+    let sprigs = &cfg.economy.name;
+    match sim.undo(cfg) {
+        Ok(Undone::Placed { item, back }) => {
+            format!(
+                "Took back the {}: {back} {sprigs} returned",
+                name(item, cfg)
+            )
+        }
+        Ok(Undone::Moved { item }) => {
+            format!("Put the {} back where it was", name(item, cfg))
+        }
+        Ok(Undone::Removed { item, cost }) => {
+            format!("Put back the {} for {cost} {sprigs}", name(item, cfg))
+        }
+        Err(why) => why.message().into(),
+    }
+}
+
+fn name(item: u16, cfg: &SimConfig) -> String {
+    let thing = cfg.catalog.thing(item);
+    thing.map_or("thing".into(), |t| t.name.to_lowercase())
+}
+
+fn after(s: Season) -> Season {
+    match s {
+        Season::Spring => Season::Summer,
+        Season::Summer => Season::Autumn,
+        Season::Autumn => Season::Winter,
+        Season::Winter => Season::Spring,
+    }
+}
+
+/// What the line under the cards says about `t`.
+pub fn about(t: &Thing, sim: &SimState, cfg: &SimConfig) -> String {
+    let _ = cfg;
+    let owned = sim.overseer.owned.contains(&t.id);
+    if let Sale::Season(s) = t.sale
+        && !owned
+    {
+        return format!("In season until {}", after(s).name().to_lowercase());
+    }
+    let (w, h) = t.size(0);
+    let how = if lines(t.id) {
+        "Drag to draw a line".into()
+    } else if Item::of(t.id) == Some(Item::FlowerBed) {
+        "R changes its color".into()
+    } else {
+        let tiles = if w * h == 1 { "tile" } else { "tiles" };
+        let turns = if t.turns > 1 { ", R turns it" } else { "" };
+        format!("{w} by {h} {tiles}{turns}")
+    };
+    if t.sale == Sale::Special && !owned {
+        format!("{how}, today only")
+    } else {
+        how
+    }
+}
+
+/// Cut `s` into lines of at most `most` characters, between words.
+fn wrap(s: &str, most: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in s.split(' ') {
+        match out.last_mut() {
+            Some(l) if l.len() + 1 + word.len() <= most => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => out.push(word.into()),
+        }
+    }
+    out
+}
+
+/// What the tag by the thing in hand says.
+pub fn tag(aim: &Aim, sim: &SimState, cfg: &SimConfig) -> Vec<String> {
+    let Some(t) = cfg.catalog.thing(aim.hand.item) else {
+        return Vec::new();
+    };
+    match aim.can {
+        Err(why) => wrap(why.message(), TAG_CHARS),
+        Ok(()) if aim.hand.moving.is_some() => vec![t.name.clone(), "Moving is free".into()],
+        Ok(()) => vec![
+            format!("{} {}", t.name, t.price),
+            format!("{} left", sim.overseer.sprigs().saturating_sub(t.price)),
+        ],
+    }
+}
+
+/// A button's width: its label and a little room, in font pixels.
+fn wide(label: &str) -> f32 {
+    label.len() as f32 * ADVANCE + 7.0
+}
+
+fn button(font: &Font, r: Rect, label: &str, s: f32, on: bool) {
+    draw_rectangle(r.x, r.y, r.w, r.h, if on { BUTTON_ON } else { BUTTON_BG });
+    let ink = if on { BLACK } else { TEXT };
+    font.draw(label, r.x + 4.0 * s, r.y + 3.0 * s, s, ink);
+}
+
+/// Where everything in the shop's panel is.
+#[derive(Clone, Debug)]
+pub struct Panel {
+    s: f32,
+    pub rect: Rect,
+    tabs: [Rect; 3],
+    cards: Vec<(u16, Rect)>,
+    earlier: Option<Rect>,
+    later: Option<Rect>,
+    close: Rect,
+}
+
+impl Panel {
+    pub fn new(shop: &Shop, l: &Layout, screen: Vec2, sim: &SimState, cfg: &SimConfig) -> Panel {
+        let gap = 3.0;
+        // All in font pixels until the end.
+        let room = |s: f32, bottom: f32| vec2(screen.x, bottom - l.bar.h) / s - 2.0 * gap;
+        // As large as the rest of the interface and above the powers; in a
+        // small window over them, and then smaller.
+        let least = vec2(
+            LEAST_COLS * CARD.x - CARD_GAP + 2.0 * EDGE,
+            HEAD + CARD.y + FOOT,
+        );
+        let mut tries = (1..=l.s as u32)
+            .rev()
+            .flat_map(|s| [l.power_top(), screen.y].map(|bottom| (s as f32, bottom)));
+        let (s, bottom) = tries
+            .find(|&(s, bottom)| room(s, bottom).cmpge(least).all())
+            .unwrap_or((1.0, screen.y));
+        let room = room(s, bottom);
+        let fit = |room: f32, card: f32, most: f32| (room / card).floor().clamp(1.0, most);
+        let cols = fit(room.x - 2.0 * EDGE + CARD_GAP, CARD.x, MOST_COLS);
+        let rows = fit(room.y - HEAD - FOOT, CARD.y, MOST_ROWS);
+        let size = vec2(
+            cols * CARD.x - CARD_GAP + 2.0 * EDGE,
+            HEAD + rows * CARD.y + FOOT,
+        );
+        let at = (vec2(0.0, l.bar.h / s) + gap + (room - size) * 0.5).round();
+        let put = |x: f32, y: f32, w: f32, h: f32| {
+            Rect::new((at.x + x) * s, (at.y + y) * s, w * s, h * s)
+        };
+
+        let mut x = EDGE;
+        let tabs = TABS.map(|(_, label)| {
+            let r = put(x, 4.0, wide(label), BUTTON_H);
+            x += wide(label) + 4.0;
+            r
+        });
+        let goods = goods(shop.tab, sim, cfg);
+        let each = (cols * rows) as usize;
+        let last = goods.len().saturating_sub(1) / each;
+        let page = shop.page.min(last);
+        let shown = goods.iter().skip(page * each).take(each).enumerate();
+        let cards = shown.map(|(i, &item)| {
+            let (col, row) = (i % cols as usize, i / cols as usize);
+            let x = EDGE + col as f32 * CARD.x;
+            let y = HEAD + row as f32 * CARD.y;
+            (item, put(x, y, CARD.x - CARD_GAP, CARD.y - CARD_GAP))
+        });
+        let cards = cards.collect();
+        let later_x = size.x - EDGE - wide("Later");
+        let later = (page < last).then(|| put(later_x, 4.0, wide("Later"), BUTTON_H));
+        let earlier_x = later_x - 4.0 - wide("Earlier");
+        let earlier = (page > 0).then(|| put(earlier_x, 4.0, wide("Earlier"), BUTTON_H));
+        let close = wide("Close");
+        Panel {
+            s,
+            rect: put(0.0, 0.0, size.x, size.y),
+            tabs,
+            cards,
+            earlier,
+            later,
+            close: put(
+                size.x - EDGE - close,
+                size.y - 2.0 - BUTTON_H,
+                close,
+                BUTTON_H,
+            ),
+        }
+    }
+
+    pub fn press(&self, p: Vec2) -> Option<Press> {
+        if let Some(i) = self.tabs.iter().position(|r| r.contains(p)) {
+            return Some(Press::Tab(TABS[i].0));
+        }
+        let on = |r: &Option<Rect>| r.is_some_and(|r| r.contains(p));
+        if on(&self.earlier) {
+            return Some(Press::Earlier);
+        }
+        if on(&self.later) {
+            return Some(Press::Later);
+        }
+        if self.close.contains(p) {
+            return Some(Press::Close);
+        }
+        if let Some(item) = self.over(p) {
+            return Some(Press::Card(item));
+        }
+        self.rect.contains(p).then_some(Press::Nothing)
+    }
+
+    /// The thing whose card is under `p`.
+    fn over(&self, p: Vec2) -> Option<u16> {
+        let hit = self.cards.iter().find(|(_, r)| r.contains(p));
+        hit.map(|&(item, _)| item)
+    }
+
+    /// The things on the cards.
+    pub fn items(&self) -> Vec<Item> {
+        let ids = self.cards.iter();
+        ids.filter_map(|&(id, _)| Item::of(id)).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        shop: &Shop,
+        font: &Font,
+        pictures: &DecorSprites,
+        sim: &SimState,
+        cfg: &SimConfig,
+        mouse: Vec2,
+    ) {
+        let (s, r) = (self.s, self.rect);
+        draw_rectangle(r.x, r.y, r.w, r.h, PANEL_BG);
+        for (b, (tab, label)) in self.tabs.iter().zip(TABS) {
+            button(font, *b, label, s, shop.tab == tab);
+        }
+        for (b, label) in [(self.earlier, "Earlier"), (self.later, "Later")] {
+            if let Some(b) = b {
+                button(font, b, label, s, false);
+            }
+        }
+        button(font, self.close, "Close", s, false);
+
+        let over = self.over(mouse);
+        for &(id, c) in &self.cards {
+            let (Some(t), Some(item)) = (cfg.catalog.thing(id), Item::of(id)) else {
+                continue;
+            };
+            let ring = if over == Some(id) { BUTTON_ON } else { CARD_BG };
+            draw_rectangle(c.x, c.y, c.w, c.h, ring);
+            let (x, y) = (c.x + s, c.y + s);
+            draw_rectangle(x, y, c.w - 2.0 * s, c.h - 2.0 * s, CARD_BG);
+            let dear = t.price > sim.overseer.sprigs();
+            let tint = if dear {
+                Color::new(0.6, 0.6, 0.64, 1.0)
+            } else {
+                WHITE
+            };
+            pictures.draw_card(item, vec2(x + s, y + s), s, tint);
+            let x = c.x + ((c.w - price_width(t.price, s)) * 0.5).round();
+            let ink = if dear { DIM } else { TEXT };
+            draw_price(font, x, c.y + 53.0 * s, s, t.price, ink);
+        }
+
+        let (x, y) = (r.x + 6.0 * s, r.bottom() - 24.0 * s);
+        if let Some(t) = over.and_then(|id| cfg.catalog.thing(id)) {
+            font.draw(&t.name, x, y, s, TEXT);
+            let x = x + (t.name.len() as f32 + 1.0) * ADVANCE * s;
+            font.draw(&about(t, sim, cfg), x, y, s, DIM);
+        } else {
+            let hint = match (shop.tab, self.cards.is_empty()) {
+                (Tab::Yours, true) => "What you buy once stays here for good",
+                _ => "Click a thing, then click where it goes",
+            };
+            font.draw(hint, x, y, s, TEXT);
+        }
+        let hour = cfg.time.rollover_hour;
+        let note = match shop.tab {
+            Tab::Always => "You pay when you put it down".into(),
+            Tab::Today => format!("Today's things change at {hour}:00 AM"),
+            Tab::Yours => "Taking a thing away pays it all back".to_string(),
+        };
+        font.draw(&note, x, y + 11.0 * s, s, DIM);
+    }
+}
+
+/// The bubble over a picked thing: its name, Move, and Take away.
+#[derive(Clone, Debug)]
+pub struct Bubble {
+    s: f32,
+    title: String,
+    pub rect: Rect,
+    go: Rect,
+    away: Rect,
+}
+
+/// The top-left corner of a box of this size just above the point `top` on
+/// the screen.
+fn above(top: Vec2, size: Vec2, l: &Layout, screen: Vec2) -> Vec2 {
+    (top - vec2(size.x * 0.5, size.y))
+        .min(screen - size)
+        .max(vec2(0.0, l.bar.h))
+        .round()
+}
+
+impl Bubble {
+    /// The bubble for what `shop` has picked, over its picture.
+    pub fn over(
+        shop: &Shop,
+        (pictures, placed): (&DecorSprites, &[Piece]),
+        (sim, cfg): (&SimState, &SimConfig),
+        cam: &Camera,
+        l: &Layout,
+        screen: Vec2,
+    ) -> Option<Bubble> {
+        let id = shop.picked?;
+        let p = placed.iter().find(|p| p.id == id)?;
+        let item = sim.overseer.placed.iter().find(|p| p.id == id)?.item;
+        let top = cam.world_to_screen(pictures.top(p), screen);
+        let title = cfg.catalog.thing(item)?.name.clone();
+        Some(Bubble::new(title, top, l, screen))
+    }
+
+    /// Above `top` (a point on screen), but never off it.
+    pub fn new(title: String, top: Vec2, l: &Layout, screen: Vec2) -> Bubble {
+        let s = l.s;
+        let (go, away) = (wide("Move"), wide("Take away"));
+        let w = (go + away + 4.0).max(title.len() as f32 * ADVANCE) + 8.0;
+        let size = vec2(w, LINE + BUTTON_H + 10.0) * s;
+        let at = above(top - vec2(0.0, 4.0 * s), size, l, screen);
+        let y = at.y + (LINE + 6.0) * s;
+        Bubble {
+            s,
+            title,
+            rect: Rect::new(at.x, at.y, size.x, size.y),
+            go: Rect::new(at.x + 4.0 * s, y, go * s, BUTTON_H * s),
+            away: Rect::new(at.x + (go + 8.0) * s, y, away * s, BUTTON_H * s),
+        }
+    }
+
+    pub fn press(&self, p: Vec2) -> Option<Press> {
+        if self.go.contains(p) {
+            return Some(Press::Move);
+        }
+        if self.away.contains(p) {
+            return Some(Press::TakeAway);
+        }
+        self.rect.contains(p).then_some(Press::Nothing)
+    }
+
+    pub fn draw(&self, font: &Font) {
+        let (s, r) = (self.s, self.rect);
+        draw_rectangle(r.x, r.y, r.w, r.h, PANEL_BG);
+        font.draw(&self.title, r.x + 4.0 * s, r.y + 4.0 * s, s, TEXT);
+        button(font, self.go, "Move", s, false);
+        button(font, self.away, "Take away", s, false);
+    }
+}
+
+/// The tag over the thing in hand, whose picture has its top at `top`.
+pub fn draw_tag(
+    aim: &Aim,
+    font: &Font,
+    (l, screen): (&Layout, Vec2),
+    top: Vec2,
+    sim: &SimState,
+    cfg: &SimConfig,
+) {
+    let (s, lines) = (l.s, tag(aim, sim, cfg));
+    let chars = lines.iter().map(String::len).max().unwrap_or(0) as f32;
+    let size = vec2(chars * ADVANCE + 7.0, lines.len() as f32 * LINE + 4.0) * s;
+    let at = above(top - vec2(0.0, 2.0 * s), size, l, screen);
+    draw_rectangle(at.x, at.y, size.x, size.y, PANEL_BG);
+    for (k, line) in lines.iter().enumerate() {
+        let ink = match (aim.can, k) {
+            (Err(_), _) => BAD,
+            (Ok(()), 0) => TEXT,
+            _ => DIM,
+        };
+        let y = at.y + (3.0 + k as f32 * LINE) * s;
+        font.draw(line, at.x + 4.0 * s, y, s, ink);
+    }
+}
+
+/// How large the help line is: as large as the rest where there is room.
+fn help_scale(text: &str, s: f32, screen: Vec2) -> f32 {
+    let w = Font::width(text, 1.0) + 8.0;
+    (screen.x / w).floor().clamp(1.0, s)
+}
+
+/// What the keys do while something is in hand, just above the power bar.
+pub fn draw_help(shop: &Shop, font: &Font, l: &Layout, screen: Vec2) {
+    let text = if shop.drawing() { HELP_LINES } else { HELP };
+    let s = help_scale(text, l.s, screen);
+    let w = Font::width(text, s);
+    let (x, y) = ((screen.x - w) * 0.5, l.hint_y());
+    draw_rectangle(
+        x - 4.0 * s,
+        y - 2.0 * s,
+        w + 8.0 * s,
+        (LINE + 2.0) * s,
+        PANEL_BG,
+    );
+    font.draw(text, x, y, s, TEXT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Window sizes and how large the interface is: 3 at 150% display scaling.
+    const WINDOWS: [(Vec2, f32); 6] = [
+        (Vec2::new(640.0, 360.0), 2.0),
+        (Vec2::new(1280.0, 720.0), 2.0),
+        (Vec2::new(2560.0, 1440.0), 2.0),
+        (Vec2::new(640.0, 360.0), 3.0),
+        (Vec2::new(853.0, 480.0), 3.0),
+        (Vec2::new(1280.0, 720.0), 3.0),
+    ];
+
+    const SIZES: [Vec2; 3] = [
+        Vec2::new(640.0, 360.0),
+        Vec2::new(1280.0, 720.0),
+        Vec2::new(2560.0, 1440.0),
+    ];
+
+    fn town() -> (SimConfig, SimState) {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        sim.overseer.grant(5_000, &cfg.economy);
+        (cfg, sim)
+    }
+
+    fn id(cfg: &SimConfig, key: &str) -> u16 {
+        cfg.catalog.things.iter().find(|t| t.key == key).unwrap().id
+    }
+
+    /// The middle of `tile`.
+    fn over(sim: &SimState, tile: u32) -> Vec2 {
+        let w = sim.world.width();
+        vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5)
+    }
+
+    /// The first of `n` tiles in a row where `item` can go.
+    fn row(sim: &mut SimState, cfg: &SimConfig, item: u16, n: u32) -> u32 {
+        let (camp, w) = (sim.camp.tile, sim.world.width());
+        (0..40 * w)
+            .map(|k| camp - 20 * w + k)
+            .find(|&t| (0..n).all(|d| sim.can_place(item, t + d, 0, None, cfg).is_ok()))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_tabs_show_what_is_for_sale() {
+        let (cfg, mut sim) = town();
+        assert_eq!(goods(Tab::Always, &sim, &cfg).len(), 11);
+        let today = goods(Tab::Today, &sim, &cfg);
+        assert_eq!(today.len(), 4, "three specials and the season's");
+        assert!(today.iter().all(|&i| sim.for_sale(i, &cfg)));
+        assert!(goods(Tab::Yours, &sim, &cfg).is_empty());
+        let (swing, bench) = (id(&cfg, "swing"), id(&cfg, "bench"));
+        sim.overseer.owned = vec![swing, bench];
+        assert_eq!(goods(Tab::Yours, &sim, &cfg), [bench, swing]);
+    }
+
+    #[test]
+    fn the_panel_fits_a_small_window_and_every_card_can_be_reached() {
+        let (cfg, mut sim) = town();
+        sim.overseer.owned = cfg.catalog.things.iter().map(|t| t.id).collect();
+        let inside = |a: &Rect, b: &Rect| {
+            a.x >= b.x && a.y >= b.y && a.right() <= b.right() && a.bottom() <= b.bottom()
+        };
+        for (screen, s) in WINDOWS {
+            let l = Layout::new(screen, s, false);
+            let whole = Rect::new(0.0, l.bar.h, screen.x, screen.y - l.bar.h);
+            for (tab, _) in TABS {
+                let mut shop = Shop::default();
+                shop.show(tab);
+                let mut seen = Vec::new();
+                for _ in 0..20 {
+                    let p = Panel::new(&shop, &l, screen, &sim, &cfg);
+                    assert!(inside(&p.rect, &whole), "{screen} {tab:?}");
+                    // Only where there is no room otherwise does it cover
+                    // the powers.
+                    let tiny = s > 2.0 && screen.x < 900.0;
+                    assert!(tiny || p.rect.bottom() <= l.power_top(), "{screen}");
+                    assert!(p.rect.w >= (48.0 * ADVANCE + 12.0) * p.s, "text {screen}");
+                    let note = p.rect.x + (6.0 + 36.0 * ADVANCE) * p.s;
+                    assert!(note <= p.close.x, "under Close {screen}");
+                    let mut parts: Vec<Rect> = p.cards.iter().map(|c| c.1).collect();
+                    parts.extend(p.tabs);
+                    parts.extend(p.earlier);
+                    parts.extend(p.later);
+                    parts.push(p.close);
+                    for (i, a) in parts.iter().enumerate() {
+                        assert!(a.w > 0.0 && inside(a, &p.rect), "{screen} {tab:?} {i}");
+                        assert!(parts[..i].iter().all(|b| !a.overlaps(b)), "{tab:?} {i}");
+                    }
+                    seen.extend(p.cards.iter().map(|c| c.0));
+                    let Some(later) = p.later else {
+                        break;
+                    };
+                    assert_eq!(p.press(later.center()), Some(Press::Later));
+                    shop.press(Press::Later, &mut sim, &cfg);
+                }
+                assert_eq!(seen, goods(tab, &sim, &cfg), "{screen} {tab:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_panel_takes_its_clicks_and_leaves_the_rest() {
+        let (cfg, sim) = town();
+        let screen = SIZES[1];
+        let l = Layout::new(screen, 2.0, false);
+        let p = Panel::new(&Shop::default(), &l, screen, &sim, &cfg);
+        assert_eq!(p.press(p.tabs[1].center()), Some(Press::Tab(Tab::Today)));
+        let (item, r) = p.cards[6];
+        assert_eq!(p.press(r.center()), Some(Press::Card(item)));
+        assert_eq!(p.press(p.close.center()), Some(Press::Close));
+        let edge = p.rect.point() + 1.0;
+        assert_eq!(p.press(edge), Some(Press::Nothing), "not the world");
+        assert_eq!(p.press(p.rect.point() - 2.0), None);
+    }
+
+    #[test]
+    fn the_help_line_fits_every_window() {
+        for (screen, s) in WINDOWS {
+            for text in [HELP, HELP_LINES] {
+                let s = help_scale(text, s, screen);
+                assert!(s >= 1.0 && Font::width(text, s) + 8.0 * s <= screen.x);
+            }
+        }
+        assert_eq!(help_scale(HELP, 3.0, vec2(1280.0, 720.0)), 3.0);
+    }
+
+    #[test]
+    fn what_is_said_about_a_thing_fits_under_the_cards() {
+        let (cfg, sim) = town();
+        for t in &cfg.catalog.things {
+            let s = about(t, &sim, &cfg);
+            assert!(!s.is_empty());
+            assert!(t.name.len() + 1 + s.len() <= 48, "{}: {s}", t.name);
+        }
+        let says = |key: &str| about(cfg.catalog.thing(id(&cfg, key)).unwrap(), &sim, &cfg);
+        assert_eq!(says("bench"), "2 by 1 tiles, R turns it");
+        assert_eq!(says("flower_bed"), "R changes its color");
+        assert_eq!(says("dirt_path"), "Drag to draw a line");
+        assert_eq!(says("swing"), "2 by 1 tiles, today only");
+        assert_eq!(says("paper_lanterns"), "In season until autumn");
+        assert_eq!(says("candle_arch"), "In season until spring");
+    }
+
+    #[test]
+    fn a_card_puts_the_thing_in_hand_if_you_can_pay() {
+        let (cfg, mut sim) = town();
+        let bench = id(&cfg, "bench");
+        let mut shop = Shop {
+            open: true,
+            ..Shop::default()
+        };
+        assert_eq!(shop.press(Press::Card(bench), &mut sim, &cfg), None);
+        assert_eq!(shop.hand().map(|h| h.item), Some(bench));
+        assert!(!shop.open, "out of the way");
+        shop.turn(&cfg);
+        assert_eq!(shop.hand().map(|h| h.turn), Some(1));
+        shop.turn(&cfg);
+        assert_eq!(shop.hand().map(|h| h.turn), Some(0));
+
+        let mut cfg = cfg;
+        cfg.catalog.things[0].price = sim.overseer.sprigs() + 7;
+        let mut shop = Shop::default();
+        let says = shop.press(Press::Card(1), &mut sim, &cfg);
+        assert_eq!(says.as_deref(), Some("You need 7 more Sprigs for that"));
+        assert_eq!(shop.hand(), None);
+    }
+
+    #[test]
+    fn the_thing_in_hand_is_centered_on_the_mouse() {
+        let map = (100, 100);
+        assert_eq!(corner(vec2(5.2, 3.9), (1, 1), map), Some(305));
+        assert_eq!(corner(vec2(5.2, 3.9), (2, 1), map), Some(304));
+        assert_eq!(corner(vec2(5.8, 3.9), (2, 1), map), Some(305));
+        assert_eq!(corner(vec2(5.8, 3.2), (2, 2), map), Some(205));
+        assert_eq!(corner(vec2(-0.1, 3.0), (1, 1), map), None);
+        assert_eq!(corner(vec2(99.9, 3.0), (2, 1), map), None);
+        assert_eq!(corner(vec2(3.0, 100.0), (1, 1), map), None);
+    }
+
+    #[test]
+    fn a_click_buys_and_the_thing_stays_in_hand() {
+        let (cfg, mut sim) = town();
+        let (bench, had) = (id(&cfg, "bench"), sim.overseer.sprigs());
+        let mut shop = Shop::default();
+        shop.take(bench, &sim, &cfg);
+        let t = row(&mut sim, &cfg, bench, 1);
+        let at = over(&sim, t) + vec2(0.5, 0.0);
+        let aim = shop.aim(at, &mut sim, &cfg).unwrap();
+        assert_eq!((aim.tile, aim.can), (t, Ok(())));
+        let left = format!("{} left", had - 60);
+        assert_eq!(tag(&aim, &sim, &cfg), ["Bench 60", &left]);
+        assert_eq!(sim.overseer.sprigs(), had, "looking is free");
+        assert_eq!(shop.put(at, &mut sim, &cfg), None);
+        assert_eq!(sim.overseer.sprigs(), had - 60);
+        assert_eq!(shop.hand().map(|h| h.item), Some(bench), "for the next one");
+        // A spot that is taken says why, and nothing is paid.
+        let aim = shop.aim(at, &mut sim, &cfg).unwrap();
+        assert_eq!(aim.can, Err(Refusal::Taken));
+        assert_eq!(tag(&aim, &sim, &cfg).join(" "), Refusal::Taken.message());
+        let says = shop.put(at, &mut sim, &cfg);
+        assert_eq!(says.as_deref(), Some(Refusal::Taken.message()));
+        assert_eq!(sim.overseer.sprigs(), had - 60);
+        assert_eq!(
+            undo(&mut sim, &cfg),
+            "Took back the bench: 60 Sprigs returned"
+        );
+        assert_eq!(sim.overseer.sprigs(), had);
+        assert_eq!(undo(&mut sim, &cfg), Refusal::NothingToUndo.message());
+    }
+
+    #[test]
+    fn dragging_draws_a_line_without_gaps() {
+        let w = 10;
+        assert_eq!(steps(11, 11, w), Vec::<u32>::new());
+        assert_eq!(steps(11, 14, w), [12, 13, 14]);
+        assert_eq!(steps(14, 11, w), [13, 12, 11]);
+        let bent = steps(11, 33, w);
+        assert_eq!(bent.last(), Some(&33));
+        let mut last = 11_u32;
+        for t in bent {
+            let (dx, dy) = ((t % w).abs_diff(last % w), (t / w).abs_diff(last / w));
+            assert_eq!(dx + dy, 1, "one straight step at a time");
+            last = t;
+        }
+
+        let (cfg, mut sim) = town();
+        let path = id(&cfg, "dirt_path");
+        let had = sim.overseer.sprigs();
+        let t = row(&mut sim, &cfg, path, 5);
+        let mut shop = Shop::default();
+        assert!(!shop.drawing());
+        shop.take(path, &sim, &cfg);
+        assert!(shop.drawing());
+        assert_eq!(shop.put(over(&sim, t), &mut sim, &cfg), None);
+        assert_eq!(shop.draw_to(over(&sim, t + 4), &mut sim, &cfg), None);
+        assert_eq!(sim.overseer.placed.len(), 5);
+        // Going back over it costs nothing and says nothing.
+        assert_eq!(shop.draw_to(over(&sim, t), &mut sim, &cfg), None);
+        assert_eq!(sim.overseer.sprigs(), had - 20);
+        shop.mouse(over(&sim, t), false, false, &mut sim, &cfg);
+        shop.draw_to(over(&sim, t) - vec2(0.0, 1.0), &mut sim, &cfg);
+        assert_eq!(sim.overseer.placed.len(), 5, "the button is up");
+        // A line can carry on from one that is there.
+        assert_eq!(shop.put(over(&sim, t), &mut sim, &cfg), None);
+        assert_eq!(shop.draw_to(over(&sim, t + 1), &mut sim, &cfg), None);
+        assert_eq!(sim.overseer.placed.len(), 5);
+        shop.mouse(over(&sim, t), false, false, &mut sim, &cfg);
+
+        // It can start where nothing can go: it begins at the first spot
+        // that will have it.
+        let blocked = (t - 8 * sim.world.width()..t)
+            .rev()
+            .find(|&x| {
+                sim.can_place(path, x, 0, None, &cfg).is_err()
+                    && sim.can_place(path, x + 1, 0, None, &cfg).is_ok()
+            })
+            .unwrap();
+        assert!(shop.put(over(&sim, blocked), &mut sim, &cfg).is_some());
+        assert_eq!(shop.draw_to(over(&sim, blocked + 1), &mut sim, &cfg), None);
+        assert_eq!(sim.overseer.placed.len(), 6);
+    }
+
+    #[test]
+    fn a_box_over_a_thing_never_leaves_the_screen() {
+        for screen in SIZES {
+            let l = Layout::new(screen, 2.0, false);
+            let size = vec2(200.0, 60.0);
+            let mid = screen * 0.5;
+            let at = above(mid, size, &l, screen);
+            assert_eq!(at + vec2(size.x * 0.5, size.y), mid);
+            for x in [-40.0, 3.0, screen.x - 3.0, screen.x + 90.0] {
+                for y in [-50.0, 10.0, screen.y + 300.0] {
+                    let at = above(vec2(x, y), size, &l, screen);
+                    assert!(at.x >= 0.0 && at.x + size.x <= screen.x, "{at}");
+                    assert!(at.y >= l.bar.h && at.y + size.y <= screen.y, "{at}");
+                }
+            }
+        }
+    }
+
+    /// Even a quick flick or tap, all between two frames, is drawn in full.
+    #[test]
+    fn a_quick_line_reaches_where_the_button_came_up() {
+        let (cfg, mut sim) = town();
+        let path = id(&cfg, "dirt_path");
+        let t = row(&mut sim, &cfg, path, 6);
+        let mut shop = Shop::default();
+        shop.take(path, &sim, &cfg);
+        shop.mouse(over(&sim, t), true, true, &mut sim, &cfg);
+        shop.mouse(over(&sim, t + 4), false, false, &mut sim, &cfg);
+        assert_eq!(sim.overseer.placed.len(), 5);
+        shop.mouse(over(&sim, t), false, false, &mut sim, &cfg);
+        shop.mouse(over(&sim, t + 5), true, false, &mut sim, &cfg);
+        assert_eq!(sim.overseer.placed.len(), 6, "a tap");
+        let below = over(&sim, t) + vec2(0.0, 1.0);
+        shop.mouse(below, false, true, &mut sim, &cfg);
+        assert_eq!(sim.overseer.placed.len(), 6, "pressed somewhere else");
+    }
+
+    #[test]
+    fn a_line_stops_when_the_sprigs_run_out() {
+        let (mut cfg, mut sim) = town();
+        let path = id(&cfg, "dirt_path");
+        cfg.catalog.things[0].price = sim.overseer.sprigs() / 3;
+        let t = row(&mut sim, &cfg, path, 6);
+        let mut shop = Shop::default();
+        shop.take(path, &sim, &cfg);
+        shop.put(over(&sim, t), &mut sim, &cfg);
+        let says = shop.draw_to(over(&sim, t + 5), &mut sim, &cfg);
+        assert_eq!(says.as_deref(), Some(Refusal::NotEnoughSprigs.message()));
+        assert_eq!(sim.overseer.placed.len(), 3);
+        assert_eq!(shop.draw_to(over(&sim, t), &mut sim, &cfg), None, "once");
+    }
+
+    #[test]
+    fn a_placed_thing_can_be_moved_or_taken_away() {
+        let (cfg, mut sim) = town();
+        let (lamp, had) = (id(&cfg, "lamp"), sim.overseer.sprigs());
+        let t = row(&mut sim, &cfg, lamp, 1);
+        let n = sim.place(lamp, t, 0, &cfg).unwrap();
+        let mut shop = Shop::default();
+        shop.pick(n);
+        assert_eq!(shop.picked(), Some(n));
+        shop.press(Press::Move, &mut sim, &cfg);
+        assert_eq!(shop.hand().and_then(|h| h.moving), Some(n));
+        assert!(sim.placed_at(t, &cfg).is_some(), "there until put down");
+        let to = row(&mut sim, &cfg, lamp, 1);
+        let aim = shop.aim(over(&sim, to), &mut sim, &cfg).unwrap();
+        assert_eq!(tag(&aim, &sim, &cfg), ["Lamp", "Moving is free"]);
+        assert_eq!(shop.put(over(&sim, to), &mut sim, &cfg), None);
+        assert_eq!(shop.hand(), None, "put down");
+        assert_eq!(sim.placed_at(to, &cfg).map(|p| p.id), Some(n));
+        assert_eq!(undo(&mut sim, &cfg), "Put the lamp back where it was");
+        shop.pick(n);
+        let says = shop.press(Press::TakeAway, &mut sim, &cfg);
+        let want = "Took away the lamp: 90 Sprigs returned";
+        assert_eq!(says.as_deref(), Some(want));
+        assert_eq!((shop.picked(), sim.overseer.sprigs()), (None, had));
+        assert_eq!(undo(&mut sim, &cfg), "Put back the lamp for 90 Sprigs");
+        let n = sim.overseer.placed[0].id;
+        sim.take_away(n, &cfg);
+        shop.pick(n);
+        shop.tidy(&sim);
+        assert_eq!(shop.picked(), None);
+    }
+
+    #[test]
+    fn esc_closes_one_thing_at_a_time() {
+        let (cfg, sim) = town();
+        let mut shop = Shop::default();
+        assert!(!shop.back(), "nothing to close");
+        shop.toggle();
+        shop.take(id(&cfg, "oak"), &sim, &cfg);
+        assert!(shop.hand().is_some());
+        assert!(shop.back());
+        assert_eq!((shop.hand(), shop.open), (None, false));
+        assert!(!shop.back());
+        shop.pick(4);
+        assert!(shop.back());
+        assert_eq!(shop.picked(), None);
+        shop.toggle();
+        assert!(shop.open && shop.back());
+        assert!(!shop.open);
+    }
+
+    #[test]
+    fn the_tag_and_the_bubble_fit() {
+        use Refusal::*;
+        for r in [
+            NotForSale,
+            NotEnoughSprigs,
+            OffTheMap,
+            Unseen,
+            Water,
+            Ground,
+            Field,
+            Wild,
+            Taken,
+            Dug,
+            Somebody,
+            CutsOff,
+            TownNeedsIt,
+            Crowded,
+            TooMany,
+        ] {
+            let lines = wrap(r.message(), TAG_CHARS);
+            assert!(lines.len() <= 3, "{r:?}: {lines:?}");
+            assert!(lines.iter().all(|l| l.len() <= TAG_CHARS), "{lines:?}");
+        }
+        for screen in SIZES {
+            let l = Layout::new(screen, 2.0, false);
+            for top in [Vec2::ZERO, screen, screen * 0.5, vec2(screen.x, 0.0)] {
+                let b = Bubble::new("Stepping stones".into(), top, &l, screen);
+                let r = b.rect;
+                assert!(r.x >= 0.0 && r.y >= l.bar.h && r.right() <= screen.x);
+                assert!(r.bottom() <= screen.y, "{screen} {top}");
+                assert!(!b.go.overlaps(&b.away));
+                assert_eq!(b.press(b.go.center()), Some(Press::Move));
+                assert_eq!(b.press(b.away.center()), Some(Press::TakeAway));
+                assert_eq!(b.press(r.point() + 1.0), Some(Press::Nothing));
+            }
+        }
+    }
+}

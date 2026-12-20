@@ -185,6 +185,7 @@ pub fn stands(
                 && world.terrain_at(i) == Terrain::Forest
                 && world.wood_at(i) > 0
                 && world.object_at(i).is_none()
+                && !world.decor_at(i)
                 && !world.cut_at(i);
             if !tree && !sapling {
                 continue;

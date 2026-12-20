@@ -1,0 +1,561 @@
+//! What the player placed, on screen: which picture each thing gets, how it
+//! joins its neighbors, its shadow and its light at night, and the thing in
+//! hand. Every picture sits on one sheet, so a busy town draws from a single
+//! texture.
+
+use std::collections::HashMap;
+
+use macroquad::prelude::*;
+use terrarium_core::time::Season;
+use terrarium_core::{SimConfig, SimState};
+
+use crate::art::decor::{self, Dress, E, Item, Light, N, S, W};
+use crate::art::sheet::{Sheet, Slot};
+use crate::camera::Camera;
+use crate::render::paint::TILE_PX;
+use crate::targeting;
+
+const SHEET_SIZE: i32 = 1024;
+const SHADOW: Color = Color::new(0.157, 0.243, 0.282, 0.2);
+const GOOD: Color = Color::new(0.557, 0.878, 0.478, 1.0);
+pub const BAD: Color = Color::new(0.941, 0.416, 0.353, 1.0);
+
+/// Something placed, ready to draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    /// The placed thing's id (0 for the one in hand).
+    pub id: u32,
+    pub item: Item,
+    /// The north-west tile it covers.
+    pub tile: u32,
+    pub turn: u8,
+    pub joins: u8,
+    /// The middle of its south edge, in tiles.
+    pub foot: Vec2,
+}
+
+impl Piece {
+    pub fn new(id: u32, item: Item, tile: u32, turn: u8, w: u32) -> Piece {
+        let (wide, deep) = item.size(turn);
+        let at = vec2((tile % w) as f32, (tile / w) as f32);
+        Piece {
+            id,
+            item,
+            tile,
+            turn,
+            joins: 0,
+            foot: at + vec2(wide as f32 * 0.5, deep as f32),
+        }
+    }
+}
+
+/// Everything placed, in the order it was, except `hidden` (the thing being
+/// moved). `hand` (an item, tile, and turn) joins in as if it were there, so
+/// its neighbors reach out to it; it comes last, with id 0.
+pub fn pieces(
+    sim: &SimState,
+    cfg: &SimConfig,
+    hidden: Option<u32>,
+    hand: Option<(u16, u32, u8)>,
+) -> Vec<Piece> {
+    let w = sim.world.width();
+    let mut out: Vec<Piece> = sim
+        .overseer
+        .placed
+        .iter()
+        .filter(|p| Some(p.id) != hidden && cfg.catalog.thing(p.item).is_some())
+        .filter_map(|p| Some(Piece::new(p.id, Item::of(p.item)?, p.tile, p.turn, w)))
+        .collect();
+    out.extend(hand.and_then(|(item, tile, turn)| {
+        let item = Item::of(item)?;
+        Some(Piece::new(0, item, tile, turn, w))
+    }));
+    let joining = out.iter().filter(|p| p.item.joins());
+    let on: HashMap<u32, Item> = joining.map(|p| (p.tile, p.item)).collect();
+    for p in out.iter_mut().filter(|p| p.item.joins()) {
+        let x = p.tile % w;
+        // Nothing goes on across a ledge nobody can step over.
+        let meets = |t: Option<u32>| {
+            t.is_some_and(|t| {
+                on.get(&t).is_some_and(|&o| p.item.meets(o))
+                    && sim.world.step_ok(p.tile as usize, t as usize)
+            })
+        };
+        let sides = [
+            (N, p.tile.checked_sub(w)),
+            (E, (x + 1 < w).then(|| p.tile + 1)),
+            (S, Some(p.tile + w)),
+            (W, (x > 0).then(|| p.tile - 1)),
+        ];
+        let met = sides.into_iter().filter(|&(_, t)| meets(t));
+        p.joins = met.map(|(side, _)| side).sum();
+    }
+    out
+}
+
+/// A picture on the sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Placed(Item, u8, u8),
+    /// As its card in the shop shows it.
+    Card(Item),
+}
+
+#[derive(Clone, Debug, Default)]
+struct Extra {
+    foot: (i32, i32),
+    lights: Vec<Light>,
+}
+
+/// Where on the screen the picture of `p` goes: `foot` is the texel of the
+/// last row of its footprint, `size` the picture in texels.
+fn on_screen(p: &Piece, foot: (i32, i32), size: Vec2, cam: &Camera, screen: Vec2) -> Rect {
+    let foot = vec2(foot.0 as f32, foot.1 as f32 + 1.0);
+    let t = TILE_PX as f32;
+    // Both corners land on whole pixels, so neighbors share an edge.
+    let a = p.foot - foot / t;
+    let b = cam.world_to_screen(a + size / t, screen).round();
+    let a = cam.world_to_screen(a, screen).round();
+    Rect::new(a.x, a.y, b.x - a.x, b.y - a.y)
+}
+
+pub struct DecorSprites {
+    season: Option<Season>,
+    sheet: Sheet<Key>,
+    extra: HashMap<Key, Extra>,
+    texture: Option<Texture2D>,
+}
+
+impl Default for DecorSprites {
+    fn default() -> Self {
+        DecorSprites {
+            season: None,
+            sheet: Sheet::new(SHEET_SIZE, SHEET_SIZE),
+            extra: HashMap::new(),
+            texture: None,
+        }
+    }
+}
+
+impl DecorSprites {
+    /// Put every picture `pieces` and the `cards` need on the sheet.
+    pub fn prepare(&mut self, season: Season, pieces: &[Piece], cards: &[Item]) {
+        if self.season != Some(season) {
+            self.sheet = Sheet::new(SHEET_SIZE, SHEET_SIZE);
+            self.extra.clear();
+            self.season = Some(season);
+        }
+        for p in pieces {
+            let key = Key::Placed(p.item, p.turn, p.joins);
+            if self.extra.contains_key(&key) {
+                continue;
+            }
+            let dress = Dress {
+                turn: p.turn,
+                joins: p.joins,
+                ..Dress::new(season)
+            };
+            let a = decor::bake(p.item, dress);
+            let c = &a.canvas;
+            self.sheet
+                .insert_with(key, c.w, c.h, |s, x, y| s.draw(c, x, y));
+            let extra = Extra {
+                foot: a.foot,
+                lights: a.lights,
+            };
+            self.extra.insert(key, extra);
+        }
+        for &item in cards {
+            let key = Key::Card(item);
+            if self.sheet.get(&key).is_none() {
+                let c = decor::card(item, season);
+                self.sheet
+                    .insert_with(key, c.w, c.h, |s, x, y| s.draw(&c, x, y));
+            }
+        }
+    }
+
+    /// Send new pictures to the GPU.
+    pub fn upload(&mut self) {
+        if !self.sheet.take_dirty() {
+            return;
+        }
+        let c = self.sheet.canvas();
+        let bytes = c.rgba();
+        match &self.texture {
+            Some(t) => t.update_from_bytes(c.w as u32, c.h as u32, &bytes),
+            None => {
+                let t = Texture2D::from_rgba8(c.w as u16, c.h as u16, &bytes);
+                t.set_filter(FilterMode::Nearest);
+                self.texture = Some(t);
+            }
+        }
+    }
+
+    fn blit(&self, slot: Slot, r: Rect, tint: Color) {
+        let Some(tex) = &self.texture else {
+            return;
+        };
+        draw_texture_ex(
+            tex,
+            r.x,
+            r.y,
+            tint,
+            DrawTextureParams {
+                dest_size: Some(r.size()),
+                source: Some(source(slot)),
+                ..Default::default()
+            },
+        );
+    }
+
+    pub fn draw(&self, p: &Piece, tint: Color, cam: &Camera, screen: Vec2) {
+        let key = Key::Placed(p.item, p.turn, p.joins);
+        let (Some(slot), Some(extra)) = (self.sheet.get(&key), self.extra.get(&key)) else {
+            return;
+        };
+        let size = vec2(slot.w as f32, slot.h as f32);
+        self.blit(slot, on_screen(p, extra.foot, size, cam, screen), tint);
+    }
+
+    /// The middle of the top of the picture of `p`, in tiles.
+    pub fn top(&self, p: &Piece) -> Vec2 {
+        let key = Key::Placed(p.item, p.turn, p.joins);
+        let up = self.extra.get(&key).map_or(0, |e| e.foot.1 + 1);
+        p.foot - vec2(0.0, up as f32 / TILE_PX as f32)
+    }
+
+    /// The thing in hand where it would go, over the tiles it would cover.
+    pub fn draw_ghost(&self, p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
+        draw_ground(p, ok, cam, screen);
+        let tint = if ok { GOOD } else { BAD };
+        let ink = |c: f32| 0.7 + 0.3 * c;
+        let tint = Color::new(ink(tint.r), ink(tint.g), ink(tint.b), 0.8);
+        self.draw(p, tint, cam, screen);
+    }
+
+    /// The item's picture on its card, its top-left corner at `at`.
+    pub fn draw_card(&self, item: Item, at: Vec2, unit: f32, tint: Color) {
+        if let Some(slot) = self.sheet.get(&Key::Card(item)) {
+            let size = vec2(slot.w as f32, slot.h as f32) * unit;
+            self.blit(slot, Rect::new(at.x, at.y, size.x, size.y), tint);
+        }
+    }
+
+    /// The lights `p` gives off: where, in tiles, and how far they reach.
+    pub fn lights(&self, p: &Piece) -> Vec<(Vec2, f32)> {
+        let key = Key::Placed(p.item, p.turn, p.joins);
+        let Some(extra) = self.extra.get(&key) else {
+            return Vec::new();
+        };
+        let (t, (fx, fy)) = (TILE_PX as f32, extra.foot);
+        let at = |x: i32, y: i32| p.foot + vec2((x - fx) as f32, (y - fy) as f32) / t;
+        let lights = extra.lights.iter();
+        lights.map(|&(x, y, r)| (at(x, y), r as f32 / t)).collect()
+    }
+}
+
+/// The texels of `slot`, a hair inside its edges: where the edge of a
+/// picture falls on the middle of a pixel, the next texel over must not show.
+fn source(slot: Slot) -> Rect {
+    let hair = 0.02;
+    Rect::new(
+        slot.x as f32 + hair,
+        slot.y as f32 + hair,
+        slot.w as f32 - 2.0 * hair,
+        slot.h as f32 - 2.0 * hair,
+    )
+}
+
+/// The shadow of a piece of fence or hedge: one strip that runs on from
+/// piece to piece. Left, top, right, and bottom, in texels from its foot.
+fn strip(joins: u8) -> [f32; 4] {
+    let (west, east) = (joins & W != 0, joins & E != 0);
+    let left = if west { -8.0 } else { -3.0 };
+    let right = if east { 8.0 } else { 5.0 };
+    [left, -4.0, right, 1.0]
+}
+
+/// The soft shadow under whatever stands, drawn before anything that does.
+pub fn draw_shadow(p: &Piece, cam: &Camera, screen: Vec2) {
+    let t = TILE_PX as f32;
+    if p.item.joins() {
+        let [x0, y0, x1, y1] = strip(p.joins);
+        let at = |x: f32, y: f32| cam.world_to_screen(p.foot + vec2(x, y) / t, screen).round();
+        let (a, b) = (at(x0, y0), at(x1, y1));
+        draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, SHADOW);
+        return;
+    }
+    let unit = cam.scale / t;
+    let (wide, _) = p.item.size(p.turn);
+    let c = cam.world_to_screen(p.foot, screen) + vec2(2.0, -3.0) * unit;
+    let half = (wide as f32 * 8.0 - 1.0).min(14.0) * unit;
+    draw_ellipse(c.x, c.y, half, 3.0 * unit, 0.0, SHADOW);
+}
+
+/// Whether any of `p` can be seen between `min` and `max` (in tiles).
+pub fn in_view(p: &Piece, min: Vec2, max: Vec2) -> bool {
+    p.foot.x + 2.0 >= min.x
+        && p.foot.x - 2.0 <= max.x
+        && p.foot.y >= min.y
+        && p.foot.y - 4.0 <= max.y
+}
+
+/// The placed thing a click at `at` (in tiles) means: what is on that tile,
+/// or else the nearest one to the south whose picture reaches up that far.
+pub fn pick(sim: &SimState, cfg: &SimConfig, at: Vec2) -> Option<u32> {
+    let (w, h) = (sim.world.width(), sim.world.height());
+    let tile = targeting::tile_at(at, w, h)?;
+    if let Some(p) = sim.placed_at(tile, cfg) {
+        return Some(p.id);
+    }
+    // No picture is more than three tiles tall.
+    let south = (1..=3).map(|d| tile + d * w).filter(|&t| t < w * h);
+    south.into_iter().find_map(|t| {
+        let p = sim.placed_at(t, cfg)?;
+        let item = Item::of(p.item).filter(|i| !i.flat())?;
+        let foot = Piece::new(p.id, item, p.tile, p.turn, w).foot;
+        let dress = Dress {
+            turn: p.turn,
+            ..Dress::new(Season::Summer)
+        };
+        let a = decor::bake(item, dress);
+        let up = (foot.y - at.y) * TILE_PX as f32;
+        (up <= a.foot.1 as f32 + 1.0).then_some(p.id)
+    })
+}
+
+/// The tiles under `p`, tinted to show whether it can go there.
+fn draw_ground(p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
+    let (wide, deep) = p.item.size(p.turn);
+    let size = vec2(wide as f32, deep as f32);
+    let a = cam.world_to_screen(p.foot - vec2(size.x * 0.5, size.y), screen);
+    let tint = if ok { GOOD } else { BAD };
+    let (w, h) = (size.x * cam.scale, size.y * cam.scale);
+    draw_rectangle(a.x, a.y, w, h, Color { a: 0.45, ..tint });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use terrarium_core::overseer::Placed;
+
+    /// A town with a full wallet, and everything for sale.
+    #[test]
+    fn a_picture_shows_none_of_its_neighbors_on_the_sheet() {
+        let (x, y, w, h) = (32, 64, 16, 24);
+        let r = source(Slot { x, y, w, h });
+        assert!(r.x > 32.0 && r.y > 64.0 && r.right() < 48.0 && r.bottom() < 88.0);
+        assert!(r.w > 15.9 && r.h > 23.9);
+    }
+
+    #[test]
+    fn the_shadow_of_a_fence_runs_on_from_piece_to_piece() {
+        let t = TILE_PX as f32;
+        let [.., right, bottom] = strip(E);
+        let [left, top, ..] = strip(W);
+        assert_eq!(right, left + t, "no gap and no overlap");
+        assert_eq!(strip(E | W), [left, top, right, bottom]);
+        // An end stops about where its post does.
+        assert!(strip(W)[2] < right && strip(E)[0] > left);
+        // Up and down, each post has its own.
+        let [x0, y0, x1, y1] = strip(N | S);
+        assert!(x1 - x0 < t * 0.6 && y1 - y0 < t);
+    }
+
+    #[test]
+    fn the_top_of_a_picture_is_its_own() {
+        let mut d = DecorSprites::default();
+        let [path, lamp] = [1, 8].map(|id| {
+            let p = Piece::new(0, Item::of(id).unwrap(), 4050, 0, 100);
+            d.prepare(Season::Summer, &[p], &[]);
+            p.foot.y - d.top(&p).y
+        });
+        assert_eq!(path, 1.0);
+        assert!((1.75..3.0).contains(&lamp), "{lamp}");
+    }
+
+    /// Tiles of a path side by side meet on the same pixel at every zoom:
+    /// no line of ground shows between them.
+    #[test]
+    fn neighbors_meet_without_a_gap() {
+        let screen = vec2(1919.0, 1080.0);
+        let size = vec2(16.0, 16.0);
+        for k in 0..400 {
+            let k = k as f32;
+            let at = vec2(50.0 + k * 0.013, 40.0 + k * 0.029);
+            let cam = Camera::new(at, 8.0 + k * 0.17);
+            let [a, east, south] = [0, 1, 100].map(|d| {
+                let p = Piece::new(0, Item::of(1).unwrap(), 4050 + d, 0, 100);
+                on_screen(&p, (8, 15), size, &cam, screen)
+            });
+            assert_eq!(a.right(), east.x, "scale {}", cam.scale);
+            assert_eq!(a.bottom(), south.y, "scale {}", cam.scale);
+            assert!((a.w - cam.scale).abs() <= 1.0);
+        }
+    }
+
+    fn town() -> (SimConfig, SimState) {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        sim.overseer.grant(90_000, &cfg.economy);
+        sim.overseer.owned = cfg.catalog.things.iter().map(|t| t.id).collect();
+        (cfg, sim)
+    }
+
+    /// The first of `n` tiles in a row where `item` can go.
+    fn row(sim: &mut SimState, cfg: &SimConfig, item: u16, n: u32) -> u32 {
+        let (camp, w) = (sim.camp.tile, sim.world.width());
+        (0..40 * w)
+            .map(|k| camp - 20 * w + k)
+            .find(|&t| (0..n).all(|d| sim.can_place(item, t + d, 0, None, cfg).is_ok()))
+            .unwrap()
+    }
+
+    fn id(cfg: &SimConfig, key: &str) -> u16 {
+        cfg.catalog.things.iter().find(|t| t.key == key).unwrap().id
+    }
+
+    #[test]
+    fn paths_reach_out_to_their_neighbors_and_to_the_one_in_hand() {
+        let (cfg, mut sim) = town();
+        let (dirt, brick) = (id(&cfg, "dirt_path"), id(&cfg, "brick_path"));
+        let t = row(&mut sim, &cfg, dirt, 3);
+        let a = sim.place(dirt, t, 0, &cfg).unwrap();
+        sim.place(brick, t + 1, 0, &cfg).unwrap();
+        let joins = |v: &[Piece]| v.iter().map(|p| p.joins).collect::<Vec<_>>();
+        assert_eq!(joins(&pieces(&sim, &cfg, None, None)), [E, W]);
+        let with = pieces(&sim, &cfg, None, Some((dirt, t + 2, 0)));
+        assert_eq!(joins(&with), [E, W | E, W]);
+        assert_eq!((with[2].id, with[2].tile), (0, t + 2));
+        let moving = pieces(&sim, &cfg, Some(a), None);
+        assert_eq!(joins(&moving), [0], "the one being moved is not there");
+    }
+
+    /// Where nobody can step from one to the other, a path does not go on.
+    #[test]
+    fn paths_do_not_reach_across_a_ledge() {
+        let (cfg, mut sim) = town();
+        let w = sim.world.width();
+        let camp = sim.camp.tile;
+        let ledge = (0..60 * 60)
+            .map(|k| camp - 30 * w - 30 + k / 60 * w + k % 60)
+            .find(|&t| {
+                let (a, b) = (t as usize, t as usize + 1);
+                sim.world.level_at(a) != sim.world.level_at(b)
+                    && [t, t + 1]
+                        .iter()
+                        .all(|&t| sim.can_place(1, t, 0, None, &cfg).is_ok())
+            });
+        let t = ledge.expect("a ledge with room on both sides");
+        sim.place(1, t, 0, &cfg).unwrap();
+        sim.place(1, t + 1, 0, &cfg).unwrap();
+        let joins: Vec<u8> = pieces(&sim, &cfg, None, None)
+            .iter()
+            .map(|p| p.joins)
+            .collect();
+        assert_eq!(joins, [0, 0]);
+    }
+
+    #[test]
+    fn a_thing_stands_on_the_middle_of_its_south_edge() {
+        let (cfg, mut sim) = town();
+        let table = id(&cfg, "picnic_table");
+        let t = row(&mut sim, &cfg, table, 1);
+        sim.place(table, t, 0, &cfg).unwrap();
+        let w = sim.world.width();
+        let (x, y) = ((t % w) as f32, (t / w) as f32);
+        let p = pieces(&sim, &cfg, None, None)[0];
+        let want = (Item::PicnicTable, vec2(x + 1.0, y + 2.0));
+        assert_eq!((p.item, p.foot), want);
+    }
+
+    #[test]
+    fn a_click_picks_what_is_under_it_and_the_tops_of_tall_things() {
+        let (cfg, mut sim) = town();
+        let (lamp, path) = (id(&cfg, "lamp"), id(&cfg, "dirt_path"));
+        let w = sim.world.width();
+        let t = row(&mut sim, &cfg, lamp, 1);
+        let n = sim.place(lamp, t, 0, &cfg).unwrap();
+        let at = vec2((t % w) as f32 + 0.5, (t / w) as f32 + 0.5);
+        assert_eq!(pick(&sim, &cfg, at), Some(n));
+        assert_eq!(pick(&sim, &cfg, at - vec2(0.0, 1.0)), Some(n), "its top");
+        assert_eq!(pick(&sim, &cfg, at + vec2(0.0, 1.0)), None);
+        assert_eq!(pick(&sim, &cfg, at - vec2(0.0, 4.0)), None);
+        assert_eq!(pick(&sim, &cfg, vec2(-3.0, -3.0)), None);
+        sim.take_away(n, &cfg);
+        let p = sim.place(path, t, 0, &cfg).unwrap();
+        assert_eq!(pick(&sim, &cfg, at), Some(p));
+        assert_eq!(pick(&sim, &cfg, at - vec2(0.0, 1.0)), None, "lies flat");
+    }
+
+    #[test]
+    fn everything_for_sale_fits_on_the_sheet_in_every_season() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut all = Vec::new();
+        for item in cfg.catalog.things.iter().filter_map(|t| Item::of(t.id)) {
+            let joins = if item.joins() { 16 } else { 1 };
+            for turn in 0..item.turns() {
+                all.extend((0..joins).map(|joins| Piece {
+                    joins,
+                    ..Piece::new(1, item, 0, turn, 10)
+                }));
+            }
+        }
+        assert!(all.len() > 120, "{}", all.len());
+        let cards: Vec<Item> = all.iter().map(|p| p.item).collect();
+        for season in crate::art::kit::SEASONS {
+            let mut d = DecorSprites::default();
+            d.prepare(season, &all, &cards);
+            let there = |p: &Piece| d.sheet.get(&Key::Placed(p.item, p.turn, p.joins));
+            assert!(all.iter().all(|p| there(p).is_some()), "{season:?}");
+            assert!(cards.iter().all(|&i| d.sheet.get(&Key::Card(i)).is_some()));
+        }
+    }
+
+    #[test]
+    fn lamps_shine_and_benches_do_not() {
+        let mut d = DecorSprites::default();
+        let at = |item| Piece::new(1, item, 5, 0, 100);
+        d.prepare(Season::Summer, &[at(Item::Lamp), at(Item::Bench)], &[]);
+        assert!(d.lights(&at(Item::Bench)).is_empty());
+        let (p, reach) = d.lights(&at(Item::Lamp))[0];
+        assert!(p.y < 0.5 && p.y > -2.5 && reach > 1.0, "{p:?} {reach}");
+    }
+
+    /// Going over a thousand placed things takes a small part of a frame
+    /// (16.7 ms).
+    #[test]
+    fn a_thousand_things_are_ready_in_a_fraction_of_a_frame() {
+        let (cfg, mut sim) = town();
+        let keys = ["dirt_path", "hedge", "oak", "gravel_path"];
+        let w = sim.world.width();
+        let corner = sim.camp.tile - 20 * w - 20;
+        sim.overseer.placed = (0..1_000)
+            .map(|k| Placed {
+                id: k + 1,
+                item: id(&cfg, keys[k as usize / 7 % 4]),
+                tile: corner + k / 40 * w + k % 40,
+                turn: 0,
+                paid: 4,
+            })
+            .collect();
+        let best = (0..20)
+            .map(|_| {
+                let t0 = Instant::now();
+                assert_eq!(pieces(&sim, &cfg, None, None).len(), 1_000);
+                t0.elapsed()
+            })
+            .min()
+            .unwrap();
+        // Debug builds are many times slower.
+        let limit = if cfg!(debug_assertions) {
+            20_000
+        } else {
+            1_000
+        };
+        assert!(best.as_micros() < limit, "{best:?}");
+    }
+}

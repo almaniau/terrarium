@@ -307,6 +307,16 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
             lines.push(format!("{} pay {times}", cfg.finds.def(best).plural));
         }
     }
+    let things = sim.specials(cfg);
+    let names = things.iter().filter_map(|&id| cfg.catalog.thing(id));
+    let names: Vec<&str> = names.map(|t| t.name.as_str()).collect();
+    if let [first @ .., last] = &names[..] {
+        lines.push(if first.is_empty() {
+            format!("Shop: {last}")
+        } else {
+            format!("Shop: {}, and {last}", first.join(", "))
+        });
+    }
     lines.push(format!(
         "A gift of {} {} is waiting",
         cfg.economy.gift, cfg.economy.name
@@ -935,6 +945,27 @@ mod tests {
         );
         assert_eq!(lines.last().unwrap(), "A gift of 40 Sprigs is waiting");
         assert_eq!(daily_card_lines(&sim, &cfg), lines, "the same all day");
+    }
+
+    #[test]
+    fn the_daily_card_names_todays_specials() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..8 {
+            let lines = daily_card_lines(&sim, &cfg);
+            let line = lines.iter().find(|l| l.starts_with("Shop: "));
+            let line = line.unwrap_or_else(|| panic!("{lines:?}"));
+            for id in sim.specials(&cfg) {
+                assert!(line.contains(&cfg.catalog.thing(id).unwrap().name));
+            }
+            assert!(line.chars().count() <= 51, "{line}");
+            seen.insert(line.clone());
+            for _ in 0..cfg.time.ticks_per_day {
+                sim.step(&cfg);
+            }
+        }
+        assert!(seen.len() >= 8, "they change every day");
     }
 
     #[test]

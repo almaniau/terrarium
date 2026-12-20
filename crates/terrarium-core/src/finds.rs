@@ -225,6 +225,12 @@ impl Finds {
         &self.plantings
     }
 
+    /// The treasure or a planting is in the ground here.
+    pub fn dug_at(&self, tile: u32) -> bool {
+        self.treasure.is_some_and(|t| t.tile == tile)
+            || self.plantings.iter().any(|p| p.tile == tile)
+    }
+
     fn taken(&self, tile: u32) -> bool {
         self.items.iter().any(|f| f.tile == tile)
             || self.treasure.is_some_and(|t| t.tile == tile)
@@ -245,7 +251,10 @@ pub fn land_at(world: &World, tile: usize) -> Option<Land> {
 
 /// Land the villagers know with nothing standing on it.
 fn open(world: &World, tile: usize) -> bool {
-    world.is_known(tile) && land_at(world, tile).is_some() && world.object_at(tile).is_none()
+    world.is_known(tile)
+        && land_at(world, tile).is_some()
+        && world.object_at(tile).is_none()
+        && !world.decor_at(tile)
 }
 
 /// Open land in plain sight: no tree or roof beside it, or just south of it,

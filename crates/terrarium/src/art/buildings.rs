@@ -28,7 +28,7 @@ pub struct BuildingArt {
 const WALL: Rgb = hex(0xf2deb6);
 const WALL_SHADE: Rgb = hex(0xd9bf92);
 const WALL_LINE: Rgb = hex(0xe0c79c);
-const ROOF: [Rgb; 5] = [
+pub(super) const ROOF: [Rgb; 5] = [
     hex(0xf29478),
     hex(0xd9664e),
     hex(0xb44c44),
@@ -36,12 +36,12 @@ const ROOF: [Rgb; 5] = [
     hex(0x6e2c36),
 ];
 const DOOR: [Rgb; 2] = [hex(0x4f9a94), hex(0x37706c)];
-const BRASS: Rgb = hex(0xf0c060);
-const GLASS: Rgb = hex(0x8fd0e8);
-const GLINT: Rgb = hex(0xd8f2fa);
+pub(super) const BRASS: Rgb = hex(0xf0c060);
+pub(super) const GLASS: Rgb = hex(0x8fd0e8);
+pub(super) const GLINT: Rgb = hex(0xd8f2fa);
 const FRAME: Rgb = hex(0xe8d6b4);
-const STONE: [Rgb; 4] = [hex(0xc4bab0), hex(0xa49a90), hex(0x857a72), hex(0x6a5e5a)];
-const WOOD: [Rgb; 3] = [hex(0xc8935e), hex(0xa36d44), hex(0x7c4f34)];
+pub(super) const STONE: [Rgb; 4] = [hex(0xc4bab0), hex(0xa49a90), hex(0x857a72), hex(0x6a5e5a)];
+pub(super) const WOOD: [Rgb; 3] = [hex(0xc8935e), hex(0xa36d44), hex(0x7c4f34)];
 const LEAF: Rgb = hex(0x5a9a52);
 const PINK: Rgb = hex(0xf4a0b8);
 const GOLD: Rgb = hex(0xf6c64a);
@@ -50,7 +50,7 @@ const BARN: [Rgb; 3] = [hex(0xd0604a), hex(0xae4a3c), hex(0x8a3834)];
 const TRIM: Rgb = hex(0xe6d8c0);
 const SLATE: [Rgb; 3] = [hex(0x8c7480), hex(0x6c5664), hex(0x54404e)];
 const HAY: [Rgb; 2] = [hex(0xf2cf6c), hex(0xc99a3e)];
-const WATER: [Rgb; 2] = [hex(0x4f8cc8), hex(0x73b4dc)];
+pub(super) const WATER: [Rgb; 2] = [hex(0x4f8cc8), hex(0x73b4dc)];
 const SNOW: Rgb = hex(0xf4f8fc);
 const SNOW_SHADE: Rgb = hex(0xd4e0ee);
 const FLAME: [Rgb; 3] = [hex(0xe8552e), hex(0xf6a032), hex(0xffe08a)];
@@ -78,7 +78,13 @@ fn outline(c: &mut Canvas) {
     }
 }
 
-fn line(c: &mut Canvas, (x0, y0): (i32, i32), (x1, y1): (i32, i32), thick: i32, col: Rgb) {
+pub(super) fn line(
+    c: &mut Canvas,
+    (x0, y0): (i32, i32),
+    (x1, y1): (i32, i32),
+    thick: i32,
+    col: Rgb,
+) {
     let n = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
     for i in 0..=n {
         let x = x0 + (x1 - x0) * i / n;
@@ -89,7 +95,15 @@ fn line(c: &mut Canvas, (x0, y0): (i32, i32), (x1, y1): (i32, i32), thick: i32, 
 
 /// A gable roof from row `top` to `bot`, `x0..x1` wide at the eaves and
 /// `ridge` wide at the top, shingled in rows of 3 and lit on the left.
-fn gable(c: &mut Canvas, top: i32, bot: i32, x0: i32, x1: i32, ridge: i32, ramp: &[Rgb; 5]) {
+pub(super) fn gable(
+    c: &mut Canvas,
+    top: i32,
+    bot: i32,
+    x0: i32,
+    x1: i32,
+    ridge: i32,
+    ramp: &[Rgb; 5],
+) {
     let mid = (x0 + x1) as f32 / 2.0;
     for y in top..=bot {
         let k = (y - top) as f32 / (bot - top).max(1) as f32;

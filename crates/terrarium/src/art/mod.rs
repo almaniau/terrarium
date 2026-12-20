@@ -9,6 +9,8 @@ pub mod atlas;
 pub mod book;
 pub mod buildings;
 pub mod canvas;
+pub mod decor;
+pub mod decor_sample;
 pub mod kit;
 pub mod preview;
 pub mod props;

@@ -39,6 +39,14 @@ pub struct World {
     /// the sim from its buildings; not saved or hashed.
     #[serde(skip)]
     structure: Vec<bool>,
+    /// What the player put on each tile: nothing, something that lies flat,
+    /// or something that stands. Set by the sim from what is placed; not
+    /// saved or hashed.
+    #[serde(skip)]
+    decor: Vec<Decor>,
+    /// Tiles something placed is on.
+    #[serde(skip)]
+    decorated: u32,
     /// Bumped whenever a tile opens or closes to walking, so cached paths
     /// are dropped. Not saved or hashed.
     #[serde(skip)]
@@ -62,6 +70,14 @@ pub struct World {
     /// beside the sim from v10.
     #[serde(skip)]
     known: Vec<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Decor {
+    #[default]
+    None,
+    Flat,
+    Stands,
 }
 
 /// Gatherable things a villager searches for.
@@ -117,6 +133,8 @@ impl World {
             avail: Vec::new(),
             passage: Passage::default(),
             structure: Vec::new(),
+            decor: Vec::new(),
+            decorated: 0,
             passage_rev: 0,
             known_rev: 0,
             passage_dirty: false,
@@ -159,6 +177,8 @@ impl World {
             )));
         }
         self.structure = vec![false; n];
+        self.decor = vec![Decor::None; n];
+        self.decorated = 0;
         self.passage = passage::compute(self);
         self.passage_dirty = false;
         self.woods_changed.clear();
@@ -550,7 +570,7 @@ impl World {
         true
     }
 
-    fn touch(&mut self, idx: usize) {
+    pub(crate) fn touch(&mut self, idx: usize) {
         let c = self.chunk_of(idx);
         self.chunk_rev[c] = self.chunk_rev[c].wrapping_add(1);
     }
@@ -625,7 +645,8 @@ impl World {
 
     /// What stands on the tile and blocks it, if anything.
     pub fn object_at(&self, idx: usize) -> Option<Object> {
-        if self.structure.get(idx).copied().unwrap_or(false) {
+        let stands = self.decor.get(idx) == Some(&Decor::Stands);
+        if stands || self.structure.get(idx).copied().unwrap_or(false) {
             return Some(Object::Structure);
         }
         if self.tree_at(idx) {
@@ -646,6 +667,46 @@ impl World {
             self.structure[idx] = on;
             self.passage_rev = self.passage_rev.wrapping_add(1);
         }
+    }
+
+    /// Mark what the player put on a tile: nothing, something flat
+    /// (`Some(true)`), or something that stands.
+    pub(crate) fn set_decor(&mut self, idx: usize, flat: Option<bool>) {
+        let new = match flat {
+            None => Decor::None,
+            Some(true) => Decor::Flat,
+            Some(false) => Decor::Stands,
+        };
+        let old = std::mem::replace(&mut self.decor[idx], new);
+        self.decorated += u32::from(new != Decor::None);
+        self.decorated -= u32::from(old != Decor::None);
+        if (old == Decor::Stands) != (new == Decor::Stands) {
+            self.passage_rev = self.passage_rev.wrapping_add(1);
+        }
+    }
+
+    /// Something the player placed is on the tile.
+    pub fn decor_at(&self, idx: usize) -> bool {
+        self.decor.get(idx).is_some_and(|&d| d != Decor::None)
+    }
+
+    /// The player has placed something somewhere.
+    pub(crate) fn is_decorated(&self) -> bool {
+        self.decorated > 0
+    }
+
+    /// Try something out until `end_trial`. Everything must be put back by
+    /// then, and no ways looked up meanwhile: then all that was remembered
+    /// about the world still holds.
+    pub(crate) fn begin_trial(&mut self) -> u64 {
+        // The town looks for sites as it will once the thing is there.
+        self.decorated += 1;
+        self.passage_rev
+    }
+
+    pub(crate) fn end_trial(&mut self, before: u64) {
+        self.passage_rev = before;
+        self.decorated -= 1;
     }
 
     /// Bumped whenever a tile opens or closes to walking.

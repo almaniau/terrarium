@@ -1,0 +1,577 @@
+//! Putting things from the shop into the world, moving them, taking them
+//! away, and undoing it.
+//!
+//! Each of these is an input from the player, applied and paid at once. A
+//! thing's `tile` is the north-west corner of what it stands on. What lies
+//! flat only keeps the town from building, farming, or growing there; what
+//! stands also blocks the way.
+
+use crate::camp::{self, BuildingKind, chebyshev};
+use crate::catalog::Thing;
+use crate::config::SimConfig;
+use crate::overseer::{Edit, Placed};
+use crate::passage::Object;
+use crate::path::{self, Reach, beside, passable};
+use crate::sim::SimState;
+use crate::terrain::{Resource, Terrain};
+use crate::world::World;
+
+/// Why a thing cannot go somewhere, or an edit cannot be undone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    NotForSale,
+    NotEnoughSprigs,
+    OffTheMap,
+    Unseen,
+    Water,
+    /// Hills, rock, or the end of a ramp or bridge, or not all on one level.
+    Ground,
+    Field,
+    /// A tree, a bush, or a rock.
+    Wild,
+    /// A building, the fire, or another placed thing.
+    Taken,
+    /// The day's treasure, or a planting.
+    Dug,
+    Somebody,
+    CutsOff,
+    TownNeedsIt,
+    Crowded,
+    TooMany,
+    NothingToUndo,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Refusal::NotForSale => "That is not for sale today",
+            Refusal::NotEnoughSprigs => "You have not saved up enough for that",
+            Refusal::OffTheMap => "That is beyond the edge of the world",
+            Refusal::Unseen => "Nobody has seen that land yet",
+            Refusal::Water => "That would get wet",
+            Refusal::Ground => "It needs level, open ground",
+            Refusal::Field => "Food grows there",
+            Refusal::Wild => "Something grows or lies there",
+            Refusal::Taken => "Something is in the way",
+            Refusal::Dug => "Something is buried there",
+            Refusal::Somebody => "Somebody is standing there",
+            Refusal::CutsOff => "That would block somebody's way",
+            Refusal::TownNeedsIt => "The town needs that spot to grow",
+            Refusal::Crowded => "There is no room for more around here",
+            Refusal::TooMany => "The world is full of things already",
+            Refusal::NothingToUndo => "There is nothing to undo",
+        }
+    }
+}
+
+/// What `undo` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Undone {
+    /// Taken away again, and this much paid back.
+    Placed {
+        item: u16,
+        back: u32,
+    },
+    Moved {
+        item: u16,
+    },
+    /// Put back, and this much paid again.
+    Removed {
+        item: u16,
+        cost: u32,
+    },
+}
+
+/// What the town builds.
+const KINDS: [BuildingKind; 4] = [
+    BuildingKind::Hut,
+    BuildingKind::Farm,
+    BuildingKind::Storehouse,
+    BuildingKind::Well,
+];
+
+/// How far around a spot `most_near` counts.
+const NEAR: u32 = 16;
+
+/// The tiles `thing` covers with its north-west corner on `tile`, or None
+/// where it would reach over the edge of the map.
+fn tiles_of(world: &World, thing: &Thing, tile: u32, turn: u8) -> Option<Vec<u32>> {
+    if tile as usize >= world.len() {
+        return None;
+    }
+    let (x, y) = world.xy(tile as usize);
+    let (w, d) = thing.size(turn);
+    if x + w > world.width() || y + d > world.height() {
+        return None;
+    }
+    let row = move |dy| (0..w).map(move |dx| (x + dx, y + dy));
+    Some(
+        (0..d)
+            .flat_map(row)
+            .map(|(x, y)| world.idx(x, y) as u32)
+            .collect(),
+    )
+}
+
+fn mark(world: &mut World, tiles: &[u32], flat: Option<bool>) {
+    for &t in tiles {
+        world.set_decor(t as usize, flat);
+    }
+}
+
+/// Mark them for good: the ground there is drawn again.
+fn settle(world: &mut World, tiles: &[u32], flat: Option<bool>) {
+    mark(world, tiles, flat);
+    for &t in tiles {
+        world.touch(t as usize);
+    }
+}
+
+/// What the land has to say against a thing on `t`.
+fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
+    let i = t as usize;
+    let land = world.terrain_at(i);
+    if !world.is_known(i) {
+        return Err(Refusal::Unseen);
+    }
+    if land.is_water() {
+        return Err(Refusal::Water);
+    }
+    if land == Terrain::Farmland {
+        return Err(Refusal::Field);
+    }
+    if world.decor_at(i) || world.object_at(i) == Some(Object::Structure) {
+        return Err(Refusal::Taken);
+    }
+    if world.object_at(i).is_some() {
+        return Err(Refusal::Wild);
+    }
+    if world.crossing_at(i) != 0
+        || !matches!(
+            land,
+            Terrain::Grass | Terrain::Sand | Terrain::Forest | Terrain::Hills
+        )
+    {
+        return Err(Refusal::Ground);
+    }
+    if world.resource_at(i) != Resource::None {
+        return Err(Refusal::Wild);
+    }
+    Ok(())
+}
+
+/// The open tiles beside `object`, where villagers stand to use it.
+fn sides(world: &World, object: u32) -> Vec<u32> {
+    let mut s = camp::neighbors8(world, object);
+    s.retain(|&n| beside(world, n, object));
+    s
+}
+
+impl SimState {
+    fn thing_tiles(&self, p: &Placed, cfg: &SimConfig) -> Option<(Vec<u32>, bool)> {
+        let thing = cfg.catalog.thing(p.item)?;
+        Some((tiles_of(&self.world, thing, p.tile, p.turn)?, thing.flat))
+    }
+
+    /// The tiles a placed thing covers.
+    pub fn placed_tiles(&self, p: &Placed, cfg: &SimConfig) -> Vec<u32> {
+        self.thing_tiles(p, cfg).map_or(Vec::new(), |(t, _)| t)
+    }
+
+    /// The placed thing standing or lying on `tile`.
+    pub fn placed_at(&self, tile: u32, cfg: &SimConfig) -> Option<&Placed> {
+        if !self.world.decor_at(tile as usize) {
+            return None;
+        }
+        let covers = |p: &&Placed| self.placed_tiles(p, cfg).contains(&tile);
+        self.overseer.placed.iter().find(covers)
+    }
+
+    /// Whether `item` could go on `tile` now, Sprigs aside. `moving` is the
+    /// placed thing being moved there, if it is one.
+    pub fn can_place(
+        &mut self,
+        item: u16,
+        tile: u32,
+        turn: u8,
+        moving: Option<u32>,
+        cfg: &SimConfig,
+    ) -> Result<(), Refusal> {
+        self.check(item, tile, turn, moving, false, cfg).map(|_| ())
+    }
+
+    /// `can_place`, giving the tiles it would cover. The world is tried out
+    /// with the thing in place and left exactly as it was. Undo puts things
+    /// where they were (`again`), so how many there are and what the town
+    /// will need was settled then.
+    fn check(
+        &mut self,
+        item: u16,
+        tile: u32,
+        turn: u8,
+        moving: Option<u32>,
+        again: bool,
+        cfg: &SimConfig,
+    ) -> Result<Vec<u32>, Refusal> {
+        let thing = cfg.catalog.thing(item).ok_or(Refusal::NotForSale)?;
+        let tiles = tiles_of(&self.world, thing, tile, turn).ok_or(Refusal::OffTheMap)?;
+        self.sync_structures();
+        let lifted = moving
+            .and_then(|id| self.overseer.placed.iter().find(|p| p.id == id))
+            .and_then(|p| self.thing_tiles(p, cfg));
+        let before = self.world.begin_trial();
+        if let Some((from, _)) = &lifted {
+            mark(&mut self.world, from, None);
+        }
+        let verdict = self.judge(thing, &tiles, moving, again, cfg);
+        if let Some((from, flat)) = &lifted {
+            mark(&mut self.world, from, Some(*flat));
+        }
+        self.world.end_trial(before);
+        verdict.map(|()| tiles)
+    }
+
+    fn judge(
+        &mut self,
+        thing: &Thing,
+        tiles: &[u32],
+        moving: Option<u32>,
+        again: bool,
+        cfg: &SimConfig,
+    ) -> Result<(), Refusal> {
+        let world = &self.world;
+        for &t in tiles {
+            land_allows(world, t)?;
+        }
+        let level = |t: u32| world.level_at(t as usize);
+        if tiles.iter().any(|&t| level(t) != level(tiles[0])) {
+            return Err(Refusal::Ground);
+        }
+        if tiles.iter().any(|&t| self.finds.dug_at(t)) {
+            return Err(Refusal::Dug);
+        }
+        let here = |t: u32| tiles.contains(&t);
+        if !thing.flat
+            && self
+                .villagers
+                .iter()
+                .any(|v| here(v.tile) || v.next.is_some_and(here))
+        {
+            return Err(Refusal::Somebody);
+        }
+        let w = world.width();
+        let others = || self.overseer.placed.iter().filter(|p| Some(p.id) != moving);
+        if !again && others().count() >= cfg.catalog.most as usize {
+            return Err(Refusal::TooMany);
+        }
+        let near = others().filter(|p| chebyshev(w, p.tile, tiles[0]) <= NEAR);
+        if !again && near.count() >= cfg.catalog.most_near as usize {
+            return Err(Refusal::Crowded);
+        }
+        if !thing.flat && self.cuts_off(tiles, cfg) {
+            return Err(Refusal::CutsOff);
+        }
+        if !again && self.chokes_town(tiles, thing.flat, cfg) {
+            return Err(Refusal::TownNeedsIt);
+        }
+        Ok(())
+    }
+
+    /// Blocking `tiles` would keep somebody from the fire, a building, or a
+    /// field, or close off more land than a yard.
+    fn cuts_off(&mut self, tiles: &[u32], cfg: &SimConfig) -> bool {
+        let fire = self.camp.tile;
+        let places = std::iter::once(fire).chain(self.buildings.iter().map(|b| b.tile));
+        // Where each can be used from, as things are.
+        let used: Vec<(u32, Vec<u32>)> = places.map(|o| (o, sides(&self.world, o))).collect();
+        let close = used
+            .iter()
+            .any(|(_, s)| s.iter().any(|t| tiles.contains(t)));
+
+        mark(&mut self.world, tiles, Some(false));
+        let fine = !close && path::way_around(&self.world, tiles);
+        let after = (!fine).then(|| self.walked());
+        mark(&mut self.world, tiles, None);
+        let Some(after) = after else {
+            return false;
+        };
+        let before = self.walked();
+        mark(&mut self.world, tiles, Some(false));
+        let cut = self.shut_out(tiles, &used, &before, &after, cfg);
+        mark(&mut self.world, tiles, None);
+        cut
+    }
+
+    /// Every tile that can be walked to from the fire.
+    fn walked(&self) -> Reach {
+        let start = camp::doorstep(&self.world, &self.camp);
+        Reach::new(&self.world, start, None, &[])
+    }
+
+    /// Something that could be walked to from the fire `before` cannot be
+    /// `after`, with `tiles` blocked.
+    fn shut_out(
+        &self,
+        tiles: &[u32],
+        used: &[(u32, Vec<u32>)],
+        before: &Reach,
+        after: &Reach,
+        cfg: &SimConfig,
+    ) -> bool {
+        let world = &self.world;
+        let any = |r: &Reach, at: &[u32]| at.iter().any(|&t| r.has(t));
+        let shut = |(o, was): &(u32, Vec<u32>)| any(before, was) && !any(after, &sides(world, *o));
+        if used.iter().any(shut) {
+            return true;
+        }
+        for v in &self.villagers {
+            // Somebody at home steps out to any side.
+            let mut from = vec![v.tile];
+            if !passable(world, v.tile) {
+                from = camp::neighbors8(world, v.tile);
+            }
+            if any(before, &from) && !any(after, &from) {
+                return true;
+            }
+        }
+        let mut lost = 0;
+        for t in before.tiles().filter(|&t| !after.has(t)) {
+            if tiles.contains(&t) {
+                continue;
+            }
+            lost += 1;
+            let unseen = |n: u32| !world.is_known(n as usize);
+            if lost > cfg.catalog.pocket
+                || world.resource_at(t as usize) == Resource::Crop
+                || camp::neighbors8(world, t).into_iter().any(unseen)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// With `tiles` covered, fewer of the buildings still to come would find
+    /// a site.
+    fn chokes_town(&mut self, tiles: &[u32], flat: bool, cfg: &SimConfig) -> bool {
+        let b = &cfg.buildings;
+        let reach = b.max_radius.max(b.crowded_radius) + 3;
+        let (w, fire) = (self.world.width(), self.camp.tile);
+        if tiles.iter().all(|&t| chebyshev(w, t, fire) > reach) {
+            return false;
+        }
+        let people = cfg.neighbors.town_cap;
+        let (camp, buildings) = (&self.camp, &self.buildings);
+        let sites = |w: &mut World| camp::town_sites(w, camp, buildings, people, b);
+        let before = sites(&mut self.world);
+
+        mark(&mut self.world, tiles, Some(flat));
+        // Clear of every one of those sites, the ways around them, and the
+        // ways between them, it leaves them all as they are.
+        let world = &self.world;
+        let room = if flat { 1 } else { path::DETOUR };
+        let spoils = |&(kind, t): &(BuildingKind, u32)| {
+            camp::gap(w, &camp::footprint(world, kind, t), tiles) <= room
+        };
+        let clear = !before.iter().any(spoils)
+            && (flat
+                || path::way_around(world, tiles) && camp::gap(w, &[fire], tiles) > path::DETOUR);
+        camp::clear_sites(&mut self.world, &before);
+        let after = (!clear).then(|| {
+            let after = sites(&mut self.world);
+            camp::clear_sites(&mut self.world, &after);
+            after
+        });
+        mark(&mut self.world, tiles, None);
+        let Some(after) = after else {
+            return false;
+        };
+        let count = |s: &[(BuildingKind, u32)], k| s.iter().filter(|(kind, _)| *kind == k).count();
+        KINDS.iter().any(|&k| count(&after, k) < count(&before, k))
+    }
+
+    fn note(&mut self, edit: Edit, cfg: &SimConfig) {
+        let j = &mut self.overseer.journal;
+        j.push(edit);
+        let over = j.len().saturating_sub(cfg.catalog.undo as usize);
+        j.drain(..over);
+    }
+
+    /// Buy a thing and put it down. Returns its id; takes nothing if refused.
+    pub fn place(
+        &mut self,
+        item: u16,
+        tile: u32,
+        turn: u8,
+        cfg: &SimConfig,
+    ) -> Result<u32, Refusal> {
+        if !self.for_sale(item, cfg) {
+            return Err(Refusal::NotForSale);
+        }
+        let thing = cfg.catalog.thing(item).ok_or(Refusal::NotForSale)?;
+        let turn = turn % thing.turns;
+        let tiles = self.check(item, tile, turn, None, false, cfg)?;
+        if !self.overseer.spend(thing.price) {
+            return Err(Refusal::NotEnoughSprigs);
+        }
+        settle(&mut self.world, &tiles, Some(thing.flat));
+        let o = &mut self.overseer;
+        let id = o.next_placed_id;
+        o.next_placed_id += 1;
+        o.placed.push(Placed {
+            id,
+            item,
+            tile,
+            turn,
+            paid: thing.price,
+        });
+        if !o.owned.contains(&item) {
+            o.owned.push(item);
+        }
+        self.note(Edit::Placed { id }, cfg);
+        Ok(id)
+    }
+
+    /// Put placed thing `i` where `tile` and `turn` say. Returns where it was.
+    fn shift(
+        &mut self,
+        i: usize,
+        tile: u32,
+        turn: u8,
+        again: bool,
+        cfg: &SimConfig,
+    ) -> Result<(u32, u8), Refusal> {
+        let p = self.overseer.placed[i].clone();
+        let to = self.check(p.item, tile, turn, Some(p.id), again, cfg)?;
+        if let Some((from, flat)) = self.thing_tiles(&p, cfg) {
+            settle(&mut self.world, &from, None);
+            settle(&mut self.world, &to, Some(flat));
+        }
+        let q = &mut self.overseer.placed[i];
+        (q.tile, q.turn) = (tile, turn);
+        Ok((p.tile, p.turn))
+    }
+
+    fn index_of(&self, id: u32) -> Option<usize> {
+        // Ids only increase, and a thing put back goes where it was.
+        let placed = &self.overseer.placed;
+        placed.binary_search_by_key(&id, |p| p.id).ok()
+    }
+
+    /// Move or turn a placed thing. Free.
+    pub fn move_placed(
+        &mut self,
+        id: u32,
+        tile: u32,
+        turn: u8,
+        cfg: &SimConfig,
+    ) -> Result<(), Refusal> {
+        let i = self.index_of(id).ok_or(Refusal::NotForSale)?;
+        let p = &self.overseer.placed[i];
+        let turns = cfg.catalog.thing(p.item).map_or(1, |t| t.turns);
+        let turn = turn % turns;
+        if (p.tile, p.turn) == (tile, turn) {
+            return Ok(());
+        }
+        let (tile, turn) = self.shift(i, tile, turn, false, cfg)?;
+        self.note(Edit::Moved { id, tile, turn }, cfg);
+        Ok(())
+    }
+
+    /// Lift placed thing `i` out of the world and pay it back.
+    fn lift(&mut self, i: usize, cfg: &SimConfig) -> Placed {
+        let p = self.overseer.placed.remove(i);
+        if let Some((tiles, _)) = self.thing_tiles(&p, cfg) {
+            settle(&mut self.world, &tiles, None);
+        }
+        self.overseer.grant(p.paid, &cfg.economy);
+        p
+    }
+
+    /// Take a placed thing away. Returns the Sprigs paid back: all of them.
+    pub fn take_away(&mut self, id: u32, cfg: &SimConfig) -> Option<u32> {
+        let i = self.index_of(id)?;
+        let p = self.lift(i, cfg);
+        let paid = p.paid;
+        self.note(Edit::Removed(p), cfg);
+        Some(paid)
+    }
+
+    /// Undo the last placement, move, or removal that still can be. One that
+    /// is refused for good (a house went up there) is forgotten; one that
+    /// only has to wait is kept.
+    pub fn undo(&mut self, cfg: &SimConfig) -> Result<Undone, Refusal> {
+        while let Some(edit) = self.overseer.journal.pop() {
+            let done = match &edit {
+                Edit::Placed { id } => self.index_of(*id).map(|i| {
+                    let p = self.lift(i, cfg);
+                    let next = &mut self.overseer.next_placed_id;
+                    if *next == p.id + 1 {
+                        *next = p.id;
+                    }
+                    Ok(Undone::Placed {
+                        item: p.item,
+                        back: p.paid,
+                    })
+                }),
+                &Edit::Moved { id, tile, turn } => self.index_of(id).map(|i| {
+                    let item = self.overseer.placed[i].item;
+                    self.shift(i, tile, turn, true, cfg)
+                        .map(|_| Undone::Moved { item })
+                }),
+                Edit::Removed(p) => cfg
+                    .catalog
+                    .thing(p.item)
+                    .map(|thing| self.put_back(p, thing.flat, cfg)),
+                // Shaping land cannot be undone yet, so none is ever noted.
+                Edit::Land(_) => None,
+            };
+            match done {
+                None => {}
+                Some(Err(why)) => {
+                    if matches!(why, Refusal::Somebody | Refusal::NotEnoughSprigs) {
+                        self.overseer.journal.push(edit);
+                    }
+                    return Err(why);
+                }
+                Some(done) => return done,
+            }
+        }
+        Err(Refusal::NothingToUndo)
+    }
+
+    fn put_back(&mut self, p: &Placed, flat: bool, cfg: &SimConfig) -> Result<Undone, Refusal> {
+        let tiles = self.check(p.item, p.tile, p.turn, None, true, cfg)?;
+        if !self.overseer.spend(p.paid) {
+            return Err(Refusal::NotEnoughSprigs);
+        }
+        settle(&mut self.world, &tiles, Some(flat));
+        let placed = &mut self.overseer.placed;
+        let at = placed.partition_point(|o| o.id < p.id);
+        placed.insert(at, p.clone());
+        Ok(Undone::Removed {
+            item: p.item,
+            cost: p.paid,
+        })
+    }
+
+    /// After loading: mark what is placed in the world. A thing the catalog
+    /// no longer knows, or that cannot be where it says, is paid back.
+    pub(crate) fn settle_placed(&mut self, cfg: &SimConfig) {
+        let mut placed = std::mem::take(&mut self.overseer.placed);
+        placed.sort_by_key(|p| p.id);
+        placed.dedup_by_key(|p| p.id);
+        for p in placed {
+            let free = |t: &u32| !self.world.decor_at(*t as usize);
+            match self.thing_tiles(&p, cfg) {
+                Some((tiles, flat)) if tiles.iter().all(free) => {
+                    mark(&mut self.world, &tiles, Some(flat));
+                    let next = &mut self.overseer.next_placed_id;
+                    *next = (*next).max(p.id.saturating_add(1));
+                    self.overseer.placed.push(p);
+                }
+                _ => self.overseer.grant(p.paid, &cfg.economy),
+            }
+        }
+    }
+}

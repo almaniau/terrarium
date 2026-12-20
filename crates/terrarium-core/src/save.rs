@@ -381,6 +381,7 @@ fn decode_body(
     if version < 10 && regions {
         loaded.sim.move_into_grid(cfg)?;
     }
+    loaded.sim.settle_placed(cfg);
     Ok(loaded)
 }
 

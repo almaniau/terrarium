@@ -193,6 +193,8 @@ pub struct BuildingConfig {
     pub well: BuildingCost,
     pub plan_every_ticks: u32,
     pub max_radius: u32,
+    /// How far out it builds instead when the player's things are in the way.
+    pub crowded_radius: u32,
     pub min_spacing: u32,
     /// One farm is wanted per this many villagers.
     pub villagers_per_farm: u32,
@@ -278,6 +280,7 @@ const NEIGHBORS_RON: &str = include_str!("../../../data/neighbors.ron");
 const ECONOMY_RON: &str = include_str!("../../../data/economy.ron");
 const EXPLORE_RON: &str = include_str!("../../../data/explore.ron");
 const FINDS_RON: &str = include_str!("../../../data/finds.ron");
+const CATALOG_RON: &str = include_str!("../../../data/catalog.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -515,6 +518,7 @@ pub struct SimConfig {
     pub explore: crate::explore::ExploreConfig,
     pub economy: crate::overseer::EconomyConfig,
     pub finds: crate::finds::FindsConfig,
+    pub catalog: crate::catalog::CatalogConfig,
 }
 
 impl SimConfig {
@@ -533,6 +537,7 @@ impl SimConfig {
             explore: parse_ron(EXPLORE_RON, "explore.ron")?,
             economy: parse_ron(ECONOMY_RON, "economy.ron")?,
             finds: parse_ron(FINDS_RON, "finds.ron")?,
+            catalog: parse_ron(CATALOG_RON, "catalog.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -610,6 +615,9 @@ impl SimConfig {
         self.finds
             .validate()
             .map_err(|why| invalid("finds.ron", &why))?;
+        self.catalog
+            .validate()
+            .map_err(|why| invalid("catalog.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

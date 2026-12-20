@@ -463,6 +463,20 @@ and the powers' prices); sentences spell the name out.
 - **The shop's cards** show each thing on the season's ground, at the size of the
   text around it.
 
+### Town projects
+
+![Every stage of the four projects, paying, and the finish](projects.png)
+
+- **Two tiles by two, and tall.** The windmill's sails reach five tiles up. Windmill and
+  clock tower are the tallest things in the town.
+- **Built from the ground up.** First the site, roped off, with planks, stones, and a
+  sign. Then the lower part of the finished picture inside two poles and a plank,
+  so every stage is made from the building it becomes. No light until it is done.
+- **Small motion.** Sails and water go through 8 pictures, 0.18 seconds each. The
+  stone of the fountain never moves.
+- **The clock** is drawn once. Only its face is laid over it, every five minutes.
+- **On a card** a project shows from its top down, over its price, its bar, or Done.
+
 ## Critters (W4)
 
 ![Every critter, its looks and poses, and when it is out; a summer shore in the game; an owl calling on a winter night](critters.png)
@@ -493,17 +507,3 @@ places and moves them). Drawing only: the sim and the world hash are unchanged.
   tiles. A bird already scared when it comes into view is not there.
 - **Sizes.** Shown from 12 px per tile in, fading in to 15; none on the map. At most 200
   in a frame; a frame of them costs well under a tenth of a millisecond.
-
-### Town projects
-
-![Every stage of the four projects, paying, and the finish](projects.png)
-
-- **Two tiles by two, and tall.** The windmill's sails reach five tiles up. Windmill and
-  clock tower are the tallest things in the town.
-- **Built from the ground up.** First the site, roped off, with planks, stones, and a
-  sign. Then the lower part of the finished picture inside two poles and a plank,
-  so every stage is made from the building it becomes. No light until it is done.
-- **Small motion.** Sails and water go through 8 pictures, 0.18 seconds each. The
-  stone of the fountain never moves.
-- **The clock** is drawn once. Only its face is laid over it, every five minutes.
-- **On a card** a project shows from its top down, over its price, its bar, or Done.

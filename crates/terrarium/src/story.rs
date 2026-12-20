@@ -307,6 +307,16 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
             lines.push(format!("{} pay {times}", cfg.finds.def(best).plural));
         }
     }
+    let things = sim.specials(cfg);
+    let names = things.iter().filter_map(|&id| cfg.catalog.thing(id));
+    let names: Vec<&str> = names.map(|t| t.name.as_str()).collect();
+    if let [first @ .., last] = &names[..] {
+        lines.push(if first.is_empty() {
+            format!("Shop: {last}")
+        } else {
+            format!("Shop: {}, and {last}", first.join(", "))
+        });
+    }
     lines.push(format!(
         "A gift of {} {} is waiting",
         cfg.economy.gift, cfg.economy.name

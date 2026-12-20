@@ -121,8 +121,8 @@ pub struct DecorArt {
 impl Item {
     /// The picture of the catalog's thing number `id`.
     pub fn of(id: u16) -> Option<Item> {
-        let _ = id;
-        None
+        let shop = ALWAYS.iter().chain(&SPECIALS).chain(&SEASONAL);
+        shop.copied().nth(usize::from(id.checked_sub(1)?))
     }
 
     /// Lies on the ground, under whoever walks there.
@@ -1096,11 +1096,50 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
     }
 }
 
+/// Draw `item` around column `mid`, standing on row `base`: three joined
+/// pieces of what joins, and several turns of what turns.
+pub fn show(c: &mut Canvas, item: Item, season: Season, mid: i32, base: i32) {
+    // A card has room for three of the flower bed's four colors.
+    let most = if c.w < 60 { 3 } else { u8::MAX };
+    let turns = item.turns().min(most);
+    let mut stand = |x: i32, turn: u8, joins: u8| {
+        let dress = Dress {
+            turn,
+            joins,
+            ..Dress::new(season)
+        };
+        let a = bake(item, dress);
+        c.draw(&a.canvas, x - a.foot.0, base - a.foot.1);
+    };
+    if item.joins() {
+        for (k, joins) in [E, E | W, W].into_iter().enumerate() {
+            stand(mid + (k as i32 - 1) * TILE, 0, joins);
+        }
+        return;
+    }
+    let (mut x, gap) = match item {
+        FlowerBed => (mid - i32::from(turns - 1) * 17 / 2, 17),
+        Bench => (mid - 10, 26),
+        _ => (mid, 0),
+    };
+    for turn in 0..turns {
+        stand(x, turn, 0);
+        x += gap;
+    }
+}
+
 /// An item as its card in the shop shows it, on a patch of the season's
 /// grass: enough of it to see how it looks in use.
 pub fn card(item: Item, season: Season) -> Canvas {
-    let _ = (item, season);
-    Canvas::new(CARD.0, CARD.1)
+    let mut c = Canvas::filled(CARD.0, CARD.1, kit::palette(season).grass[1]);
+    // The candle arch needs a little more headroom than the rest.
+    let base = match item {
+        CandleArch => 46,
+        _ if item.flat() => 32,
+        _ => 44,
+    };
+    show(&mut c, item, season, 27, base);
+    c
 }
 
 #[cfg(test)]

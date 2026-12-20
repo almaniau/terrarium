@@ -570,7 +570,7 @@ impl World {
         true
     }
 
-    fn touch(&mut self, idx: usize) {
+    pub(crate) fn touch(&mut self, idx: usize) {
         let c = self.chunk_of(idx);
         self.chunk_rev[c] = self.chunk_rev[c].wrapping_add(1);
     }

@@ -97,6 +97,8 @@ pub struct CameraController {
     /// Double-click recenters the view. Off while a power is armed, so
     /// repeated clicks with a brush do not jump the camera.
     pub no_double_click: bool,
+    /// The mouse draws a line of paths or fences instead of moving the view.
+    pub drawing: bool,
     /// True while the rename box has the keyboard: pan keys are letters.
     pub typing: bool,
 }
@@ -168,7 +170,7 @@ impl CameraController {
         }
 
         let mouse = Vec2::from(mouse_position());
-        if is_mouse_button_pressed(MouseButton::Left) && !over_ui(mouse) {
+        if is_mouse_button_pressed(MouseButton::Left) && !self.drawing && !over_ui(mouse) {
             self.press_pos = Some(mouse);
             self.dragging = false;
             self.last_mouse = mouse;

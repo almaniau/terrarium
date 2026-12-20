@@ -1,5 +1,5 @@
-//! Top bar (the wallet, population, settlement, date, stockpile, mail, speed
-//! buttons), the power bar along the bottom, the villager and building
+//! Top bar (the wallet, population, settlement, date, stockpile, shop, mail,
+//! speed buttons), the power bar along the bottom, the villager and building
 //! inspect panel, the chronicle, the rename box, and the centered panel for
 //! catching up, letters, and the daily card. Layout is computed from
 //! the screen size alone, so
@@ -37,6 +37,7 @@ pub const POWER_KEYS: [&str; 5] = ["4", "5", "6", "7", "8"];
 const POWER_CHARS: f32 = 8.0;
 /// The mail button is sized for its widest label.
 const MAIL_WIDEST: &str = "Mail 99";
+const SHOP_LABEL: &str = "Shop";
 /// The wallet is sized for the most it can hold.
 const WALLET_WIDEST: &str = "99999";
 /// Between the sprig and its amount, in font pixels.
@@ -47,10 +48,10 @@ const MODAL_CHARS: f32 = 56.0;
 const BAR_BG: Color = Color::new(0.08, 0.09, 0.11, 0.82);
 const HEART: Color = Color::new(0.96, 0.62, 0.70, 1.0);
 const PANEL_BG: Color = Color::new(0.08, 0.09, 0.11, 0.88);
-const BUTTON_BG: Color = Color::new(0.22, 0.24, 0.28, 1.0);
-const BUTTON_ON: Color = Color::new(0.86, 0.72, 0.32, 1.0);
-const TEXT: Color = Color::new(0.94, 0.94, 0.92, 1.0);
-const DIM: Color = Color::new(0.66, 0.68, 0.70, 1.0);
+pub const BUTTON_BG: Color = Color::new(0.22, 0.24, 0.28, 1.0);
+pub const BUTTON_ON: Color = Color::new(0.86, 0.72, 0.32, 1.0);
+pub const TEXT: Color = Color::new(0.94, 0.94, 0.92, 1.0);
+pub const DIM: Color = Color::new(0.66, 0.68, 0.70, 1.0);
 const BUTTON_OFF: Color = Color::new(0.14, 0.15, 0.18, 1.0);
 const TEXT_OFF: Color = Color::new(0.48, 0.50, 0.52, 1.0);
 
@@ -139,6 +140,16 @@ fn draw_sprig(x: f32, y: f32, s: f32) {
             }
         }
     }
+}
+
+/// The sprig and an amount. `price_width` says how wide.
+pub fn draw_price(font: &Font, x: f32, y: f32, s: f32, n: u32, ink: Color) {
+    draw_sprig(x, y, s);
+    font.draw(&n.to_string(), x + (SPRIG_SIZE + SPRIG_GAP) * s, y, s, ink);
+}
+
+pub fn price_width(n: u32, s: f32) -> f32 {
+    (SPRIG_SIZE + SPRIG_GAP) * s + Font::width(&n.to_string(), s)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,7 +350,7 @@ impl Layout {
     }
 
     /// The mail button sits just before the speed buttons (or at the bar's
-    /// right edge when they are hidden).
+    /// right edge when they are hidden), and the Shop button before it.
     fn place_mail(&mut self) {
         let pad = self.pad;
         let w = Font::width(MAIL_WIDEST, self.s) + 2.0 * pad;
@@ -349,6 +360,8 @@ impl Layout {
             self.bar.w - pad
         };
         self.mail = Rect::new(right - w, pad * 0.5, w, self.bar.h - pad);
+        let w = Font::width(SHOP_LABEL, self.s) + 2.0 * pad;
+        self.shop = Rect::new(self.mail.x - pad * 0.5 - w, pad * 0.5, w, self.mail.h);
     }
 
     /// Add the centered panel for `kind`, tall enough for `lines` lines of
@@ -470,9 +483,9 @@ impl Layout {
         self.wallet.x + self.wallet.w + 2.0 * self.pad
     }
 
-    /// Right edge for top bar text (the mail button starts after it).
+    /// Right edge for top bar text (the Shop button starts after it).
     pub fn text_limit(&self) -> f32 {
-        self.mail.x - self.pad
+        self.shop.x - self.pad
     }
 
     /// The power whose button is under `p`.
@@ -481,6 +494,11 @@ impl Layout {
             .iter()
             .position(|b| b.contains(p))
             .map(|i| POWERS[i])
+    }
+
+    /// Where the line of hints just above the power bar goes.
+    pub fn hint_y(&self) -> f32 {
+        self.power_bar.y - LINE * self.s - self.pad
     }
 
     /// Lowest y for centered notices, so they stay above the hint line and
@@ -496,6 +514,9 @@ impl Layout {
         }
         if self.mail.contains(p) {
             return Some(UiAction::Mail);
+        }
+        if self.shop.contains(p) {
+            return Some(UiAction::Shop);
         }
         if self.wallet.contains(p) {
             return Some(UiAction::Wallet);
@@ -532,6 +553,7 @@ pub struct HudState<'a> {
     pub chronicle_scroll: usize,
     pub naming: Option<&'a NameEntry>,
     pub armed: Option<PowerKind>,
+    pub shop_open: bool,
     pub mouse: Vec2,
     /// The centered panel's lines and (catching up) progress; the layout
     /// says which panel it is.
@@ -627,6 +649,15 @@ impl Ui {
         }
         let tc = if unread > 0 { BLACK } else { TEXT };
         font.draw(&self.text, m.x + pad, m.y + (m.h - 7.0 * s) * 0.5, s, tc);
+
+        let b = l.shop;
+        let (bg, tc) = if st.shop_open {
+            (BUTTON_ON, BLACK)
+        } else {
+            (BUTTON_BG, TEXT)
+        };
+        draw_rectangle(b.x, b.y, b.w, b.h, bg);
+        font.draw(SHOP_LABEL, b.x + pad, b.y + (b.h - 7.0 * s) * 0.5, s, tc);
 
         let w = l.wallet;
         draw_rectangle(w.x, w.y, w.w, w.h, BUTTON_BG);

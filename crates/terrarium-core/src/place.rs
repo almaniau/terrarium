@@ -119,6 +119,14 @@ fn mark(world: &mut World, tiles: &[u32], flat: Option<bool>) {
     }
 }
 
+/// Mark them for good: the ground there is drawn again.
+fn settle(world: &mut World, tiles: &[u32], flat: Option<bool>) {
+    mark(world, tiles, flat);
+    for &t in tiles {
+        world.touch(t as usize);
+    }
+}
+
 /// What the land has to say against a thing on `t`.
 fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
     let i = t as usize;
@@ -403,7 +411,7 @@ impl SimState {
         if !self.overseer.spend(thing.price) {
             return Err(Refusal::NotEnoughSprigs);
         }
-        mark(&mut self.world, &tiles, Some(thing.flat));
+        settle(&mut self.world, &tiles, Some(thing.flat));
         let o = &mut self.overseer;
         let id = o.next_placed_id;
         o.next_placed_id += 1;
@@ -433,8 +441,8 @@ impl SimState {
         let p = self.overseer.placed[i].clone();
         let to = self.check(p.item, tile, turn, Some(p.id), again, cfg)?;
         if let Some((from, flat)) = self.thing_tiles(&p, cfg) {
-            mark(&mut self.world, &from, None);
-            mark(&mut self.world, &to, Some(flat));
+            settle(&mut self.world, &from, None);
+            settle(&mut self.world, &to, Some(flat));
         }
         let q = &mut self.overseer.placed[i];
         (q.tile, q.turn) = (tile, turn);
@@ -471,7 +479,7 @@ impl SimState {
     fn lift(&mut self, i: usize, cfg: &SimConfig) -> Placed {
         let p = self.overseer.placed.remove(i);
         if let Some((tiles, _)) = self.thing_tiles(&p, cfg) {
-            mark(&mut self.world, &tiles, None);
+            settle(&mut self.world, &tiles, None);
         }
         self.overseer.grant(p.paid, &cfg.economy);
         p
@@ -534,7 +542,7 @@ impl SimState {
         if !self.overseer.spend(p.paid) {
             return Err(Refusal::NotEnoughSprigs);
         }
-        mark(&mut self.world, &tiles, Some(flat));
+        settle(&mut self.world, &tiles, Some(flat));
         let placed = &mut self.overseer.placed;
         let at = placed.partition_point(|o| o.id < p.id);
         placed.insert(at, p.clone());

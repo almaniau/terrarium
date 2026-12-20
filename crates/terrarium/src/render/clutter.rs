@@ -139,6 +139,7 @@ pub fn scatter(
             let t = world.terrain_at(i);
             if paths.get(i).copied().unwrap_or(false)
                 || world.object_at(i).is_some()
+                || world.decor_at(i)
                 || matches!(t, Terrain::Farmland | Terrain::DeepWater | Terrain::River)
             {
                 continue;

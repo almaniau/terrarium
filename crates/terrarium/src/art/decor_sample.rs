@@ -1,9 +1,9 @@
 //! The look of the shop plan (S1), drawn without a window: every item on one
-//! sheet, a decorated corner of a town, the shop's panel over it, and an
-//! item in hand. Written by `--art-shot PATH --scene NAME`.
+//! sheet, and a decorated corner of a town. Written by `--art-shot PATH --scene NAME`.
 
 use std::path::Path;
 
+use terrarium_core::SimConfig;
 use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
 
@@ -24,13 +24,6 @@ const ZOOM: i32 = 4;
 const SHADOW: Rgb = hex(0x283e48);
 const WARM: Rgb = [255, 190, 100];
 const TEXT: Rgb = hex(0xf0f0eb);
-const DIM: Rgb = hex(0xa8adb3);
-const PANEL: Rgb = hex(0x14171c);
-const CARD: Rgb = hex(0x2a2e36);
-const BUTTON: Rgb = hex(0x383d47);
-const GOLD: Rgb = hex(0xdbb852);
-const GOOD: Rgb = hex(0x8ee07a);
-const BAD: Rgb = hex(0xf06a5a);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
@@ -38,12 +31,6 @@ pub enum Scene {
     Sheet,
     /// A corner of a town with most of them in it.
     Corner,
-    /// The shop, open at what is always for sale.
-    Shop,
-    /// The shop, open at today's and the season's things.
-    Today,
-    /// One item in hand where it fits, and one where it does not.
-    Placing,
 }
 
 impl Scene {
@@ -51,44 +38,27 @@ impl Scene {
         Some(match s {
             "decor" => Scene::Sheet,
             "corner" => Scene::Corner,
-            "shop" => Scene::Shop,
-            "today" => Scene::Today,
-            "placing" => Scene::Placing,
             _ => return None,
         })
     }
 }
 
-/// Names and prices as the plan has them; S2 moves them to the catalog file.
-fn label(item: Item) -> (&'static str, u32) {
+/// Names and prices: the shop's from its file, and the projects' as the plan
+/// has them.
+fn label(item: Item) -> (String, u32) {
+    let project = |name: &str, cost| (name.to_string(), cost);
     match item {
-        Item::DirtPath => ("Dirt path", 4),
-        Item::GravelPath => ("Gravel path", 6),
-        Item::StonePath => ("Stone path", 10),
-        Item::RailFence => ("Rail fence", 6),
-        Item::PicketFence => ("Picket fence", 8),
-        Item::FlowerBed => ("Flower bed", 40),
-        Item::Bench => ("Bench", 60),
-        Item::Lamp => ("Lamp", 90),
-        Item::Oak => ("Oak", 30),
-        Item::Pine => ("Pine", 30),
-        Item::Birch => ("Birch", 30),
-        Item::SteppingStones => ("Stepping stones", 12),
-        Item::BrickPath => ("Brick path", 14),
-        Item::Hedge => ("Hedge", 14),
-        Item::Signpost => ("Signpost", 70),
-        Item::FruitTree => ("Fruit tree", 80),
-        Item::Birdbath => ("Birdbath", 120),
-        Item::Swing => ("Swing", 180),
-        Item::PicnicTable => ("Picnic table", 220),
-        Item::BlossomTree => ("Blossom tree", 150),
-        Item::PaperLanterns => ("Paper lanterns", 140),
-        Item::PumpkinStack => ("Pumpkin stack", 120),
-        Item::CandleArch => ("Candle arch", 260),
-        Item::Fountain => ("Fountain", 500),
-        Item::Pavilion => ("Pavilion", 1200),
-        Item::Windmill => ("Windmill", 2500),
-        Item::ClockTower => ("Clock tower", 5000),
+        Item::Fountain => project("Fountain", 500),
+        Item::Pavilion => project("Pavilion", 1200),
+        Item::Windmill => project("Windmill", 2500),
+        Item::ClockTower => project("Clock tower", 5000),
+        _ => {
+            let cfg = SimConfig::embedded().expect("the embedded files are valid");
+            let things = cfg.catalog.things.into_iter();
+            let mut found = things.filter(|t| Item::of(t.id) == Some(item));
+            let t = found.next().expect("everything else is for sale");
+            (t.name, t.price)
+        }
     }
 }
 
@@ -131,32 +101,6 @@ fn dressed(season: Season, turn: u8, joins: u8) -> Dress {
     }
 }
 
-/// An item as the shop shows it: enough of it to see how it looks in use.
-fn show(c: &mut Canvas, item: Item, season: Season, mid: i32, base: i32) {
-    if item.joins() {
-        for (k, joins) in [E, E | W, W].into_iter().enumerate() {
-            let a = decor::bake(item, dressed(season, 0, joins));
-            stand(c, &a, mid + (k as i32 - 1) * TILE, base);
-        }
-        return;
-    }
-    // A card has room for three of the flower bed's four colors.
-    let turns = if c.w < 60 {
-        item.turns().min(3)
-    } else {
-        item.turns()
-    };
-    let (mut x, gap) = match item {
-        Item::FlowerBed => (mid - i32::from(turns - 1) * 17 / 2, 17),
-        Item::Bench => (mid - 10, 26),
-        _ => (mid, 0),
-    };
-    for turn in 0..turns {
-        stand(c, &decor::bake(item, dressed(season, turn, 0)), x, base);
-        x += gap;
-    }
-}
-
 fn centered(c: &mut Canvas, mid: i32, y: i32, s: &str, col: Rgb) {
     text(c, mid - width(s) / 2, y, s, col);
 }
@@ -173,12 +117,12 @@ fn sheet(season: Season) -> Canvas {
     for (i, &item) in shop.iter().enumerate() {
         let (x, y) = (i as i32 % 8 * CELL.0, i as i32 / 8 * CELL.1);
         let mid = x + CELL.0 / 2;
-        show(&mut c, item, season, mid, y + 53);
+        decor::show(&mut c, item, season, mid, y + 53);
         let (name, cost) = label(item);
         let lines: Vec<&str> = if name.len() > 11 {
             name.split(' ').collect()
         } else {
-            vec![name]
+            vec![&name]
         };
         for (k, line) in lines.iter().enumerate() {
             centered(&mut c, mid, y + 56 + k as i32 * 8, line, ink);
@@ -201,8 +145,8 @@ fn sheet(season: Season) -> Canvas {
             stand(&mut c, &decor::bake(item, d), mid, y + 86);
         }
         let (name, cost) = label(item);
-        text(&mut c, x0 + 12, y + 92, name, ink);
-        price(&mut c, x0 + 12 + width(name) + 10, y + 92, cost, ink);
+        text(&mut c, x0 + 12, y + 92, &name, ink);
+        price(&mut c, x0 + 12 + width(&name) + 10, y + 92, cost, ink);
     }
     c
 }
@@ -225,7 +169,6 @@ const MAP: [&str; 14] = [
     "........................",
 ];
 const FLAT: [&str; 14] = ["000000000000000000000000"; 14];
-const WIDE: i32 = 24 * TILE;
 const HIGH: i32 = 14 * TILE;
 
 /// Something placed: its item, its top left tile, and its turn.
@@ -401,154 +344,10 @@ fn corner(season: Season, light: Light) -> Canvas {
     c
 }
 
-/// Lay `over` (in font pixels) on a scene, with `back` dark rectangles.
-fn over(mut scene: Canvas, back: &[(i32, i32, i32, i32, f32)], over: &Canvas) -> Canvas {
-    for &(x, y, w, h, a) in back {
-        scene.rect_a(x * ZOOM, y * ZOOM, w * ZOOM, h * ZOOM, PANEL, a);
-    }
-    scene.draw(&over.scaled(ZOOM), 0, 0);
-    scene
-}
-
-const SPRIGS: u32 = 540;
-
-fn button(c: &mut Canvas, x: i32, y: i32, s: &str, on: bool) -> i32 {
-    let w = width(s) + 8;
-    c.rect(x, y, w, 13, if on { GOLD } else { BUTTON });
-    text(c, x + 4, y + 3, s, if on { PANEL } else { TEXT });
-    w
-}
-
-/// The top bar, with the Shop button before the mail.
-fn top_bar(c: &mut Canvas, open: bool) {
-    price(c, 5, 4, SPRIGS, TEXT);
-    text(c, 48, 4, "Pop 12   Longstead (Village)", TEXT);
-    button(c, WIDE - 76, 1, "Shop", open);
-    button(c, WIDE - 42, 1, "Mail 2", false);
-}
-
-fn shop(season: Season, today: bool) -> Canvas {
-    const CARDS: (i32, i32) = (60, 66);
-    let mut ui = Canvas::new(WIDE, HIGH);
-    top_bar(&mut ui, true);
-    let (x, y, w, h) = (8, 20, WIDE - 16, HIGH - 26);
-    let mut tx = x + 5;
-    for (k, tab) in ["Always", "Today", "Yours", "Town"].into_iter().enumerate() {
-        tx += button(&mut ui, tx, y + 4, tab, (k == 1) == today && k < 2) + 4;
-    }
-    text(
-        &mut ui,
-        x + w - width("B closes") - 5,
-        y + 7,
-        "B closes",
-        DIM,
-    );
-    let items: Vec<Item> = if today {
-        let now = match season {
-            Season::Spring => Item::BlossomTree,
-            Season::Summer => Item::PaperLanterns,
-            Season::Autumn => Item::PumpkinStack,
-            Season::Winter => Item::CandleArch,
-        };
-        vec![Item::Swing, Item::Birdbath, Item::Hedge, now]
-    } else {
-        ALWAYS.to_vec()
-    };
-    let chosen = if today { 3 } else { 6 };
-    for (i, &item) in items.iter().enumerate() {
-        let (cx, cy) = (
-            x + 5 + i as i32 % 6 * CARDS.0,
-            y + 22 + i as i32 / 6 * CARDS.1,
-        );
-        let ring = if i == chosen { GOLD } else { CARD };
-        ui.rect(cx, cy, CARDS.0 - 3, CARDS.1 - 3, ring);
-        ui.rect(cx + 1, cy + 1, CARDS.0 - 5, CARDS.1 - 5, CARD);
-        let patch = kit::palette(season).grass[1];
-        ui.rect(cx + 2, cy + 2, CARDS.0 - 7, 48, patch);
-        let mut pic = Canvas::new(CARDS.0 - 7, 48);
-        show(
-            &mut pic,
-            item,
-            season,
-            27,
-            if item.flat() { 32 } else { 44 },
-        );
-        ui.draw(&pic, cx + 2, cy + 2);
-        let (_, cost) = label(item);
-        let wide = 10 + width(&cost.to_string());
-        let col = if cost > SPRIGS { DIM } else { TEXT };
-        price(&mut ui, cx + (CARDS.0 - 3 - wide) / 2, cy + 53, cost, col);
-    }
-    let (name, _) = label(items[chosen]);
-    let until = match season {
-        Season::Spring => "In season until summer",
-        Season::Summer => "In season until autumn",
-        Season::Autumn => "In season until winter",
-        Season::Winter => "In season until spring",
-    };
-    let (about, note) = if today {
-        (until, "Today's things change at 5:00 AM.")
-    } else {
-        ("2 by 1 tiles, R turns it", "You pay when you put it down.")
-    };
-    text(&mut ui, x + 6, y + h - 23, name, TEXT);
-    text(&mut ui, x + 12 + width(name), y + h - 23, about, DIM);
-    text(&mut ui, x + 6, y + h - 12, note, DIM);
-    let close = width("Close") + 8;
-    button(&mut ui, x + w - close - 4, y + h - 17, "Close", false);
-    let back = [(0, 0, WIDE, 15, 0.82), (x, y, w, h, 0.9)];
-    over(corner(season, Light::Day), &back, &ui)
-}
-
-/// A tag by the thing in hand: what it costs, and what is left after.
-fn placing(season: Season, light: Light) -> Canvas {
-    let mut scene = corner(season, light);
-    let mut ui = Canvas::new(WIDE, HIGH);
-    top_bar(&mut ui, false);
-    let mut back = vec![(0, 0, WIDE, 15, 0.82), (46, HIGH - 16, 294, 14, 0.82)];
-    let help = "R turns   Ctrl+Z undoes   Esc puts it away";
-    text(&mut ui, 52, HIGH - 12, help, TEXT);
-    for (x, y, ok, lines) in [
-        (14, 12, true, ["Bench 60", "480 left"]),
-        (3, 12, false, ["Something is", "in the way"]),
-    ] {
-        let at = foot(Item::Bench, x, y, 0);
-        let a = decor::bake(Item::Bench, Dress::new(season));
-        let tint = if ok { GOOD } else { BAD };
-        let (tx, ty) = (x * TILE * ZOOM, y * TILE * ZOOM);
-        scene.rect_a(tx, ty, 2 * TILE * ZOOM, TILE * ZOOM, tint, 0.45);
-        let big = a.canvas.scaled(ZOOM);
-        let (ox, oy) = ((at.0 - a.foot.0) * ZOOM, (at.1 - a.foot.1) * ZOOM);
-        for py in 0..big.h {
-            for px in 0..big.w {
-                if let Some([r, g, b, 255]) = big.get(px, py) {
-                    scene.blend(ox + px, oy + py, [r, g, b], 0.75);
-                    scene.blend(ox + px, oy + py, tint, 0.3);
-                }
-            }
-        }
-        let wide = lines.iter().map(|l| width(l)).max().unwrap_or(0) + 8;
-        let (bx, by) = ((x + 1) * TILE - wide / 2, y * TILE - 36);
-        back.push((bx, by, wide, 22, 0.88));
-        for (k, l) in lines.into_iter().enumerate() {
-            let col = match (ok, k) {
-                (false, _) => BAD,
-                (true, 0) => TEXT,
-                _ => DIM,
-            };
-            text(&mut ui, bx + 4, by + 3 + k as i32 * 9, l, col);
-        }
-    }
-    over(scene, &back, &ui)
-}
-
 pub fn render(scene: Scene, season: Season, light: Light) -> Canvas {
     match scene {
         Scene::Sheet => sheet(season).scaled(3),
         Scene::Corner => corner(season, light),
-        Scene::Shop => shop(season, false),
-        Scene::Today => shop(season, true),
-        Scene::Placing => placing(season, light),
     }
 }
 
@@ -584,7 +383,7 @@ mod tests {
 
     #[test]
     fn every_scene_draws_and_night_is_darker_but_lit() {
-        for name in ["decor", "corner", "shop", "today", "placing"] {
+        for name in ["decor", "corner"] {
             let scene = Scene::parse(name).unwrap();
             let c = render(scene, Season::Winter, Light::Day);
             assert!(c.w > 1000 && c.h > 600, "{name}");

@@ -9,14 +9,15 @@ use macroquad::prelude::*;
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
-use crate::art::decor::{self, Dress, Item, Light};
+use crate::art::decor::{self, Dress, E, Item, Light, N, S, W};
 use crate::art::sheet::{Sheet, Slot};
 use crate::camera::Camera;
 use crate::render::paint::TILE_PX;
+use crate::targeting;
 
 const SHEET_SIZE: i32 = 1024;
 const SHADOW: Color = Color::new(0.157, 0.243, 0.282, 0.2);
-pub const GOOD: Color = Color::new(0.557, 0.878, 0.478, 1.0);
+const GOOD: Color = Color::new(0.557, 0.878, 0.478, 1.0);
 pub const BAD: Color = Color::new(0.941, 0.416, 0.353, 1.0);
 
 /// Something placed, ready to draw.
@@ -34,7 +35,7 @@ pub struct Piece {
 }
 
 impl Piece {
-    fn new(id: u32, item: Item, tile: u32, turn: u8, w: u32) -> Piece {
+    pub fn new(id: u32, item: Item, tile: u32, turn: u8, w: u32) -> Piece {
         let (wide, deep) = item.size(turn);
         let at = vec2((tile % w) as f32, (tile / w) as f32);
         Piece {
@@ -57,8 +58,34 @@ pub fn pieces(
     hidden: Option<u32>,
     hand: Option<(u16, u32, u8)>,
 ) -> Vec<Piece> {
-    let _ = (sim, cfg, hidden, hand, Piece::new);
-    Vec::new()
+    let w = sim.world.width();
+    let mut out: Vec<Piece> = sim
+        .overseer
+        .placed
+        .iter()
+        .filter(|p| Some(p.id) != hidden && cfg.catalog.thing(p.item).is_some())
+        .filter_map(|p| Some(Piece::new(p.id, Item::of(p.item)?, p.tile, p.turn, w)))
+        .collect();
+    out.extend(hand.and_then(|(item, tile, turn)| {
+        let item = Item::of(item)?;
+        Some(Piece::new(0, item, tile, turn, w))
+    }));
+    let joining = out.iter().filter(|p| p.item.joins());
+    let on: HashMap<u32, Item> = joining.map(|p| (p.tile, p.item)).collect();
+    for p in out.iter_mut().filter(|p| p.item.joins()) {
+        let (x, meets) = (p.tile % w, |t: Option<u32>| {
+            t.and_then(|t| on.get(&t)).is_some_and(|&o| p.item.meets(o))
+        });
+        let sides = [
+            (N, p.tile.checked_sub(w)),
+            (E, (x + 1 < w).then(|| p.tile + 1)),
+            (S, Some(p.tile + w)),
+            (W, (x > 0).then(|| p.tile - 1)),
+        ];
+        let met = sides.into_iter().filter(|&(_, t)| meets(t));
+        p.joins = met.map(|(side, _)| side).sum();
+    }
+    out
 }
 
 /// A picture on the sheet.
@@ -96,7 +123,39 @@ impl Default for DecorSprites {
 impl DecorSprites {
     /// Put every picture `pieces` and the `cards` need on the sheet.
     pub fn prepare(&mut self, season: Season, pieces: &[Piece], cards: &[Item]) {
-        let _ = (season, pieces, cards);
+        if self.season != Some(season) {
+            self.sheet = Sheet::new(SHEET_SIZE, SHEET_SIZE);
+            self.extra.clear();
+            self.season = Some(season);
+        }
+        for p in pieces {
+            let key = Key::Placed(p.item, p.turn, p.joins);
+            if self.extra.contains_key(&key) {
+                continue;
+            }
+            let dress = Dress {
+                turn: p.turn,
+                joins: p.joins,
+                ..Dress::new(season)
+            };
+            let a = decor::bake(p.item, dress);
+            let c = &a.canvas;
+            self.sheet
+                .insert_with(key, c.w, c.h, |s, x, y| s.draw(c, x, y));
+            let extra = Extra {
+                foot: a.foot,
+                lights: a.lights,
+            };
+            self.extra.insert(key, extra);
+        }
+        for &item in cards {
+            let key = Key::Card(item);
+            if self.sheet.get(&key).is_none() {
+                let c = decor::card(item, season);
+                self.sheet
+                    .insert_with(key, c.w, c.h, |s, x, y| s.draw(&c, x, y));
+            }
+        }
     }
 
     /// Send new pictures to the GPU.
@@ -150,6 +209,15 @@ impl DecorSprites {
         self.blit(slot, at, cam.scale / t, tint);
     }
 
+    /// The thing in hand where it would go, over the tiles it would cover.
+    pub fn draw_ghost(&self, p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
+        draw_ground(p, ok, cam, screen);
+        let tint = if ok { GOOD } else { BAD };
+        let ink = |c: f32| 0.7 + 0.3 * c;
+        let tint = Color::new(ink(tint.r), ink(tint.g), ink(tint.b), 0.8);
+        self.draw(p, tint, cam, screen);
+    }
+
     /// The item's picture on its card, its top-left corner at `at`.
     pub fn draw_card(&self, item: Item, at: Vec2, unit: f32, tint: Color) {
         if let Some(slot) = self.sheet.get(&Key::Card(item)) {
@@ -159,8 +227,14 @@ impl DecorSprites {
 
     /// The lights `p` gives off: where, in tiles, and how far they reach.
     pub fn lights(&self, p: &Piece) -> Vec<(Vec2, f32)> {
-        let _ = p;
-        Vec::new()
+        let key = Key::Placed(p.item, p.turn, p.joins);
+        let Some(extra) = self.extra.get(&key) else {
+            return Vec::new();
+        };
+        let (t, (fx, fy)) = (TILE_PX as f32, extra.foot);
+        let at = |x: i32, y: i32| p.foot + vec2((x - fx) as f32, (y - fy) as f32) / t;
+        let lights = extra.lights.iter();
+        lights.map(|&(x, y, r)| (at(x, y), r as f32 / t)).collect()
     }
 }
 
@@ -184,12 +258,29 @@ pub fn in_view(p: &Piece, min: Vec2, max: Vec2) -> bool {
 /// The placed thing a click at `at` (in tiles) means: what is on that tile,
 /// or else the nearest one to the south whose picture reaches up that far.
 pub fn pick(sim: &SimState, cfg: &SimConfig, at: Vec2) -> Option<u32> {
-    let _ = (sim, cfg, at);
-    None
+    let (w, h) = (sim.world.width(), sim.world.height());
+    let tile = targeting::tile_at(at, w, h)?;
+    if let Some(p) = sim.placed_at(tile, cfg) {
+        return Some(p.id);
+    }
+    // No picture is more than three tiles tall.
+    let south = (1..=3).map(|d| tile + d * w).filter(|&t| t < w * h);
+    south.into_iter().find_map(|t| {
+        let p = sim.placed_at(t, cfg)?;
+        let item = Item::of(p.item).filter(|i| !i.flat())?;
+        let foot = Piece::new(p.id, item, p.tile, p.turn, w).foot;
+        let dress = Dress {
+            turn: p.turn,
+            ..Dress::new(Season::Summer)
+        };
+        let a = decor::bake(item, dress);
+        let up = (foot.y - at.y) * TILE_PX as f32;
+        (up <= a.foot.1 as f32 + 1.0).then_some(p.id)
+    })
 }
 
 /// The tiles under `p`, tinted to show whether it can go there.
-pub fn draw_ground(p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
+fn draw_ground(p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
     let (wide, deep) = p.item.size(p.turn);
     let size = vec2(wide as f32, deep as f32);
     let a = cam.world_to_screen(p.foot - vec2(size.x * 0.5, size.y), screen);
@@ -201,7 +292,6 @@ pub fn draw_ground(p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::art::decor::{E, W};
     use std::time::Instant;
     use terrarium_core::overseer::Placed;
 

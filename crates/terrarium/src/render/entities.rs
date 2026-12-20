@@ -11,6 +11,7 @@ use crate::art::acts::{self, Age};
 use crate::art::book::{HEIGHT, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
+use crate::render::decor::{self, DecorSprites, Piece};
 use crate::render::finds::{self, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::lod::{self, Level, Tier};
@@ -52,6 +53,7 @@ const WATER: Color = Color::new(0.30, 0.56, 0.80, 1.0);
 pub struct Selection {
     pub villager: Option<u32>,
     pub building: Option<u32>,
+    pub placed: Option<u32>,
 }
 
 pub fn shirt(id: u32) -> Color {
@@ -157,6 +159,8 @@ pub enum Thing {
     Villager(usize),
     /// A tree sprite: an index into this frame's stands.
     Tree(usize),
+    /// Something the player placed: an index into this frame's pieces.
+    Placed(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -235,6 +239,7 @@ pub fn draw(
     structures: &mut StructureSprites,
     season: terrarium_core::time::Season,
     found: &[Mark],
+    things: (&DecorSprites, &[Piece]),
 ) {
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
@@ -303,6 +308,17 @@ pub fn draw(
         });
     }
     folk.upload();
+    let (pictures, placed) = things;
+    for (i, p) in placed.iter().enumerate() {
+        if !p.item.flat() && decor::in_view(p, min, max) {
+            decor::draw_shadow(p, cam, screen);
+            items.push(Drawn {
+                base: p.foot.y,
+                x: p.foot.x,
+                thing: Thing::Placed(i),
+            });
+        }
+    }
     depth_sort(&mut items);
 
     for item in &items {
@@ -312,6 +328,7 @@ pub fn draw(
                 let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
                 structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
             }
+            Thing::Placed(i) => pictures.draw(&placed[i], WHITE, cam, screen),
             Thing::Tree(i) => trees.draw(&stands[i], t as f32, cam, screen),
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
@@ -398,6 +415,14 @@ pub fn draw(
                 }
             }
         }
+    }
+
+    if let Some(p) = placed.iter().find(|p| selected.placed == Some(p.id)) {
+        let (wide, deep) = p.item.size(p.turn);
+        let size = vec2(wide as f32, deep as f32);
+        let a = cam.world_to_screen(p.foot - vec2(size.x * 0.5, size.y), screen);
+        let size = size * cam.scale;
+        draw_rectangle_lines(a.x, a.y, size.x, size.y, 2.0, SELECT);
     }
 
     // Autumn leaves drift down from the broadleaf trees in view.
@@ -507,7 +532,13 @@ fn draw_carried(v: &Villager, s: &Sprite) {
 
 /// Warm light from the campfire and huts (not farms, stores, or wells), drawn after the night tint so it
 /// reads as glowing. `darkness` runs from 0 (day) to 1 (deep night).
-pub fn draw_lights(sim: &SimState, cam: &Camera, screen: Vec2, darkness: f32) {
+pub fn draw_lights(
+    sim: &SimState,
+    cam: &Camera,
+    screen: Vec2,
+    darkness: f32,
+    things: (&DecorSprites, &[Piece]),
+) {
     if darkness <= 0.01 {
         return;
     }
@@ -538,6 +569,21 @@ pub fn draw_lights(sim: &SimState, cam: &Camera, screen: Vec2, darkness: f32) {
     {
         let (base, x) = footing(b, &sim.world);
         glow(vec2(x, base - 0.6), 1.4, 0.8);
+    }
+    if lod::tier(cam.scale) == Tier::Far {
+        return;
+    }
+    let (pictures, placed) = things;
+    for p in placed
+        .iter()
+        .filter(|p| decor::in_view(p, min - 3.0, max + 3.0))
+    {
+        let lights = pictures.lights(p);
+        // Lights close together share their strength.
+        let each = 1.0 / (lights.len() as f32).sqrt();
+        for (at, reach) in lights {
+            glow(at, reach, 1.0 * each);
+        }
     }
 }
 

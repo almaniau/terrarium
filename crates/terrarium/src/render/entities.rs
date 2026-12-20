@@ -11,6 +11,7 @@ use crate::art::acts::{self, Age};
 use crate::art::book::{HEIGHT, WIDTH};
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
+use crate::render::critters::Critters;
 use crate::render::decor::{self, DecorSprites, Piece};
 use crate::render::finds::{self, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
@@ -161,6 +162,8 @@ pub enum Thing {
     Tree(usize),
     /// Something the player placed: an index into this frame's pieces.
     Placed(usize),
+    /// A small animal: its number among this frame's.
+    Critter(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -240,6 +243,7 @@ pub fn draw(
     season: terrarium_core::time::Season,
     found: &[Mark],
     things: (&DecorSprites, &[Piece]),
+    critters: &Critters,
 ) {
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
@@ -319,6 +323,11 @@ pub fn draw(
             });
         }
     }
+    items.extend(critters.standing().map(|(i, x, base)| Drawn {
+        base,
+        x,
+        thing: Thing::Critter(i),
+    }));
     depth_sort(&mut items);
 
     for item in &items {
@@ -328,6 +337,7 @@ pub fn draw(
                 let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
                 structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
             }
+            Thing::Critter(i) => critters.draw_one(i, cam, screen),
             Thing::Placed(i) => pictures.draw(&placed[i], WHITE, cam, screen),
             Thing::Tree(i) => trees.draw(&stands[i], t as f32, cam, screen),
             Thing::Building(i) => {

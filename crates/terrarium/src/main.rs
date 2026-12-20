@@ -621,6 +621,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut tree_sprites = render::trees::TreeSprites::new();
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
     let mut find_sprites = finds::FindSprites::default();
+    let mut critters = render::critters::Critters::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
@@ -1192,6 +1193,26 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.draw(&view, screen);
             let t = get_time();
             let marks_found = finds::marks(&sim, &cfg);
+            if render::critters::presence(view.scale) > 0.0 {
+                let d = cal.date;
+                let scene = render::critters::Scene {
+                    world: &sim.world,
+                    camp: sim.camp.tile,
+                    paths: &worn.on,
+                    season: cal.season,
+                    day: terrarium_core::time::days_from_civil(d.year, d.month, d.day),
+                    minute: cal.minute_of_day,
+                };
+                let feet = vec2(0.0, render::folk::FEET);
+                let people = sim.villagers.iter().filter(|v| !v.sleeping);
+                let people = people.map(|v| entities::villager_pos(v, ww, alpha) + feet);
+                let seen = view.visible_world(screen);
+                critters.prepare(cal.season);
+                critters.update(&scene, seen, people, t, get_frame_time());
+                critters.draw_water(&view, screen);
+            } else {
+                critters.clear();
+            }
             // Close up, tufts, reeds, and flowers sway as sprites.
             if render::lod::chunk_level(view.scale) == render::lod::Level::Full
                 && render::lod::tier(view.scale) != render::lod::Tier::Far
@@ -1243,7 +1264,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 cal.season,
                 &marks_found,
                 (&decor_sprites, &placed),
+                &critters,
             );
+            critters.draw_air(&view, screen);
             // Over everything on the ground, and under the night.
             fog.update(&sim.world, get_frame_time());
             fog.draw(&view, screen, t);
@@ -1259,6 +1282,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     Color::new(0.04, 0.06, 0.18, darkness * NIGHT_ALPHA),
                 );
                 entities::draw_lights(&sim, &view, screen, darkness, (&decor_sprites, &placed));
+                critters.draw_lights(&view, screen, t);
             }
             let marks = diorama::news_marks(sim.mailbox.unread(), sim.gift_ready(&cfg));
             entities::draw_news(&sim, &marks, &view, screen, t);

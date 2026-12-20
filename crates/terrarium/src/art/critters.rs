@@ -330,6 +330,27 @@ pub fn art(c: Critter, look: u8, pose: Pose, season: Season) -> CritterArt {
     CritterArt { canvas, foot }
 }
 
+/// The bubble over an owl that calls.
+pub fn hoo() -> Canvas {
+    grid(
+        &[
+            ".ooooooooooooo.",
+            "opppppppppppppo",
+            "opipppppppppppo",
+            "opipppppppppppo",
+            "opiippiiipiiipo",
+            "opipipipipipipo",
+            "opipipiiipiiipo",
+            "opppppppppppppo",
+            ".ooooopppooooo.",
+            ".....opppo.....",
+            "......opo......",
+            ".......o.......",
+        ],
+        &[('o', O), ('p', hex(0xfffaee)), ('i', hex(0x5a4652))],
+    )
+}
+
 /// The color a critter is known by.
 #[cfg(test)]
 pub fn main_color(c: Critter, look: u8) -> Rgb {

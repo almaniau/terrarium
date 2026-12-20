@@ -173,59 +173,64 @@ pub fn stands(
     ty1: i32,
 ) -> Vec<Stand> {
     let (ww, wh) = (world.width() as i32, world.height() as i32);
-    let t = TILE_PX as i32;
     let mut out = Vec::new();
     for ty in ty0.max(0)..=ty1.min(wh - 1) {
         for tx in tx0.max(0)..=tx1.min(ww - 1) {
-            let i = world.idx(tx as u32, ty as u32);
-            // Trees (never where a house stands: only an older save's house
-            // can), and saplings on the woods' open ground, off the cuts.
-            let tree = world.object_at(i) == Some(passage::Object::Tree);
-            let sapling = !tree
-                && world.terrain_at(i) == Terrain::Forest
-                && world.wood_at(i) > 0
-                && world.object_at(i).is_none()
-                && !world.decor_at(i)
-                && !world.cut_at(i);
-            if !tree && !sapling {
-                continue;
-            }
-            let r = world.tile_hash_at(i);
-            let near_town = town.is_some_and(|c| {
-                let (cx, cy) = world.xy(c as usize);
-                (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= FRUIT_RADIUS
-            });
-            // Hills grow pines; lowland near town bears fruit; other lowland
-            // woods are half oak, a quarter birch, and a quarter pine, so
-            // winter woods keep some green.
-            let species = if world.level_at(i) >= 2 {
-                2
-            } else if near_town {
-                3
-            } else {
-                match (r >> 8) % 100 {
-                    0..50 => 0,
-                    50..75 => 1,
-                    _ => 2,
-                }
-            };
-            out.push(Stand {
-                tile: i as u32,
-                look: species * TREE_LOOKS + ((r >> 16) as usize % TREE_LOOKS),
-                stage: if sapling {
-                    Stage::Sapling
-                } else {
-                    tree_stage(world.wood_at(i))
-                },
-                foot: (
-                    tx * t + t / 2 + ((r >> 20) % 5) as i32 - 2,
-                    ty * t + 12 + ((r >> 24) % 3) as i32,
-                ),
-            });
+            out.extend(stand_at(world, town, tx, ty));
         }
     }
     out.sort_by_key(|s| (s.foot.1, s.foot.0));
     out
+}
+
+/// The tree standing on tile (`tx`, `ty`) of the world, if there is one.
+pub fn stand_at(world: &World, town: Option<u32>, tx: i32, ty: i32) -> Option<Stand> {
+    let t = TILE_PX as i32;
+    let i = world.idx(tx as u32, ty as u32);
+    // Trees (never where a house stands: only an older save's house
+    // can), and saplings on the woods' open ground, off the cuts.
+    let tree = world.object_at(i) == Some(passage::Object::Tree);
+    let sapling = !tree
+        && world.terrain_at(i) == Terrain::Forest
+        && world.wood_at(i) > 0
+        && world.object_at(i).is_none()
+        && !world.decor_at(i)
+        && !world.cut_at(i);
+    if !tree && !sapling {
+        return None;
+    }
+    let r = world.tile_hash_at(i);
+    let near_town = town.is_some_and(|c| {
+        let (cx, cy) = world.xy(c as usize);
+        (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= FRUIT_RADIUS
+    });
+    // Hills grow pines; lowland near town bears fruit; other lowland
+    // woods are half oak, a quarter birch, and a quarter pine, so
+    // winter woods keep some green.
+    let species = if world.level_at(i) >= 2 {
+        2
+    } else if near_town {
+        3
+    } else {
+        match (r >> 8) % 100 {
+            0..50 => 0,
+            50..75 => 1,
+            _ => 2,
+        }
+    };
+    Some(Stand {
+        tile: i as u32,
+        look: species * TREE_LOOKS + ((r >> 16) as usize % TREE_LOOKS),
+        stage: if sapling {
+            Stage::Sapling
+        } else {
+            tree_stage(world.wood_at(i))
+        },
+        foot: (
+            tx * t + t / 2 + ((r >> 20) % 5) as i32 - 2,
+            ty * t + 12 + ((r >> 24) % 3) as i32,
+        ),
+    })
 }
 
 /// The trees whose look reaches the window of `w` x `h` texels at

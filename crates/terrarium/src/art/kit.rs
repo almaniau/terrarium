@@ -1203,7 +1203,6 @@ pub enum Critter {
     Owl,
 }
 
-#[cfg(test)]
 pub const CRITTERS: [Critter; 7] = [
     Critter::Butterfly,
     Critter::Bird,

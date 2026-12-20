@@ -78,7 +78,7 @@ pub struct Bit {
 }
 
 #[inline]
-fn mix(mut h: u32) -> u32 {
+pub(super) fn mix(mut h: u32) -> u32 {
     h ^= h >> 16;
     h = h.wrapping_mul(0x7feb_352d);
     h ^= h >> 15;
@@ -130,81 +130,110 @@ pub fn scatter(
     ty1: i32,
 ) -> Vec<Bit> {
     let (ww, wh) = (world.width() as i32, world.height() as i32);
-    let ts = TILE_PX as i32;
-    let camp = town.map(|c| world.xy(c as usize));
     let mut out = Vec::new();
     for ty in ty0.max(0)..=ty1.min(wh - 1) {
         for tx in tx0.max(0)..=tx1.min(ww - 1) {
             let i = world.idx(tx as u32, ty as u32);
-            let t = world.terrain_at(i);
-            if paths.get(i).copied().unwrap_or(false)
-                || world.object_at(i).is_some()
-                || world.decor_at(i)
-                || matches!(t, Terrain::Farmland | Terrain::DeepWater | Terrain::River)
-            {
-                continue;
-            }
-            let r = mix(world.tile_hash_at(i) ^ 0xc107_7e55);
-            let pm = |salt: u32| mix(r ^ salt) % 1000;
-            let spot = |salt: u32| {
-                let q = mix(r ^ salt);
-                (
-                    tx * ts + 3 + (q % 10) as i32,
-                    ty * ts + 4 + ((q >> 8) % 10) as i32,
-                )
-            };
-            let bit = |kind, foot| Bit {
-                tile: i as u32,
-                kind,
-                foot,
-            };
-            if t == Terrain::ShallowWater {
-                let by_land = world.neighbors4(i).any(|n| !water(world.terrain_at(n)));
-                if season != Season::Winter && by_land && pm(1) < 160 {
-                    out.push(bit(Kind::Lily, spot(11)));
-                }
-                continue;
-            }
-            let by_water = world.neighbors4(i).any(|n| water(world.terrain_at(n)));
-            let green = matches!(t, Terrain::Grass | Terrain::Hills | Terrain::Forest);
-            let near_town = camp.is_some_and(|(cx, cy)| {
-                (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= TOWN_RADIUS
-            });
-            if by_water && (green || t == Terrain::Sand) && pm(2) < 400 {
-                out.push(bit(Kind::Reed, spot(12)));
-            } else if t == Terrain::Forest && pm(3) < mushroom_pm(season) {
-                out.push(bit(Kind::Mushroom, spot(13)));
-            } else if matches!(t, Terrain::Grass | Terrain::Hills)
-                && pm(4) < flower_pm(season, near_town)
-            {
-                let q = mix(r ^ 14);
-                let kind = BLOOMS[(q % 4) as usize];
-                let n = 2 + ((q >> 4) % 4) as usize;
-                let (cx, cy) = (
-                    tx * ts + 4 + ((q >> 8) % 8) as i32,
-                    ty * ts + 4 + ((q >> 12) % 9) as i32,
-                );
-                for (k, &(dx, dy)) in CLUSTER.iter().take(n).enumerate() {
-                    // A fifth of the blooms are another kind.
-                    let other = mix(q ^ k as u32).is_multiple_of(5);
-                    let f = if other {
-                        BLOOMS[(mix(q ^ 0x99 ^ k as u32) % 4) as usize]
-                    } else {
-                        kind
-                    };
-                    out.push(bit(Kind::Flower(f), (cx + dx, cy + dy)));
-                }
-            } else if (green || t == Terrain::Sand)
-                && pm(5) < if season == Season::Winter { 40 } else { 100 }
-            {
-                out.push(bit(Kind::Tuft, spot(15)));
-            } else if !water(t) && pm(6) < 25 {
-                out.push(bit(Kind::Rock, spot(16)));
-            }
+            on_tile(world, paths, town, season, i, &mut |b| out.push(b));
         }
     }
     out.sort_by_key(|b| (b.foot.1, b.foot.0));
     out
+}
+
+/// Where a flower blooms on `tile`, if one does: its foot in world texels.
+pub fn flower_at(
+    world: &World,
+    paths: &[bool],
+    town: Option<u32>,
+    season: Season,
+    tile: u32,
+) -> Option<(i32, i32)> {
+    let mut at = None;
+    on_tile(world, paths, town, season, tile as usize, &mut |b| {
+        if matches!(b.kind, Kind::Flower(_)) {
+            at = at.or(Some(b.foot));
+        }
+    });
+    at
+}
+
+/// Hand `put` the clutter on tile `i`.
+fn on_tile(
+    world: &World,
+    paths: &[bool],
+    town: Option<u32>,
+    season: Season,
+    i: usize,
+    put: &mut impl FnMut(Bit),
+) {
+    let (tx, ty) = world.xy(i);
+    let (tx, ty) = (tx as i32, ty as i32);
+    let ts = TILE_PX as i32;
+    let camp = town.map(|c| world.xy(c as usize));
+    let t = world.terrain_at(i);
+    if paths.get(i).copied().unwrap_or(false)
+        || world.object_at(i).is_some()
+        || world.decor_at(i)
+        || matches!(t, Terrain::Farmland | Terrain::DeepWater | Terrain::River)
+    {
+        return;
+    }
+    let r = mix(world.tile_hash_at(i) ^ 0xc107_7e55);
+    let pm = |salt: u32| mix(r ^ salt) % 1000;
+    let spot = |salt: u32| {
+        let q = mix(r ^ salt);
+        (
+            tx * ts + 3 + (q % 10) as i32,
+            ty * ts + 4 + ((q >> 8) % 10) as i32,
+        )
+    };
+    let bit = |kind, foot| Bit {
+        tile: i as u32,
+        kind,
+        foot,
+    };
+    if t == Terrain::ShallowWater {
+        let by_land = world.neighbors4(i).any(|n| !water(world.terrain_at(n)));
+        if season != Season::Winter && by_land && pm(1) < 160 {
+            put(bit(Kind::Lily, spot(11)));
+        }
+        return;
+    }
+    let by_water = world.neighbors4(i).any(|n| water(world.terrain_at(n)));
+    let green = matches!(t, Terrain::Grass | Terrain::Hills | Terrain::Forest);
+    let near_town = camp.is_some_and(|(cx, cy)| {
+        (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= TOWN_RADIUS
+    });
+    if by_water && (green || t == Terrain::Sand) && pm(2) < 400 {
+        put(bit(Kind::Reed, spot(12)));
+    } else if t == Terrain::Forest && pm(3) < mushroom_pm(season) {
+        put(bit(Kind::Mushroom, spot(13)));
+    } else if matches!(t, Terrain::Grass | Terrain::Hills) && pm(4) < flower_pm(season, near_town) {
+        let q = mix(r ^ 14);
+        let kind = BLOOMS[(q % 4) as usize];
+        let n = 2 + ((q >> 4) % 4) as usize;
+        let (cx, cy) = (
+            tx * ts + 4 + ((q >> 8) % 8) as i32,
+            ty * ts + 4 + ((q >> 12) % 9) as i32,
+        );
+        for (k, &(dx, dy)) in CLUSTER.iter().take(n).enumerate() {
+            // A fifth of the blooms are another kind.
+            let other = mix(q ^ k as u32).is_multiple_of(5);
+            let f = if other {
+                BLOOMS[(mix(q ^ 0x99 ^ k as u32) % 4) as usize]
+            } else {
+                kind
+            };
+            put(bit(Kind::Flower(f), (cx + dx, cy + dy)));
+        }
+    } else if (green || t == Terrain::Sand)
+        && pm(5) < if season == Season::Winter { 40 } else { 100 }
+    {
+        put(bit(Kind::Tuft, spot(15)));
+    } else if !water(t) && pm(6) < 25 {
+        put(bit(Kind::Rock, spot(16)));
+    }
 }
 
 /// How far a bit's top leans at `t`, in texels (still bits never lean).

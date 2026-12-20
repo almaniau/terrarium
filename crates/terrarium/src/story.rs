@@ -295,10 +295,15 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         )
     });
     lines.push(format!(
-        "A gift of {} influence is waiting",
-        cfg.away.gift_influence
+        "A gift of {} {} is waiting",
+        cfg.economy.gift, cfg.economy.name
     ));
     lines
+}
+
+/// STUB.
+pub fn ledger_lines(_sim: &SimState, _cfg: &SimConfig) -> Vec<String> {
+    Vec::new()
 }
 
 /// Letter text wraps at this many characters (the centered panel fits 56).
@@ -886,11 +891,51 @@ mod tests {
             "a villager to visit: {}",
             lines[2]
         );
-        assert_eq!(
-            lines.last().unwrap(),
-            &format!("A gift of {} influence is waiting", cfg.away.gift_influence)
-        );
+        assert_eq!(lines.last().unwrap(), "A gift of 40 Sprigs is waiting");
         assert_eq!(daily_card_lines(&sim, &cfg), lines, "the same all day");
+    }
+
+    #[test]
+    fn the_ledger_shows_where_todays_sprigs_came_from() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let people = sim.villagers.len() as u32;
+        let village = 20 + 4 * people;
+        let row = |lines: &[String], name: &str| -> Vec<String> {
+            let l = lines.iter().find(|l| l.starts_with(name));
+            let l = l.unwrap_or_else(|| panic!("no {name} row in {lines:?}"));
+            l[name.len()..].split_whitespace().map(Into::into).collect()
+        };
+        sim.claim_gift(&cfg);
+        let lines = ledger_lines(&sim, &cfg);
+        assert_eq!(lines[0], "90 Sprigs");
+        assert_eq!(
+            row(&lines, "The village"),
+            [village.to_string(), "-".into()]
+        );
+        assert_eq!(row(&lines, "Harvests"), ["0", "-"]);
+        assert_eq!(row(&lines, "Morning gift"), ["40", "-"]);
+        assert_eq!(
+            row(&lines, "Together"),
+            [(village + 40).to_string(), "-".into()]
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("5:00 AM")),
+            "when the day is paid: {lines:?}"
+        );
+
+        // The next day, yesterday's page stands beside the new one.
+        sim.step(&cfg);
+        sim.quiet_day(&cfg);
+        let lines = ledger_lines(&sim, &cfg);
+        assert_eq!(lines[0], format!("{} Sprigs", sim.overseer.sprigs()));
+        assert_eq!(row(&lines, "Morning gift"), ["0", "40"]);
+        let both = row(&lines, "Together");
+        assert_eq!(both[1], sim.overseer.last_payday().total().to_string());
+        assert!(both[0].parse::<u32>().unwrap() > 0);
+        for l in &lines {
+            assert!(l.chars().count() <= 51, "fits a small window: {l}");
+        }
     }
 
     #[test]

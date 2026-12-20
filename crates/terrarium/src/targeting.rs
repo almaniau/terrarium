@@ -106,7 +106,7 @@ pub fn draw_brush(
         return;
     };
     let ready = sim.player.cooldown_left(kind, sim.tick) == 0
-        && sim.player.influence() >= cfg.powers.cost(kind);
+        && sim.overseer.sprigs() >= cfg.powers.cost(kind);
     let color = match (ready, kind, alt) {
         (false, ..) => CANT,
         (true, PowerKind::Forest, _) => PLANT,
@@ -239,8 +239,8 @@ mod tests {
             result,
         };
         assert_eq!(
-            notice_for(&out(PowerKind::Cache, Err(Rejection::NotEnoughInfluence))),
-            Some(Rejection::NotEnoughInfluence.message())
+            notice_for(&out(PowerKind::Cache, Err(Rejection::NotEnoughSprigs))),
+            Some(Rejection::NotEnoughSprigs.message())
         );
         assert!(notice_for(&out(PowerKind::Traveler, Ok(()))).is_some());
         assert_eq!(notice_for(&out(PowerKind::Terraform, Ok(()))), None);

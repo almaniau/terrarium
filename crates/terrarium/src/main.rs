@@ -841,7 +841,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 }
                 Some(UiAction::ClaimGift) => {
                     if let Some(points) = sim.claim_gift(&cfg) {
-                        let text = format!("A gift: {points} influence");
+                        let text = format!("A gift: {points} {}", cfg.economy.name);
                         notice = Some((text, get_time() + OUTCOME_SECONDS));
                     }
                 }
@@ -860,7 +860,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         card_put_off = Some(sim.calendar(&cfg).day);
                     }
                 }
-                Some(UiAction::Nothing) | None => {}
+                Some(UiAction::Wallet | UiAction::Nothing) | None => {}
             }
 
             controller.no_double_click = targeting.armed().is_some();

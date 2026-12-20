@@ -7,6 +7,7 @@ pub mod camp;
 pub mod chronicle;
 pub mod config;
 pub mod explore;
+pub mod finds;
 pub mod hash;
 pub mod life;
 pub mod neighbors;

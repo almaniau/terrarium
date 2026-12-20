@@ -393,7 +393,13 @@ pub(crate) fn deliver(s: &mut SimState, body: LetterBody, cfg: &SimConfig) {
 
 /// A power was used (and succeeded): answer every open request it fits.
 /// Targeted powers must land within `request_radius` of the request's tile.
-pub(crate) fn on_power(s: &mut SimState, power: PowerKind, at: Option<u32>, cfg: &SimConfig) {
+/// Returns how many villagers it helped.
+pub(crate) fn on_power(
+    s: &mut SimState,
+    power: PowerKind,
+    at: Option<u32>,
+    cfg: &SimConfig,
+) -> u32 {
     let n = &cfg.neighbors;
     let w = s.world.width();
     let fits = |r: &Request| {
@@ -406,10 +412,8 @@ pub(crate) fn on_power(s: &mut SimState, power: PowerKind, at: Option<u32>, cfg:
         .filter(|r| fits(r))
         .cloned()
         .collect();
-    if answered.is_empty() {
-        return;
-    }
     s.neighbors.requests.retain(|r| !fits(r));
+    let mut helped = 0;
     for r in answered {
         let Some(name) = s.villager(r.villager).map(|v| v.name.clone()) else {
             continue;
@@ -425,7 +429,9 @@ pub(crate) fn on_power(s: &mut SimState, power: PowerKind, at: Option<u32>, cfg:
             },
         );
         deliver(s, LetterBody::Thanks { id, name, kind }, cfg);
+        helped += 1;
     }
+    helped
 }
 
 /// An elder retires: chronicled, with a farewell letter. The caller removes

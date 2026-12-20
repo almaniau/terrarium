@@ -572,7 +572,7 @@ fn v7_saves_load_exactly() {
     // 0x68A9_40FC_F7FC_D782. The whole-sim hash moved in v8, which adds
     // neighbors, in v9, which counts the cuts through the woods, and in
     // v11, where Sprigs replace influence; the land did not.
-    assert_eq!(s.hash(), 0xC979_89D9_A8D6_A612);
+    assert_eq!(s.hash(), 0x3770_DC65_9B56_4238);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!(s.tick, 9500);
     assert_eq!(loaded.saved_at_unix, 1_796_130_000);

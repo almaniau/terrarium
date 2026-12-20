@@ -68,7 +68,15 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Charm (track O, was M9): levels 1 to 5 from decorations, variety, and happiness, shown as blooms on the town sign (not stars); it draws move-ins, and unhappy neighbors may move out with a letter. See `.claude/plans/overseer.plan.md`.
 
 ### 5.5 The overseer and Sprigs (no avatar)
-Sprigs are the town's one currency (O1, `data/economy.ron`; before save v11 it was influence, which turned into Sprigs one for one). The village earns them by living: 20 a day and 4 for each villager, 1 for every 4 food from the fields, 25 for a finished building, 5 for every 10 wood or stone brought to the store, and 15 for a traveler who stays. The day is paid when it turns at 05:00, on days away too; a world that rested past the turn is paid once. The morning gift of 40 is paid when claimed. The wallet (first in the top bar) holds at most 99,999, and a click or L opens the ledger: today's page beside the last payday's. An untouched village of 10 or 11 earned 113 and 118 a day over 60 days in two worlds, gifts included. Spend them on:
+Sprigs are the town's one currency (O1, `data/economy.ron`; before save v11 it was influence, which turned into Sprigs one for one). The village earns them by living: 20 a day and 4 for each villager, 1 for every 4 food from the fields, 25 for a finished building, 5 for every 10 wood or stone brought to the store, and 15 for a traveler who stays. The day is paid when it turns at 05:00, on days away too; a world that rested past the turn is paid once. The morning gift of 40 is paid when claimed. The wallet (first in the top bar) holds at most 99,999, and a click or L opens the ledger: today's page beside the last payday's. An untouched village of 10 or 11 earned 113 and 118 a day over 60 days in two worlds, gifts included.
+
+The player earns by hand too (save v12, `data/finds.ron`), paid at once:
+- Daily finds: 8 small things turn up when the day turns, 5 within 32 tiles of the camp, 1 on the nearest shore within 64, and 2 anywhere on known land. Shells, sea glass, buttons, clovers, pinecones, feathers, pebbles, and the like pay 5, 12, or 40. A click picks one up. Each day's 8 replace the last.
+- Today's favorite: one common inland kind pays double, and at least 2 of the 8 are that kind. The daily card names it.
+- The day's treasure: one mound within 48 tiles; five digs pay 2, 3, 5, 8, and 12. In the hole it leaves, 20 Sprigs can be planted; 3 days later they give back 40, and wait as long as it takes. An empty hole closes when the day turns.
+- Favors: answering a request pays back what the power cost, and 20 more for each villager it answers.
+
+Doing everything but favors earned 235 and 244 a day over 60 days in two worlds, the village included. Things lie in plain sight on known land, never two on a tile, and move if they get covered. On the desktop they show without their glint and cannot be clicked. Spend Sprigs on:
 - Terraform: raise or lower land, plant forest, create a spring or pond.
 - Weather: call rain, end a drought, calm a storm.
 - Gifts: drop a resource cache, inspire an invention, bless a harvest.

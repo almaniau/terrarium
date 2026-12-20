@@ -38,6 +38,8 @@ pub struct EconomyConfig {
     pub traveler: u32,
     /// The morning gift, paid when claimed.
     pub gift: u32,
+    /// Over the power's cost, for each villager whose request it answers.
+    pub favor: u32,
 }
 
 impl EconomyConfig {
@@ -63,15 +65,21 @@ pub enum Source {
     Crafts,
     Visitors,
     Gift,
+    Finds,
+    Plantings,
+    Favors,
 }
 
 /// Every source, in the order the ledger lists them.
-pub const SOURCES: [Source; 5] = [
+pub const SOURCES: [Source; 8] = [
     Source::Village,
     Source::Harvests,
     Source::Crafts,
     Source::Visitors,
     Source::Gift,
+    Source::Finds,
+    Source::Plantings,
+    Source::Favors,
 ];
 
 impl Source {
@@ -82,6 +90,9 @@ impl Source {
             Source::Crafts => "Building and stores",
             Source::Visitors => "Newcomers",
             Source::Gift => "Morning gift",
+            Source::Finds => "Finds and treasure",
+            Source::Plantings => "Plantings",
+            Source::Favors => "Favors",
         }
     }
 }
@@ -182,7 +193,7 @@ pub struct Overseer {
     wallet: u32,
     /// Still to be paid when the day turns.
     pub(crate) tally: DayTally,
-    /// Paid already today (the morning gift).
+    /// Paid already today (the morning gift, and what was earned by hand).
     paid_today: Ledger,
     last_payday: Ledger,
     /// The game day the last payday opened. None until the world first
@@ -233,9 +244,15 @@ impl Overseer {
 
     /// The morning gift: paid at once, and on today's page.
     pub(crate) fn pay_gift(&mut self, cfg: &EconomyConfig) -> u32 {
-        self.grant(cfg.gift, cfg);
-        self.paid_today.add(Source::Gift, cfg.gift);
+        self.pay(Source::Gift, cfg.gift, cfg.gift, cfg);
         cfg.gift
+    }
+
+    /// Pay `sprigs` at once. Today's page lists `earned` of them: the rest
+    /// is the player's own money coming back.
+    pub(crate) fn pay(&mut self, from: Source, sprigs: u32, earned: u32, cfg: &EconomyConfig) {
+        self.grant(sprigs, cfg);
+        self.paid_today.add(from, earned);
     }
 
     /// What the day will pay when it turns, as it stands.

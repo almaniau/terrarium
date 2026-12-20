@@ -138,6 +138,8 @@ pub enum UiAction {
     Wallet,
     SkipCatchUp,
     ClaimGift,
+    /// Plant Sprigs in the open hole.
+    Plant,
     OlderLetter,
     NewerLetter,
     /// Close the letter, or put the daily card off until tomorrow.
@@ -152,6 +154,8 @@ pub enum Modal {
     CatchingUp,
     Letter,
     Ledger,
+    /// The open hole: plant in it, or leave it.
+    Hole,
     Card,
 }
 
@@ -165,6 +169,10 @@ impl Modal {
                 ("Close", UiAction::CloseModal),
             ],
             Modal::Ledger => &[("Close", UiAction::CloseModal)],
+            Modal::Hole => &[
+                ("Plant", UiAction::Plant),
+                ("Leave it", UiAction::CloseModal),
+            ],
             Modal::Card => &[
                 ("Claim gift", UiAction::ClaimGift),
                 ("Later", UiAction::CloseModal),
@@ -1123,6 +1131,22 @@ mod tests {
     }
 
     #[test]
+    fn the_hole_and_the_card_fit_a_small_window() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        for (kind, lines) in [
+            (Modal::Hole, crate::render::finds::hole_lines(&cfg)),
+            (Modal::Card, crate::story::daily_card_lines(&sim, &cfg)),
+        ] {
+            assert!(lines.len() >= 4, "{kind:?}: {lines:?}");
+            let l = Layout::new(SMALL, 2.0, false).with_modal(Some(kind), lines.len() + 2);
+            assert!(l.modal_rows() >= lines.len(), "{kind:?}");
+            assert!(lines.iter().all(|t| t.chars().count() <= l.modal_chars()));
+        }
+    }
+
+    #[test]
     fn ui_scale_tracks_display_scaling() {
         assert_eq!(ui_scale(1.0), 2.0);
         assert_eq!(ui_scale(1.5), 3.0);
@@ -1190,7 +1214,13 @@ mod tests {
     #[test]
     fn a_modal_sits_mid_screen_and_takes_every_click() {
         for screen in [SMALL, SCREEN] {
-            for kind in [Modal::CatchingUp, Modal::Letter, Modal::Ledger, Modal::Card] {
+            for kind in [
+                Modal::CatchingUp,
+                Modal::Letter,
+                Modal::Ledger,
+                Modal::Hole,
+                Modal::Card,
+            ] {
                 let l = Layout::new(screen, 2.0, true)
                     .with_chronicle(true)
                     .with_modal(Some(kind), 12);
@@ -1228,6 +1258,13 @@ mod tests {
                 ],
             ),
             (Modal::Ledger, vec![("Close", UiAction::CloseModal)]),
+            (
+                Modal::Hole,
+                vec![
+                    ("Plant", UiAction::Plant),
+                    ("Leave it", UiAction::CloseModal),
+                ],
+            ),
             (
                 Modal::Card,
                 vec![

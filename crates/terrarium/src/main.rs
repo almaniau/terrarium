@@ -39,6 +39,7 @@ use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
 use platform::{DesktopLink, Signal};
 use render::entities::{self, Selection};
+use render::finds;
 use render::fog::FogView;
 use render::paint::{icon_rgba, sea};
 use render::{ChunkCache, MapView};
@@ -112,6 +113,7 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
   --look X,Y      start looking X tiles east and Y tiles south of the camp
   --ledger        start with the ledger of Sprigs open
+  --card          show the day's card in a --shot picture too
   --atlas PATH    write every sprite on one labeled sheet to a PNG and exit;
                   --scale K sets image pixels per art pixel (1 to 16; default 4)
   --export-bakes DIR FAMILY...
@@ -150,6 +152,8 @@ struct Args {
     look: Option<(f32, f32)>,
     /// `--ledger`: start with the ledger open.
     ledger: bool,
+    /// `--card`: a review frame shows the day's card too.
+    card: bool,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
     /// `--scene cottage|world`: which style sample.
@@ -236,6 +240,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.zoom = Some(z.ok_or_else(|| format!("bad zoom: {v}"))?);
             }
             "--ledger" => a.ledger = true,
+            "--card" => a.card = true,
             "--look" => {
                 let v = it.next().ok_or("--look needs X,Y in tiles from the camp")?;
                 let at = v
@@ -406,6 +411,55 @@ fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2, bottom: f32) {
     font.draw(text, x, y, s, WHITE);
 }
 
+/// What a click on the world is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clicked {
+    /// Where to use the aimed power.
+    Power,
+    Find(finds::Target),
+    Villager(u32),
+    Building(u32),
+    Ground,
+}
+
+/// What a click at `at` (in tiles) is for: an aimed power first, then
+/// something to find, then a villager, then a building. On the desktop
+/// nothing is.
+fn clicked_on(
+    sim: &SimState,
+    cfg: &SimConfig,
+    playing: bool,
+    aiming: bool,
+    at: Vec2,
+    scale: f32,
+    alpha: f32,
+) -> Clicked {
+    if !playing {
+        return Clicked::Ground;
+    }
+    if aiming {
+        return Clicked::Power;
+    }
+    if let Some(t) = finds::pick(sim, cfg, at, finds::reach(scale)) {
+        return Clicked::Find(t);
+    }
+    let radius = (8.0 / scale).max(0.8);
+    entities::pick_villager(sim, at, alpha, radius)
+        .map(Clicked::Villager)
+        .or_else(|| entities::pick_building(sim, at).map(Clicked::Building))
+        .unwrap_or(Clicked::Ground)
+}
+
+/// Panels the player has opened.
+#[derive(Clone, Copy, Debug, Default)]
+struct Panels {
+    /// The open letter (index into the mailbox, oldest first).
+    letter: Option<usize>,
+    ledger: bool,
+    /// The question over the open hole.
+    hole: bool,
+}
+
 /// What the centered panel shows, its lines, and the catch-up progress.
 /// Catching up comes first, then an open letter or the ledger, then the daily
 /// card.
@@ -413,8 +467,7 @@ fn modal_view(
     sim: &SimState,
     cfg: &SimConfig,
     catch_up: Option<&CatchUp>,
-    letter: Option<usize>,
-    ledger: bool,
+    open: Panels,
     card_put_off: Option<i64>,
     naming: bool,
 ) -> (Option<Modal>, Vec<String>, Option<f32>) {
@@ -426,7 +479,7 @@ fn modal_view(
         ];
         return (Some(Modal::CatchingUp), lines, Some(p));
     }
-    if let Some(i) = letter
+    if let Some(i) = open.letter
         && let Some(l) = sim.mailbox.letters().nth(i)
     {
         let n = sim.mailbox.len();
@@ -434,8 +487,11 @@ fn modal_view(
         lines.extend(story::letter_lines(l, &sim.clock, &cfg.time));
         return (Some(Modal::Letter), lines, None);
     }
-    if ledger {
+    if open.ledger {
         return (Some(Modal::Ledger), story::ledger_lines(sim, cfg), None);
+    }
+    if open.hole && sim.hole_open(cfg) {
+        return (Some(Modal::Hole), finds::hole_lines(cfg), None);
     }
     if !naming && card_due(sim.gift_ready(cfg), sim.calendar(cfg).day, card_put_off) {
         return (Some(Modal::Card), story::daily_card_lines(sim, cfg), None);
@@ -535,6 +591,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
+    let mut find_sprites = finds::FindSprites::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
@@ -555,9 +612,15 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     // The open letter (index into the mailbox, oldest first).
     let mut letter: Option<usize> = None;
     let mut ledger_open = args.ledger;
+    // The panel over the open hole.
+    let mut hole_asking = false;
     // The game day the player put the daily card off.
     // A review frame shows the world: the day's card counts as put off.
-    let mut card_put_off: Option<i64> = args.shot.as_ref().map(|_| sim.calendar(&cfg).day);
+    let mut card_put_off: Option<i64> = args
+        .shot
+        .as_ref()
+        .filter(|_| !args.card)
+        .map(|_| sim.calendar(&cfg).day);
 
     prevent_quit();
     loop {
@@ -698,8 +761,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &sim,
                 &cfg,
                 catch_up.as_ref(),
-                letter,
-                ledger_open,
+                Panels {
+                    letter,
+                    ledger: ledger_open,
+                    hole: hole_asking,
+                },
                 card_put_off,
                 naming.is_some(),
             );
@@ -747,7 +813,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     ui_action = Some(UiAction::Wallet);
                 }
                 if is_key_pressed(KeyCode::Escape) {
-                    if matches!(modal, Some(Modal::Letter | Modal::Ledger | Modal::Card)) {
+                    if matches!(
+                        modal,
+                        Some(Modal::Letter | Modal::Ledger | Modal::Hole | Modal::Card)
+                    ) {
                         ui_action = Some(UiAction::CloseModal);
                     } else if targeting.armed().is_some() {
                         targeting.cancel();
@@ -875,12 +944,21 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 Some(UiAction::CloseModal) => match modal {
                     Some(Modal::Letter) => letter = None,
                     Some(Modal::Ledger) => ledger_open = false,
+                    Some(Modal::Hole) => hole_asking = false,
                     _ => card_put_off = Some(sim.calendar(&cfg).day),
                 },
+                Some(UiAction::Plant) => {
+                    let text = finds::plant(&mut sim, &cfg);
+                    notice = Some((text, get_time() + OUTCOME_SECONDS));
+                    hole_asking = false;
+                }
                 Some(UiAction::Nothing) | None => {}
             }
 
-            controller.no_double_click = targeting.armed().is_some();
+            // Digging takes several quick clicks: none of them is a jump.
+            let under = camera.screen_to_world(mouse_now, screen);
+            let on_find = finds::pick(&sim, &cfg, under, finds::reach(camera.scale)).is_some();
+            controller.no_double_click = targeting.armed().is_some() || on_find;
             controller.typing = naming.is_some();
             let clicked =
                 controller.update(&mut camera, get_frame_time(), screen, world_size, |p| {
@@ -890,22 +968,34 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             if let Some(click) = clicked {
                 let world_pt = camera.screen_to_world(click, screen);
-                if targeting.armed().is_some() {
-                    let tile = targeting::tile_at(world_pt, ww, wh);
-                    if let Some(cmd) = targeting.click(tile, shift) {
-                        sim.command(cmd);
-                        if clock.paused {
-                            notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
+                let aiming = targeting.armed().is_some();
+                let on = clicked_on(&sim, &cfg, playing, aiming, world_pt, camera.scale, alpha);
+                match on {
+                    Clicked::Power => {
+                        let tile = targeting::tile_at(world_pt, ww, wh);
+                        if let Some(cmd) = targeting.click(tile, shift) {
+                            sim.command(cmd);
+                            if clock.paused {
+                                notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
+                            }
                         }
                     }
-                } else {
-                    let radius = (8.0 / camera.scale).max(0.8);
-                    selected = entities::pick_villager(&sim, world_pt, alpha, radius);
-                    selected_building = if selected.is_none() {
-                        entities::pick_building(&sim, world_pt)
-                    } else {
-                        None
-                    };
+                    Clicked::Find(target) => {
+                        hole_asking = target == finds::Target::Hole;
+                        if let Some(text) = finds::act(&mut sim, &cfg, target) {
+                            notice = Some((text, get_time() + OUTCOME_SECONDS));
+                        }
+                    }
+                    Clicked::Villager(_) | Clicked::Building(_) | Clicked::Ground => {
+                        selected = match on {
+                            Clicked::Villager(id) => Some(id),
+                            _ => None,
+                        };
+                        selected_building = match on {
+                            Clicked::Building(id) => Some(id),
+                            _ => None,
+                        };
+                    }
                 }
             }
             if following && (controller.is_dragging() || controller.keys_panning()) {
@@ -955,6 +1045,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             let t = get_time();
+            let marks_found = finds::marks(&sim, &cfg);
             // Close up, tufts, reeds, and flowers sway as sprites.
             if render::lod::chunk_level(view.scale) == render::lod::Level::Full
                 && render::lod::tier(view.scale) != render::lod::Tier::Far
@@ -970,11 +1061,15 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     max.x as i32 + 1,
                     max.y as i32 + 1,
                 );
+                // Nothing grows over a find.
+                let mut bits = bits;
+                bits.retain(|b| !marks_found.iter().any(|m| m.tile == b.tile));
                 clutter_sprites.prepare(cal.season);
                 clutter_sprites.draw(&bits, t as f32, &view, screen);
             }
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);
+            find_sprites.draw(&marks_found, sim.world.width(), &view, screen);
             let selection = Selection {
                 villager: selected,
                 building: selected_building,
@@ -991,6 +1086,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &mut tree_sprites,
                 &mut structure_sprites,
                 cal.season,
+                &marks_found,
             );
             // Over everything on the ground, and under the night.
             fog.update(&sim.world, get_frame_time());
@@ -1010,6 +1106,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             let marks = diorama::news_marks(sim.mailbox.unread(), sim.gift_ready(&cfg));
             entities::draw_news(&sim, &marks, &view, screen, t);
+            // The desktop stays calm: the things are there, without a glint.
+            if playing {
+                let w = sim.world.width();
+                finds::draw_glints(&marks_found, w, &view, screen, t, s * 0.5);
+            }
 
             let mouse = Vec2::from(mouse_position());
             if playing
@@ -1025,8 +1126,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &sim,
                 &cfg,
                 catch_up.as_ref(),
-                letter,
-                ledger_open,
+                Panels {
+                    letter,
+                    ledger: ledger_open,
+                    hole: hole_asking,
+                },
                 card_put_off,
                 naming.is_some(),
             );
@@ -1187,6 +1291,33 @@ mod tests {
     }
 
     #[test]
+    fn a_click_goes_to_the_power_then_finds_then_villagers() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        let tile = sim.finds.items()[0].tile;
+        let w = sim.world.width();
+        let at = vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
+        // A villager stands right on it.
+        let v = &mut sim.villagers[0];
+        (v.tile, v.next, v.progress) = (tile, None, 0);
+        v.prev_fp = v.fp(w);
+        let id = v.id;
+        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, true, aiming, at, 24.0, 1.0);
+        assert_eq!(on(&sim, true), Clicked::Power);
+        let find = finds::Target::Find(tile);
+        assert_eq!(on(&sim, false), Clicked::Find(find));
+        for aiming in [false, true] {
+            let on = clicked_on(&sim, &cfg, false, aiming, at, 24.0, 1.0);
+            assert_eq!(on, Clicked::Ground, "nothing to click on the desktop");
+        }
+        sim.pick_find(tile, &cfg);
+        assert_eq!(on(&sim, false), Clicked::Villager(id), "the second click");
+        let none = clicked_on(&sim, &cfg, true, false, vec2(-20.0, -20.0), 24.0, 1.0);
+        assert_eq!(none, Clicked::Ground);
+    }
+
+    #[test]
     fn bench_tick_count_is_optional() {
         assert_eq!(
             parse("--bench").unwrap().bench_ticks,
@@ -1267,6 +1398,7 @@ mod tests {
         assert_eq!(parse("--look -40,12.5").unwrap().look, Some((-40.0, 12.5)));
         assert!(parse("--look").is_err());
         assert!(parse("--ledger").unwrap().ledger && !parse("--dev").unwrap().ledger);
+        assert!(parse("--card").unwrap().card && !parse("--dev").unwrap().card);
         assert!(parse("--look 4").is_err());
         assert!(parse("--look a,b").is_err());
     }

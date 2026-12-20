@@ -458,7 +458,8 @@ impl SimState {
         std::mem::take(&mut self.rt.outcomes)
     }
 
-    /// Tiles powers must not reshape: the camp, buildings, and every tile a
+    /// Tiles powers must not reshape: the camp, buildings, what the player
+    /// placed, and every tile a
     /// villager stands on or is stepping into. Sorted.
     fn protected_tiles(&self, with_villagers: bool) -> Vec<u32> {
         let mut t: Vec<u32> = std::iter::once(self.camp.tile)
@@ -468,6 +469,10 @@ impl SimState {
                     .flat_map(|b| camp::footprint(&self.world, b.kind, b.tile)),
             )
             .collect();
+        if self.world.is_decorated() {
+            let placed = |&i: &u32| self.world.decor_at(i as usize);
+            t.extend((0..self.world.len() as u32).filter(placed));
+        }
         if with_villagers {
             t.extend(
                 self.villagers
@@ -1151,7 +1156,11 @@ fn ecology_step(
             }
             continue;
         }
-        if world.terrain_at(i) != Terrain::Grass || world.moisture_at(i) < cfg.regrow_min_moisture {
+        // Nothing grows where the player put something.
+        if world.terrain_at(i) != Terrain::Grass
+            || world.moisture_at(i) < cfg.regrow_min_moisture
+            || world.decor_at(i)
+        {
             continue;
         }
         let near_forest = world

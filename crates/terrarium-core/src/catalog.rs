@@ -3,8 +3,11 @@
 use serde::Deserialize;
 
 use crate::config::SimConfig;
+use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::time::Season;
+
+const SPECIALS_SALT: u64 = 0x5403_0000_0000_000D;
 
 /// When a thing is for sale. Anything bought once stays for sale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -91,14 +94,34 @@ impl CatalogConfig {
 impl SimState {
     /// Today's specials. Their order is fixed for a world, and each day takes
     /// the next few, so every one comes back within a few days.
-    pub fn specials(&self, _cfg: &SimConfig) -> Vec<u16> {
-        Vec::new()
+    pub fn specials(&self, cfg: &SimConfig) -> Vec<u16> {
+        let special = |t: &&Thing| t.sale == Sale::Special;
+        let things = cfg.catalog.things.iter().filter(special);
+        let mut order: Vec<u16> = things.map(|t| t.id).collect();
+        // A stream of its own, so looking into the shop changes nothing else.
+        let mut rng = SplitMix64::new(self.seed ^ SPECIALS_SALT);
+        for i in (1..order.len()).rev() {
+            order.swap(i, rng.below(i as u32 + 1) as usize);
+        }
+        let (n, a_day) = (order.len() as i64, i64::from(cfg.catalog.specials));
+        let first = (self.calendar(cfg).day * a_day).rem_euclid(n.max(1));
+        (0..a_day.min(n))
+            .map(|k| order[((first + k) % n) as usize])
+            .collect()
     }
 
     /// For sale now: always, today, this season, or because you have bought
     /// it before.
-    pub fn for_sale(&self, _id: u16, _cfg: &SimConfig) -> bool {
-        false
+    pub fn for_sale(&self, id: u16, cfg: &SimConfig) -> bool {
+        let Some(thing) = cfg.catalog.thing(id) else {
+            return false;
+        };
+        self.overseer.owned.contains(&id)
+            || match thing.sale {
+                Sale::Always => true,
+                Sale::Special => self.specials(cfg).contains(&id),
+                Sale::Season(season) => self.calendar(cfg).season == season,
+            }
     }
 }
 

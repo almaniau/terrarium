@@ -15,6 +15,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 
+use crate::camp::{chebyshev, neighbors8};
 use crate::terrain::{Resource, Terrain};
 use crate::world::World;
 
@@ -152,6 +153,119 @@ fn around(world: &World, node: u32) -> impl Iterator<Item = u32> + use<> {
         let (nx, ny) = (x + dx, y + dy);
         (nx >= 0 && ny >= 0 && nx < w && ny < h).then_some((ny * w + nx) as u32)
     })
+}
+
+/// The next open, known tiles from `t`. Only straight steps: a diagonal one
+/// needs both its corners open, so it never leads anywhere two straight ones
+/// do not.
+fn straight(world: &World, t: u32) -> impl Iterator<Item = u32> + '_ {
+    let w = world.width();
+    around(world, t)
+        .filter(move |n| n % w == t % w || n / w == t / w)
+        .filter(move |&n| known_step(world, t, n).is_some())
+}
+
+/// The known tiles that can be walked to from somewhere.
+pub(crate) struct Reach {
+    /// The north-west corner of the part of the map looked at, and its size.
+    corner: (u32, u32),
+    size: (u32, u32),
+    map_width: u32,
+    seen: Vec<bool>,
+}
+
+impl Reach {
+    /// From `start`, never over `blocked`. With `within`, only tiles that far
+    /// from the one it names are looked at.
+    pub(crate) fn new(
+        world: &World,
+        start: u32,
+        within: Option<(u32, u32)>,
+        blocked: &[u32],
+    ) -> Self {
+        let (w, h) = (world.width(), world.height());
+        let (corner, size) = within.map_or(((0, 0), (w, h)), |(center, r)| {
+            let (x, y) = world.xy(center as usize);
+            let (x0, y0) = (x.saturating_sub(r), y.saturating_sub(r));
+            let (x1, y1) = ((x + r + 1).min(w), (y + r + 1).min(h));
+            ((x0, y0), (x1 - x0, y1 - y0))
+        });
+        let mut out = Self {
+            corner,
+            size,
+            map_width: w,
+            seen: vec![false; (size.0 * size.1) as usize],
+        };
+        let mut stack = Vec::new();
+        if let Some(i) = out.slot(start) {
+            out.seen[i] = true;
+            stack.push(start);
+        }
+        while let Some(t) = stack.pop() {
+            for n in straight(world, t) {
+                if let Some(i) = out.slot(n)
+                    && !out.seen[i]
+                    && !blocked.contains(&n)
+                {
+                    out.seen[i] = true;
+                    stack.push(n);
+                }
+            }
+        }
+        out
+    }
+
+    fn slot(&self, t: u32) -> Option<usize> {
+        let x = (t % self.map_width).checked_sub(self.corner.0)?;
+        let y = (t / self.map_width).checked_sub(self.corner.1)?;
+        (x < self.size.0 && y < self.size.1).then_some((y * self.size.0 + x) as usize)
+    }
+
+    pub(crate) fn has(&self, t: u32) -> bool {
+        self.slot(t).is_some_and(|i| self.seen[i])
+    }
+
+    pub(crate) fn tiles(&self) -> impl Iterator<Item = u32> + '_ {
+        let seen = self.seen.iter().enumerate().filter(|&(_, &s)| s);
+        seen.map(|(i, _)| {
+            let i = i as u32;
+            let (x, y) = (i % self.size.0, i / self.size.0);
+            (self.corner.1 + y) * self.map_width + self.corner.0 + x
+        })
+    }
+}
+
+/// How far out of the way `way_around` looks.
+pub(crate) const DETOUR: u32 = 3;
+
+/// With `tiles` blocked, the open tiles around them still reach each other
+/// without going far. Then nothing can be cut off: any way over `tiles` came
+/// and went through these.
+pub(crate) fn way_around(world: &World, tiles: &[u32]) -> bool {
+    let w = world.width();
+    let near = |t: u32| tiles.iter().any(|&o| chebyshev(w, t, o) <= DETOUR);
+    let open = |t: u32| passable(world, t) && world.is_known(t as usize) && !tiles.contains(&t);
+    let mut ring: Vec<u32> = tiles
+        .iter()
+        .flat_map(|&t| neighbors8(world, t))
+        .filter(|&n| open(n))
+        .collect();
+    ring.sort_unstable();
+    ring.dedup();
+    let Some(&first) = ring.first() else {
+        return true;
+    };
+    let mut seen = vec![first];
+    let mut next = 0;
+    while let Some(&t) = seen.get(next) {
+        next += 1;
+        for n in straight(world, t) {
+            if near(n) && open(n) && !seen.contains(&n) {
+                seen.push(n);
+            }
+        }
+    }
+    ring.iter().all(|t| seen.contains(t))
 }
 
 impl Pathfinder {

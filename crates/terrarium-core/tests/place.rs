@@ -545,9 +545,11 @@ fn room_for(s: &SimState, cfg: &SimConfig) -> usize {
     let pf = &mut Pathfinder::new(s.world.len(), 0);
     let mut w = s.world.clone();
     let mut buildings = s.buildings.clone();
-    let mut town = vec![BuildingKind::Hut; 10];
-    town.extend([BuildingKind::Farm; 3]);
-    town.extend([BuildingKind::Storehouse, BuildingKind::Well]);
+    // As a town of sixteen gets them.
+    use BuildingKind::{Farm, Hut, Storehouse, Well};
+    let town = [
+        Hut, Hut, Hut, Farm, Hut, Hut, Farm, Well, Hut, Storehouse, Hut, Hut, Farm,
+    ];
     let mut n = 0;
     for kind in town {
         let Some(tile) = camp::find_site(&w, &s.camp, &buildings, kind, &cfg.buildings, pf) else {
@@ -581,6 +583,47 @@ fn the_whole_town_still_fits_with_things_packed_around_it() {
         assert!(n > 80, "seed {seed}: {n} placed");
         let left = room_for(&s, &cfg);
         assert!(left >= bare, "seed {seed}: {left} of {bare} fit");
+    }
+}
+
+/// What the town has built once sixteen people live there and it has had
+/// all the wood and stone it wants.
+fn grown_up(s: &SimState, cfg: &SimConfig) -> [usize; 4] {
+    let mut s = s.clone();
+    for _ in 0..40 {
+        (s.camp.wood, s.camp.stone, s.camp.food) = (500, 500, 500);
+        for b in &mut s.buildings {
+            b.progress = b.required;
+        }
+        if s.villagers.len() < 16 {
+            let mut v = s.villagers[0].clone();
+            (v.id, v.home, v.partner) = (s.next_villager_id, None, None);
+            s.next_villager_id += 1;
+            s.villagers.push(v);
+        }
+        for _ in 0..cfg.buildings.plan_every_ticks {
+            s.step(cfg);
+        }
+    }
+    [
+        BuildingKind::Hut,
+        BuildingKind::Farm,
+        BuildingKind::Storehouse,
+        BuildingKind::Well,
+    ]
+    .map(|k| s.buildings.iter().filter(|b| b.kind == k).count())
+}
+
+#[test]
+fn the_town_grows_to_full_size_around_placed_things() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        own_all(&mut s, &cfg);
+        let bare = grown_up(&s, &cfg);
+        assert_eq!(bare, [8, 3, 1, 1], "seed {seed}");
+        scatter(&mut s, &cfg, 2_000, seed);
+        assert!(s.overseer.placed.len() > 80, "seed {seed}");
+        assert_eq!(grown_up(&s, &cfg), bare, "seed {seed}");
     }
 }
 

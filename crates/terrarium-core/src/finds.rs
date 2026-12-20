@@ -320,7 +320,10 @@ fn stream(seed: u64, day: i64) -> SplitMix64 {
 /// One tick: new things when the game day has turned, and anything that got
 /// covered (built on, farmed, flooded, or grown over) moves to a free spot.
 pub(crate) fn step(s: &mut SimState, day: i64, cfg: &SimConfig) {
-    let _ = (s, day, cfg);
+    if s.finds.day.is_none_or(|d| day > d) {
+        new_day(s, day, &cfg.finds);
+    }
+    uncover(s, &cfg.finds);
 }
 
 /// Put a find on `tile`, of a kind that belongs there. False without a tile.
@@ -424,15 +427,23 @@ impl SimState {
 
     /// Pick up what lies on `tile`. Returns what it was and what it paid.
     pub fn pick_find(&mut self, tile: u32, cfg: &SimConfig) -> Option<(FindKind, u32)> {
-        let _ = (tile, cfg);
-        None
+        let i = self.finds.items.iter().position(|f| f.tile == tile)?;
+        let Find { kind, .. } = self.finds.items.remove(i);
+        let sprigs = self.find_pays(kind, cfg);
+        self.overseer
+            .pay(Source::Finds, sprigs, sprigs, &cfg.economy);
+        Some((kind, sprigs))
     }
 
     /// Dig once at the day's treasure. Returns what the dig paid, or None
     /// when there is nothing left to dig for.
     pub fn dig(&mut self, cfg: &SimConfig) -> Option<u32> {
-        let _ = cfg;
-        None
+        let t = self.finds.treasure.as_mut()?;
+        let sprigs = *cfg.finds.treasure.digs.get(usize::from(t.dug))?;
+        t.dug += 1;
+        self.overseer
+            .pay(Source::Finds, sprigs, sprigs, &cfg.economy);
+        Some(sprigs)
     }
 
     /// The treasure is dug out, and its hole is open for planting.
@@ -445,8 +456,18 @@ impl SimState {
     /// Plant Sprigs in the open hole. Returns false, changing nothing,
     /// without a hole or without the Sprigs.
     pub fn plant(&mut self, cfg: &SimConfig) -> bool {
-        let _ = cfg;
-        false
+        let Some(t) = self.finds.treasure.filter(|_| self.hole_open(cfg)) else {
+            return false;
+        };
+        if !self.overseer.spend(cfg.finds.planting.cost) {
+            return false;
+        }
+        self.finds.treasure = None;
+        self.finds.plantings.push(Planting {
+            tile: t.tile,
+            day: self.calendar(cfg).day,
+        });
+        true
     }
 
     /// Game days until `p` is ripe (0: now).
@@ -458,7 +479,14 @@ impl SimState {
     /// Gather the ripe planting on `tile`. Returns the Sprigs it gave; the
     /// ledger counts what that is over the Sprigs planted.
     pub fn gather(&mut self, tile: u32, cfg: &SimConfig) -> Option<u32> {
-        let _ = (tile, cfg);
-        None
+        let i = self.finds.plantings.iter().position(|p| p.tile == tile)?;
+        if self.days_to_ripe(&self.finds.plantings[i], cfg) > 0 {
+            return None;
+        }
+        self.finds.plantings.remove(i);
+        let p = cfg.finds.planting;
+        self.overseer
+            .pay(Source::Plantings, p.gives, p.gives - p.cost, &cfg.economy);
+        Some(p.gives)
     }
 }

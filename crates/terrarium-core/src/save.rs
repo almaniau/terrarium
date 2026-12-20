@@ -32,7 +32,9 @@
 //! loaded (`SimState::move_into_grid`). v11 (overseer O1) appends the
 //! overseer block (the Sprigs wallet, its ledger, and what later steps
 //! place) and takes influence out of the player block, whose old shape is
-//! frozen in `v10`; older saves turn influence into Sprigs one for one.
+//! frozen in `v10`; older saves turn influence into Sprigs one for one. v12
+//! (earning by hand) appends the day's finds, its treasure, and what is
+//! planted; older saves get their first finds when the world next moves.
 
 use std::fs;
 use std::io::{self, Write};
@@ -41,6 +43,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::SimConfig;
+use crate::finds::Finds;
 use crate::overseer::Overseer;
 use crate::player::PlayerState;
 use crate::rng::SplitMix64;
@@ -58,7 +61,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 11;
+pub const FORMAT_VERSION: u32 = 12;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -71,6 +74,7 @@ struct SaveRef<'a> {
     known: Vec<u8>,
     next_trip: u64,
     overseer: &'a Overseer,
+    finds: &'a Finds,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +156,19 @@ struct SaveV11 {
     overseer: Overseer,
 }
 
+#[derive(Deserialize)]
+struct SaveV12 {
+    saved_at_unix: u64,
+    sim: SimState,
+    player: PlayerState,
+    woods_cut: Vec<u8>,
+    origin: (u32, u32),
+    known: Vec<u8>,
+    next_trip: u64,
+    overseer: Overseer,
+    finds: Finds,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -188,6 +205,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         known: sim.world.known_bits(),
         next_trip: sim.next_trip,
         overseer: &sim.overseer,
+        finds: &sim.finds,
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -331,6 +349,20 @@ fn decode_body(
             let mut sim = s.sim;
             sim.player = s.player;
             sim.overseer = s.overseer;
+            sim.world.restore_woods_cut(&s.woods_cut);
+            sim.world.restore_regions(s.origin, &s.known);
+            sim.next_trip = s.next_trip;
+            Loaded {
+                sim,
+                saved_at_unix: s.saved_at_unix,
+            }
+        }
+        12 => {
+            let s: SaveV12 = postcard::from_bytes(body)?;
+            let mut sim = s.sim;
+            sim.player = s.player;
+            sim.overseer = s.overseer;
+            sim.finds = s.finds;
             sim.world.restore_woods_cut(&s.woods_cut);
             sim.world.restore_regions(s.origin, &s.known);
             sim.next_trip = s.next_trip;

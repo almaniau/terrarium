@@ -11,9 +11,10 @@ use crate::camp::{self, Building, Camp};
 use crate::chronicle::{Chronicle, Event};
 use crate::config::SimConfig;
 use crate::explore;
+use crate::finds::{self, Finds};
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
-use crate::overseer::{Ledger, Overseer};
+use crate::overseer::{Ledger, Overseer, Source};
 use crate::path::{Pathfinder, passable};
 use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
 use crate::rng::SplitMix64;
@@ -96,7 +97,7 @@ pub struct SimState {
     /// What there is to find today, and what is planted: saved as its own
     /// block (v12).
     #[serde(skip)]
-    pub finds: crate::finds::Finds,
+    pub finds: Finds,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -214,7 +215,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
-            finds: crate::finds::Finds::default(),
+            finds: Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -307,7 +308,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
-            finds: crate::finds::Finds::default(),
+            finds: Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -333,7 +334,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
-            finds: crate::finds::Finds::default(),
+            finds: Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -361,7 +362,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::default(),
             overseer: Overseer::default(),
-            finds: crate::finds::Finds::default(),
+            finds: Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -391,7 +392,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
-            finds: crate::finds::Finds::default(),
+            finds: Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -552,7 +553,13 @@ impl SimState {
         self.overseer.spend(cost);
         self.player
             .start_cooldown(kind, self.tick, &cfg.powers, cfg.time.pace);
-        neighbors::on_power(self, kind, cmd.tile(), cfg);
+        let answered = neighbors::on_power(self, kind, cmd.tile(), cfg);
+        if answered > 0 {
+            // Doing a favor never costs anything.
+            let thanks = answered * cfg.economy.favor;
+            self.overseer
+                .pay(Source::Favors, cost + thanks, thanks, &cfg.economy);
+        }
         Ok(())
     }
 
@@ -1069,7 +1076,7 @@ impl SimState {
         self.rt.sites = sites;
         self.world.refresh_passage();
         explore::step(self, cfg);
-        crate::finds::step(self, cal.day, cfg);
+        finds::step(self, cal.day, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {

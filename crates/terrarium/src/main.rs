@@ -961,6 +961,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 let pressed = pressed.or(bubble.as_ref().and_then(|x| x.press(mouse_now)));
                 if let Some(p) = pressed {
                     say = shop.press(p, &mut sim, &cfg).or(say);
+                    if let Some(there) = shop.visit(&sim, &cfg) {
+                        camera.center = there;
+                        following = false;
+                    }
                 } else {
                     ui_action = layout.click(mouse_now).or(ui_action);
                 }

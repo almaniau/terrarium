@@ -103,6 +103,8 @@ pub struct Shop {
     picked: Option<u32>,
     /// The last of the picked project was paid just now.
     finished: bool,
+    /// The placed thing to bring into view.
+    go: Option<u32>,
     /// The last tile of the line being drawn.
     line: Option<u32>,
     /// What is known about the spot under the mouse, and since when.
@@ -205,6 +207,16 @@ impl Shop {
         self.finished
     }
 
+    /// The middle of what should be brought into view, once.
+    pub fn visit(&mut self, sim: &SimState, cfg: &SimConfig) -> Option<Vec2> {
+        let id = self.go.take()?;
+        let p = sim.overseer.placed.iter().find(|p| p.id == id)?;
+        let (wide, deep) = cfg.catalog.thing(p.item)?.size(p.turn);
+        let w = sim.world.width();
+        let nw = vec2((p.tile % w) as f32, (p.tile / w) as f32);
+        Some(nw + vec2(wide as f32, deep as f32) * 0.5)
+    }
+
     /// The mouse draws lines now: it does not move the view.
     pub fn drawing(&self) -> bool {
         self.hand
@@ -248,6 +260,7 @@ impl Shop {
                 Turn::Done => return Some(format!("The {} is done", name(item, cfg))),
                 Turn::UnderWay(id, _) => {
                     self.pick(id);
+                    self.go = Some(id);
                     self.open = false;
                     return None;
                 }
@@ -482,6 +495,23 @@ fn after(s: Season) -> Season {
         Season::Summer => Season::Autumn,
         Season::Autumn => Season::Winter,
         Season::Winter => Season::Spring,
+    }
+}
+
+const PICK_HINT: &str = "Click a thing, then click where it goes";
+
+/// The two lines under the town's projects.
+fn town_says(sim: &SimState, cfg: &SimConfig) -> (&'static str, &'static str) {
+    let pay = "Pay a little whenever you like";
+    if sim.under_way(cfg).is_some() {
+        ("Click the one being built to pay towards it", pay)
+    } else if sim.next_project(cfg).is_some() {
+        (PICK_HINT, pay)
+    } else {
+        (
+            "The town has built them all",
+            "Taking one away pays it all back",
+        )
     }
 }
 
@@ -746,11 +776,8 @@ impl Panel {
         } else {
             let hint = match (shop.tab, self.cards.is_empty()) {
                 (Tab::Yours, true) => "What you buy once stays here for good",
-                (Tab::Town, _) if sim.under_way(cfg).is_some() => {
-                    "Click the one being built to pay towards it"
-                }
-                (Tab::Town, _) if sim.next_project(cfg).is_none() => "The town has built them all",
-                _ => "Click a thing, then click where it goes",
+                (Tab::Town, _) => town_says(sim, cfg).0,
+                _ => PICK_HINT,
             };
             font.draw(hint, x, y, s, TEXT);
         }
@@ -758,7 +785,7 @@ impl Panel {
         let note = match shop.tab {
             Tab::Always => "You pay when you put it down".into(),
             Tab::Today => format!("Today's things change at {hour}:00 AM"),
-            Tab::Town => "Pay a little whenever you like".into(),
+            Tab::Town => town_says(sim, cfg).1.into(),
             Tab::Yours => "Taking a thing away pays it all back".to_string(),
         };
         font.draw(&note, x, y + 11.0 * s, s, DIM);
@@ -857,16 +884,14 @@ impl Bubble {
         let piece = placed.iter().find(|p| p.id == id)?;
         let p = sim.overseer.placed.iter().find(|p| p.id == id)?;
         let top = cam.world_to_screen(pictures.top(piece), screen);
-        Some(Bubble::new(
-            talk(p, shop.finished, sim, cfg),
-            top,
-            l,
-            screen,
-        ))
+        let foot = cam.world_to_screen(piece.foot, screen);
+        let talk = talk(p, shop.finished, sim, cfg);
+        Some(Bubble::new(talk, (top, foot), l, screen))
     }
 
-    /// Above `top` (a point on screen), but never off it.
-    pub fn new(talk: Talk, top: Vec2, l: &Layout, screen: Vec2) -> Bubble {
+    /// Above `top`, or else below `foot` (points on the screen), so it hides
+    /// nothing of what it is about; but never off the screen.
+    pub fn new(talk: Talk, (top, foot): (Vec2, Vec2), l: &Layout, screen: Vec2) -> Bubble {
         let s = l.s;
         // All in font pixels until the end.
         let row = |r: &Vec<(Press, String, bool)>| {
@@ -885,7 +910,12 @@ impl Bubble {
         };
         let rows = talk.rows.len() as f32 * (BUTTON_H + 4.0);
         let size = vec2(w, y + rows) * s;
-        let at = above(top - vec2(0.0, 4.0 * s), size, l, screen);
+        let gap = 4.0 * s;
+        let mut at = above(top - vec2(0.0, gap), size, l, screen);
+        let under = (foot.y + gap).round();
+        if top.y - gap - size.y < l.bar.h && under > l.bar.h && under + size.y <= screen.y {
+            at.y = under;
+        }
         let mut buttons = Vec::new();
         for row in &talk.rows {
             let mut x = 4.0;

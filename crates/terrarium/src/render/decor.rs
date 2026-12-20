@@ -504,15 +504,129 @@ mod tests {
                 }));
             }
         }
-        assert!(all.len() > 120, "{}", all.len());
+        // Everything a town project can look like, and the clock all day.
+        for item in decor::PROJECTS {
+            for stage in 0..decor::DONE {
+                all.push(Piece {
+                    stage,
+                    ..Piece::new(1, item, 0, 0, 10)
+                });
+            }
+        }
+        for minute in (0..720).step_by(5) {
+            all.push(Piece {
+                time: clock(minute),
+                ..Piece::new(1, Item::ClockTower, 0, 0, 10)
+            });
+        }
+        assert!(all.len() > 270, "{}", all.len());
         let cards: Vec<Item> = all.iter().map(|p| p.item).collect();
         for season in crate::art::kit::SEASONS {
             let mut d = DecorSprites::default();
             d.prepare(season, &all, &cards);
-            let there = |p: &Piece| d.sheet.get(&Key::Placed(p.item, p.turn, p.joins));
+            let there = |p: &Piece| d.sheet.get(&p.key());
             assert!(all.iter().all(|p| there(p).is_some()), "{season:?}");
+            let face = |p: &Piece| d.sheet.get(&Key::Face(p.time)).is_some();
+            assert!(all.iter().all(|p| !p.tells_time() || face(p)), "{season:?}");
+            for beat in 0..decor::BEATS {
+                for item in [Item::Windmill, Item::Fountain] {
+                    let p = Piece {
+                        beat,
+                        ..Piece::new(1, item, 0, 0, 10)
+                    };
+                    assert!(there(&p).is_some(), "{item:?} {beat} {season:?}");
+                }
+            }
             assert!(cards.iter().all(|&i| d.sheet.get(&Key::Card(i)).is_some()));
         }
+    }
+
+    #[test]
+    fn a_project_looks_as_far_along_as_it_is_paid() {
+        let (cfg, mut sim) = town();
+        let fountain = id(&cfg, "fountain");
+        let t = row(&mut sim, &cfg, fountain, 1);
+        let n = sim.place(fountain, t, 0, &cfg).unwrap();
+        let stage = |sim: &SimState| pieces(sim, &cfg, None, None)[0].stage;
+        assert_eq!(stage(&sim), 0, "only the site");
+        for (pay, want) in [(166, 0), (1, 1), (166, 1), (1, 2), (165, 2), (1, 3)] {
+            sim.pay_towards(n, pay, &cfg).unwrap();
+            assert_eq!(stage(&sim), want, "after {pay} more");
+        }
+        // Everything bought outright is whole.
+        let lamp = id(&cfg, "lamp");
+        let t = row(&mut sim, &cfg, lamp, 1);
+        sim.place(lamp, t, 0, &cfg).unwrap();
+        assert_eq!(pieces(&sim, &cfg, None, None)[1].stage, decor::DONE);
+    }
+
+    /// In hand, a new project shows what it will be, and a site being moved
+    /// what it is.
+    #[test]
+    fn a_project_in_hand_shows_how_far_along_it_is() {
+        let (cfg, mut sim) = town();
+        let fountain = id(&cfg, "fountain");
+        let new = held(&sim, &cfg, (fountain, 4050, 0), None).unwrap();
+        assert_eq!((new.id, new.stage), (0, decor::DONE));
+        let t = row(&mut sim, &cfg, fountain, 1);
+        let n = sim.place(fountain, t, 0, &cfg).unwrap();
+        sim.pay_towards(n, 200, &cfg).unwrap();
+        let moved = held(&sim, &cfg, (fountain, t + 1, 0), Some(n)).unwrap();
+        assert_eq!((moved.stage, moved.tile), (1, t + 1));
+        let with = pieces(&sim, &cfg, Some(n), Some((fountain, t + 1, 0)));
+        assert_eq!(with, [moved]);
+    }
+
+    #[test]
+    fn finished_sails_turn_and_the_clock_follows_the_day() {
+        assert_eq!(clock(0), (0, 0));
+        assert_eq!(clock(9 * 60 + 44), (9, 40));
+        assert_eq!(clock(13 * 60 + 5), (1, 5));
+        assert_eq!(clock(1_439), (11, 55));
+        let at = |item, stage| Piece {
+            stage,
+            ..Piece::new(1, item, 5, 0, 100)
+        };
+        let mut all = [
+            at(Item::Windmill, 3),
+            at(Item::Windmill, 2),
+            at(Item::Lamp, 3),
+        ];
+        let mut beats = std::collections::HashSet::new();
+        for k in 0..200 {
+            stir(&mut all, f64::from(k) * 0.05);
+            assert_eq!((all[1].beat, all[2].beat), (0, 0), "nothing to move");
+            assert!(all[0].beat < decor::BEATS);
+            beats.insert(all[0].beat);
+        }
+        assert_eq!(beats.len(), usize::from(decor::BEATS));
+        assert!(at(Item::ClockTower, 3).tells_time());
+        assert!(!at(Item::ClockTower, 2).tells_time() && !at(Item::Lamp, 3).tells_time());
+    }
+
+    /// The tallest thing there is can be clicked up to its top, and shows
+    /// while any of it is in view.
+    #[test]
+    fn a_tall_project_can_be_clicked_all_the_way_up() {
+        let (cfg, mut sim) = town();
+        let windmill = id(&cfg, "windmill");
+        let t = row(&mut sim, &cfg, windmill, 1);
+        let w = sim.world.width();
+        sim.overseer.placed = vec![Placed {
+            id: 1,
+            item: windmill,
+            tile: t,
+            turn: 0,
+            paid: 2_500,
+        }];
+        let top = vec2((t % w) as f32 + 0.5, (t / w) as f32 + 2.0 - 4.9);
+        assert_eq!(pick(&sim, &cfg, top), Some(1));
+        assert_eq!(pick(&sim, &cfg, top - vec2(0.0, 1.0)), None);
+        // Half way up, where a half-built one does not reach yet.
+        sim.overseer.placed[0].paid = 0;
+        assert_eq!(pick(&sim, &cfg, top), None);
+        let p = Piece::new(1, Item::Windmill, t, 0, w);
+        assert!(in_view(&p, p.foot - vec2(9.0, 15.0), p.foot - vec2(-9.0, 5.0)));
     }
 
     #[test]

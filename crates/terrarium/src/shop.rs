@@ -813,6 +813,7 @@ mod tests {
         assert_eq!(today.len(), 4, "three specials and the season's");
         assert!(today.iter().all(|&i| sim.for_sale(i, &cfg)));
         assert!(goods(Tab::Yours, &sim, &cfg).is_empty());
+        assert_eq!(goods(Tab::Town, &sim, &cfg), [24, 25, 26, 27]);
         let (swing, bench) = (id(&cfg, "swing"), id(&cfg, "bench"));
         sim.overseer.owned = vec![swing, bench];
         assert_eq!(goods(Tab::Yours, &sim, &cfg), [bench, swing]);
@@ -1133,6 +1134,7 @@ mod tests {
         use Refusal::*;
         for r in [
             NotForSale,
+            OneAtATime,
             NotEnoughSprigs,
             OffTheMap,
             Unseen,
@@ -1155,14 +1157,178 @@ mod tests {
         for screen in SIZES {
             let l = Layout::new(screen, 2.0, false);
             for top in [Vec2::ZERO, screen, screen * 0.5, vec2(screen.x, 0.0)] {
-                let b = Bubble::new("Stepping stones".into(), top, &l, screen);
-                let r = b.rect;
+                let b = Bubble::new(thing_talk("Stepping stones"), top, &l, screen);
+                let (r, go, away) = (b.rect, b.buttons[0].rect, b.buttons[1].rect);
                 assert!(r.x >= 0.0 && r.y >= l.bar.h && r.right() <= screen.x);
                 assert!(r.bottom() <= screen.y, "{screen} {top}");
-                assert!(!b.go.overlaps(&b.away));
-                assert_eq!(b.press(b.go.center()), Some(Press::Move));
-                assert_eq!(b.press(b.away.center()), Some(Press::TakeAway));
+                assert!(!go.overlaps(&away));
+                assert_eq!(b.press(go.center()), Some(Press::Move));
+                assert_eq!(b.press(away.center()), Some(Press::TakeAway));
                 assert_eq!(b.press(r.point() + 1.0), Some(Press::Nothing));
+            }
+        }
+    }
+
+    /// Take the next project from its card and mark out its site.
+    fn start(shop: &mut Shop, sim: &mut SimState, cfg: &SimConfig, key: &str) -> u32 {
+        let item = id(cfg, key);
+        assert_eq!(shop.press(Press::Card(item), sim, cfg), None);
+        assert_eq!(shop.hand().map(|h| h.item), Some(item), "{key}");
+        let t = row(sim, cfg, item, 1);
+        // Its four tiles meet in the middle.
+        let at = over(sim, t) + 0.5;
+        assert_eq!(shop.put(at, sim, cfg), None);
+        sim.placed_at(t, cfg).unwrap().id
+    }
+
+    fn pays(sim: &SimState, cfg: &SimConfig) -> Vec<u32> {
+        let p = sim.overseer.placed.last().unwrap();
+        let rows = talk(p, false, sim, cfg).rows;
+        let all = rows.iter().flatten();
+        all.filter_map(|(p, ..)| match p {
+            Press::Pay(n) => Some(*n),
+            _ => None,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_site_is_free_and_opens_its_pay_panel() {
+        let (cfg, mut sim) = town();
+        // It can start with an empty wallet.
+        let all = sim.overseer.sprigs();
+        let mut dear = cfg.clone();
+        dear.catalog.things[0].price = all;
+        let t = row(&mut sim, &dear, 1, 1);
+        sim.place(1, t, 0, &dear).unwrap();
+        assert_eq!(sim.overseer.sprigs(), 0);
+        let mut shop = Shop::default();
+        let fountain = id(&cfg, "fountain");
+        shop.take(fountain, &sim, &cfg);
+        let t = row(&mut sim, &cfg, fountain, 1);
+        let aim = shop
+            .aim(over(&sim, t) + 0.5, &mut sim, &cfg)
+            .unwrap();
+        assert_eq!((aim.tile, aim.can), (t, Ok(())));
+        assert_eq!(tag(&aim, &sim, &cfg), ["Fountain", "The site is free"]);
+        shop.put_away();
+        let n = start(&mut shop, &mut sim, &cfg, "fountain");
+        assert_eq!((shop.hand(), shop.picked()), (None, Some(n)));
+        let says = shop.press(Press::Pay(50), &mut sim, &cfg);
+        assert_eq!(says.as_deref(), Some("You need 50 more Sprigs for that"));
+        assert_eq!(shop.picked(), Some(n), "still open");
+    }
+
+    #[test]
+    fn the_pay_panel_offers_fifty_two_fifty_and_the_rest() {
+        let (cfg, mut sim) = town();
+        let mut shop = Shop::default();
+        let had = sim.overseer.sprigs();
+        let n = start(&mut shop, &mut sim, &cfg, "fountain");
+        assert_eq!(pays(&sim, &cfg), [50, 250, 500]);
+        assert_eq!(shop.press(Press::Pay(250), &mut sim, &cfg), None);
+        assert_eq!(sim.overseer.sprigs(), had - 250);
+        assert_eq!(pays(&sim, &cfg), [50, 250], "the rest is 250");
+        shop.press(Press::Pay(50), &mut sim, &cfg);
+        let p = sim.overseer.placed[0].clone();
+        let say = talk(&p, false, &sim, &cfg);
+        assert_eq!(say.title, ("Fountain".into(), "300 of 500".into()));
+        assert_eq!(say.bar, Some(0.6));
+        assert_eq!(pays(&sim, &cfg), [50, 200]);
+        for _ in 0..3 {
+            shop.press(Press::Pay(50), &mut sim, &cfg);
+        }
+        assert_eq!(pays(&sim, &cfg), [50]);
+        assert_eq!(shop.picked(), Some(n));
+        // The last of it finishes it, and the panel says so.
+        assert_eq!(shop.press(Press::Pay(50), &mut sim, &cfg), None);
+        assert!(shop.finished() && shop.picked() == Some(n));
+        let p = sim.overseer.placed[0].clone();
+        let say = talk(&p, true, &sim, &cfg);
+        assert_eq!(say.title.0, "The fountain is done!");
+        assert_eq!(say.next, Some(("Next: a pavilion".into(), Some(1_200))));
+        shop.press(Press::Close, &mut sim, &cfg);
+        assert_eq!((shop.finished(), shop.picked()), (false, None));
+        // From then on it is like any other thing.
+        shop.pick(n);
+        let say = talk(&p, shop.finished(), &sim, &cfg);
+        assert_eq!((say.title.0.as_str(), say.bar), ("Fountain", None));
+        let says = shop.press(Press::TakeAway, &mut sim, &cfg);
+        let want = "Took away the fountain: 500 Sprigs returned";
+        assert_eq!(says.as_deref(), Some(want));
+        assert_eq!(sim.overseer.sprigs(), had);
+    }
+
+    #[test]
+    fn the_towns_cards_go_one_after_another() {
+        let (cfg, mut sim) = town();
+        sim.overseer.grant(20_000, &cfg.economy);
+        let mut shop = Shop::default();
+        let keys = ["fountain", "pavilion", "windmill", "clock_tower"];
+        let says = |sim: &SimState| keys.map(|k| about(cfg.catalog.thing(id(&cfg, k)).unwrap(), sim, &cfg));
+        assert_eq!(
+            says(&sim),
+            [
+                "The site is free, pay as you go",
+                "Comes after the fountain",
+                "Comes after the pavilion",
+                "Comes after the windmill"
+            ]
+        );
+        for (i, key) in keys.into_iter().enumerate() {
+            // One that comes later says what comes first.
+            if let Some(later) = keys.get(i + 1) {
+                let no = shop.press(Press::Card(id(&cfg, later)), &mut sim, &cfg);
+                assert_eq!(no, Some(format!("First the town needs a {}", name(id(&cfg, key), &cfg))));
+                assert_eq!(shop.hand(), None);
+            }
+            let n = start(&mut shop, &mut sim, &cfg, key);
+            shop.press(Press::Pay(50), &mut sim, &cfg);
+            assert!(says(&sim)[i].starts_with("50 of "), "{:?}", says(&sim));
+            // Its card opens the pay panel again, from anywhere.
+            shop.put_away();
+            shop.open = true;
+            shop.press(Press::Card(id(&cfg, key)), &mut sim, &cfg);
+            assert_eq!((shop.picked(), shop.open, shop.hand()), (Some(n), false, None));
+            let rest = *pays(&sim, &cfg).last().unwrap();
+            shop.press(Press::Pay(rest), &mut sim, &cfg);
+            assert!(shop.finished());
+            assert_eq!(says(&sim)[i], "Finished");
+            let no = shop.press(Press::Card(id(&cfg, key)), &mut sim, &cfg);
+            assert_eq!(no, Some(format!("The {} is done", name(id(&cfg, key), &cfg))));
+        }
+        let last = sim.overseer.placed.last().unwrap();
+        let say = talk(last, true, &sim, &cfg);
+        assert_eq!(say.next, Some(("That was the last one".into(), None)));
+    }
+
+    #[test]
+    fn the_pay_panel_fits_every_window() {
+        let (cfg, mut sim) = town();
+        sim.overseer.placed = vec![terrarium_core::overseer::Placed {
+            id: 1,
+            item: id(&cfg, "clock_tower"),
+            tile: 4_050,
+            turn: 0,
+            paid: 1_234,
+        }];
+        for (screen, s) in WINDOWS {
+            let l = Layout::new(screen, s, false);
+            for fresh in [false, true] {
+                for top in [Vec2::ZERO, screen, screen * 0.5, vec2(screen.x + 900.0, 0.0)] {
+                    let say = talk(&sim.overseer.placed[0], fresh, &sim, &cfg);
+                    let b = Bubble::new(say, top, &l, screen);
+                    let r = b.rect;
+                    assert!(r.x >= 0.0 && r.right() <= screen.x, "{screen} {s}");
+                    assert!(r.y >= l.bar.h && r.bottom() <= screen.y, "{screen} {s}");
+                    assert!(!b.buttons.is_empty());
+                    for (i, x) in b.buttons.iter().enumerate() {
+                        let q = x.rect;
+                        assert!(q.x > r.x && q.right() < r.right() && q.bottom() < r.bottom());
+                        assert!(b.buttons[..i].iter().all(|o| !o.rect.overlaps(&q)));
+                        assert_eq!(b.press(q.center()), Some(x.press));
+                    }
+                }
             }
         }
     }

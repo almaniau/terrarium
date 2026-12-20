@@ -1242,7 +1242,7 @@ mod tests {
         let cfg = SimConfig::embedded().unwrap();
         let things = &cfg.catalog.things;
         let shown: Vec<_> = things.iter().filter_map(|t| Item::of(t.id)).collect();
-        let want: Vec<_> = all().filter(|i| !i.project()).collect();
+        let want: Vec<_> = all().collect();
         assert_eq!(shown, want, "each once, in the shop's order");
         for t in things {
             let item = Item::of(t.id).unwrap();
@@ -1257,6 +1257,7 @@ mod tests {
                 Sale::Always => &ALWAYS,
                 Sale::Special => &SPECIALS,
                 Sale::Season(_) => &SEASONAL,
+                Sale::Project => &PROJECTS,
             };
             assert!(list.contains(&item), "{name}");
         }
@@ -1494,6 +1495,26 @@ mod tests {
                 pixels(c).into_iter().filter(|p| p.1 > c.h - 18).collect()
             };
             assert_eq!(low(&c), low(&at_beat(Windmill, 0)), "{b}");
+        }
+    }
+
+    /// The tower is drawn once, and its face over it as the time goes by.
+    #[test]
+    fn only_the_face_of_the_clock_changes_with_the_time() {
+        for season in SEASONS {
+            let at = |hour, minute| {
+                let time = (hour, minute);
+                let d = Dress {
+                    time,
+                    ..Dress::new(season)
+                };
+                bake(ClockTower, d).canvas
+            };
+            for (h, m) in [(0, 0), (3, 45), (7, 20), (11, 55)] {
+                let mut c = at(10, 10);
+                c.draw(&clock_face(season, (h, m)), FACE.0, FACE.1);
+                assert!(c.rgba() == at(h, m).rgba(), "{season:?} {h}:{m}");
+            }
         }
     }
 

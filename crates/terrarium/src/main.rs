@@ -1051,19 +1051,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 controller.update(&mut camera, get_frame_time(), screen, world_size, over_ui);
             let (ww, wh) = (sim.world.width(), sim.world.height());
             let under = camera.screen_to_world(mouse_now, screen);
-            if !is_mouse_button_down(MouseButton::Left) {
-                shop.end_line();
-            } else if buying && shop.drawing() {
-                let begun = is_mouse_button_pressed(MouseButton::Left);
-                say = if !begun {
-                    shop.draw_to(under, &mut sim, &cfg)
-                } else if over_ui(mouse_now) {
-                    None
-                } else {
-                    shop.put(under, &mut sim, &cfg)
-                }
+            let begun = is_mouse_button_pressed(MouseButton::Left) && !over_ui(mouse_now);
+            let down = is_mouse_button_down(MouseButton::Left) && buying;
+            say = shop
+                .mouse(under, begun && buying, down, &mut sim, &cfg)
                 .or(say);
-            }
             let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             if let Some(click) = clicked {
                 let world_pt = camera.screen_to_world(click, screen);

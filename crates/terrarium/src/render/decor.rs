@@ -107,6 +107,18 @@ struct Extra {
     lights: Vec<Light>,
 }
 
+/// Where on the screen the picture of `p` goes: `foot` is the texel of the
+/// last row of its footprint, `size` the picture in texels.
+fn on_screen(p: &Piece, foot: (i32, i32), size: Vec2, cam: &Camera, screen: Vec2) -> Rect {
+    let foot = vec2(foot.0 as f32, foot.1 as f32 + 1.0);
+    let t = TILE_PX as f32;
+    // Both corners land on whole pixels, so neighbors share an edge.
+    let a = p.foot - foot / t;
+    let b = cam.world_to_screen(a + size / t, screen).round();
+    let a = cam.world_to_screen(a, screen).round();
+    Rect::new(a.x, a.y, b.x - a.x, b.y - a.y)
+}
+
 pub struct DecorSprites {
     season: Option<Season>,
     sheet: Sheet<Key>,
@@ -180,17 +192,17 @@ impl DecorSprites {
         }
     }
 
-    fn blit(&self, slot: Slot, at: Vec2, unit: f32, tint: Color) {
+    fn blit(&self, slot: Slot, r: Rect, tint: Color) {
         let Some(tex) = &self.texture else {
             return;
         };
         draw_texture_ex(
             tex,
-            at.x,
-            at.y,
+            r.x,
+            r.y,
             tint,
             DrawTextureParams {
-                dest_size: Some(vec2(slot.w as f32, slot.h as f32) * unit),
+                dest_size: Some(r.size()),
                 source: Some(Rect::new(
                     slot.x as f32,
                     slot.y as f32,
@@ -207,11 +219,8 @@ impl DecorSprites {
         let (Some(slot), Some(extra)) = (self.sheet.get(&key), self.extra.get(&key)) else {
             return;
         };
-        // The foot is the last row of the footprint.
-        let foot = vec2(extra.foot.0 as f32, extra.foot.1 as f32 + 1.0);
-        let t = TILE_PX as f32;
-        let at = cam.world_to_screen(p.foot - foot / t, screen).round();
-        self.blit(slot, at, cam.scale / t, tint);
+        let size = vec2(slot.w as f32, slot.h as f32);
+        self.blit(slot, on_screen(p, extra.foot, size, cam, screen), tint);
     }
 
     /// The thing in hand where it would go, over the tiles it would cover.
@@ -226,7 +235,8 @@ impl DecorSprites {
     /// The item's picture on its card, its top-left corner at `at`.
     pub fn draw_card(&self, item: Item, at: Vec2, unit: f32, tint: Color) {
         if let Some(slot) = self.sheet.get(&Key::Card(item)) {
-            self.blit(slot, at, unit, tint);
+            let size = vec2(slot.w as f32, slot.h as f32) * unit;
+            self.blit(slot, Rect::new(at.x, at.y, size.x, size.y), tint);
         }
     }
 
@@ -301,6 +311,26 @@ mod tests {
     use terrarium_core::overseer::Placed;
 
     /// A town with a full wallet, and everything for sale.
+    /// Tiles of a path side by side meet on the same pixel at every zoom:
+    /// no line of ground shows between them.
+    #[test]
+    fn neighbors_meet_without_a_gap() {
+        let screen = vec2(1919.0, 1080.0);
+        let size = vec2(16.0, 16.0);
+        for k in 0..400 {
+            let k = k as f32;
+            let at = vec2(50.0 + k * 0.013, 40.0 + k * 0.029);
+            let cam = Camera::new(at, 8.0 + k * 0.17);
+            let [a, east, south] = [0, 1, 100].map(|d| {
+                let p = Piece::new(0, Item::of(1).unwrap(), 4050 + d, 0, 100);
+                on_screen(&p, (8, 15), size, &cam, screen)
+            });
+            assert_eq!(a.right(), east.x, "scale {}", cam.scale);
+            assert_eq!(a.bottom(), south.y, "scale {}", cam.scale);
+            assert!((a.w - cam.scale).abs() <= 1.0);
+        }
+    }
+
     fn town() -> (SimConfig, SimState) {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();
         let mut sim = SimState::new(42, &cfg).unwrap();

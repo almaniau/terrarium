@@ -286,9 +286,29 @@ impl Shop {
         None
     }
 
-    /// The button came up.
-    pub fn end_line(&mut self) {
-        self.line = None;
+    /// Draw a line with the mouse at `at`: it was pressed just now (`begun`),
+    /// and is it still down? Returns what to say.
+    pub fn mouse(
+        &mut self,
+        at: Vec2,
+        begun: bool,
+        down: bool,
+        sim: &mut SimState,
+        cfg: &SimConfig,
+    ) -> Option<String> {
+        if !self.drawing() {
+            self.line = None;
+            return None;
+        }
+        let says = if begun {
+            self.put(at, sim, cfg)
+        } else {
+            self.draw_to(at, sim, cfg)
+        };
+        if !down {
+            self.line = None;
+        }
+        says
     }
 
     /// Do what was clicked in the panel or the bubble. Returns what to say.
@@ -926,14 +946,14 @@ mod tests {
         // Going back over it costs nothing and says nothing.
         assert_eq!(shop.draw_to(over(&sim, t), &mut sim, &cfg), None);
         assert_eq!(sim.overseer.sprigs(), had - 20);
-        shop.end_line();
+        shop.mouse(over(&sim, t), false, false, &mut sim, &cfg);
         shop.draw_to(over(&sim, t) - vec2(0.0, 1.0), &mut sim, &cfg);
         assert_eq!(sim.overseer.placed.len(), 5, "the button is up");
         // A line can carry on from one that is there.
         assert_eq!(shop.put(over(&sim, t), &mut sim, &cfg), None);
         assert_eq!(shop.draw_to(over(&sim, t + 1), &mut sim, &cfg), None);
         assert_eq!(sim.overseer.placed.len(), 5);
-        shop.end_line();
+        shop.mouse(over(&sim, t), false, false, &mut sim, &cfg);
 
         // It can start where nothing can go: it begins at the first spot
         // that will have it.
@@ -947,6 +967,25 @@ mod tests {
         assert!(shop.put(over(&sim, blocked), &mut sim, &cfg).is_some());
         assert_eq!(shop.draw_to(over(&sim, blocked + 1), &mut sim, &cfg), None);
         assert_eq!(sim.overseer.placed.len(), 6);
+    }
+
+    /// Even a quick flick or tap, all between two frames, is drawn in full.
+    #[test]
+    fn a_quick_line_reaches_where_the_button_came_up() {
+        let (cfg, mut sim) = town();
+        let path = id(&cfg, "dirt_path");
+        let t = row(&mut sim, &cfg, path, 6);
+        let mut shop = Shop::default();
+        shop.take(path, &sim, &cfg);
+        shop.mouse(over(&sim, t), true, true, &mut sim, &cfg);
+        shop.mouse(over(&sim, t + 4), false, false, &mut sim, &cfg);
+        assert_eq!(sim.overseer.placed.len(), 5);
+        shop.mouse(over(&sim, t), false, false, &mut sim, &cfg);
+        shop.mouse(over(&sim, t + 5), true, false, &mut sim, &cfg);
+        assert_eq!(sim.overseer.placed.len(), 6, "a tap");
+        let below = over(&sim, t) + vec2(0.0, 1.0);
+        shop.mouse(below, false, true, &mut sim, &cfg);
+        assert_eq!(sim.overseer.placed.len(), 6, "pressed somewhere else");
     }
 
     #[test]

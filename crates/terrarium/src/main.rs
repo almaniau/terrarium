@@ -423,15 +423,20 @@ enum Clicked {
 }
 
 /// What a click at `at` (in tiles) is for: an aimed power first, then
-/// something to find, then a villager, then a building.
+/// something to find, then a villager, then a building. On the desktop
+/// nothing is.
 fn clicked_on(
     sim: &SimState,
     cfg: &SimConfig,
+    playing: bool,
     aiming: bool,
     at: Vec2,
     scale: f32,
     alpha: f32,
 ) -> Clicked {
+    if !playing {
+        return Clicked::Ground;
+    }
     if aiming {
         return Clicked::Power;
     }
@@ -445,6 +450,16 @@ fn clicked_on(
         .unwrap_or(Clicked::Ground)
 }
 
+/// Panels the player has opened.
+#[derive(Clone, Copy, Debug, Default)]
+struct Panels {
+    /// The open letter (index into the mailbox, oldest first).
+    letter: Option<usize>,
+    ledger: bool,
+    /// The question over the open hole.
+    hole: bool,
+}
+
 /// What the centered panel shows, its lines, and the catch-up progress.
 /// Catching up comes first, then an open letter or the ledger, then the daily
 /// card.
@@ -452,9 +467,7 @@ fn modal_view(
     sim: &SimState,
     cfg: &SimConfig,
     catch_up: Option<&CatchUp>,
-    letter: Option<usize>,
-    ledger: bool,
-    hole: bool,
+    open: Panels,
     card_put_off: Option<i64>,
     naming: bool,
 ) -> (Option<Modal>, Vec<String>, Option<f32>) {
@@ -466,7 +479,7 @@ fn modal_view(
         ];
         return (Some(Modal::CatchingUp), lines, Some(p));
     }
-    if let Some(i) = letter
+    if let Some(i) = open.letter
         && let Some(l) = sim.mailbox.letters().nth(i)
     {
         let n = sim.mailbox.len();
@@ -474,10 +487,10 @@ fn modal_view(
         lines.extend(story::letter_lines(l, &sim.clock, &cfg.time));
         return (Some(Modal::Letter), lines, None);
     }
-    if ledger {
+    if open.ledger {
         return (Some(Modal::Ledger), story::ledger_lines(sim, cfg), None);
     }
-    if hole && sim.hole_open(cfg) {
+    if open.hole && sim.hole_open(cfg) {
         return (Some(Modal::Hole), finds::hole_lines(cfg), None);
     }
     if !naming && card_due(sim.gift_ready(cfg), sim.calendar(cfg).day, card_put_off) {
@@ -748,9 +761,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &sim,
                 &cfg,
                 catch_up.as_ref(),
-                letter,
-                ledger_open,
-                hole_asking,
+                Panels {
+                    letter,
+                    ledger: ledger_open,
+                    hole: hole_asking,
+                },
                 card_put_off,
                 naming.is_some(),
             );
@@ -954,7 +969,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if let Some(click) = clicked {
                 let world_pt = camera.screen_to_world(click, screen);
                 let aiming = targeting.armed().is_some();
-                let on = clicked_on(&sim, &cfg, aiming, world_pt, camera.scale, alpha);
+                let on = clicked_on(&sim, &cfg, playing, aiming, world_pt, camera.scale, alpha);
                 match on {
                     Clicked::Power => {
                         let tile = targeting::tile_at(world_pt, ww, wh);
@@ -1111,9 +1126,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &sim,
                 &cfg,
                 catch_up.as_ref(),
-                letter,
-                ledger_open,
-                hole_asking,
+                Panels {
+                    letter,
+                    ledger: ledger_open,
+                    hole: hole_asking,
+                },
                 card_put_off,
                 naming.is_some(),
             );
@@ -1286,13 +1303,17 @@ mod tests {
         (v.tile, v.next, v.progress) = (tile, None, 0);
         v.prev_fp = v.fp(w);
         let id = v.id;
-        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, aiming, at, 24.0, 1.0);
+        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, true, aiming, at, 24.0, 1.0);
         assert_eq!(on(&sim, true), Clicked::Power);
         let find = finds::Target::Find(tile);
         assert_eq!(on(&sim, false), Clicked::Find(find));
+        for aiming in [false, true] {
+            let on = clicked_on(&sim, &cfg, false, aiming, at, 24.0, 1.0);
+            assert_eq!(on, Clicked::Ground, "nothing to click on the desktop");
+        }
         sim.pick_find(tile, &cfg);
         assert_eq!(on(&sim, false), Clicked::Villager(id), "the second click");
-        let none = clicked_on(&sim, &cfg, false, vec2(-20.0, -20.0), 24.0, 1.0);
+        let none = clicked_on(&sim, &cfg, true, false, vec2(-20.0, -20.0), 24.0, 1.0);
         assert_eq!(none, Clicked::Ground);
     }
 

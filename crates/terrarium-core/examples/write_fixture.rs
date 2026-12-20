@@ -9,11 +9,17 @@ use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
 use terrarium_core::{SimConfig, SimState, Terrain};
 
+/// Tiles along one side of the fixture's islands.
+const SIDE: u32 = 128;
+
 fn main() {
     let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
     // Lineage worth saving (v4+): one couple, made at tick 1000, has a child
     // at the next day change (births forced on).
     cfg.life.birth_daily_ppm = 1_000_000;
+    // Nine islands are nine times the bytes (v10+): small ones keep the file
+    // small. A save carries its own size, so it loads like any other.
+    (cfg.worldgen.width, cfg.worldgen.height) = (SIDE, SIDE);
     // Neighbors worth saving (v8+): a request asked every day.
     cfg.neighbors.request_daily_ppm = 1_000_000;
     let mut s = SimState::new(42, &cfg).unwrap();

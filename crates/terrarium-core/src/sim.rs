@@ -89,6 +89,9 @@ pub struct SimState {
     /// v2 saves still decode; `hash()` includes it.
     #[serde(skip)]
     pub player: PlayerState,
+    /// The wallet and what it bought: saved as its own block (v11).
+    #[serde(skip)]
+    pub overseer: crate::overseer::Overseer,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -205,6 +208,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            overseer: Default::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -296,6 +300,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            overseer: Default::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -320,6 +325,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            overseer: Default::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -346,6 +352,7 @@ impl SimState {
             mailbox: old.mailbox,
             neighbors: Neighbors::default(),
             player: PlayerState::default(),
+            overseer: Default::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -374,6 +381,7 @@ impl SimState {
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
             player: PlayerState::new(&cfg.powers),
+            overseer: Default::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -868,6 +876,11 @@ impl SimState {
     /// A gift waits once per game day (the day turns at the rollover hour).
     pub fn gift_ready(&self, cfg: &SimConfig) -> bool {
         self.calendar(cfg).day > self.mailbox.last_gift_day
+    }
+
+    /// STUB.
+    pub fn earned_today(&self, _: &SimConfig) -> crate::overseer::Ledger {
+        Default::default()
     }
 
     /// Claim today's gift: influence (capped). An input, like a command.

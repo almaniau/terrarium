@@ -90,6 +90,8 @@ impl Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
     NotEnoughInfluence,
+    /// STUB: replaces the one above.
+    NotEnoughSprigs,
     OnCooldown,
     OutOfBounds,
     NothingToChange,
@@ -104,6 +106,7 @@ impl Rejection {
     pub fn message(self) -> &'static str {
         match self {
             Rejection::NotEnoughInfluence => "Not enough influence",
+            Rejection::NotEnoughSprigs => "You have not saved up enough for that",
             Rejection::OnCooldown => "That power is still recovering",
             Rejection::OutOfBounds => "That is beyond the edge of the world",
             Rejection::NothingToChange => "Nothing there would change",

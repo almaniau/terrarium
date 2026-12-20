@@ -9,7 +9,6 @@
 //! that sway are sprites at full size and baked still when smaller.
 
 use macroquad::prelude::*;
-use terrarium_core::passage;
 use terrarium_core::time::Season;
 use terrarium_core::{Terrain, World};
 
@@ -144,7 +143,7 @@ pub fn scatter(
             {
                 continue;
             }
-            let r = mix(passage::tile_hash(tx as u32, ty as u32) ^ 0xc107_7e55);
+            let r = mix(world.tile_hash_at(i) ^ 0xc107_7e55);
             let pm = |salt: u32| mix(r ^ salt) % 1000;
             let spot = |salt: u32| {
                 let q = mix(r ^ salt);

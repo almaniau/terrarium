@@ -75,56 +75,6 @@ pub fn beside(world: &World, tile: u32, object: u32) -> bool {
 }
 
 /// Admissible octile heuristic for minimum tile cost 10.
-/// The trees to clear (as few as can be) so that a villager at `from`
-/// can walk to a tile beside `object`. None when no way exists even through
-/// the trees (water, a ledge, or a building is in the way).
-pub fn trees_in_the_way(world: &World, from: u32, object: u32) -> Option<Vec<u32>> {
-    let tree =
-        |t: u32| world.tree_at(t as usize) && world.resource_at(t as usize) == Resource::None;
-    let mut cut = vec![u32::MAX; world.len()];
-    let mut came = vec![from; world.len()];
-    let mut queue = VecDeque::from([from]);
-    cut[from as usize] = 0;
-    while let Some(i) = queue.pop_front() {
-        // A tree tile is stood on once cleared, but `beside` wants it open.
-        if beside(world, i, object) {
-            let mut way = Vec::new();
-            let mut t = i;
-            loop {
-                if tree(t) {
-                    way.push(t);
-                }
-                if t == from {
-                    return Some(way);
-                }
-                t = came[t as usize];
-            }
-        }
-        for n in around(world, i) {
-            let straight = world.xy(i as usize).0 == world.xy(n as usize).0
-                || world.xy(i as usize).1 == world.xy(n as usize).1;
-            let trees = if step_cost(world, i, n).is_some() {
-                0
-            } else if straight && tree(n) && world.step_ok(i as usize, n as usize) {
-                1
-            } else {
-                continue;
-            };
-            let d = cut[i as usize] + trees;
-            if d < cut[n as usize] {
-                cut[n as usize] = d;
-                came[n as usize] = i;
-                if trees == 0 {
-                    queue.push_front(n);
-                } else {
-                    queue.push_back(n);
-                }
-            }
-        }
-    }
-    None
-}
-
 fn heuristic(w: u32, a: u32, b: u32) -> u32 {
     let dx = (a % w).abs_diff(b % w);
     let dy = (a / w).abs_diff(b / w);
@@ -181,6 +131,16 @@ const DIRS: [(i32, i32); 8] = [
     (-1, 1),
     (-1, -1),
 ];
+
+/// `step_cost`, for villagers going about their day: they keep to land they
+/// know.
+fn known_step(world: &World, from: u32, to: u32) -> Option<u32> {
+    if world.is_known(to as usize) {
+        step_cost(world, from, to)
+    } else {
+        None
+    }
+}
 
 /// The in-bounds neighbors of `node` in `DIRS` order.
 fn around(world: &World, node: u32) -> impl Iterator<Item = u32> + use<> {
@@ -290,7 +250,7 @@ impl Pathfinder {
         homes[0] = self.label[from as usize];
         if homes[0] == NO_LABEL {
             for (k, n) in around(world, from).enumerate() {
-                if step_cost(world, from, n).is_some() {
+                if known_step(world, from, n).is_some() {
                     homes[k + 1] = self.label[n as usize];
                 }
             }
@@ -304,7 +264,7 @@ impl Pathfinder {
         }
     }
 
-    /// Label every passable tile with its walk component. Steps between
+    /// Label every passable, known tile with its walk component. Steps between
     /// passable tiles go both ways, so these are true components.
     fn relabel(&mut self, world: &World) {
         let n = world.len();
@@ -313,14 +273,18 @@ impl Pathfinder {
         let mut stack = Vec::new();
         let mut next = 0u32;
         for s in 0..n as u32 {
-            if self.label[s as usize] != NO_LABEL || !passable(world, s) {
+            if self.label[s as usize] != NO_LABEL
+                || !world.is_known(s as usize)
+                || !passable(world, s)
+            {
                 continue;
             }
             self.label[s as usize] = next;
             stack.push(s);
             while let Some(node) = stack.pop() {
                 for nb in around(world, node) {
-                    if self.label[nb as usize] == NO_LABEL && step_cost(world, node, nb).is_some() {
+                    if self.label[nb as usize] == NO_LABEL && known_step(world, node, nb).is_some()
+                    {
                         self.label[nb as usize] = next;
                         stack.push(nb);
                     }
@@ -344,6 +308,75 @@ impl Pathfinder {
         }
     }
 
+    /// A new stamp, so the scratch layers start empty without clearing them.
+    fn fresh(&mut self) -> u32 {
+        self.current = self.current.wrapping_add(1);
+        if self.current == 0 {
+            // Stamp wrapped: reset so stale stamps cannot alias.
+            self.stamp.fill(0);
+            self.closed.fill(0);
+            self.current = 1;
+        }
+        self.current
+    }
+
+    /// The trees to clear (as few as can be) so that a villager at `from`
+    /// can walk to a tile beside `object`. None when no way exists even
+    /// through the trees (water, a ledge, a building, or land not yet known
+    /// is in the way).
+    pub fn trees_in_the_way(&mut self, world: &World, from: u32, object: u32) -> Option<Vec<u32>> {
+        let tree =
+            |t: u32| world.tree_at(t as usize) && world.resource_at(t as usize) == Resource::None;
+        let cur = self.fresh();
+        let mut queue = VecDeque::from([from]);
+        self.g[from as usize] = 0;
+        self.parent[from as usize] = from;
+        self.stamp[from as usize] = cur;
+        while let Some(i) = queue.pop_front() {
+            // A tree tile is stood on once cleared, but `beside` wants it open.
+            if beside(world, i, object) {
+                let mut way = Vec::new();
+                let mut t = i;
+                loop {
+                    if tree(t) {
+                        way.push(t);
+                    }
+                    if t == from {
+                        return Some(way);
+                    }
+                    t = self.parent[t as usize];
+                }
+            }
+            for n in around(world, i) {
+                if !world.is_known(n as usize) {
+                    continue;
+                }
+                let straight = world.xy(i as usize).0 == world.xy(n as usize).0
+                    || world.xy(i as usize).1 == world.xy(n as usize).1;
+                let trees = if step_cost(world, i, n).is_some() {
+                    0
+                } else if straight && tree(n) && world.step_ok(i as usize, n as usize) {
+                    1
+                } else {
+                    continue;
+                };
+                let d = self.g[i as usize] + trees;
+                let k = n as usize;
+                if self.stamp[k] != cur || d < self.g[k] {
+                    self.stamp[k] = cur;
+                    self.g[k] = d;
+                    self.parent[k] = i;
+                    if trees == 0 {
+                        queue.push_front(n);
+                    } else {
+                        queue.push_back(n);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn search(&mut self, world: &World, from: u32, goal: Goal, max_nodes: u32) -> Option<Vec<u32>> {
         let w = world.width();
         // Admissible: a tile beside the object is at most one diagonal step
@@ -356,14 +389,7 @@ impl Pathfinder {
             Goal::At(to) => n == to,
             Goal::Beside(o) => beside(world, n, o),
         };
-        self.current = self.current.wrapping_add(1);
-        if self.current == 0 {
-            // Stamp wrapped: reset so stale stamps cannot alias.
-            self.stamp.fill(0);
-            self.closed.fill(0);
-            self.current = 1;
-        }
-        let cur = self.current;
+        let cur = self.fresh();
         self.heap.clear();
         self.g[from as usize] = 0;
         self.stamp[from as usize] = cur;
@@ -385,7 +411,7 @@ impl Pathfinder {
             }
             for nb in around(world, node) {
                 // Also refuses corner cutting past anything that blocks.
-                let Some(c) = step_cost(world, node, nb) else {
+                let Some(c) = known_step(world, node, nb) else {
                     continue;
                 };
                 let ng = g + c;

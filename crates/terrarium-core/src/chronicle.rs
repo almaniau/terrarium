@@ -115,6 +115,15 @@ impl Default for Chronicle {
 }
 
 impl Chronicle {
+    /// Move every tile an entry names (the world grew around its land).
+    pub(crate) fn move_tiles(&mut self, f: impl Fn(u32) -> u32) {
+        for e in &mut self.entries {
+            if let Event::Founded { camp } = &mut e.event {
+                *camp = f(*camp);
+            }
+        }
+    }
+
     pub fn with_cap(cap: u32) -> Self {
         Self {
             cap: cap.max(1),

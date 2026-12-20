@@ -65,11 +65,6 @@ pub struct Passage {
     pub clear: Vec<bool>,
 }
 
-/// A tree could ever stand here (if it were forest and not cleared).
-fn may_hold_tree(x: u32, y: u32) -> bool {
-    tile_hash(x, y) % 100 < TREE_PCT
-}
-
 /// The level of every tile: 0 for water, else how many of `LEDGE_CUTS`
 /// the mean elevation of its 3 x 3 block reaches.
 fn levels(world: &World) -> Vec<u8> {
@@ -165,10 +160,7 @@ pub fn compute(world: &World) -> Passage {
 
     // Only the land's shape decides crossings (never what stands on it
     // now), so a loaded world finds exactly the ones it was saved with.
-    let blocked = |i: usize| {
-        let (x, y) = world.xy(i);
-        u32::from(may_hold_tree(x, y))
-    };
+    let blocked = |i: usize| u32::from(world.tile_hash_at(i) % 100 < TREE_PCT);
     let at = |x: usize, y: usize| y * w + x;
     let mut cands = Vec::new();
     for y in 0..h {
@@ -189,7 +181,7 @@ pub fn compute(world: &World) -> Passage {
                             key: (
                                 steep * 3,
                                 blocked(a) + blocked(b),
-                                tile_hash(x as u32, y as u32),
+                                world.tile_hash_at(at(x, y)),
                             ),
                             a,
                             b,
@@ -231,7 +223,7 @@ pub fn compute(world: &World) -> Passage {
                     key: (
                         run.len() as u32 - 1,
                         blocked(bank) + blocked(far),
-                        tile_hash(x as u32, y as u32),
+                        world.tile_hash_at(at(x, y)),
                     ),
                     a: bank,
                     b: far,
@@ -344,11 +336,11 @@ fn clearings(world: &World, region: &[u32], cross: &[u8], cleared: &[bool]) -> V
             }
         }
     }
-    let wooded = |i: usize| {
-        let (x, y) = world.xy(i);
-        world.terrain_at(i) == Terrain::Forest && may_hold_tree(x, y)
-    };
-    let open = |i: usize, clear: &[bool]| region[i] != NONE && (clear[i] || !wooded(i));
+    // Looked up many times below, so worked out once.
+    let wooded: Vec<bool> = (0..n)
+        .map(|i| world.terrain_at(i) == Terrain::Forest && world.tile_hash_at(i) % 100 < TREE_PCT)
+        .collect();
+    let open = |i: usize, clear: &[bool]| region[i] != NONE && (clear[i] || !wooded[i]);
     for i in 0..n {
         if region[i] != NONE && world.terrain_at(i) != Terrain::Forest {
             key[i] = true;
@@ -456,6 +448,137 @@ fn clearings(world: &World, region: &[u32], cross: &[u8], cleared: &[bool]) -> V
         }
     }
     clear
+}
+
+/// What the cuts through the woods need after land tile `i` turned into
+/// forest, or from forest into open land.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Cuts {
+    /// Nothing: every meadow and crossing is still joined.
+    Stand,
+    /// These tiles kept clear.
+    Add(Vec<u32>),
+    /// Too much changed to tell from here: `compute` them.
+    Unknown,
+}
+
+/// The cuts to add for one tree come or gone at `i`, looking only at the
+/// ground it touches, so a single tree never costs a look at the whole map.
+/// Levels, ramps, and bridges do not depend on the forest. The answer may
+/// differ from what `compute` would cut, but leaves it nothing to add, so a
+/// loaded world agrees with a running one.
+pub(crate) fn cuts_after(world: &World, i: usize) -> Cuts {
+    let passage = &world.passage;
+    if passage.level.len() != world.len() || passage.clear.len() != world.len() {
+        return Cuts::Unknown;
+    }
+    let forest = |j: usize| world.terrain_at(j) == Terrain::Forest;
+    let same = |j: usize| land(world, j) && passage.level[j] == passage.level[i];
+    let open = |j: usize| {
+        same(j) && (passage.clear[j] || !forest(j) || world.tile_hash_at(j) % 100 >= TREE_PCT)
+    };
+    // What `clearings` joins up: meadows, ramp ends, and bridge banks.
+    let bridge = BRIDGE_NS | BRIDGE_EW;
+    let key = |j: usize| {
+        !forest(j)
+            || passage.cross[j] & !bridge != 0
+            || world.neighbors4(j).any(|k| passage.cross[k] & bridge != 0)
+    };
+
+    if !forest(i) {
+        if world.neighbors4(i).any(|j| same(j) && !forest(j)) {
+            return Cuts::Stand;
+        }
+        // Open ground of its own, maybe: the fewest trees to another
+        // meadow or crossing on this level.
+        let mut from = std::collections::HashMap::from([(i, (0u32, i))]);
+        let mut queue = std::collections::VecDeque::from([(i, 0u32)]);
+        while let Some((t, cut)) = queue.pop_front() {
+            if from[&t].0 < cut {
+                continue;
+            }
+            if t != i && open(t) && key(t) {
+                if cut == 0 {
+                    return Cuts::Stand;
+                }
+                let mut way = vec![t as u32];
+                let mut k = t;
+                while k != i {
+                    k = from[&k].1;
+                    way.push(k as u32);
+                }
+                return Cuts::Add(way);
+            }
+            for nb in world.neighbors4(t).filter(|&nb| same(nb)) {
+                let d = cut + u32::from(!open(nb));
+                if from.get(&nb).is_none_or(|&(old, _)| d < old) {
+                    from.insert(nb, (d, t));
+                    if d == cut {
+                        queue.push_front((nb, d));
+                    } else {
+                        queue.push_back((nb, d));
+                    }
+                }
+            }
+        }
+        return Cuts::Stand;
+    }
+    if open(i) {
+        return Cuts::Stand;
+    }
+
+    // A tree may stand here now. The open tiles beside it are still one
+    // stretch if each leads to the next around its corner.
+    let (x, y) = world.xy(i);
+    let ring = [
+        (0, -1),
+        (1, -1),
+        (1, 0),
+        (1, 1),
+        (0, 1),
+        (-1, 1),
+        (-1, 0),
+        (-1, -1),
+    ]
+    .map(|(dx, dy)| {
+        let (a, b) = (x as i32 + dx, y as i32 + dy);
+        (a >= 0 && b >= 0 && (a as u32) < world.width() && (b as u32) < world.height())
+            .then(|| world.idx(a as u32, b as u32))
+            .filter(|&j| open(j))
+    });
+    let sides: Vec<usize> = ring.iter().step_by(2).copied().flatten().collect();
+    let joined = (0..8)
+        .step_by(2)
+        .filter(|&k| ring[k].is_some() && ring[k + 1].is_some() && ring[(k + 2) % 8].is_some())
+        .count();
+    if joined + 1 >= sides.len() {
+        return Cuts::Stand;
+    }
+    // It may part them. Fine unless two parts each hold a meadow or a
+    // crossing: then this tile is the way between them, and stays clear.
+    let mut seen = std::collections::HashSet::new();
+    let mut keyed = 0;
+    for s in sides {
+        if !seen.insert(s) {
+            continue;
+        }
+        let mut has_key = false;
+        let mut stack = vec![s];
+        while let Some(t) = stack.pop() {
+            has_key |= key(t);
+            for nb in world.neighbors4(t) {
+                if open(nb) && seen.insert(nb) {
+                    stack.push(nb);
+                }
+            }
+        }
+        keyed += u32::from(has_key);
+    }
+    if keyed > 1 {
+        Cuts::Add(vec![i as u32])
+    } else {
+        Cuts::Stand
+    }
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ pub mod neighbors;
 pub mod passage;
 pub mod path;
 pub mod player;
+pub mod regions;
 pub mod rng;
 pub mod save;
 pub mod settlement;

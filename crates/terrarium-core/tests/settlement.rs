@@ -476,7 +476,7 @@ fn deliveries_go_to_the_nearest_store() {
 #[test]
 fn v4_saves_migrate_with_a_settlement() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-    let loaded = save::decode(V4_FIXTURE, &cfg).expect("v4 fixture must load");
+    let loaded = save::decode_unmoved(V4_FIXTURE, &cfg).expect("v4 fixture must load");
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the v4 fixture was made.
     assert_eq!(s.world.hash(), 0x20C8_C2A6_C91B_0715);
@@ -495,7 +495,7 @@ fn v4_saves_migrate_with_a_settlement() {
 #[test]
 fn v5_saves_keep_the_settlement_and_fields_exactly() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-    let loaded = save::decode(V5_FIXTURE, &cfg).expect("v5 fixture must load");
+    let loaded = save::decode_unmoved(V5_FIXTURE, &cfg).expect("v5 fixture must load");
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made. (The
     // sim hash it printed, 0x08A4_9DFC_28EC_1171, now also covers the clock

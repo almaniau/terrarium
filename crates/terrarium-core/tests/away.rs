@@ -543,7 +543,7 @@ fn letters_and_the_gift_day_survive_save_and_load() {
 #[test]
 fn v6_saves_load_with_an_empty_mailbox() {
     let cfg = fast();
-    let loaded = save::decode(V6_FIXTURE, &cfg).unwrap();
+    let loaded = save::decode_unmoved(V6_FIXTURE, &cfg).unwrap();
     let s = loaded.sim;
     assert_eq!(s.tick, 9500);
     assert_eq!(
@@ -563,7 +563,7 @@ fn v6_saves_load_with_an_empty_mailbox() {
 #[test]
 fn v7_saves_load_exactly() {
     let cfg = fast();
-    let loaded = save::decode(V7_FIXTURE, &cfg).unwrap();
+    let loaded = save::decode_unmoved(V7_FIXTURE, &cfg).unwrap();
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made was
     // 0x68A9_40FC_F7FC_D782. The whole-sim hash moved in v8, which adds

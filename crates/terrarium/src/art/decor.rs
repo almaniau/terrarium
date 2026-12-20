@@ -5,7 +5,7 @@
 
 use terrarium_core::time::Season;
 
-use super::buildings::{line, outline};
+use super::buildings::{BRASS, GLASS, GLINT, ROOF, STONE, WATER, WOOD, gable, line};
 use super::canvas::{Canvas, Rgb, hex, luma};
 use super::kit::{self, O, Species, Stage, TILE};
 
@@ -125,6 +125,11 @@ impl Item {
     }
 
     /// Carries on into the same thing next to it.
+    /// The two run into each other when they lie side by side.
+    pub fn meets(self, other: Item) -> bool {
+        self.joins() && self == other
+    }
+
     pub fn joins(self) -> bool {
         matches!(
             self,
@@ -157,13 +162,897 @@ impl Item {
 }
 
 const SNOW: Rgb = hex(0xf4f8fc);
+const ICE: Rgb = hex(0xcfe4f2);
+const IRON: [Rgb; 3] = [hex(0x7d8fa3), hex(0x566679), hex(0x3f4b5d)];
+const GLOW: [Rgb; 2] = [hex(0xfff0b4), hex(0xffcf6a)];
+const PAINT: [Rgb; 3] = [hex(0xfffaf0), hex(0xe6dccd), hex(0xbfb3a8)];
+const GREEN: [Rgb; 4] = [hex(0x9ccf6a), hex(0x5fa653), hex(0x3f8148), hex(0x2c5f40)];
+const SOIL: [Rgb; 2] = [hex(0x8a5f45), hex(0x6b4636)];
+const TEAL: [Rgb; 5] = [
+    hex(0x9be0d0),
+    hex(0x5fb8ac),
+    hex(0x418f8c),
+    hex(0x30706f),
+    hex(0x245553),
+];
+const BLUES: [Rgb; 5] = [
+    hex(0xa3bfe6),
+    hex(0x6d8fc6),
+    hex(0x4f6ea6),
+    hex(0x3c5686),
+    hex(0x2e4268),
+];
+const BRICK: [Rgb; 3] = [hex(0xd98a6a), hex(0xbd6a52), hex(0x8f4a42)];
+const PUMPKIN: [Rgb; 3] = [hex(0xffb05a), hex(0xea7f2e), hex(0xb9552a)];
 
-pub fn bake(item: Item, dress: Dress) -> DecorArt {
-    let _ = (item, dress);
+/// A stable number for a texel.
+fn speck(x: i32, y: i32, salt: i32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x8DA6_B343)
+        ^ (y as u32).wrapping_mul(0xD816_3841)
+        ^ (salt as u32).wrapping_mul(0xCB1A_B31F);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0x5BD1_E995);
+    h ^ (h >> 15)
+}
+
+fn solid(c: &Canvas, x: i32, y: i32) -> bool {
+    c.get(x, y).is_some_and(|p| p[3] > 0)
+}
+
+/// A box in `ramp` (light, middle, dark), lit on its left and top.
+fn block(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, ramp: &[Rgb]) {
+    c.rect(x, y, w, h, ramp[1]);
+    c.rect(x + w - 1, y, 1, h, ramp[2]);
+    c.rect(x, y, 1, h, ramp[0]);
+    c.rect(x, y, w, 1, ramp[0]);
+}
+
+/// A plum line around whatever has none yet (a shape already edged in plum
+/// keeps its thin line).
+fn edge(c: &mut Canvas) {
+    let mut line = Vec::new();
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let bare = |(dx, dy): (i32, i32)| {
+                let (p, q) = (x + dx, y + dy);
+                solid(c, p, q) && c.rgb(p, q) != O
+            };
+            if !solid(c, x, y) && [(-1, 0), (1, 0), (0, -1), (0, 1)].into_iter().any(bare) {
+                line.push((x, y));
+            }
+        }
+    }
+    for (x, y) in line {
+        c.put(x, y, O);
+    }
+}
+
+/// Snow on every top: under each outline that has open air over it.
+fn snow(c: &mut Canvas) {
+    for x in 0..c.w {
+        for y in 0..c.h - 1 {
+            let top = solid(c, x, y) && !solid(c, x, y - 1) && c.rgb(x, y) == O;
+            if top && solid(c, x, y + 1) && c.rgb(x, y + 1) != O {
+                c.put(x, y + 1, SNOW);
+            }
+        }
+    }
+}
+
+fn unlit(canvas: Canvas, foot: (i32, i32)) -> DecorArt {
     DecorArt {
-        canvas: Canvas::new(1, 1),
-        foot: (0, 0),
+        canvas,
+        foot,
         lights: Vec::new(),
+    }
+}
+
+/// Outline a standing thing, and lay snow on it in winter.
+fn finish(mut c: Canvas, foot: (i32, i32), season: Season) -> DecorArt {
+    edge(&mut c);
+    if season == Season::Winter {
+        snow(&mut c);
+    }
+    unlit(c, foot)
+}
+
+/// The texel lies in a tile-sized patch that reaches the edge where it joins
+/// and stops `inset` short, with round corners, where it does not.
+fn patch(x: i32, y: i32, joins: u8, inset: i32) -> bool {
+    let side = |bit: u8| if joins & bit != 0 { -8 } else { inset };
+    let (l, r) = (side(W), 15 - side(E));
+    let (t, b) = (side(N), 15 - side(S));
+    if x < l || x > r || y < t || y > b {
+        return false;
+    }
+    let dx = (l + 3 - x).max(x - (r - 3)).max(0);
+    let dy = (t + 3 - y).max(y - (b - 3)).max(0);
+    dx * dx + dy * dy <= 11
+}
+
+/// One texel of a path's surface.
+fn paving(item: Item, x: i32, y: i32, rim: bool) -> Rgb {
+    match item {
+        DirtPath => match (rim, speck(x, y, 1) % 16) {
+            (true, _) | (_, 0) => hex(0x9a6c47),
+            (_, 1 | 2) => hex(0xd8ac78),
+            _ => hex(0xc4935f),
+        },
+        GravelPath => {
+            // Pebbles two texels wide, each its own gray.
+            match (rim, speck(x / 2 + (y % 2) * 40, y, 7) % 5) {
+                (true, _) => hex(0x8c8078),
+                (_, 0) => hex(0xe4dcd0),
+                (_, 1) => hex(0x9f948a),
+                (_, 2) => hex(0xb3a89c),
+                _ => hex(0xc8bdb0),
+            }
+        }
+        BrickPath => {
+            let row = y / 4;
+            let along = x + (row % 2) * 4;
+            if y % 4 == 3 || along % 8 == 7 {
+                hex(0x8a5148)
+            } else if y % 4 == 0 {
+                hex(0xe29a7c)
+            } else {
+                let brick = speck(along / 8, row, 3) % 3;
+                [hex(0xcf7a60), hex(0xc06a54), hex(0xd88a6c)][brick as usize]
+            }
+        }
+        _ => {
+            // Flagstones in mossy joints.
+            let row = y / 5;
+            let along = x + [0, 5, 2, 7][(row % 4) as usize];
+            if y % 5 == 4 || along % 8 == 7 {
+                hex(0x7f7f74)
+            } else if y % 5 == 0 || along % 8 == 0 {
+                hex(0xddd6cc)
+            } else {
+                let stone = speck(along / 8, row, 5) % 3;
+                [hex(0xc2bab0), hex(0xb2aaa2), hex(0xcbc4ba)][stone as usize]
+            }
+        }
+    }
+}
+
+fn path(item: Item, d: Dress) -> DecorArt {
+    let mut c = Canvas::new(TILE, TILE);
+    let inside = |x: i32, y: i32| patch(x, y, d.joins, 1);
+    for y in 0..TILE {
+        for x in 0..TILE {
+            if !inside(x, y) {
+                continue;
+            }
+            let rim = [(0, 1), (0, -1), (1, 0), (-1, 0)].iter().any(|&(a, b)| {
+                let (p, q) = (x + a, y + b);
+                (0..TILE).contains(&p) && (0..TILE).contains(&q) && !inside(p, q)
+            });
+            // Snow lies in drifts along the open edges.
+            let drift = rim || speck(x, y, 2) % 12 == 0;
+            let white = d.season == Season::Winter && drift;
+            c.put(x, y, if white { SNOW } else { paving(item, x, y, rim) });
+        }
+    }
+    unlit(c, (8, 15))
+}
+
+fn stepping_stones(season: Season) -> DecorArt {
+    let mut c = Canvas::new(TILE, TILE);
+    for (x, y, rx) in [(4, 4, 3), (11, 7, 4), (5, 12, 4)] {
+        c.oval_a(x, y + 1, rx, 2, hex(0x77706a), 1.0);
+        c.oval_a(x, y, rx, 2, hex(0xbfb7ac), 1.0);
+        c.rect(x - 1, y - 1, 2, 1, hex(0xe6dfd4));
+        if season == Season::Winter {
+            c.rect(x - 1, y - 2, 2, 1, hex(0xdfe9f2));
+        }
+    }
+    unlit(c, (8, 15))
+}
+
+/// A run of fence: its tile is rows 12 to 27, its feet at row 22.
+fn fence(item: Item, d: Dress) -> DecorArt {
+    let mut c = Canvas::new(TILE, 28);
+    let picket = item == PicketFence;
+    // Seen end on, a run north or south is a narrow strip.
+    let strip = |c: &mut Canvas, from: i32, to: i32| {
+        for y in from..to {
+            let gap = y % 4 == 3;
+            let ramp = if picket { &PAINT } else { &WOOD };
+            let x = if picket { 6 } else { 7 };
+            c.rect(x, y, 9 - x, 1, if gap { ramp[2] } else { ramp[0] });
+            c.put(8, y, if gap { ramp[2] } else { ramp[1] });
+        }
+    };
+    let run = |c: &mut Canvas, x0: i32, x1: i32| {
+        if picket {
+            c.rect(x0, 14, x1 - x0, 2, PAINT[1]);
+            c.rect(x0, 19, x1 - x0, 2, PAINT[1]);
+            for x in (x0..x1).filter(|x| x % 4 != 3) {
+                let tip = if x % 4 == 1 { 11 } else { 12 };
+                c.rect(x, tip, 1, 23 - tip, PAINT[usize::from(x % 4 == 2)]);
+            }
+        } else {
+            for y in [13, 18] {
+                c.rect(x0, y, x1 - x0, 1, WOOD[0]);
+                c.rect(x0, y + 1, x1 - x0, 1, WOOD[1]);
+            }
+        }
+    };
+    let post = |c: &mut Canvas, x: i32| {
+        block(c, x, 10, 3, 13, if picket { &PAINT } else { &WOOD });
+    };
+    match (d.joins, d.turn % 2) {
+        (0, 0) => {
+            run(&mut c, 2, 14);
+            post(&mut c, 1);
+            post(&mut c, 12);
+        }
+        (0, _) => {
+            strip(&mut c, 8, 23);
+            post(&mut c, 6);
+        }
+        (j, _) => {
+            if j & N != 0 {
+                strip(&mut c, 0, 22);
+            }
+            if j & W != 0 {
+                run(&mut c, 0, 8);
+            }
+            if j & E != 0 {
+                run(&mut c, 7, 16);
+            }
+            if j & S != 0 {
+                strip(&mut c, 12, 28);
+            }
+            // A picket run needs no post where it goes straight on.
+            if !picket || (j != E | W && j != N | S) {
+                post(&mut c, 6);
+            }
+        }
+    }
+    finish(c, (8, 27), d.season)
+}
+
+/// A clipped hedge: its tile is rows 10 to 25, and it stands 9 high.
+fn hedge(d: Dress) -> DecorArt {
+    const HIGH: i32 = 9;
+    let mut c = Canvas::new(TILE, 26);
+    let inside = |x: i32, y: i32| patch(x, y, d.joins, 2);
+    for y in 0..TILE {
+        for x in (0..TILE).filter(|&x| inside(x, y)) {
+            // Its face, then its top over whatever lies behind.
+            let (top, base) = (y + 10 - HIGH, y + 10);
+            for k in top + 1..=base {
+                let leaf = match speck(x, k, 11) % 6 {
+                    0 => GREEN[1],
+                    1 | 2 => GREEN[3],
+                    _ => GREEN[2],
+                };
+                c.put(x, k, leaf);
+            }
+            let lit = !inside(x - 2, y) || !inside(x, y - 2);
+            let col = match speck(x / 2, y / 2, 13) % 5 {
+                0 => GREEN[2],
+                1 | 2 => GREEN[0],
+                _ if lit => GREEN[0],
+                _ => GREEN[1],
+            };
+            c.put(x, top, col);
+        }
+    }
+    let mut a = finish(c, (8, 25), d.season);
+    if d.season == Season::Winter {
+        for y in 1..26 - HIGH {
+            for x in 0..TILE {
+                let drift = speck(x / 2, y / 2, 17) % 3 != 0;
+                if inside(x, y - 1) && drift && a.canvas.rgb(x, y) != O {
+                    a.canvas.put(x, y, SNOW);
+                }
+            }
+        }
+    }
+    a
+}
+
+/// A boxed bed; R picks its color.
+fn flower_bed(d: Dress) -> DecorArt {
+    const HEADS: [[Rgb; 2]; 4] = [
+        [hex(0xf2667a), hex(0xffe08a)],
+        [hex(0xffd24a), hex(0xb9662a)],
+        [hex(0x8a8ff0), hex(0xfff0b4)],
+        [hex(0xfff6f8), hex(0xf6b03a)],
+    ];
+    let winter = d.season == Season::Winter;
+    let mut c = Canvas::new(TILE, 20);
+    block(&mut c, 1, 8, 14, 9, &WOOD);
+    c.rect(2, 9, 12, 5, if winter { SNOW } else { SOIL[0] });
+    if !winter {
+        for (x, y) in [(3, 10), (7, 12), (11, 9), (12, 12), (5, 13)] {
+            c.put(x, y, SOIL[1]);
+        }
+    }
+    c.rect(1, 14, 14, 1, WOOD[0]);
+    c.rect(1, 16, 14, 1, WOOD[2]);
+    edge(&mut c);
+    let [petal, heart] = HEADS[usize::from(d.turn % 4)];
+    // Back to front, so the near flowers stand over the far ones.
+    let spots = [(4, 5), (8, 4), (12, 5), (6, 8), (10, 8), (3, 10), (13, 10)];
+    for (i, (x, y)) in spots.into_iter().enumerate() {
+        if winter && i % 2 == 0 {
+            c.rect(x, y + 1, 1, 3, GREEN[2]);
+            c.put(x, y + 1, petal);
+            continue;
+        }
+        c.rect(x, y + 2, 1, 3, GREEN[2]);
+        c.put(x - 1, y + 3, GREEN[1]);
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            c.put(x + dx, y + dy, petal);
+        }
+        c.put(x, y, heart);
+    }
+    finish(c, (8, 19), d.season)
+}
+
+fn bench(d: Dress) -> DecorArt {
+    if d.turn % 2 == 0 {
+        let mut c = Canvas::new(32, 26);
+        // Back legs and slats, the seat, then the front legs.
+        for x in [5, 25] {
+            c.rect(x, 4, 2, 15, WOOD[2]);
+        }
+        for y in [4, 8] {
+            c.rect(4, y, 24, 3, WOOD[1]);
+            c.rect(4, y, 24, 1, WOOD[0]);
+        }
+        c.rect(3, 12, 26, 4, WOOD[1]);
+        c.rect(3, 12, 26, 2, WOOD[0]);
+        c.rect(3, 15, 26, 1, WOOD[2]);
+        for x in [4, 26] {
+            block(&mut c, x, 16, 2, 5, &WOOD);
+        }
+        return finish(c, (16, 25), d.season);
+    }
+    let mut c = Canvas::new(TILE, 42);
+    // Seen from its end: the back on the left, the seat running away.
+    c.rect(4, 5, 2, 26, WOOD[1]);
+    c.rect(4, 5, 1, 26, WOOD[0]);
+    c.rect(6, 12, 7, 22, WOOD[1]);
+    c.rect(6, 12, 1, 22, WOOD[2]);
+    c.rect(8, 12, 2, 22, WOOD[0]);
+    c.rect(11, 12, 1, 22, WOOD[0]);
+    c.rect(5, 34, 8, 1, WOOD[2]);
+    block(&mut c, 5, 34, 2, 4, &WOOD);
+    block(&mut c, 11, 34, 2, 4, &WOOD);
+    finish(c, (8, 41), d.season)
+}
+
+fn lamp(season: Season) -> DecorArt {
+    let mut c = Canvas::new(TILE, 42);
+    block(&mut c, 5, 34, 6, 3, &IRON);
+    c.rect(6, 33, 4, 1, IRON[0]);
+    c.rect(7, 15, 2, 18, IRON[1]);
+    c.rect(7, 15, 1, 18, IRON[0]);
+    c.rect(6, 23, 4, 1, IRON[0]);
+    c.rect(5, 15, 6, 1, IRON[2]);
+    c.rect(4, 7, 8, 8, IRON[2]);
+    c.rect(5, 7, 6, 8, GLOW[1]);
+    c.rect(5, 8, 4, 5, GLOW[0]);
+    c.rect(8, 7, 1, 8, IRON[1]);
+    c.rect(3, 5, 10, 2, IRON[1]);
+    c.rect(3, 5, 10, 1, IRON[0]);
+    c.rect(5, 3, 6, 2, IRON[1]);
+    c.rect(5, 3, 3, 1, IRON[0]);
+    c.rect(7, 1, 2, 2, BRASS);
+    let mut a = finish(c, (8, 41), season);
+    a.lights.push((7, 10, 44));
+    a
+}
+
+/// One of the woods' trees, or the blossom tree, full grown.
+fn tree(item: Item, season: Season) -> DecorArt {
+    let (species, look) = match item {
+        Oak => (Species::Oak, 0),
+        Pine => (Species::Pine, 0),
+        Birch => (Species::Birch, 0),
+        FruitTree => (Species::Fruit, 0),
+        _ => (Species::Oak, 2),
+    };
+    let t = kit::bake_tree(species, season, Stage::Full, kit::tree_seed(species, look));
+    let mut canopy = t.canopy;
+    let pinks = match season {
+        Season::Spring => Some([0x9c4a78, 0xd9749f, 0xf4a6c8, 0xfbd0e0, 0xfff2f6]),
+        Season::Summer => Some([0x7c4a6c, 0xb0688f, 0xd78fb0, 0xeab4c8, 0xf8dce4]),
+        Season::Autumn => Some([0x7a2f44, 0xb04660, 0xd8687a, 0xf09498, 0xfcc4bc]),
+        Season::Winter => None,
+    };
+    if let (BlossomTree, Some(ramp)) = (item, pinks) {
+        for y in 0..canopy.h {
+            for x in 0..canopy.w {
+                let p = canopy.rgb(x, y);
+                if solid(&canopy, x, y) && p != O {
+                    let k = ((luma(p) - 60.0) / 32.0).clamp(0.0, 4.0) as usize;
+                    canopy.put(x, y, hex(ramp[k]));
+                }
+            }
+        }
+    }
+    let mut c = Canvas::new(t.trunk.w, t.foot.1 + 4);
+    c.draw(&t.trunk, 0, 0);
+    c.draw(&canopy, 0, 0);
+    if item == BlossomTree {
+        for (x, y) in [(10, 47), (13, 48), (19, 48), (22, 46), (21, 48)] {
+            c.put(x, y, hex(0xf4a6c8));
+        }
+    }
+    unlit(c, (t.foot.0, t.foot.1 + 3))
+}
+
+fn signpost(season: Season) -> DecorArt {
+    let mut c = Canvas::new(22, 36);
+    block(&mut c, 10, 4, 3, 27, &WOOD);
+    c.rect(9, 30, 5, 2, STONE[1]);
+    // Two boards, one each way, with a line of writing.
+    for (y, right, paint) in [(6, true, &TEAL[..3]), (14, false, &BRICK[..])] {
+        for k in 0..7i32 {
+            let nose = 3 - (k - 3).abs();
+            let (a, b) = if right {
+                (4, 16 + nose)
+            } else {
+                (5 - nose, 18)
+            };
+            c.rect(a, y + k, b - a, 1, paint[usize::from(k > 0)]);
+        }
+        c.rect(7, y + 3, 3, 1, PAINT[0]);
+        c.rect(11, y + 3, 4, 1, PAINT[0]);
+    }
+    finish(c, (11, 35), season)
+}
+
+fn pool(season: Season) -> Rgb {
+    if season == Season::Winter {
+        ICE
+    } else {
+        WATER[1]
+    }
+}
+
+fn birdbath(season: Season) -> DecorArt {
+    let mut c = Canvas::new(20, 32);
+    c.oval_a(10, 26, 5, 2, STONE[1], 1.0);
+    c.rect(6, 25, 8, 1, STONE[0]);
+    block(&mut c, 8, 15, 4, 11, &STONE);
+    c.oval_a(10, 13, 8, 4, STONE[2], 1.0);
+    c.oval_a(10, 11, 8, 4, STONE[0], 1.0);
+    c.oval_a(10, 11, 6, 2, pool(season), 1.0);
+    c.rect(6, 11, 3, 1, GLINT);
+    // A small visitor on the rim.
+    c.rect(13, 5, 3, 4, hex(0x4a86d0));
+    c.rect(13, 7, 2, 2, hex(0xf2c49a));
+    c.rect(16, 6, 2, 1, hex(0x4a86d0));
+    c.put(12, 6, hex(0xf0a040));
+    c.put(14, 5, O);
+    finish(c, (10, 31), season)
+}
+
+fn swing(season: Season) -> DecorArt {
+    let mut c = Canvas::new(32, 42);
+    for (x, lean) in [(5, -2), (26, 2)] {
+        line(&mut c, (x, 6), (x + lean, 36), 2, WOOD[1]);
+        line(&mut c, (x, 6), (x - lean, 33), 2, WOOD[2]);
+    }
+    c.rect(3, 5, 27, 3, WOOD[1]);
+    c.rect(3, 5, 27, 1, WOOD[0]);
+    for x in [11, 20] {
+        c.rect(x, 8, 1, 20, hex(0xe8d6b4));
+    }
+    c.rect(9, 26, 14, 4, O);
+    c.rect(10, 27, 12, 1, hex(0xf2a98c));
+    c.rect(10, 28, 12, 1, BRICK[1]);
+    finish(c, (16, 41), season)
+}
+
+fn picnic_table(season: Season) -> DecorArt {
+    let mut c = Canvas::new(32, 36);
+    // The far bench, the table in its cloth, the near bench.
+    block(&mut c, 5, 4, 22, 3, &WOOD);
+    for y in 8..24 {
+        for x in 3..29 {
+            let hang = y >= 20;
+            let red = ((x - 3) / 3 + (y - 8) / 3) % 2 == 0;
+            let col = match (red, hang) {
+                (true, false) => hex(0xe86a5e),
+                (true, true) => hex(0xb94a4a),
+                (false, false) => PAINT[0],
+                (false, true) => PAINT[1],
+            };
+            c.put(x, y, col);
+        }
+    }
+    c.rect(7, 25, 2, 2, WOOD[2]);
+    c.rect(23, 25, 2, 2, WOOD[2]);
+    block(&mut c, 5, 27, 22, 3, &WOOD);
+    c.rect(7, 30, 2, 2, WOOD[2]);
+    c.rect(23, 30, 2, 2, WOOD[2]);
+    // A pie, and a jug of something cool.
+    c.oval_a(11, 13, 5, 3, O, 1.0);
+    c.oval_a(11, 13, 4, 2, hex(0xe0a050), 1.0);
+    c.rect(9, 12, 4, 2, hex(0xb83a52));
+    c.rect(19, 9, 6, 8, O);
+    c.rect(20, 10, 4, 6, hex(0xfbe08a));
+    c.rect(20, 10, 1, 6, GLINT);
+    c.rect(20, 10, 4, 1, GLINT);
+    finish(c, (16, 35), season)
+}
+
+fn paper_lanterns(season: Season) -> DecorArt {
+    const PAPER: [[Rgb; 3]; 3] = [
+        [hex(0xffb09a), hex(0xe8604a), hex(0xb9403c)],
+        [hex(0xfff0a8), hex(0xf6c64a), hex(0xd0923a)],
+        [hex(0xb8e6f6), hex(0x5ab0d8), hex(0x3a80b0)],
+    ];
+    let mut c = Canvas::new(32, 42);
+    for x in [2, 27] {
+        block(&mut c, x, 4, 3, 33, &WOOD);
+        c.rect(x, 3, 3, 1, BRASS);
+    }
+    let sag = |x: i32| 12 - (x - 16) * (x - 16) / 20;
+    for x in 5..27 {
+        c.put(x, sag(x), O);
+    }
+    let mut lights = Vec::new();
+    for (x, [lit, mid, dark]) in [9, 16, 23].into_iter().zip(PAPER) {
+        let y = sag(x) + 7;
+        c.oval_a(x, y, 3, 5, mid, 1.0);
+        c.rect(x - 2, y - 2, 1, 4, lit);
+        c.rect(x - 1, y - 3, 1, 6, lit);
+        c.rect(x + 2, y - 2, 1, 5, dark);
+        c.rect(x - 1, y - 5, 3, 1, BRASS);
+        c.rect(x - 1, y + 5, 3, 1, BRASS);
+        c.rect(x, y + 6, 1, 2, BRASS);
+        lights.push((x, y, 26));
+    }
+    let mut a = finish(c, (16, 41), season);
+    a.lights = lights;
+    a
+}
+
+fn pumpkin_stack(season: Season) -> DecorArt {
+    let mut c = Canvas::new(20, 28);
+    for (x, y) in [(7, 20), (12, 21), (9, 12)] {
+        c.disc(x, y, 5, O);
+        c.disc(x, y, 4, PUMPKIN[1]);
+        for k in [-2, 1] {
+            c.rect(x + k, y - 3, 1, 7, PUMPKIN[2]);
+        }
+        c.rect(x - 3, y - 2, 1, 3, PUMPKIN[0]);
+        c.rect(x - 1, y - 3, 2, 3, PUMPKIN[0]);
+        c.rect(x, y - 6, 2, 2, GREEN[2]);
+        c.put(x + 2, y - 4, GREEN[1]);
+    }
+    finish(c, (10, 27), season)
+}
+
+fn candle_arch(season: Season) -> DecorArt {
+    let mut c = Canvas::new(32, 48);
+    for x in [2, 26] {
+        block(&mut c, x, 22, 4, 21, &WOOD);
+    }
+    // Evergreen over the top and twined down both posts.
+    for k in 0..=64 {
+        let a = std::f32::consts::PI * k as f32 / 64.0;
+        let x = (15.5 - 12.0 * a.cos()).round() as i32;
+        let y = (22.0 - 12.0 * a.sin()).round() as i32;
+        c.disc(x, y, 2, GREEN[2]);
+    }
+    for (x, y) in [(2, 27), (4, 30), (2, 33), (4, 36)] {
+        c.disc(x, y, 1, GREEN[2]);
+        c.disc(x + 24, y, 1, GREEN[2]);
+    }
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if solid(&c, x, y) && c.rgb(x, y) == GREEN[2] {
+                match speck(x, y, 23) % 7 {
+                    0 | 1 => c.put(x, y, GREEN[1]),
+                    2 => c.put(x, y, GREEN[3]),
+                    3 if (x + y) % 3 == 0 => c.put(x, y, hex(0xe0473f)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut lights = Vec::new();
+    for (x, y) in [(4, 13), (9, 8), (15, 6), (21, 8), (26, 13)] {
+        c.rect(x, y, 2, 5, PAINT[0]);
+        c.rect(x + 1, y, 1, 5, PAINT[1]);
+        c.rect(x, y - 3, 2, 3, GLOW[1]);
+        c.put(x, y - 2, GLOW[0]);
+        lights.push((x, y - 2, 20));
+    }
+    // A red bow where it peaks.
+    c.rect(12, 12, 3, 3, hex(0xe0473f));
+    c.rect(17, 12, 3, 3, hex(0xe0473f));
+    c.rect(15, 12, 2, 2, hex(0xa8303a));
+    let mut a = finish(c, (16, 47), season);
+    a.lights = lights;
+    a
+}
+
+fn fountain(season: Season) -> DecorArt {
+    let mut c = Canvas::new(32, 52);
+    let water = pool(season);
+    // The basin's wall, its rim, and the pool.
+    c.oval_a(16, 41, 14, 7, STONE[2], 1.0);
+    c.rect(2, 36, 29, 5, STONE[2]);
+    c.rect(2, 36, 6, 6, STONE[1]);
+    c.oval_a(16, 36, 14, 7, STONE[0], 1.0);
+    c.oval_a(16, 36, 12, 5, STONE[3], 1.0);
+    c.oval_a(16, 37, 12, 4, water, 1.0);
+    for (x, y) in [(6, 37), (9, 39), (22, 38), (25, 36), (19, 40)] {
+        c.rect(x, y, 3, 1, GLINT);
+    }
+    block(&mut c, 14, 22, 4, 15, &STONE);
+    c.oval_a(16, 22, 8, 3, STONE[2], 1.0);
+    c.oval_a(16, 20, 8, 3, STONE[0], 1.0);
+    c.oval_a(16, 20, 6, 2, water, 1.0);
+    // The jet, and the water falling from the bowl.
+    c.rect(15, 8, 2, 12, GLINT);
+    c.rect(16, 9, 1, 11, water);
+    for (x, y, h) in [(12, 11, 4), (19, 11, 4), (13, 9, 2), (18, 9, 2)] {
+        c.rect(x, y, 1, h, GLINT);
+    }
+    for (x, y) in [(8, 23), (23, 23), (11, 24), (20, 24)] {
+        c.rect(x, y, 1, 12, GLINT);
+        c.rect(x, y + 4, 1, 5, water);
+    }
+    finish(c, (16, 51), season)
+}
+
+fn pavilion(season: Season) -> DecorArt {
+    let mut c = Canvas::new(38, 64);
+    // A stone floor with a step, posts and rails, and a broad teal roof.
+    c.rect(5, 46, 28, 12, STONE[1]);
+    c.rect(5, 46, 28, 8, STONE[0]);
+    for x in [11, 18, 25] {
+        c.rect(x, 46, 1, 8, STONE[1]);
+    }
+    c.rect(5, 50, 28, 1, STONE[1]);
+    c.rect(14, 58, 10, 2, STONE[0]);
+    for x in [9, 26] {
+        block(&mut c, x, 28, 2, 18, &PAINT);
+    }
+    c.rect(6, 40, 26, 1, PAINT[0]);
+    for x in (7..32).step_by(3) {
+        c.rect(x, 41, 1, 6, PAINT[1]);
+    }
+    for x in [5, 30] {
+        block(&mut c, x, 28, 3, 28, &PAINT);
+    }
+    for (a, b) in [(6, 13), (25, 32)] {
+        c.rect(a, 49, b - a, 1, PAINT[0]);
+        for x in (a..b).step_by(2) {
+            c.rect(x, 50, 1, 5, PAINT[1]);
+        }
+    }
+    c.rect(3, 27, 32, 2, PAINT[1]);
+    gable(&mut c, 7, 27, 0, 38, 8, &TEAL);
+    c.rect(17, 2, 4, 5, TEAL[2]);
+    c.rect(18, 1, 2, 3, BRASS);
+    edge(&mut c);
+    // Bunting under the eaves, and a lantern in the middle.
+    for (i, x) in (6..32).step_by(4).enumerate() {
+        let col = [hex(0xf2667a), hex(0xf6c64a), hex(0x8a8ff0)][i % 3];
+        c.rect(x, 29, 3, 1, col);
+        c.put(x + 1, 30, col);
+    }
+    c.rect(17, 31, 4, 6, O);
+    c.rect(18, 32, 2, 4, GLOW[1]);
+    c.rect(18, 32, 1, 3, GLOW[0]);
+    let mut a = finish(c, (19, 63), season);
+    a.lights.push((18, 33, 44));
+    a
+}
+
+fn windmill(season: Season, sails: bool) -> DecorArt {
+    let mut c = Canvas::new(50, 80);
+    for y in 28..74 {
+        let h = 8 + (y - 28) * 5 / 44;
+        for x in 25 - h..25 + h {
+            let k = x - (25 - h);
+            let mut col = match k {
+                0 | 1 => PAINT[0],
+                _ if k >= 2 * h - 3 => hex(0xd9bf92),
+                _ => hex(0xf2deb6),
+            };
+            if y >= 66 {
+                let joint = y % 4 == 1 || (x + (y / 4) * 3) % 7 == 0;
+                col = STONE[if joint { 2 } else { 0 }];
+            }
+            c.put(x, y, col);
+        }
+    }
+    // The cap, rounded and shingled.
+    for y in 16..28 {
+        let up = 27 - y;
+        let h = ((144 - up * up) as f32).sqrt() as i32 * 10 / 12;
+        for x in 25 - h..25 + h {
+            let shade = usize::from((y - 16) % 3 == 2) + usize::from(x > 28);
+            c.put(x, y, ROOF[1 + shade]);
+        }
+    }
+    edge(&mut c);
+    c.rect(21, 58, 9, 16, O);
+    c.rect(22, 59, 7, 15, TEAL[1]);
+    c.rect(28, 59, 1, 15, TEAL[2]);
+    c.put(27, 67, BRASS);
+    c.rect(22, 47, 7, 7, O);
+    c.rect(23, 48, 5, 5, GLASS);
+    c.rect(25, 48, 1, 5, PAINT[0]);
+    c.rect(23, 50, 5, 1, PAINT[0]);
+    let mut a = finish(c, (25, 79), season);
+    if sails {
+        let mut v = Canvas::new(50, 80);
+        let (cx, cy) = (25, 26);
+        for (dx, dy) in [(1, 1), (-1, 1), (-1, -1), (1, -1)] {
+            // Each sail: cloth on one side of its spar, with ribs.
+            for k in 6..22 {
+                for w in 1..6 {
+                    let (x, y) = (cx + dx * k - dy * w, cy + dy * k + dx * w);
+                    let rib = k % 4 == 0 || w == 5;
+                    v.put(x, y, if rib { WOOD[0] } else { PAINT[0] });
+                    if !solid(&v, x, y + 1) {
+                        v.put(x, y + 1, if rib { WOOD[1] } else { PAINT[1] });
+                    }
+                }
+            }
+            let tip = (cx + dx * 22, cy + dy * 22);
+            line(&mut v, (cx, cy), tip, 2, WOOD[2]);
+        }
+        edge(&mut v);
+        v.disc(cx, cy, 3, O);
+        v.disc(cx, cy, 2, BRASS);
+        a.canvas.draw(&v, 0, 0);
+    }
+    a
+}
+
+fn clock_tower(season: Season) -> DecorArt {
+    let mut c = Canvas::new(36, 80);
+    for y in 26..72 {
+        for x in 8..28 {
+            let row = y / 4;
+            let joint = y % 4 == 3 || (x + (row % 2) * 4) % 8 == 7;
+            let col = match (joint, x) {
+                (true, _) => BRICK[2],
+                (_, 8..=9) => BRICK[0],
+                (_, 24..) => hex(0xa85c4a),
+                _ => BRICK[1],
+            };
+            c.put(x, y, col);
+        }
+    }
+    // Pale corners, a cornice, and a plinth.
+    for y in (27..70).step_by(6) {
+        c.rect(8, y, 3, 3, PAINT[1]);
+        c.rect(25, y, 3, 3, PAINT[2]);
+    }
+    block(&mut c, 6, 70, 24, 5, &STONE);
+    block(&mut c, 6, 24, 24, 3, &PAINT);
+    block(&mut c, 7, 47, 22, 2, &PAINT);
+    gable(&mut c, 6, 23, 3, 33, 4, &BLUES);
+    c.rect(17, 1, 2, 5, BRASS);
+    edge(&mut c);
+    // The face, at ten past ten.
+    c.disc(18, 36, 8, O);
+    c.disc(18, 36, 7, BRASS);
+    c.disc(18, 36, 6, PAINT[0]);
+    for (x, y) in [(18, 31), (18, 41), (13, 36), (23, 36)] {
+        c.put(x, y, O);
+    }
+    line(&mut c, (18, 36), (15, 33), 1, O);
+    line(&mut c, (18, 36), (22, 33), 1, O);
+    c.rect(13, 56, 10, 19, O);
+    c.rect(14, 58, 8, 17, TEAL[2]);
+    c.rect(15, 57, 6, 1, TEAL[2]);
+    c.rect(14, 58, 1, 17, TEAL[1]);
+    c.rect(18, 58, 1, 17, TEAL[3]);
+    c.put(16, 66, BRASS);
+    c.put(20, 66, BRASS);
+    let mut a = finish(c, (18, 79), season);
+    a.lights.push((18, 38, 40));
+    a
+}
+
+/// A project part way: the marked-out site, then the lower part of it
+/// inside its scaffold.
+fn under_way(item: Item, season: Season, stage: u8) -> DecorArt {
+    const ROPE: Rgb = hex(0xe8d6b4);
+    let whole = match item {
+        Windmill => windmill(season, false),
+        _ => bake(item, Dress::new(season)),
+    };
+    let (fx, fy) = whole.foot;
+    let mut c = Canvas::new(whole.canvas.w, whole.canvas.h);
+    let winter = season == Season::Winter;
+    c.oval_a(fx, fy - 14, 13, 10, SOIL[0], 1.0);
+    for k in 0..60 {
+        let x = fx - 12 + (speck(k, 1, 31) % 24) as i32;
+        let y = fy - 23 + (speck(k, 2, 31) % 18) as i32;
+        if solid(&c, x, y) {
+            c.put(x, y, if winter { SNOW } else { SOIL[1] });
+        }
+    }
+    let stake = |c: &mut Canvas, x: i32, y: i32| block(c, x, y - 6, 2, 7, &WOOD);
+    let rope = |c: &mut Canvas, y: i32| {
+        for x in fx - 12..fx + 12 {
+            c.put(x, y - 4 + i32::from((x - fx).abs() < 7), ROPE);
+        }
+    };
+    rope(&mut c, fy - 25);
+    for x in [fx - 14, fx + 12] {
+        stake(&mut c, x, fy - 25);
+        c.rect(x, fy - 28, 1, 20, ROPE);
+    }
+    if stage == 0 {
+        // What it will take: planks, stones, and a sign.
+        for (k, y) in [(0, fy - 11), (1, fy - 13)] {
+            c.rect(fx - 9 + k, y, 12 - 2 * k, 2, WOOD[0]);
+            c.rect(fx - 9 + k, y + 1, 12 - 2 * k, 1, WOOD[1]);
+        }
+        for (x, y) in [(5, 10), (8, 11), (7, 13)] {
+            block(&mut c, fx + x, fy - y, 4, 3, &STONE);
+        }
+        block(&mut c, fx - 3, fy - 24, 2, 9, &WOOD);
+        block(&mut c, fx - 7, fy - 28, 10, 6, &PAINT);
+        c.rect(fx - 5, fy - 26, 6, 1, WOOD[2]);
+        c.rect(fx - 5, fy - 24, 4, 1, WOOD[2]);
+    } else {
+        let w = whole.canvas.w;
+        let peak = (0..whole.canvas.h)
+            .find(|&y| (0..w).any(|x| solid(&whole.canvas, x, y)))
+            .unwrap_or(0);
+        let share = if stage == 1 { 42 } else { 74 };
+        let cut = fy - (fy - peak) * share / 100;
+        edge(&mut c);
+        c.draw_region(&whole.canvas, 0, cut, w, whole.canvas.h - cut, 0, cut);
+        // Two poles and a plank to stand on.
+        for x in [fx - 15, fx + 13] {
+            block(&mut c, x, cut - 5, 2, fy - cut, &WOOD);
+        }
+        block(&mut c, fx - 15, cut + 4, 30, 2, &WOOD);
+    }
+    rope(&mut c, fy - 3);
+    for x in [fx - 14, fx + 12] {
+        stake(&mut c, x, fy - 3);
+    }
+    finish(c, whole.foot, season)
+}
+
+pub fn bake(item: Item, d: Dress) -> DecorArt {
+    if item.project() && d.stage < DONE {
+        return under_way(item, d.season, d.stage);
+    }
+    let season = d.season;
+    match item {
+        DirtPath | GravelPath | StonePath | BrickPath => path(item, d),
+        SteppingStones => stepping_stones(season),
+        RailFence | PicketFence => fence(item, d),
+        Hedge => hedge(d),
+        FlowerBed => flower_bed(d),
+        Bench => bench(d),
+        Lamp => lamp(season),
+        Oak | Pine | Birch | FruitTree | BlossomTree => tree(item, season),
+        Signpost => signpost(season),
+        Birdbath => birdbath(season),
+        Swing => swing(season),
+        PicnicTable => picnic_table(season),
+        PaperLanterns => paper_lanterns(season),
+        PumpkinStack => pumpkin_stack(season),
+        CandleArch => candle_arch(season),
+        Fountain => fountain(season),
+        Pavilion => pavilion(season),
+        Windmill => windmill(season, true),
+        ClockTower => clock_tower(season),
     }
 }
 
@@ -179,10 +1068,6 @@ mod tests {
             .chain(SPECIALS)
             .chain(SEASONAL)
             .chain(PROJECTS)
-    }
-
-    fn solid(c: &Canvas, x: i32, y: i32) -> bool {
-        c.get(x, y).is_some_and(|p| p[3] > 0)
     }
 
     fn pixels(c: &Canvas) -> Vec<(i32, i32)> {
@@ -283,6 +1168,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nothing_is_cut_off_at_the_edge_of_its_picture() {
+        for season in SEASONS {
+            for item in all().filter(|i| !i.joins() && !i.flat()) {
+                for turn in 0..item.turns() {
+                    let d = Dress {
+                        turn,
+                        ..Dress::new(season)
+                    };
+                    let c = bake(item, d).canvas;
+                    for (x, y) in pixels(&c) {
+                        let rim = x == 0 || y == 0 || x == c.w - 1 || y == c.h - 1;
+                        assert!(!rim || c.rgb(x, y) == O, "{item:?} cut off at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hedge_runs_on_without_a_line_between_tiles() {
+        for season in SEASONS {
+            let d = Dress {
+                joins: N | S,
+                ..Dress::new(season)
+            };
+            let c = bake(Hedge, d).canvas;
+            let across = (4..12).filter(|&x| solid(&c, x, 0) && c.rgb(x, 0) == O);
+            assert_eq!(across.count(), 0, "{season:?}");
+        }
+    }
+
+    #[test]
+    fn paths_of_any_kind_meet_and_unlike_fences_do_not() {
+        assert!(DirtPath.meets(BrickPath) && StonePath.meets(GravelPath));
+        assert!(Hedge.meets(Hedge) && RailFence.meets(RailFence));
+        assert!(!RailFence.meets(PicketFence) && !Hedge.meets(DirtPath));
+        assert!(!SteppingStones.meets(StonePath) && !Oak.meets(Oak));
+    }
+
     /// A joined side reaches the tile's edge, and an open one stops short.
     #[test]
     fn paths_fences_and_hedges_join_their_neighbors() {
@@ -332,10 +1257,19 @@ mod tests {
                 };
                 bake(item, d)
             };
-            let tall: Vec<i32> = (0..=DONE)
-                .map(|s| at(s).foot.1 - top(&at(s).canvas))
+            // Each stage shows more of the finished picture than the last.
+            let whole = at(DONE).canvas;
+            let done: Vec<usize> = (0..=DONE)
+                .map(|s| {
+                    let c = at(s).canvas;
+                    let same = |p: &&(i32, i32)| c.get(p.0, p.1) == whole.get(p.0, p.1);
+                    pixels(&whole).iter().filter(same).count()
+                })
                 .collect();
-            assert!(tall.windows(2).all(|t| t[0] < t[1]), "{item:?} {tall:?}");
+            assert!(
+                done.windows(2).all(|t| t[0] * 5 < t[1] * 4),
+                "{item:?} {done:?}"
+            );
             assert!((0..DONE).all(|s| at(s).lights.is_empty()), "{item:?}");
         }
     }

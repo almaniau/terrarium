@@ -158,6 +158,8 @@ struct Args {
     art_at: Option<f32>,
     /// `--scene cottage|world`: which style sample.
     art_scene: Option<art::world_sample::SampleScene>,
+    /// `--scene decor|corner|shop|today|placing`: a picture of the shop.
+    decor_scene: Option<art::decor_sample::Scene>,
     /// `--season spring|summer|autumn|winter` for the world sample.
     art_season: Option<terrarium_core::time::Season>,
     /// `--light day|gold|night` for the style sample.
@@ -251,9 +253,14 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.look = Some(at);
             }
             "--scene" => {
-                let v = it.next().ok_or("--scene needs cottage or world")?;
-                let s = art::world_sample::SampleScene::parse(&v);
-                a.art_scene = Some(s.ok_or_else(|| format!("bad scene: {v} (cottage or world)"))?);
+                let v = it.next().ok_or("--scene needs a name")?;
+                a.art_scene = art::world_sample::SampleScene::parse(&v);
+                a.decor_scene = art::decor_sample::Scene::parse(&v);
+                if a.art_scene.is_none() && a.decor_scene.is_none() {
+                    return Err(format!(
+                        "bad scene: {v} (cottage, world, decor, corner, shop, today, or placing)"
+                    ));
+                }
             }
             "--season" => {
                 let v = it
@@ -1241,7 +1248,9 @@ fn main() -> ExitCode {
     }
     if let Some(path) = &args.art_shot {
         let at = args.art_at.unwrap_or(2.0);
-        let written = if world {
+        let written = if let Some(scene) = args.decor_scene {
+            art::decor_sample::shot(path, scene, season, light)
+        } else if world {
             art::world_sample::shot(path, at, light, season, 3)
         } else {
             art::preview::shot(path, at, light, 4)
@@ -1385,6 +1394,9 @@ mod tests {
         assert_eq!(parse("").unwrap().art_scene, None);
         assert!(parse("--scene").is_err());
         assert!(parse("--scene castle").is_err());
+        let a = parse("--art-shot s.png --scene corner").unwrap();
+        assert_eq!(a.decor_scene, Some(art::decor_sample::Scene::Corner));
+        assert_eq!(a.art_scene, None);
         assert!(parse("--season monsoon").is_err());
     }
 

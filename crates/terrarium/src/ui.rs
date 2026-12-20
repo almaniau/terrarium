@@ -116,6 +116,21 @@ fn sprig_color(cell: char) -> Option<Color> {
     }
 }
 
+/// The sprig's cells as (across, down, color), for pictures made without a
+/// window.
+pub fn sprig_cells() -> Vec<(i32, i32, [u8; 3])> {
+    let mut cells = Vec::new();
+    for (row, line) in SPRIG.iter().enumerate() {
+        for (col, cell) in line.chars().enumerate() {
+            if let Some(c) = sprig_color(cell) {
+                let rgb = [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+                cells.push((col as i32, row as i32, rgb));
+            }
+        }
+    }
+    cells
+}
+
 fn draw_sprig(x: f32, y: f32, s: f32) {
     for (row, cells) in SPRIG.iter().enumerate() {
         for (col, cell) in cells.chars().enumerate() {

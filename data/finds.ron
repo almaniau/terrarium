@@ -1,0 +1,47 @@
+// What the player earns by hand: small things to find each day, the day's
+// treasure, and planted Sprigs. New ones come when the game day turns
+// (time.ron: rollover_hour). Distances are in tiles from the camp. Embedded
+// at build time.
+(
+    // A day's finds: near the camp, on the nearest shore, and anywhere on
+    // the land the villagers know. With no shore in reach, that one lies
+    // near the camp too.
+    near: (count: 5, within: 32),
+    shore: (count: 1, within: 64),
+    far: 2,
+
+    // What a find pays, and how many in a hundred are nice or rare.
+    common: 5,
+    nice: 12,
+    rare: 40,
+    nice_pct: 20,
+    rare_pct: 5,
+
+    // One common kind a day is the favorite: it pays this many times over,
+    // and at least this many of the day's finds are that kind.
+    favorite_pays: 2,
+    favorite_count: 2,
+
+    // One buried treasure a day, this near the camp, and what each dig pays.
+    treasure: (within: 48, digs: [2, 3, 5, 8, 12]),
+
+    // Sprigs planted where the treasure was, what they give back, and the
+    // game days it takes. They wait, however long, until they are gathered.
+    planting: (cost: 20, gives: 40, days: 3),
+
+    // Every kind once: where it turns up, how special it is, and its name.
+    kinds: [
+        (kind: Shell, land: Beach, worth: Common, name: "Shell", plural: "Shells"),
+        (kind: SeaGlass, land: Beach, worth: Nice, name: "Sea glass", plural: "Sea glass"),
+        (kind: Pearl, land: Beach, worth: Rare, name: "Pearl", plural: "Pearls"),
+        (kind: Button, land: Grass, worth: Common, name: "Lost button", plural: "Lost buttons"),
+        (kind: Clover, land: Grass, worth: Nice, name: "Four-leaf clover", plural: "Four-leaf clovers"),
+        (kind: OldCoin, land: Grass, worth: Rare, name: "Old silver coin", plural: "Old silver coins"),
+        (kind: Pinecone, land: Woods, worth: Common, name: "Pinecone", plural: "Pinecones"),
+        (kind: Feather, land: Woods, worth: Nice, name: "Bright feather", plural: "Bright feathers"),
+        (kind: Amber, land: Woods, worth: Rare, name: "Amber", plural: "Amber"),
+        (kind: Pebble, land: Hills, worth: Common, name: "Smooth pebble", plural: "Smooth pebbles"),
+        (kind: Quartz, land: Hills, worth: Nice, name: "Quartz", plural: "Quartz"),
+        (kind: Geode, land: Hills, worth: Rare, name: "Geode", plural: "Geodes"),
+    ],
+)

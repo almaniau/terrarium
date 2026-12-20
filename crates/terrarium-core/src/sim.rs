@@ -93,6 +93,10 @@ pub struct SimState {
     /// The wallet and what it bought: saved as its own block (v11).
     #[serde(skip)]
     pub overseer: Overseer,
+    /// What there is to find today, and what is planted: saved as its own
+    /// block (v12).
+    #[serde(skip)]
+    pub finds: crate::finds::Finds,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -210,6 +214,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
+            finds: crate::finds::Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -302,6 +307,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
+            finds: crate::finds::Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -327,6 +333,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
+            finds: crate::finds::Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -354,6 +361,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::default(),
             overseer: Overseer::default(),
+            finds: crate::finds::Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -383,6 +391,7 @@ impl SimState {
             neighbors: Neighbors::default(),
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
+            finds: crate::finds::Finds::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -1060,6 +1069,7 @@ impl SimState {
         self.rt.sites = sites;
         self.world.refresh_passage();
         explore::step(self, cfg);
+        crate::finds::step(self, cal.day, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1082,6 +1092,7 @@ impl SimState {
         h.bytes(&postcard::to_stdvec(self).expect("sim state always serializes"));
         h.bytes(&postcard::to_stdvec(&self.player).expect("player state always serializes"));
         h.bytes(&postcard::to_stdvec(&self.overseer).expect("overseer always serializes"));
+        h.bytes(&postcard::to_stdvec(&self.finds).expect("finds always serialize"));
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());
         // Saved beside the sim from v10, when the world is a grid of islands.

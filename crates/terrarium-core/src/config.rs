@@ -277,6 +277,7 @@ const AWAY_RON: &str = include_str!("../../../data/away.ron");
 const NEIGHBORS_RON: &str = include_str!("../../../data/neighbors.ron");
 const ECONOMY_RON: &str = include_str!("../../../data/economy.ron");
 const EXPLORE_RON: &str = include_str!("../../../data/explore.ron");
+const FINDS_RON: &str = include_str!("../../../data/finds.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -513,6 +514,7 @@ pub struct SimConfig {
     pub neighbors: NeighborsConfig,
     pub explore: crate::explore::ExploreConfig,
     pub economy: crate::overseer::EconomyConfig,
+    pub finds: crate::finds::FindsConfig,
 }
 
 impl SimConfig {
@@ -530,6 +532,7 @@ impl SimConfig {
             neighbors: parse_ron(NEIGHBORS_RON, "neighbors.ron")?,
             explore: parse_ron(EXPLORE_RON, "explore.ron")?,
             economy: parse_ron(ECONOMY_RON, "economy.ron")?,
+            finds: parse_ron(FINDS_RON, "finds.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -604,6 +607,9 @@ impl SimConfig {
         self.economy
             .validate()
             .map_err(|why| invalid("economy.ron", &why))?;
+        self.finds
+            .validate()
+            .map_err(|why| invalid("finds.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

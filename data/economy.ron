@@ -23,4 +23,7 @@
     traveler: 15,
     // The morning gift, paid as soon as it is claimed.
     gift: 40,
+    // Favors: answering a villager's request pays back what the power cost,
+    // and this much more for each villager it answers.
+    favor: 20,
 )

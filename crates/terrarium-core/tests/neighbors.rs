@@ -9,6 +9,7 @@ use terrarium_core::chronicle::Event;
 use terrarium_core::neighbors::{
     self, PERSONALITIES, Personality, Request, RequestKind, chatter, hearts, personality,
 };
+use terrarium_core::overseer::Source;
 use terrarium_core::player::{Command, PowerKind, Rejection};
 use terrarium_core::save;
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
@@ -380,6 +381,60 @@ fn answering_a_request_brings_thanks_and_friendship() {
         e.event,
         Event::Helped { id, kind: RequestKind::Food, .. } if id == r.villager
     )));
+}
+
+/// The Sprigs `cmd` leaves the player with, over what they had, and what
+/// today's page counts as favors.
+fn gain(s: &mut SimState, cfg: &SimConfig, cmd: Command) -> (i64, u32) {
+    let had = i64::from(s.overseer.sprigs());
+    assert_eq!(use_power(s, cfg, cmd), Ok(()));
+    (
+        i64::from(s.overseer.sprigs()) - had,
+        s.earned_today(cfg).amount(Source::Favors),
+    )
+}
+
+#[test]
+fn a_favor_pays_back_the_power_and_twenty_more() {
+    use RequestKind::*;
+    for (kind, cmd) in [
+        (Food, Command::DropCache),
+        (Food, Command::BlessHarvest),
+        (Company, Command::SendTraveler),
+    ] {
+        let cfg = asking_only(kind);
+        let (mut s, _) = with_request(23, &cfg);
+        s.overseer.grant(500, &cfg.economy);
+        let people = s.villagers.len();
+        assert_eq!(gain(&mut s, &cfg, cmd), (20, 20), "{kind:?} by {cmd:?}");
+        assert!(s.villagers.len() == people || kind == Company);
+        // Nobody asked this time, so it costs what it costs.
+        if cmd == Command::DropCache {
+            let cost = i64::from(cfg.powers.cost(cmd.power()));
+            assert_eq!(gain(&mut s, &cfg, cmd), (-cost, 20));
+        }
+    }
+    for (kind, seed) in [(Trees, 29), (Land, 29)] {
+        let cfg = asking_only(kind);
+        let (mut s, r) = with_request(seed, &cfg);
+        s.overseer.grant(500, &cfg.economy);
+        let tile = grass_at(&s, r.tile, 1..=cfg.neighbors.request_radius);
+        let cmd = match kind {
+            Trees => Command::PlantForest { tile },
+            _ => Command::Terraform { tile, raise: true },
+        };
+        assert_eq!(gain(&mut s, &cfg, cmd), (20, 20), "{kind:?}");
+    }
+}
+
+#[test]
+fn one_power_that_answers_two_is_paid_back_once() {
+    let cfg = asking_only(RequestKind::Food);
+    let (mut s, _) = with_request(23, &cfg);
+    next_day(&mut s, &cfg);
+    assert_eq!(s.neighbors.requests().len(), 2);
+    s.overseer.grant(500, &cfg.economy);
+    assert_eq!(gain(&mut s, &cfg, Command::DropCache), (40, 40));
 }
 
 #[test]

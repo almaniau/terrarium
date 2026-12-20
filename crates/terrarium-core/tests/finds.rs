@@ -169,6 +169,7 @@ fn yesterdays_finds_are_replaced_and_never_pile_up() {
 #[test]
 fn moving_the_clock_back_brings_nothing_new() {
     let (cfg, mut s) = today(42);
+    assert_eq!(s.finds.items().len(), 8);
     for f in s.finds.items().to_vec() {
         s.pick_find(f.tile, &cfg);
     }

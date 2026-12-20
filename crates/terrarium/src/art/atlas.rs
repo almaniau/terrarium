@@ -432,6 +432,7 @@ mod tests {
     use crate::art::acts::{EMOTES, PROPS};
     use crate::art::assets::{self, Assets};
     use crate::art::buildings::{FIRE_FRAMES, PILE_LEVELS};
+    use crate::art::critters;
     use crate::art::kit::{self, SPECIES, STAGES};
     use crate::art::{book, props};
     use crate::font;
@@ -460,6 +461,15 @@ mod tests {
             + villagers
             + prop_frames
             + EMOTES.len()
+            + critter_frames()
+    }
+
+    /// Every critter's every look and pose, a winter bird, and the owl's call.
+    fn critter_frames() -> usize {
+        let each = kit::CRITTERS
+            .iter()
+            .map(|&c| usize::from(critters::looks(c)) * critters::poses(c).len());
+        each.sum::<usize>() + usize::from(critters::looks(kit::Critter::Bird)) + 1
     }
 
     #[test]
@@ -751,6 +761,20 @@ mod tests {
             let x = find("smoke", &assets::anim_label("rise", i + 1));
             assert_eq!((&x.canvas, x.foot), (f, smoke.foot), "smoke rise {}", i + 1);
         }
+        for c in kit::CRITTERS {
+            let row = format!("{c:?}").to_lowercase();
+            for look in 0..critters::looks(c) {
+                for &pose in critters::poses(c) {
+                    let label = critter_label(look, pose);
+                    let a = critters::art(c, look, pose, Season::Summer);
+                    let x = find(&row, &label);
+                    assert_eq!((&x.canvas, x.foot), (&a.canvas, a.foot), "{row} {label}");
+                }
+            }
+        }
+        let puffed = critters::art(kit::Critter::Bird, 2, critters::Pose::Rest, Season::Winter);
+        assert_eq!(find("bird", "3 winter").canvas, puffed.canvas);
+        assert_eq!(find("owl", "hoo").canvas, critters::hoo());
         // Without hand-drawn art, the atlas is the bakes, and has no smoke.
         let none = Assets::none();
         assert!(bakes().iter().all(|x| x.row != "smoke"));

@@ -82,6 +82,11 @@ Doing everything but favors earned 235 and 244 a day over 60 days in two worlds,
 - Gifts: drop a resource cache, inspire an invention, bless a harvest.
 - Events: send a wandering traveler (new villager), reveal a resource deposit.
 - Light touch: name villagers and settlements, mark favorites to follow.
+- Decorating (the shop, `data/catalog.ron`), below.
+
+The shop (B, or its button) is a plain panel with no shopkeeper: 11 things always for sale, 3 specials a day out of 8, and 1 thing for the season. Whatever was bought once stays for sale under Yours. Pick a thing, see it under the mouse with its price and what would be left, and click to put it down; only then is it paid. Dragging lays paths, fences, and hedges in a line. R turns, Ctrl+Z undoes the last 100 placements, moves, and removals, and Esc or a right click puts the thing away. A click on a placed thing offers Move (free) and Take away (all of its price back). The daily card names the specials.
+
+Things go on known, level, open ground. A spot is refused, with the reason, on water, rock, ramps, fields, buildings, trees, or the treasure; where it would cut anybody off from the fire, a home, or a field; and where the town's next buildings would lose their site. At most 120 things in any 32 by 32 tiles and 1,000 in all. Villagers walk on paths and around the rest, and nothing is built, farmed, or grown over a placed thing. On the desktop everything shows and lamps glow at night, but nothing can be clicked.
 
 No direct control of villagers. Powers nudge; villagers decide.
 

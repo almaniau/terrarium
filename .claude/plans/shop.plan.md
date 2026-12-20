@@ -3,8 +3,8 @@
 **Source**: user request, 2026-12-19: "Plan the shop". Builds steps O2 and O3 of
 `overseer.plan.md`, plus the town projects suggested in `daily-finds.plan.md`.
 **Complexity**: Large (4 steps, S1 to S4; two PRs).
-**Status**: approved 2026-12-19 ("Approve the plan"). S1 (the look) comes first and has
-its own approval. Each merge needs its own yes.
+**Status**: approved 2026-12-19 ("Approve the plan"). S1 look approved the same day;
+S1 to S3 are built (first PR). S4 is next. Each merge needs its own yes.
 **Place in the roadmap**: now, ahead of W4 (critters).
 
 ## Summary
@@ -79,7 +79,8 @@ up what the finds add. All prices are in a data file and easy to change.
 
 ## Where things can go
 
-- On land the villagers know: grass, sand, or forest floor. Not on water, a building,
+- On land the villagers know: grass, sand, forest floor, or a hilltop (added in S3:
+  hills were refused at first, and they are much of the open land). Not on water, a building,
   a field, a ramp, a bridge, or a tree or rock, nor on treasure or a planting.
 - Never where it would cut anyone off from the fire or a home, or on a villager.
 - Nothing grows, gets farmed, or gets built where a thing stands. A daily find in the
@@ -158,7 +159,7 @@ unlocks (O4); festivals; gifts to villagers; moving buildings; undo for shaping 
 and planting forest; trees that grow.
 
 ## Acceptance
-- [ ] S1 look approved by the user
+- [x] S1 look approved by the user
 - [ ] S2 to S4 tests pass, with RED and GREEN commits and a report
 - [ ] Today's saves open with nothing lost, and the format stays v12
 - [ ] Each PR's look approved, then each merge, separately

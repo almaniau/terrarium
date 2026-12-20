@@ -443,3 +443,22 @@ and the powers' prices); sentences spell the name out.
   Sprig green shows from the third dig on; a ripe planting turns gold.
 - **The desktop** shows the things without the glint. The far map shows only
   the glints, and only in play.
+
+## Things from the shop
+
+![A decorated corner, the live town at night, the shop, and a lamp in hand](shop.png)
+
+- **Same family.** The dark outline, light from the top left, and the colors of
+  the cottages and trees. In winter each thing carries snow on its top edges.
+- **One picture per way it joins.** Paths, fences, and hedges look at their four
+  neighbors and run on without a line between them. They break at a ledge nobody
+  can step over.
+- **Shadows.** A soft oval under what stands alone; one straight strip under a
+  fence or hedge.
+- **Light.** Lamps, lanterns, and the candle arch glow at night, on the desktop
+  too.
+- **In hand.** Slightly see-through over the tiles it would cover: green where it
+  fits, red where it does not. The tag sits just above the picture and never
+  leaves the screen.
+- **The shop's cards** show each thing on the season's ground, at the size of the
+  text around it.

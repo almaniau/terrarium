@@ -1433,7 +1433,7 @@ fn main() -> ExitCode {
     if let Some(path) = &args.art_shot {
         let at = args.art_at.unwrap_or(2.0);
         let written = if let Some(scene) = args.decor_scene {
-            art::decor_sample::shot(path, scene, season, light)
+            art::decor_sample::shot(path, scene, season, light, at)
         } else if world {
             art::world_sample::shot(path, at, light, season, 3)
         } else {

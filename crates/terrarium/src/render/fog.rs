@@ -6,9 +6,9 @@ use terrarium_core::{CHUNK_SIZE, World};
 use crate::camera::Camera;
 
 /// Tiles into the fog at which it is as thick as it gets.
-pub const THICK: u8 = 15;
+pub const THICK: u8 = 20;
 /// Depths are kept in steps of 1 / `FINE` tile.
-pub const FINE: u8 = 16;
+pub const FINE: u8 = 12;
 /// How fast the fog draws back from found land, in tiles a second.
 const CLEARING: f32 = 4.0;
 
@@ -251,14 +251,15 @@ vec2 puff(vec2 p) {
 }
 void main() {
     vec2 at = (floor(uv * world * grain) + 0.5) / grain;
-    float depth = texture2D(Texture, at / world).a * 255.0 / 16.0;
+    float depth = texture2D(Texture, at / world).a * 255.0 / 12.0;
     if (depth < 0.75) discard;
-    float inlet = 0.7 * noise(at * 0.06 + drift * 2.0 + 7.0)
-                + 0.3 * noise(at * 0.21 + drift * 3.0 + 31.0);
+    float inlet = 0.55 * noise(at * 0.035 + drift + 7.0)
+                + 0.30 * noise(at * 0.09 + drift * 2.0 + 83.0)
+                + 0.15 * noise(at * 0.23 + drift * 3.0 + 31.0);
     // Wider than tall, like a bank of cloud.
     vec2 big = puff(at * vec2(0.20, 0.30) + drift * 3.0);
     vec2 small = puff(at * vec2(0.46, 0.62) + drift * 6.0 + 60.0);
-    float edge = depth - 0.75 - 11.0 * smoothstep(0.25, 0.85, inlet)
+    float edge = depth - 0.75 - 15.0 * smoothstep(0.16, 0.74, inlet)
                - close * (1.8 - 1.2 * big.y - 0.6 * small.y);
     float a = floor(clamp(edge / 2.4, 0.0, 1.0) * 5.0 + 0.5) / 5.0;
     if (a <= 0.0) discard;
@@ -494,6 +495,12 @@ mod tests {
                 assert_eq!(part[(y * 32 + x) as usize], whole, "({x}, {y})");
             }
         }
+    }
+
+    #[test]
+    fn the_shader_reads_depths_in_the_steps_they_are_kept_in() {
+        assert!(FRAGMENT.contains(&format!("a * 255.0 / {FINE}.0;")));
+        assert!(u32::from(THICK) * u32::from(FINE) <= 255);
     }
 
     #[test]

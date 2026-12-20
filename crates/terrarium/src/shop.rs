@@ -1396,7 +1396,7 @@ mod tests {
         for screen in SIZES {
             let l = Layout::new(screen, 2.0, false);
             for top in [Vec2::ZERO, screen, screen * 0.5, vec2(screen.x, 0.0)] {
-                let b = Bubble::new(thing_talk("Stepping stones"), top, &l, screen);
+                let b = Bubble::new(thing_talk("Stepping stones"), (top, top), &l, screen);
                 let (r, go, away) = (b.rect, b.buttons[0].rect, b.buttons[1].rect);
                 assert!(r.x >= 0.0 && r.y >= l.bar.h && r.right() <= screen.x);
                 assert!(r.bottom() <= screen.y, "{screen} {top}");
@@ -1573,7 +1573,7 @@ mod tests {
                     vec2(screen.x + 900.0, 0.0),
                 ] {
                     let say = talk(&sim.overseer.placed[0], fresh, &sim, &cfg);
-                    let b = Bubble::new(say, top, &l, screen);
+                    let b = Bubble::new(say, (top, top), &l, screen);
                     let r = b.rect;
                     assert!(r.x >= 0.0 && r.right() <= screen.x, "{screen} {s}");
                     assert!(r.y >= l.bar.h && r.bottom() <= screen.y, "{screen} {s}");
@@ -1587,5 +1587,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Near the top of the screen there is no room over a tall thing: its
+    /// bubble goes under it and does not hide it.
+    #[test]
+    fn the_bubble_does_not_hide_what_it_is_about() {
+        for (screen, s) in WINDOWS {
+            let l = Layout::new(screen, s, false);
+            let x = screen.x * 0.5;
+            let talk = || thing_talk("Windmill");
+            // Room above: it sits there.
+            let (top, foot) = (vec2(x, screen.y * 0.6), vec2(x, screen.y * 0.7));
+            let r = Bubble::new(talk(), (top, foot), &l, screen).rect;
+            assert!(r.bottom() <= top.y, "{screen} {s}");
+            // None: under it.
+            let (top, foot) = (vec2(x, l.bar.h + 10.0), vec2(x, l.bar.h + 60.0));
+            let r = Bubble::new(talk(), (top, foot), &l, screen).rect;
+            assert!(r.y >= foot.y && r.bottom() <= screen.y, "{screen} {s}");
+            // It fills the screen: anywhere in sight.
+            let (top, foot) = (vec2(x, -50.0), vec2(x, screen.y + 50.0));
+            let r = Bubble::new(talk(), (top, foot), &l, screen).rect;
+            assert!(r.y >= l.bar.h && r.bottom() <= screen.y, "{screen} {s}");
+        }
+    }
+
+    /// The card of a project being built leads to it, once.
+    #[test]
+    fn a_projects_card_shows_the_way_to_its_site() {
+        let (cfg, mut sim) = town();
+        let mut shop = Shop::default();
+        let n = start(&mut shop, &mut sim, &cfg, "fountain");
+        assert_eq!(shop.visit(&sim, &cfg), None, "you are there already");
+        shop.put_away();
+        shop.press(Press::Card(id(&cfg, "fountain")), &mut sim, &cfg);
+        let p = sim.overseer.placed.iter().find(|p| p.id == n).unwrap();
+        // The middle of its four tiles.
+        assert_eq!(shop.visit(&sim, &cfg), Some(over(&sim, p.tile) + 0.5));
+        assert_eq!(shop.visit(&sim, &cfg), None);
+    }
+
+    #[test]
+    fn the_towns_page_says_what_fits_how_far_it_is() {
+        let (cfg, mut sim) = town();
+        sim.overseer.grant(20_000, &cfg.economy);
+        let mut shop = Shop::default();
+        let says = |sim: &SimState| town_says(sim, &cfg);
+        assert_eq!(says(&sim).0, "Click a thing, then click where it goes");
+        for key in ["fountain", "pavilion", "windmill", "clock_tower"] {
+            start(&mut shop, &mut sim, &cfg, key);
+            let (hint, note) = says(&sim);
+            assert_eq!(hint, "Click the one being built to pay towards it");
+            assert_eq!(note, "Pay a little whenever you like");
+            let rest = *pays(&sim, &cfg).last().unwrap();
+            shop.press(Press::Pay(rest), &mut sim, &cfg);
+            shop.put_away();
+        }
+        let (hint, note) = says(&sim);
+        assert_eq!(hint, "The town has built them all");
+        assert_eq!(note, "Taking one away pays it all back");
+        assert!(note.len() <= 36);
     }
 }

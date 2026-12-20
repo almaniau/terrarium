@@ -4,7 +4,8 @@
 in animal crossing you earn bells?", then "Yes, plan it first", then "do research on
 animal crossing bells and how to implement into this".
 **Complexity**: Medium to large (3 steps, F1 to F3).
-**Status**: approved 2026-12-19 ("Approve the plan"). Merging needs its own yes.
+**Status**: approved 2026-12-19 ("Approve the plan"); F1 to F3 built 2026-12-19, see
+`.claude/tdd/daily-finds.tdd.md`. The look and the merge each need their own yes.
 **Place in the roadmap**: after O1, before W4.
 
 ## Summary

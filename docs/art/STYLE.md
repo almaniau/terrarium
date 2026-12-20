@@ -426,3 +426,20 @@ The currency's mark is a drawn sprig, 7 by 7 font pixels so it stands level
 with the text beside it: light leaves lit from the top left, a darker shaded
 side, and a brown stem. It stands before every amount on the HUD (the wallet
 and the powers' prices); sentences spell the name out.
+
+## Things to find (daily finds)
+
+![Every picture on grass and snow, the seasons, the treasure's stages, and the panels](finds.png)
+
+- **Small and outlined.** 7 to 12 art pixels across, half a tile or so, with
+  the same dark outline as villagers and rocks. Every picture has its own shape
+  as well as its own color. The outline does the work on snow.
+- **In plain sight.** Nothing to find lies beside or behind a tree, and no
+  scenery sapling or tuft is drawn over it.
+- **The glint.** A thin white star with a faint dark edge, 5 screen pixels an
+  arm at every zoom, on whatever can be taken now. Each twinkles on its own beat
+  and never goes out. Yellow stays the gift's color.
+- **The earth.** One brown for the mound, the hole, and the soil of a planting.
+  Sprig green shows from the third dig on; a ripe planting turns gold.
+- **The desktop** shows the things without the glint. The far map shows only
+  the glints, and only in play.

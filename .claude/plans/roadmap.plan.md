@@ -62,7 +62,9 @@ and choose, and villagers do the hands-on parts.
 - Rare sightings give a reason to look in at different times: a heron at
   dawn, a snow hare in winter, moths around the lamps on warm nights,
   firefly swarms after summer rain, and an aurora on a few winter nights.
-- A daily shore find: driftwood, sea glass, or a bottle letter from a
+- (Driftwood and sea glass became the daily finds, `daily-finds.plan.md`; the
+  bottle letter stays here.)
+- A daily shore find: a bottle letter from a
   faraway pen pal whose story continues over weeks.
 - Filling pages earns Sprigs and stamps. At 25 entries the villagers build
   a **Naturalist's Hall** that shows your notes, and they visit it.

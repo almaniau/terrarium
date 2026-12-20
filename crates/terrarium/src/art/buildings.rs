@@ -58,7 +58,7 @@ const BERRY: [Rgb; 3] = [hex(0xd8344e), hex(0xf2667a), hex(0x9a2440)];
 const END_GRAIN: [Rgb; 2] = [hex(0xecc994), hex(0xc99a64)];
 
 /// A plum line around every opaque shape that does not have one.
-fn outline(c: &mut Canvas) {
+pub(super) fn outline(c: &mut Canvas) {
     let solid = |c: &Canvas, x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] > 0);
     let mut edge = Vec::new();
     for y in 0..c.h {
@@ -78,7 +78,13 @@ fn outline(c: &mut Canvas) {
     }
 }
 
-fn line(c: &mut Canvas, (x0, y0): (i32, i32), (x1, y1): (i32, i32), thick: i32, col: Rgb) {
+pub(super) fn line(
+    c: &mut Canvas,
+    (x0, y0): (i32, i32),
+    (x1, y1): (i32, i32),
+    thick: i32,
+    col: Rgb,
+) {
     let n = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
     for i in 0..=n {
         let x = x0 + (x1 - x0) * i / n;

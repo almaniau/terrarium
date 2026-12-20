@@ -372,6 +372,8 @@ pub fn embedded() -> Vec<Look> {
 #[cfg(test)]
 mod tests {
     use crate::art::canvas::delta_e;
+    use std::collections::HashSet;
+
     use crate::art::kit;
     use terrarium_core::time::Season;
 
@@ -613,6 +615,145 @@ mod tests {
                 l.name
             );
         }
+    }
+
+    /// A whole villager in one view and walk frame.
+    fn figure(l: &Look, view: View, leg: usize, blink: bool) -> Canvas {
+        let mut c = Canvas::new(WIDTH, HEIGHT);
+        let pose = Pose {
+            leg,
+            blink,
+            view,
+            ..Pose::default()
+        };
+        l.draw(&mut c, 0, 0, pose);
+        c
+    }
+
+    fn opaque(c: &Canvas) -> Vec<(i32, i32)> {
+        (0..c.h)
+            .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| c.get(x, y).unwrap()[3] > 0)
+            .collect()
+    }
+
+    #[test]
+    fn every_look_is_drawn_in_three_views() {
+        for l in embedded() {
+            for view in VIEWS {
+                for blink in [false, true] {
+                    let h = l.head_in(view, blink);
+                    assert_eq!((h.w(), h.h()), (WIDTH, HEAD_ROWS), "{} {view:?}", l.name);
+                }
+                let b = l.body_in(view);
+                assert_eq!((b.w(), b.h()), (WIDTH, BODY_ROWS), "{} {view:?}", l.name);
+                assert_eq!(l.legs_in(view).len(), 3, "{} {view:?}", l.name);
+                for g in l.legs_in(view) {
+                    assert_eq!((g.w(), g.h()), (WIDTH, LEG_ROWS), "{} {view:?}", l.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_view_is_its_own_picture() {
+        for l in embedded() {
+            let [front, back, side] = VIEWS.map(|v| figure(&l, v, 0, false));
+            assert_ne!(front, back, "{}: back is the front", l.name);
+            assert_ne!(front, side, "{}: side is the front", l.name);
+            assert_ne!(back, side, "{}: side is the back", l.name);
+        }
+    }
+
+    #[test]
+    fn every_view_is_one_piece_on_the_same_feet() {
+        for l in embedded() {
+            for view in VIEWS {
+                for leg in 0..3 {
+                    let c = figure(&l, view, leg, false);
+                    let px = opaque(&c);
+                    let set: HashSet<(i32, i32)> = px.iter().copied().collect();
+                    let mut seen = HashSet::from([px[0]]);
+                    let mut todo = vec![px[0]];
+                    while let Some((x, y)) = todo.pop() {
+                        for n in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                            if set.contains(&n) && seen.insert(n) {
+                                todo.push(n);
+                            }
+                        }
+                    }
+                    assert_eq!(seen.len(), px.len(), "{} {view:?} {leg}: in pieces", l.name);
+                    let feet: Vec<i32> = px
+                        .iter()
+                        .filter(|p| p.1 == HEIGHT - 1)
+                        .map(|p| p.0)
+                        .collect();
+                    assert!(!feet.is_empty(), "{} {view:?} {leg}: no feet", l.name);
+                    let mid = feet.iter().sum::<i32>() as f32 / feet.len() as f32;
+                    assert!(
+                        (mid - WIDTH as f32 / 2.0).abs() <= 2.0,
+                        "{} {view:?} {leg}: feet at {mid}",
+                        l.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn walking_moves_the_legs_in_every_view() {
+        for l in embedded() {
+            for view in VIEWS {
+                let [a, b, c] = [0, 1, 2].map(|leg| figure(&l, view, leg, false));
+                assert!(a != b && b != c && a != c, "{} {view:?}", l.name);
+            }
+        }
+    }
+
+    #[test]
+    fn side_and_back_silhouettes_are_distinct() {
+        let looks = embedded();
+        for view in [View::Back, View::Side] {
+            for i in 0..looks.len() {
+                for j in i + 1..looks.len() {
+                    let a = opaque(&figure(&looks[i], view, 0, false));
+                    let b = opaque(&figure(&looks[j], view, 0, false));
+                    let (a, b): (HashSet<_>, HashSet<_>) =
+                        (a.into_iter().collect(), b.into_iter().collect());
+                    let diff = a.symmetric_difference(&b).count();
+                    assert!(
+                        diff >= 4,
+                        "{view:?}: {} and {} differ in {diff} pixels",
+                        looks[i].name,
+                        looks[j].name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn from_the_side_only_the_eye_blinks_and_from_behind_nothing() {
+        for l in embedded() {
+            let (a, b) = (figure(&l, View::Side, 0, false), figure(&l, View::Side, 0, true));
+            let changed: Vec<i32> = (0..HEIGHT)
+                .filter(|&y| (0..WIDTH).any(|x| a.get(x, y) != b.get(x, y)))
+                .collect();
+            assert!(!changed.is_empty(), "{} never blinks from the side", l.name);
+            assert!(changed.iter().all(|y| (8..=9).contains(y)), "{}: {changed:?}", l.name);
+            assert_eq!(
+                figure(&l, View::Back, 0, false),
+                figure(&l, View::Back, 0, true),
+                "{}: no eyes from behind",
+                l.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_look_without_its_side_view_is_reported() {
+        let bad = LOOKS_RON.replacen("side_top:", "sidetop:", 1);
+        assert!(load(&bad).is_err());
     }
 
     #[test]

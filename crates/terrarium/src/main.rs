@@ -1674,6 +1674,18 @@ mod tests {
         assert!(parse("--shot").is_err());
     }
 
+    /// Night pictures by day: only for a picture, so no real save changes.
+    #[test]
+    fn hour_flag_is_for_pictures_only() {
+        assert_eq!(parse("--shot w.png --hour 22").unwrap().hour, Some(22));
+        assert_eq!(parse("--hour 0 --shot w.png").unwrap().hour, Some(0));
+        assert_eq!(parse("--shot w.png").unwrap().hour, None);
+        assert!(parse("--hour 22").is_err(), "not without --shot");
+        assert!(parse("--shot w.png --hour 24").is_err());
+        assert!(parse("--shot w.png --hour dusk").is_err());
+        assert!(parse("--shot w.png --hour").is_err());
+    }
+
     #[test]
     fn atlas_flags() {
         let a = parse("--atlas sprites.png").unwrap();

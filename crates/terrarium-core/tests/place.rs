@@ -1,0 +1,734 @@
+//! The shop: what is for sale, and putting things into the world.
+
+use std::collections::HashSet;
+
+use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::catalog::{Sale, Thing};
+use terrarium_core::passage::Object;
+use terrarium_core::path::{Pathfinder, beside};
+use terrarium_core::place::{Refusal, Undone};
+use terrarium_core::player::Command;
+use terrarium_core::rng::SplitMix64;
+use terrarium_core::time::Season;
+use terrarium_core::{SimConfig, SimState, Terrain, save};
+
+const SEEDS: [u64; 4] = [42, 7, 5, 11];
+
+/// A world on twenty-minute days, one tick in, with a full wallet.
+fn rich(seed: u64) -> (SimConfig, SimState) {
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+    let mut s = SimState::new(seed, &cfg).unwrap();
+    s.step(&cfg);
+    s.overseer.grant(50_000, &cfg.economy);
+    (cfg, s)
+}
+
+fn id(cfg: &SimConfig, key: &str) -> u16 {
+    cfg.catalog.things.iter().find(|t| t.key == key).unwrap().id
+}
+
+/// Everything has been bought before, so everything is for sale.
+fn own_all(s: &mut SimState, cfg: &SimConfig) {
+    s.overseer.owned = cfg.catalog.things.iter().map(|t| t.id).collect();
+}
+
+/// Tiles around the camp, nearest first.
+fn near_camp(s: &SimState, radius: u32) -> Vec<u32> {
+    let w = &s.world;
+    let mut out = Vec::new();
+    for r in 0..=radius {
+        camp::ring(w.width(), w.height(), s.camp.tile, r, |t| {
+            out.push(t);
+            false
+        });
+    }
+    out
+}
+
+/// The nearest spot to the camp where `item` can go.
+fn spot(s: &mut SimState, item: u16, turn: u8, cfg: &SimConfig) -> u32 {
+    near_camp(s, 30)
+        .into_iter()
+        .find(|&t| s.can_place(item, t, turn, None, cfg).is_ok())
+        .expect("there is room somewhere")
+}
+
+fn scatter(s: &mut SimState, cfg: &SimConfig, n: usize, seed: u64) {
+    let rng = &mut SplitMix64::new(seed);
+    let tiles = near_camp(s, 18);
+    let things = &cfg.catalog.things;
+    for _ in 0..n {
+        let t = tiles[rng.below(tiles.len() as u32) as usize];
+        let thing = &things[rng.below(things.len() as u32) as usize];
+        let turn = rng.below(u32::from(thing.turns)) as u8;
+        let _ = s.place(thing.id, t, turn, cfg);
+    }
+}
+
+/// Every tile something placed covers.
+fn covered(s: &SimState, cfg: &SimConfig) -> Vec<u32> {
+    let tiles = |p| s.placed_tiles(p, cfg);
+    s.overseer.placed.iter().flat_map(tiles).collect()
+}
+
+/// What stands where, as the world sees it.
+fn blocked(s: &SimState) -> Vec<bool> {
+    let stands = |i| s.world.object_at(i).is_some();
+    (0..s.world.len()).map(stands).collect()
+}
+
+// ---------------------------------------------------------------- what is for sale
+
+#[test]
+fn three_specials_a_day_that_change_and_come_back_within_a_week() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        let mut days: Vec<Vec<u16>> = Vec::new();
+        for _ in 0..21 {
+            let today = s.specials(&cfg);
+            assert_eq!(today.len(), 3, "seed {seed}");
+            for &i in &today {
+                assert_eq!(cfg.catalog.thing(i).unwrap().sale, Sale::Special);
+                assert!(s.for_sale(i, &cfg));
+            }
+            let day = s.calendar(&cfg).day;
+            while s.calendar(&cfg).day == day {
+                assert_eq!(s.specials(&cfg), today, "they hold all day");
+                s.rest_until(s.tick + 500);
+            }
+            days.push(today);
+        }
+        let fresh = |d: &[Vec<u16>]| d[0].iter().all(|i| !d[1].contains(i));
+        assert!(days.windows(2).all(fresh));
+        let special = |t: &&Thing| t.sale == Sale::Special;
+        for t in cfg.catalog.things.iter().filter(special) {
+            let comes = |w: &[Vec<u16>]| w.iter().any(|d| d.contains(&t.id));
+            assert!(days.windows(7).all(comes), "seed {seed}: {}", t.name);
+        }
+    }
+}
+
+#[test]
+fn seasonal_things_are_for_sale_in_season_and_for_good_once_bought() {
+    let (cfg, mut s) = rich(42);
+    for _ in 0..20 {
+        let now = s.calendar(&cfg).season;
+        for t in &cfg.catalog.things {
+            match t.sale {
+                Sale::Season(x) => assert_eq!(s.for_sale(t.id, &cfg), x == now, "{}", t.name),
+                Sale::Always => assert!(s.for_sale(t.id, &cfg)),
+                Sale::Special => {}
+            }
+        }
+        s.rest_until(s.tick + u64::from(cfg.time.ticks_per_day) * 20);
+    }
+    let now = s.calendar(&cfg).season;
+    let of = |f: &dyn Fn(Season) -> bool| {
+        let fits = |t: &&Thing| matches!(t.sale, Sale::Season(x) if f(x));
+        cfg.catalog.things.iter().find(fits).unwrap().id
+    };
+    let (here, gone) = (of(&|x| x == now), of(&|x| x != now));
+    let t = spot(&mut s, here, 0, &cfg);
+    assert_eq!(s.place(gone, t, 0, &cfg), Err(Refusal::NotForSale));
+    s.place(here, t, 0, &cfg).unwrap();
+    assert_eq!(s.overseer.owned, [here], "bought once, yours to buy");
+    s.overseer.owned.push(gone);
+    assert!(s.for_sale(here, &cfg) && s.for_sale(gone, &cfg));
+    assert!(!s.for_sale(999, &cfg));
+}
+
+// ---------------------------------------------------------------- paying
+
+#[test]
+fn placing_takes_exactly_the_price_or_nothing() {
+    let (cfg, mut s) = rich(42);
+    own_all(&mut s, &cfg);
+    for t in &cfg.catalog.things {
+        let at = spot(&mut s, t.id, 0, &cfg);
+        let had = s.overseer.sprigs();
+        let n = s.place(t.id, at, 0, &cfg).unwrap();
+        assert_eq!(s.overseer.sprigs(), had - t.price, "{}", t.name);
+        assert_eq!(s.placed_at(at, &cfg).unwrap().id, n);
+        let before = s.hash();
+        assert_eq!(s.place(t.id, at, 0, &cfg), Err(Refusal::Taken));
+        assert_eq!(s.hash(), before, "a refusal changes nothing");
+    }
+    let mut poor = SimState::new(42, &cfg).unwrap();
+    let lamp = id(&cfg, "lamp");
+    let at = spot(&mut poor, lamp, 0, &cfg);
+    let before = poor.hash();
+    assert!(poor.overseer.sprigs() < 90);
+    let got = poor.place(lamp, at, 0, &cfg);
+    assert_eq!(got, Err(Refusal::NotEnoughSprigs));
+    assert_eq!(poor.hash(), before);
+}
+
+#[test]
+fn taking_away_pays_all_of_it_back_whatever_the_price_is_now() {
+    let (mut cfg, mut s) = rich(42);
+    let bench = id(&cfg, "bench");
+    let (had, earned) = (s.overseer.sprigs(), s.earned_today(&cfg));
+    let at = spot(&mut s, bench, 0, &cfg);
+    let n = s.place(bench, at, 0, &cfg).unwrap();
+    let i = cfg.catalog.things.iter().position(|t| t.id == bench);
+    cfg.catalog.things[i.unwrap()].price = 500;
+    assert_eq!(s.take_away(n, &cfg), Some(60));
+    assert_eq!(s.overseer.sprigs(), had);
+    assert_eq!(s.take_away(n, &cfg), None, "only once");
+    assert!(s.placed_at(at, &cfg).is_none());
+    assert!(s.world.object_at(at as usize).is_none());
+    assert_eq!(s.earned_today(&cfg), earned, "your own money is no income");
+}
+
+// ---------------------------------------------------------------- undo
+
+#[test]
+fn place_move_turn_take_away_and_undo_bring_back_the_same_world() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        own_all(&mut s, &cfg);
+        scatter(&mut s, &cfg, 60, seed);
+        s.overseer.journal.clear();
+        let start = (s.hash(), blocked(&s));
+        let rng = &mut SplitMix64::new(seed ^ 9);
+        let tiles = near_camp(&s, 16);
+        let mut edits = 0;
+        for _ in 0..400 {
+            if edits == 100 {
+                break;
+            }
+            let t = tiles[rng.below(tiles.len() as u32) as usize];
+            let all = s.overseer.placed.len() as u32;
+            let some = s.overseer.placed[rng.below(all) as usize].clone();
+            let turns = u32::from(cfg.catalog.thing(some.item).unwrap().turns);
+            let things = &cfg.catalog.things;
+            let done = match rng.below(4) {
+                0 | 1 => {
+                    let item = things[rng.below(things.len() as u32) as usize].id;
+                    s.place(item, t, 0, &cfg).is_ok()
+                }
+                2 => {
+                    let turn = rng.below(turns) as u8;
+                    (some.tile, some.turn) != (t, turn)
+                        && s.move_placed(some.id, t, turn, &cfg).is_ok()
+                }
+                _ => all > 5 && s.take_away(some.id, &cfg).is_some(),
+            };
+            edits += usize::from(done);
+        }
+        assert!(edits > 40, "seed {seed}: only {edits} edits");
+        for _ in 0..edits {
+            s.undo(&cfg).unwrap();
+        }
+        assert_eq!(s.undo(&cfg), Err(Refusal::NothingToUndo));
+        assert_eq!((s.hash(), blocked(&s)), start, "seed {seed}");
+    }
+}
+
+#[test]
+fn undo_reaches_back_a_hundred_edits() {
+    let (cfg, mut s) = rich(42);
+    let path = id(&cfg, "dirt_path");
+    let mut n = 0;
+    for t in near_camp(&s, 20) {
+        n += usize::from(n < 110 && s.place(path, t, 0, &cfg).is_ok());
+    }
+    assert_eq!(n, 110);
+    let back = std::iter::from_fn(|| s.undo(&cfg).ok()).count();
+    assert_eq!((back, s.overseer.placed.len()), (100, 10));
+}
+
+#[test]
+fn undoing_a_removal_costs_what_it_paid_back() {
+    let (mut cfg, mut s) = rich(42);
+    let bench = id(&cfg, "bench");
+    while s.dig(&cfg).is_some() {}
+    let at = spot(&mut s, bench, 1, &cfg);
+    let n = s.place(bench, at, 1, &cfg).unwrap();
+    // Spend all but 5 on a very dear bit of path.
+    cfg.catalog.things[0].price = s.overseer.sprigs() - 5;
+    let path = cfg.catalog.things[0].id;
+    let t = spot(&mut s, path, 0, &cfg);
+    s.place(path, t, 0, &cfg).unwrap();
+    let placed = s.overseer.placed.clone();
+    assert_eq!(s.take_away(n, &cfg), Some(60));
+    assert!(s.plant(&cfg), "20 more go into the ground");
+    assert_eq!(s.overseer.sprigs(), 45);
+    assert_eq!(s.undo(&cfg), Err(Refusal::NotEnoughSprigs));
+    s.overseer.grant(20, &cfg.economy);
+    let back = Undone::Removed {
+        item: bench,
+        cost: 60,
+    };
+    assert_eq!(s.undo(&cfg), Ok(back), "it waited for the Sprigs");
+    assert_eq!(s.overseer.sprigs(), 5);
+    assert_eq!(s.overseer.placed, placed);
+}
+
+#[test]
+fn an_edit_that_cannot_be_undone_any_more_is_passed_over() {
+    let (cfg, mut s) = rich(42);
+    let (bench, path) = (id(&cfg, "bench"), id(&cfg, "dirt_path"));
+    let p = spot(&mut s, path, 0, &cfg);
+    s.place(path, p, 0, &cfg).unwrap();
+    let at = spot(&mut s, bench, 0, &cfg);
+    let n = s.place(bench, at, 0, &cfg).unwrap();
+    s.take_away(n, &cfg);
+    // A field is tilled where the bench stood.
+    s.world.sow(at as usize);
+    let had = s.overseer.sprigs();
+    assert_eq!(s.undo(&cfg), Err(Refusal::Field), "says why once");
+    assert_eq!(s.overseer.sprigs(), had, "and costs nothing");
+    let next = s.undo(&cfg);
+    assert!(
+        matches!(next, Ok(Undone::Placed { item, .. }) if item == path),
+        "the bench's own placement is passed over too: {next:?}"
+    );
+}
+
+// ---------------------------------------------------------------- where things go
+
+/// Why nothing can go on `t`, going by the land alone.
+fn land_says(s: &SimState, t: u32) -> Option<Refusal> {
+    let (w, i) = (&s.world, t as usize);
+    let land = w.terrain_at(i);
+    if !w.is_known(i) {
+        Some(Refusal::Unseen)
+    } else if land.is_water() {
+        Some(Refusal::Water)
+    } else if land == Terrain::Farmland {
+        Some(Refusal::Field)
+    } else if w.object_at(i) == Some(Object::Structure) {
+        Some(Refusal::Taken)
+    } else if w.object_at(i).is_some() {
+        Some(Refusal::Wild)
+    } else if w.crossing_at(i) != 0 || matches!(land, Terrain::Hills | Terrain::Mountain) {
+        Some(Refusal::Ground)
+    } else {
+        None
+    }
+}
+
+#[test]
+fn every_wrong_spot_is_refused_for_its_reason() {
+    let mut met: HashSet<Refusal> = HashSet::new();
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        own_all(&mut s, &cfg);
+        let (lamp, path) = (id(&cfg, "lamp"), id(&cfg, "dirt_path"));
+        let table = id(&cfg, "picnic_table");
+        for t in near_camp(&s, 70) {
+            let Some(want) = land_says(&s, t) else {
+                continue;
+            };
+            for item in [lamp, path] {
+                let got = s.can_place(item, t, 0, None, &cfg);
+                assert_eq!(got, Err(want), "seed {seed}");
+            }
+            met.insert(want);
+        }
+        // Two tiles wide at the very edge of the map, and past the end.
+        let (edge, beyond) = (s.world.width() - 1, s.world.len() as u32);
+        for t in [edge, beyond, u32::MAX] {
+            let got = s.can_place(table, t, 0, None, &cfg);
+            assert_eq!(got, Err(Refusal::OffTheMap));
+        }
+        // Not across a ledge.
+        let wide = s.world.width();
+        for t in near_camp(&s, 40) {
+            let level = |t: u32| s.world.level_at(t as usize);
+            let four = [t + 1, t + wide, t + wide + 1];
+            if four.iter().any(|&u| level(u) != level(t)) {
+                assert!(s.can_place(table, t, 0, None, &cfg).is_err());
+            }
+        }
+        // Nor on somebody, though a path may go under them.
+        let people: Vec<u32> = s.villagers.iter().map(|v| v.tile).collect();
+        for t in people {
+            if s.can_place(path, t, 0, None, &cfg).is_ok() {
+                let got = s.can_place(lamp, t, 0, None, &cfg);
+                assert_eq!(got, Err(Refusal::Somebody));
+                met.insert(Refusal::Somebody);
+            }
+        }
+        if let Some(t) = s.finds.treasure() {
+            let got = s.can_place(path, t.tile, 0, None, &cfg).unwrap_err();
+            assert_eq!(got, land_says(&s, t.tile).unwrap_or(Refusal::Dug));
+            met.insert(got);
+        }
+    }
+    for r in [
+        Refusal::Unseen,
+        Refusal::Water,
+        Refusal::Taken,
+        Refusal::Wild,
+        Refusal::Ground,
+        Refusal::Somebody,
+        Refusal::Dug,
+    ] {
+        assert!(met.contains(&r), "never met {r:?}");
+    }
+}
+
+#[test]
+fn a_field_and_a_planting_are_refused() {
+    let (cfg, mut s) = rich(42);
+    let path = id(&cfg, "dirt_path");
+    let t = spot(&mut s, path, 0, &cfg);
+    s.world.sow(t as usize);
+    let got = s.can_place(path, t, 0, None, &cfg);
+    assert_eq!(got, Err(Refusal::Field));
+    while s.dig(&cfg).is_some() {}
+    assert!(s.plant(&cfg));
+    let at = s.finds.plantings()[0].tile;
+    let got = s.can_place(path, at, 0, None, &cfg).unwrap_err();
+    assert_eq!(got, land_says(&s, at).unwrap_or(Refusal::Dug));
+}
+
+#[test]
+fn a_thing_can_move_onto_its_own_tiles_but_not_onto_another() {
+    let (cfg, mut s) = rich(42);
+    let bench = id(&cfg, "bench");
+    let tiles = near_camp(&s, 30);
+    let mut roomy = |t: u32| {
+        [(0, 0), (0, 1), (1, 0)]
+            .into_iter()
+            .all(|(dx, turn)| s.can_place(bench, t + dx, turn, None, &cfg).is_ok())
+    };
+    let at = tiles.into_iter().find(|&t| roomy(t)).unwrap();
+    let had = s.overseer.sprigs();
+    let n = s.place(bench, at, 0, &cfg).unwrap();
+    assert_eq!(s.move_placed(n, at, 1, &cfg), Ok(()), "turned in place");
+    assert_eq!(s.move_placed(n, at, 0, &cfg), Ok(()));
+    assert_eq!(s.move_placed(n, at + 1, 0, &cfg), Ok(()), "one tile over");
+    assert!(s.world.object_at(at as usize).is_none());
+    assert_eq!(s.overseer.sprigs(), had - 60, "moving is free");
+    let other = spot(&mut s, bench, 0, &cfg);
+    s.place(bench, other, 0, &cfg).unwrap();
+    let before = s.hash();
+    assert_eq!(s.move_placed(n, other, 0, &cfg), Err(Refusal::Taken));
+    assert_eq!(s.hash(), before);
+    assert_eq!(s.placed_at(at + 1, &cfg).unwrap().id, n);
+    assert!(s.world.object_at(at as usize + 1).is_some());
+}
+
+#[test]
+fn a_spot_with_enough_around_it_is_refused() {
+    let (mut cfg, mut s) = rich(42);
+    cfg.catalog.most_near = 10;
+    let path = id(&cfg, "dirt_path");
+    for _ in 0..10 {
+        let t = spot(&mut s, path, 0, &cfg);
+        s.place(path, t, 0, &cfg).unwrap();
+    }
+    let tiles = near_camp(&s, 12);
+    let mut says = |cfg: &SimConfig, moving| -> Vec<_> {
+        let mut ask = |&t: &u32| s.can_place(path, t, 0, moving, cfg);
+        tiles.iter().map(&mut ask).collect()
+    };
+    let full = says(&cfg, None);
+    assert!(full.iter().all(|r| r.is_err()));
+    assert!(full.contains(&Err(Refusal::Crowded)));
+    // Moving one does not count it twice.
+    assert!(says(&cfg, Some(0)).iter().any(|r| r.is_ok()));
+    cfg.catalog.most = 10;
+    assert!(says(&cfg, None).contains(&Err(Refusal::TooMany)));
+    assert!(says(&cfg, Some(0)).iter().any(|r| r.is_ok()));
+}
+
+// ---------------------------------------------------------------- nobody is cut off
+
+/// Who can walk to the fire, and which buildings can be walked to from it.
+fn in_reach(s: &SimState) -> (Vec<u32>, Vec<u32>) {
+    let w = &s.world;
+    let pf = &mut Pathfinder::new(w.len(), 0);
+    let fire = s.camp.tile;
+    let mut home = |from: u32| {
+        from == fire || beside(w, from, fire) || pf.find_beside(w, from, fire, u32::MAX).is_some()
+    };
+    let mut people = Vec::new();
+    for v in &s.villagers {
+        if home(v.tile) {
+            people.push(v.id);
+        }
+    }
+    let mut houses = Vec::new();
+    for b in &s.buildings {
+        let mut sides = camp::neighbors8(w, b.tile).into_iter();
+        if sides.any(|n| beside(w, n, b.tile) && home(n)) {
+            houses.push(b.id);
+        }
+    }
+    (people, houses)
+}
+
+/// As many things as you like.
+fn no_limit(cfg: &SimConfig) -> SimConfig {
+    let mut c = cfg.clone();
+    c.catalog.most_near = 10_000;
+    c
+}
+
+#[test]
+fn nobody_is_ever_cut_off_by_what_is_placed() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        own_all(&mut s, &cfg);
+        for _ in 0..24_000 {
+            s.step(&cfg);
+        }
+        let before = in_reach(&s);
+        assert!(!before.0.is_empty(), "seed {seed}");
+        // Hedges wherever they are allowed, close to the fire and the homes.
+        let (hedge, wild) = (id(&cfg, "hedge"), no_limit(&cfg));
+        let mut refused = 0;
+        for t in near_camp(&s, 12) {
+            let got = s.place(hedge, t, 0, &wild);
+            refused += usize::from(got == Err(Refusal::CutsOff));
+        }
+        assert!(refused > 0, "seed {seed}: never in the way");
+        assert!(s.overseer.placed.len() > 40, "seed {seed}");
+        assert_eq!(in_reach(&s), before, "seed {seed}");
+    }
+}
+
+#[test]
+fn the_fire_cannot_be_walled_in() {
+    let (cfg, mut s) = rich(42);
+    own_all(&mut s, &cfg);
+    let hedge = id(&cfg, "hedge");
+    let fire = s.camp.tile;
+    for t in camp::neighbors8(&s.world, fire) {
+        let _ = s.place(hedge, t, 0, &cfg);
+    }
+    assert!(s.overseer.placed.len() > 1);
+    let mut sides = camp::neighbors8(&s.world, fire).into_iter();
+    assert!(sides.any(|n| beside(&s.world, n, fire)));
+    assert_eq!(in_reach(&s).0.len(), s.villagers.len());
+}
+
+#[test]
+fn a_small_yard_may_be_closed_off_but_not_a_big_one() {
+    // A ring of hedges around an empty square of `inside` tiles a side.
+    let close = |inside: u32| -> Option<bool> {
+        let (cfg, mut s) = rich(42);
+        own_all(&mut s, &cfg);
+        s.villagers.truncate(1);
+        let (hedge, wide, side) = (id(&cfg, "hedge"), s.world.width(), inside + 2);
+        let open = |s: &SimState, at: u32| {
+            (0..side * side).all(|k| {
+                let t = at + k % side + k / side * wide;
+                let near = s.villagers.iter().any(|v| v.tile == t);
+                land_says(s, t).is_none() && !near && s.finds.treasure().unwrap().tile != t
+            })
+        };
+        let at = near_camp(&s, 40).into_iter().find(|&t| open(&s, t))?;
+        let edge = (0..side * side).filter(|k| {
+            let (x, y) = (k % side, k / side);
+            x == 0 || y == 0 || x == side - 1 || y == side - 1
+        });
+        let mut all = true;
+        for k in edge {
+            let t = at + k % side + k / side * wide;
+            all &= s.place(hedge, t, 0, &no_limit(&cfg)).is_ok();
+        }
+        Some(all)
+    };
+    assert_eq!(close(3), Some(true), "a 3 by 3 yard");
+    assert_eq!(close(6), Some(false), "a 6 by 6 field keeps a gap");
+}
+
+// ---------------------------------------------------------------- the town keeps growing
+
+/// How many of a full town's buildings find a site, one after the other.
+fn room_for(s: &SimState, cfg: &SimConfig) -> usize {
+    let pf = &mut Pathfinder::new(s.world.len(), 0);
+    let mut w = s.world.clone();
+    let mut buildings = s.buildings.clone();
+    let mut town = vec![BuildingKind::Hut; 10];
+    town.extend([BuildingKind::Farm; 3]);
+    town.extend([BuildingKind::Storehouse, BuildingKind::Well]);
+    let mut n = 0;
+    for kind in town {
+        let Some(tile) = camp::find_site(&w, &s.camp, &buildings, kind, &cfg.buildings, pf) else {
+            continue;
+        };
+        for t in camp::footprint(&w, kind, tile) {
+            w.set_structure(t as usize, true);
+        }
+        n += 1;
+        buildings.push(camp::Building {
+            id: 1000 + n as u32,
+            kind,
+            tile,
+            progress: 1,
+            required: 1,
+            capacity: 2,
+            residents: Vec::new(),
+        });
+    }
+    n
+}
+
+#[test]
+fn the_whole_town_still_fits_with_things_packed_around_it() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        own_all(&mut s, &cfg);
+        let bare = room_for(&s, &cfg);
+        scatter(&mut s, &cfg, 2_000, seed);
+        let n = s.overseer.placed.len();
+        assert!(n > 80, "seed {seed}: {n} placed");
+        let left = room_for(&s, &cfg);
+        assert!(left >= bare, "seed {seed}: {left} of {bare} fit");
+    }
+}
+
+#[test]
+fn the_town_keeps_room_for_its_next_building() {
+    let (cfg, mut s) = rich(42);
+    // However much may be placed, and with nowhere else to build.
+    let mut tight = no_limit(&cfg);
+    tight.buildings.max_radius = 8;
+    tight.buildings.crowded_radius = 8;
+    let path = id(&cfg, "dirt_path");
+    let mut kept = 0;
+    for t in near_camp(&s, 12) {
+        let got = s.place(path, t, 0, &tight);
+        kept += usize::from(got == Err(Refusal::TownNeedsIt));
+    }
+    assert!(kept > 0);
+    let pf = &mut Pathfinder::new(s.world.len(), 0);
+    for kind in [BuildingKind::Hut, BuildingKind::Farm, BuildingKind::Well] {
+        let cfg = &tight.buildings;
+        let site = camp::find_site(&s.world, &s.camp, &s.buildings, kind, cfg, pf);
+        assert!(site.is_some(), "{kind:?}");
+    }
+}
+
+#[test]
+fn nothing_is_built_farmed_or_grown_on_a_placed_thing() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        own_all(&mut s, &cfg);
+        scatter(&mut s, &cfg, 600, seed ^ 1);
+        let tiles = covered(&s, &cfg);
+        assert!(tiles.len() > 60);
+        let lie = |s: &SimState| -> Vec<(Terrain, u8)> {
+            let at = |&t: &u32| {
+                let i = t as usize;
+                (s.world.terrain_at(i), s.world.elevation_at(i))
+            };
+            tiles.iter().map(at).collect()
+        };
+        let land = lie(&s);
+        let check = |s: &SimState, when: &str| {
+            assert!(lie(s) == land, "seed {seed}, {when}: the land changed");
+            for b in &s.buildings {
+                for t in camp::footprint(&s.world, b.kind, b.tile) {
+                    assert!(!tiles.contains(&t), "seed {seed}, {when}: {:?}", b.kind);
+                }
+            }
+            for f in s.finds.items() {
+                assert!(!tiles.contains(&f.tile), "seed {seed}, {when}: {f:?}");
+            }
+        };
+        for _ in 0..36_000 {
+            s.step(&cfg);
+        }
+        check(&s, "after three days");
+        for _ in 0..60 {
+            s.quiet_day(&cfg);
+        }
+        s.step(&cfg);
+        check(&s, "after two months away");
+        // Nor do the player's own powers reshape what is under it.
+        for &tile in &tiles[..5] {
+            s.command(Command::PlantForest { tile });
+            s.command(Command::Terraform { tile, raise: true });
+            for _ in 0..12_000 {
+                s.step(&cfg);
+            }
+        }
+        check(&s, "after planting and shaping");
+    }
+}
+
+#[test]
+fn villagers_walk_over_paths_and_around_everything_else() {
+    let (cfg, mut s) = rich(42);
+    own_all(&mut s, &cfg);
+    scatter(&mut s, &cfg, 600, 3);
+    let is_flat = |item| cfg.catalog.thing(item).unwrap().flat;
+    let (mut flat, mut stands) = (HashSet::new(), HashSet::new());
+    for p in &s.overseer.placed {
+        let side = if is_flat(p.item) {
+            &mut flat
+        } else {
+            &mut stands
+        };
+        side.extend(s.placed_tiles(p, &cfg));
+    }
+    let mut on_path = 0;
+    for _ in 0..24_000 {
+        s.step(&cfg);
+        for v in &s.villagers {
+            assert!(!stands.contains(&v.tile));
+            on_path += usize::from(flat.contains(&v.tile));
+        }
+    }
+    assert!(on_path > 0);
+}
+
+// ---------------------------------------------------------------- saves
+
+#[test]
+fn placed_things_survive_a_save_and_the_town_goes_on_the_same() {
+    let (cfg, mut s) = rich(42);
+    own_all(&mut s, &cfg);
+    scatter(&mut s, &cfg, 200, 9);
+    assert!(s.overseer.placed.len() > 40);
+    s.step(&cfg);
+    let bytes = save::encode(&s, 7).unwrap();
+    let mut t = save::decode(&bytes, &cfg).unwrap().sim;
+    assert_eq!(t.overseer, s.overseer);
+    assert_eq!(t.hash(), s.hash());
+    t.step(&cfg);
+    s.step(&cfg);
+    assert_eq!(blocked(&t), blocked(&s));
+    let lamp = id(&cfg, "lamp");
+    for x in covered(&s, &cfg) {
+        assert!(t.can_place(lamp, x, 0, None, &cfg).is_err());
+    }
+    for _ in 0..24_000 {
+        s.step(&cfg);
+        t.step(&cfg);
+    }
+    assert_eq!(t.hash(), s.hash());
+    assert_eq!(t.undo(&cfg), s.undo(&cfg));
+}
+
+#[test]
+fn a_thing_the_shop_no_longer_knows_is_paid_back() {
+    let (cfg, mut s) = rich(42);
+    let (lamp, bench) = (id(&cfg, "lamp"), id(&cfg, "bench"));
+    let b = spot(&mut s, bench, 0, &cfg);
+    s.place(bench, b, 0, &cfg).unwrap();
+    let a = spot(&mut s, lamp, 0, &cfg);
+    s.place(lamp, a, 0, &cfg).unwrap();
+    let had = s.overseer.sprigs();
+    let bytes = save::encode(&s, 7).unwrap();
+    let mut later = cfg.clone();
+    later.catalog.things.retain(|t| t.id != lamp);
+    let mut t = save::decode(&bytes, &later).unwrap().sim;
+    assert_eq!(t.overseer.sprigs(), had + 90);
+    assert_eq!(t.overseer.placed.len(), 1);
+    assert!(t.world.object_at(a as usize).is_none());
+    t.step(&later);
+    let next = t.undo(&later);
+    assert!(
+        matches!(next, Ok(Undone::Placed { item, .. }) if item == bench),
+        "the lamp's placement is passed over: {next:?}"
+    );
+    assert_eq!(t.undo(&later), Err(Refusal::NothingToUndo));
+}

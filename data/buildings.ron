@@ -12,6 +12,8 @@
     plan_every_ticks: 50,
     // Buildings are placed within this many tiles of the camp...
     max_radius: 14,
+    // ...or this many, once there is no room because of what the player placed,
+    crowded_radius: 22,
     // ...and at least this many tiles (Chebyshev) from each other and the
     // fire. Farms keep one more tile clear so their fields fit.
     min_spacing: 2,

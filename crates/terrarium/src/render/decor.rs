@@ -203,12 +203,7 @@ impl DecorSprites {
             tint,
             DrawTextureParams {
                 dest_size: Some(r.size()),
-                source: Some(Rect::new(
-                    slot.x as f32,
-                    slot.y as f32,
-                    slot.w as f32,
-                    slot.h as f32,
-                )),
+                source: Some(source(slot)),
                 ..Default::default()
             },
         );
@@ -260,9 +255,38 @@ impl DecorSprites {
     }
 }
 
+/// The texels of `slot`, a hair inside its edges: where the edge of a
+/// picture falls on the middle of a pixel, the next texel over must not show.
+fn source(slot: Slot) -> Rect {
+    let hair = 0.02;
+    Rect::new(
+        slot.x as f32 + hair,
+        slot.y as f32 + hair,
+        slot.w as f32 - 2.0 * hair,
+        slot.h as f32 - 2.0 * hair,
+    )
+}
+
+/// The shadow of a piece of fence or hedge: one strip that runs on from
+/// piece to piece. Left, top, right, and bottom, in texels from its foot.
+fn strip(joins: u8) -> [f32; 4] {
+    let (west, east) = (joins & W != 0, joins & E != 0);
+    let left = if west { -8.0 } else { -3.0 };
+    let right = if east { 8.0 } else { 5.0 };
+    [left, -4.0, right, 1.0]
+}
+
 /// The soft shadow under whatever stands, drawn before anything that does.
 pub fn draw_shadow(p: &Piece, cam: &Camera, screen: Vec2) {
-    let unit = cam.scale / TILE_PX as f32;
+    let t = TILE_PX as f32;
+    if p.item.joins() {
+        let [x0, y0, x1, y1] = strip(p.joins);
+        let at = |x: f32, y: f32| cam.world_to_screen(p.foot + vec2(x, y) / t, screen).round();
+        let (a, b) = (at(x0, y0), at(x1, y1));
+        draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, SHADOW);
+        return;
+    }
+    let unit = cam.scale / t;
     let (wide, _) = p.item.size(p.turn);
     let c = cam.world_to_screen(p.foot, screen) + vec2(2.0, -3.0) * unit;
     let half = (wide as f32 * 8.0 - 1.0).min(14.0) * unit;
@@ -318,6 +342,28 @@ mod tests {
     use terrarium_core::overseer::Placed;
 
     /// A town with a full wallet, and everything for sale.
+    #[test]
+    fn a_picture_shows_none_of_its_neighbors_on_the_sheet() {
+        let (x, y, w, h) = (32, 64, 16, 24);
+        let r = source(Slot { x, y, w, h });
+        assert!(r.x > 32.0 && r.y > 64.0 && r.right() < 48.0 && r.bottom() < 88.0);
+        assert!(r.w > 15.9 && r.h > 23.9);
+    }
+
+    #[test]
+    fn the_shadow_of_a_fence_runs_on_from_piece_to_piece() {
+        let t = TILE_PX as f32;
+        let [.., right, bottom] = strip(E);
+        let [left, top, ..] = strip(W);
+        assert_eq!(right, left + t, "no gap and no overlap");
+        assert_eq!(strip(E | W), [left, top, right, bottom]);
+        // An end stops about where its post does.
+        assert!(strip(W)[2] < right && strip(E)[0] > left);
+        // Up and down, each post has its own.
+        let [x0, y0, x1, y1] = strip(N | S);
+        assert!(x1 - x0 < t * 0.6 && y1 - y0 < t);
+    }
+
     #[test]
     fn the_top_of_a_picture_is_its_own() {
         let mut d = DecorSprites::default();

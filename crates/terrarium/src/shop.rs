@@ -22,6 +22,8 @@ const CARD_GAP: f32 = 3.0;
 const HEAD: f32 = 22.0;
 const FOOT: f32 = 26.0;
 const EDGE: f32 = 5.0;
+/// Fewer cards side by side leave no room for the text under them.
+const LEAST_COLS: f32 = 5.0;
 const MOST_COLS: f32 = 6.0;
 const MOST_ROWS: f32 = 2.0;
 const BUTTON_H: f32 = 13.0;
@@ -472,10 +474,22 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(shop: &Shop, l: &Layout, screen: Vec2, sim: &SimState, cfg: &SimConfig) -> Panel {
-        let s = l.s;
         let gap = 3.0;
         // All in font pixels until the end.
-        let room = vec2(screen.x, l.power_top() - l.bar.h) / s - 2.0 * gap;
+        let room = |s: f32, bottom: f32| vec2(screen.x, bottom - l.bar.h) / s - 2.0 * gap;
+        // As large as the rest of the interface and above the powers; in a
+        // small window over them, and then smaller.
+        let least = vec2(
+            LEAST_COLS * CARD.x - CARD_GAP + 2.0 * EDGE,
+            HEAD + CARD.y + FOOT,
+        );
+        let mut tries = (1..=l.s as u32)
+            .rev()
+            .flat_map(|s| [l.power_top(), screen.y].map(|bottom| (s as f32, bottom)));
+        let (s, bottom) = tries
+            .find(|&(s, bottom)| room(s, bottom).cmpge(least).all())
+            .unwrap_or((1.0, screen.y));
+        let room = room(s, bottom);
         let fit = |room: f32, card: f32, most: f32| (room / card).floor().clamp(1.0, most);
         let cols = fit(room.x - 2.0 * EDGE + CARD_GAP, CARD.x, MOST_COLS);
         let rows = fit(room.y - HEAD - FOOT, CARD.y, MOST_ROWS);
@@ -657,7 +671,8 @@ impl Bubble {
         let p = placed.iter().find(|p| p.id == id)?;
         let item = sim.overseer.placed.iter().find(|p| p.id == id)?.item;
         let top = cam.world_to_screen(pictures.top(p), screen);
-        Some(Bubble::new(name(item, cfg), top, l, screen))
+        let title = cfg.catalog.thing(item)?.name.clone();
+        Some(Bubble::new(title, top, l, screen))
     }
 
     /// Above `top` (a point on screen), but never off it.
@@ -721,10 +736,16 @@ pub fn draw_tag(
     }
 }
 
+/// How large the help line is: as large as the rest where there is room.
+fn help_scale(text: &str, s: f32, screen: Vec2) -> f32 {
+    let w = Font::width(text, 1.0) + 8.0;
+    (screen.x / w).floor().clamp(1.0, s)
+}
+
 /// What the keys do while something is in hand, just above the power bar.
 pub fn draw_help(shop: &Shop, font: &Font, l: &Layout, screen: Vec2) {
     let text = if shop.drawing() { HELP_LINES } else { HELP };
-    let s = l.s;
+    let s = help_scale(text, l.s, screen);
     let w = Font::width(text, s);
     let (x, y) = ((screen.x - w) * 0.5, l.hint_y());
     draw_rectangle(
@@ -740,6 +761,16 @@ pub fn draw_help(shop: &Shop, font: &Font, l: &Layout, screen: Vec2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Window sizes and how large the interface is: 3 at 150% display scaling.
+    const WINDOWS: [(Vec2, f32); 6] = [
+        (Vec2::new(640.0, 360.0), 2.0),
+        (Vec2::new(1280.0, 720.0), 2.0),
+        (Vec2::new(2560.0, 1440.0), 2.0),
+        (Vec2::new(640.0, 360.0), 3.0),
+        (Vec2::new(853.0, 480.0), 3.0),
+        (Vec2::new(1280.0, 720.0), 3.0),
+    ];
 
     const SIZES: [Vec2; 3] = [
         Vec2::new(640.0, 360.0),
@@ -794,8 +825,8 @@ mod tests {
         let inside = |a: &Rect, b: &Rect| {
             a.x >= b.x && a.y >= b.y && a.right() <= b.right() && a.bottom() <= b.bottom()
         };
-        for screen in SIZES {
-            let l = Layout::new(screen, 2.0, false);
+        for (screen, s) in WINDOWS {
+            let l = Layout::new(screen, s, false);
             let whole = Rect::new(0.0, l.bar.h, screen.x, screen.y - l.bar.h);
             for (tab, _) in TABS {
                 let mut shop = Shop::default();
@@ -804,7 +835,13 @@ mod tests {
                 for _ in 0..20 {
                     let p = Panel::new(&shop, &l, screen, &sim, &cfg);
                     assert!(inside(&p.rect, &whole), "{screen} {tab:?}");
-                    assert!(p.rect.bottom() <= l.power_top(), "over the powers");
+                    // Only where there is no room otherwise does it cover
+                    // the powers.
+                    let tiny = s > 2.0 && screen.x < 900.0;
+                    assert!(tiny || p.rect.bottom() <= l.power_top(), "{screen}");
+                    assert!(p.rect.w >= (48.0 * ADVANCE + 12.0) * p.s, "text {screen}");
+                    let note = p.rect.x + (6.0 + 36.0 * ADVANCE) * p.s;
+                    assert!(note <= p.close.x, "under Close {screen}");
                     let mut parts: Vec<Rect> = p.cards.iter().map(|c| c.1).collect();
                     parts.extend(p.tabs);
                     parts.extend(p.earlier);
@@ -839,6 +876,17 @@ mod tests {
         let edge = p.rect.point() + 1.0;
         assert_eq!(p.press(edge), Some(Press::Nothing), "not the world");
         assert_eq!(p.press(p.rect.point() - 2.0), None);
+    }
+
+    #[test]
+    fn the_help_line_fits_every_window() {
+        for (screen, s) in WINDOWS {
+            for text in [HELP, HELP_LINES] {
+                let s = help_scale(text, s, screen);
+                assert!(s >= 1.0 && Font::width(text, s) + 8.0 * s <= screen.x);
+            }
+        }
+        assert_eq!(help_scale(HELP, 3.0, vec2(1280.0, 720.0)), 3.0);
     }
 
     #[test]

@@ -67,31 +67,42 @@ pub struct Home {
 
 /// The land is cut into areas this many tiles a side. `chance` in a
 /// thousand of them have up to `flock` of a kind, if one of `tries` tiles
-/// suits it.
+/// suits it (and is near town, for those that keep to it).
 struct Habits {
+    who: Critter,
     area: i32,
     chance: u32,
     tries: u32,
     flock: u32,
+    town: bool,
 }
 
-fn habits(who: Critter) -> Habits {
-    let h = |area, chance, tries, flock| Habits {
+const fn habits(who: Critter, area: i32, chance: u32, tries: u32, flock: u32) -> Habits {
+    Habits {
+        who,
         area,
         chance,
         tries,
         flock,
-    };
-    match who {
-        Critter::Butterfly => h(8, 900, 16, 2),
-        Critter::Bird => h(16, 650, 4, 3),
-        Critter::Fish => h(10, 600, 3, 2),
-        Critter::Dragonfly => h(10, 700, 8, 2),
-        Critter::Firefly => h(12, 500, 3, 3),
-        Critter::Crab => h(9, 700, 6, 2),
-        Critter::Owl => h(18, 450, 12, 1),
+        town: false,
     }
 }
+
+/// Every kind of animal, and how thickly it lives. Birds come twice: some
+/// all over the land, and more about town, where the people are.
+const KINDS: [Habits; 8] = [
+    habits(Critter::Butterfly, 8, 900, 16, 2),
+    habits(Critter::Bird, 16, 500, 4, 3),
+    Habits {
+        town: true,
+        ..habits(Critter::Bird, 8, 600, 6, 2)
+    },
+    habits(Critter::Fish, 10, 500, 3, 2),
+    habits(Critter::Dragonfly, 10, 700, 8, 2),
+    habits(Critter::Firefly, 12, 500, 3, 3),
+    habits(Critter::Crab, 9, 700, 6, 2),
+    habits(Critter::Owl, 18, 450, 12, 1),
+];
 
 fn smooth(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
@@ -151,7 +162,7 @@ fn spot(s: &Scene, who: Critter, x: i32, y: i32, r: u32) -> Option<(f32, f32)> {
             Some((f.0 as f32, f.1 as f32 - 10.0))
         }
         Critter::Bird => {
-            let grass = matches!(land, Terrain::Grass | Terrain::Hills);
+            let grass = matches!(land, Terrain::Grass | Terrain::Hills | Terrain::Farmland);
             (grass && open(i) && off_camp).then_some(here)
         }
         Critter::Dragonfly => {
@@ -187,12 +198,17 @@ pub fn homes(s: &Scene, from: (i32, i32), to: (i32, i32), out: &mut Vec<Home>) {
     out.clear();
     let (ox, oy) = s.world.origin();
     let (ox, oy) = (ox as i32, oy as i32);
-    for (k, who) in CRITTERS.into_iter().enumerate() {
+    let (cx, cy) = s.world.xy(s.camp as usize);
+    let in_town = |x: i32, y: i32| {
+        let r = clutter::TOWN_RADIUS as i32;
+        (x - cx as i32).abs() <= r && (y - cy as i32).abs() <= r
+    };
+    for (k, h) in KINDS.iter().enumerate() {
+        let who = h.who;
         // Nobody is looked for who sleeps through this hour altogether.
         if about(who, s.season, s.minute, 0) == 0.0 && !dusk(s.minute) {
             continue;
         }
-        let h = habits(who);
         let day = house_day(who, s.day, s.minute);
         // A flock can spill two tiles over its area's edge.
         let area = |v: i32, o: i32| (v - o).div_euclid(h.area);
@@ -206,7 +222,8 @@ pub fn homes(s: &Scene, from: (i32, i32), to: (i32, i32), out: &mut Vec<Home>) {
                     let q = mix(r ^ ((n + 1) << 8));
                     let x = ax * h.area + ox + (q % h.area as u32) as i32;
                     let y = ay * h.area + oy + ((q >> 12) % h.area as u32) as i32;
-                    spot(s, who, x, y, q).map(|_| (x, y))
+                    let near = !h.town || in_town(x, y);
+                    spot(s, who, x, y, q).filter(|_| near).map(|_| (x, y))
                 });
                 let Some((x, y)) = first else { continue };
                 for n in 0..1 + (r >> 16) % h.flock {
@@ -835,7 +852,8 @@ mod tests {
                         assert!(f.is_some(), "{h:?} without a flower");
                     }
                     Critter::Bird => {
-                        assert!(matches!(t, Terrain::Grass | Terrain::Hills), "{h:?} {t:?}");
+                        let ground = [Terrain::Grass, Terrain::Hills, Terrain::Farmland];
+                        assert!(ground.contains(&t), "{h:?} {t:?}");
                         assert_eq!(w.object_at(i), None, "{h:?}");
                     }
                     Critter::Dragonfly => {
@@ -922,6 +940,29 @@ mod tests {
             }
         }
         assert!(seen > 10, "{seen}");
+    }
+
+    /// Like the flowers, the birds keep close to the people.
+    #[test]
+    fn birds_are_thickest_around_town() {
+        let (w, camp) = land();
+        let s = scene(&w, camp, Season::Winter, NOON);
+        let all = everyone(&s);
+        let birds = all.iter().filter(|h| h.who == Critter::Bird);
+        let (cx, cy) = w.xy(camp as usize);
+        let near = |h: &&Home| {
+            let (x, y) = w.xy(h.tile as usize);
+            x.abs_diff(cx).max(y.abs_diff(cy)) <= clutter::TOWN_RADIUS
+        };
+        let close = birds.clone().filter(near).count() as f64;
+        let rest = birds.count() as f64 - close;
+        let side = f64::from(2 * clutter::TOWN_RADIUS + 1);
+        let (town, land) = (side * side, w.len() as f64 - side * side);
+        assert!(close >= 6.0, "{close} birds about town");
+        assert!(
+            close / town > 3.0 * rest / land,
+            "{close} near, {rest} elsewhere"
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod pacing;
 mod platform;
 mod render;
 mod settings;
+mod shop;
 mod story;
 mod targeting;
 mod ui;
@@ -152,6 +153,8 @@ struct Args {
     look: Option<(f32, f32)>,
     /// `--ledger`: start with the ledger open.
     ledger: bool,
+    /// `--shop`: start with the shop open.
+    shop: bool,
     /// `--card`: a review frame shows the day's card too.
     card: bool,
     /// `--at SECONDS`: the moment of the style sample to capture.
@@ -424,6 +427,10 @@ enum Clicked {
     /// Where to use the aimed power.
     Power,
     Find(finds::Target),
+    /// Where to put the thing in hand.
+    Put,
+    /// Something placed.
+    Placed(u32),
     Villager(u32),
     Building(u32),
     Ground,
@@ -432,15 +439,18 @@ enum Clicked {
 /// What a click at `at` (in tiles) is for: an aimed power first, then
 /// something to find, then a villager, then a building. On the desktop
 /// nothing is.
+#[allow(clippy::too_many_arguments)]
 fn clicked_on(
     sim: &SimState,
     cfg: &SimConfig,
     playing: bool,
     aiming: bool,
+    holding: bool,
     at: Vec2,
     scale: f32,
     alpha: f32,
 ) -> Clicked {
+    let _ = holding;
     if !playing {
         return Clicked::Ground;
     }
@@ -959,7 +969,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     notice = Some((text, get_time() + OUTCOME_SECONDS));
                     hole_asking = false;
                 }
-                Some(UiAction::Nothing) | None => {}
+                Some(UiAction::Shop | UiAction::Nothing) | None => {}
             }
 
             // Digging takes several quick clicks: none of them is a jump.
@@ -976,7 +986,16 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if let Some(click) = clicked {
                 let world_pt = camera.screen_to_world(click, screen);
                 let aiming = targeting.armed().is_some();
-                let on = clicked_on(&sim, &cfg, playing, aiming, world_pt, camera.scale, alpha);
+                let on = clicked_on(
+                    &sim,
+                    &cfg,
+                    playing,
+                    aiming,
+                    false,
+                    world_pt,
+                    camera.scale,
+                    alpha,
+                );
                 match on {
                     Clicked::Power => {
                         let tile = targeting::tile_at(world_pt, ww, wh);
@@ -987,6 +1006,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                             }
                         }
                     }
+                    Clicked::Put | Clicked::Placed(_) => {}
                     Clicked::Find(target) => {
                         hole_asking = target == finds::Target::Hole;
                         if let Some(text) = finds::act(&mut sim, &cfg, target) {
@@ -1312,18 +1332,59 @@ mod tests {
         (v.tile, v.next, v.progress) = (tile, None, 0);
         v.prev_fp = v.fp(w);
         let id = v.id;
-        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, true, aiming, at, 24.0, 1.0);
+        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, true, aiming, false, at, 24.0, 1.0);
         assert_eq!(on(&sim, true), Clicked::Power);
         let find = finds::Target::Find(tile);
         assert_eq!(on(&sim, false), Clicked::Find(find));
         for aiming in [false, true] {
-            let on = clicked_on(&sim, &cfg, false, aiming, at, 24.0, 1.0);
+            let on = clicked_on(&sim, &cfg, false, aiming, false, at, 24.0, 1.0);
             assert_eq!(on, Clicked::Ground, "nothing to click on the desktop");
         }
         sim.pick_find(tile, &cfg);
         assert_eq!(on(&sim, false), Clicked::Villager(id), "the second click");
-        let none = clicked_on(&sim, &cfg, true, false, vec2(-20.0, -20.0), 24.0, 1.0);
+        let none = clicked_on(
+            &sim,
+            &cfg,
+            true,
+            false,
+            false,
+            vec2(-20.0, -20.0),
+            24.0,
+            1.0,
+        );
         assert_eq!(none, Clicked::Ground);
+    }
+
+    #[test]
+    fn a_click_puts_down_what_is_in_hand_or_opens_what_was_placed() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        sim.overseer.grant(500, &cfg.economy);
+        let (camp, w) = (sim.camp.tile, sim.world.width());
+        let tile = (0..20 * w)
+            .map(|k| camp - 10 * w + k)
+            .find(|&t| sim.can_place(1, t, 0, None, &cfg).is_ok())
+            .unwrap();
+        let path = sim.place(1, tile, 0, &cfg).unwrap();
+        let mut somebody = sim.villagers[0].clone();
+        sim.villagers.clear();
+        let at = vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
+        let on = |sim: &SimState, playing, holding| {
+            clicked_on(sim, &cfg, playing, false, holding, at, 24.0, 1.0)
+        };
+        assert_eq!(on(&sim, true, false), Clicked::Placed(path));
+        assert_eq!(on(&sim, true, true), Clicked::Put);
+        for holding in [false, true] {
+            assert_eq!(on(&sim, false, holding), Clicked::Ground, "the desktop");
+        }
+        // Somebody walking there is easier to lose than a path.
+        let v = &mut somebody;
+        (v.tile, v.next, v.progress) = (tile, None, 0);
+        v.prev_fp = v.fp(w);
+        sim.villagers.push(somebody);
+        assert!(matches!(on(&sim, true, false), Clicked::Villager(_)));
+        assert_eq!(on(&sim, true, true), Clicked::Put);
     }
 
     #[test]
@@ -1410,6 +1471,7 @@ mod tests {
         assert_eq!(parse("--look -40,12.5").unwrap().look, Some((-40.0, 12.5)));
         assert!(parse("--look").is_err());
         assert!(parse("--ledger").unwrap().ledger && !parse("--dev").unwrap().ledger);
+        assert!(parse("--shop").unwrap().shop && !parse("--dev").unwrap().shop);
         assert!(parse("--card").unwrap().card && !parse("--dev").unwrap().card);
         assert!(parse("--look 4").is_err());
         assert!(parse("--look a,b").is_err());

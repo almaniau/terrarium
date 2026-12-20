@@ -938,6 +938,27 @@ mod tests {
     }
 
     #[test]
+    fn the_daily_card_names_todays_specials() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..8 {
+            let lines = daily_card_lines(&sim, &cfg);
+            let line = lines.iter().find(|l| l.starts_with("Shop: "));
+            let line = line.unwrap_or_else(|| panic!("{lines:?}"));
+            for id in sim.specials(&cfg) {
+                assert!(line.contains(&cfg.catalog.thing(id).unwrap().name));
+            }
+            assert!(line.chars().count() <= 51, "{line}");
+            seen.insert(line.clone());
+            for _ in 0..cfg.time.ticks_per_day {
+                sim.step(&cfg);
+            }
+        }
+        assert!(seen.len() >= 8, "they change every day");
+    }
+
+    #[test]
     fn the_daily_card_tells_what_there_is_to_find() {
         let cfg = SimConfig::embedded().unwrap();
         let mut sim = SimState::new(42, &cfg).unwrap();

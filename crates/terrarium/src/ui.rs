@@ -151,6 +151,8 @@ pub enum UiAction {
     Mail,
     /// Open or close the ledger.
     Wallet,
+    /// Open or close the shop.
+    Shop,
     SkipCatchUp,
     ClaimGift,
     /// Plant Sprigs in the open hole.
@@ -254,6 +256,8 @@ pub struct Layout {
     pub mail: Rect,
     /// The wallet (L), first in the top bar.
     pub wallet: Rect,
+    /// Shop button (B), before the mail.
+    pub shop: Rect,
     /// Centered panel for catching up, a letter, or the daily card.
     pub modal: Option<Rect>,
     modal_kind: Option<Modal>,
@@ -318,6 +322,7 @@ impl Layout {
             close,
             chronicle: None,
             mail: Rect::default(),
+            shop: Rect::default(),
             wallet: Rect::new(
                 pad * 0.5,
                 pad * 0.5,
@@ -1222,6 +1227,21 @@ mod tests {
                 assert!(m.x + m.w <= right, "before the speed buttons at {screen}");
                 assert!(l.text_limit() <= m.x, "text stops before the mail button");
                 assert_eq!(l.click(center(m)), Some(UiAction::Mail));
+            }
+        }
+    }
+
+    #[test]
+    fn the_shop_button_sits_before_the_mail() {
+        for screen in [SMALL, SCREEN] {
+            for dev in [false, true] {
+                let l = Layout::new(screen, 2.0, false).with_speed_controls(dev);
+                let b = l.shop;
+                assert!(b.w >= Font::width("Shop", l.s), "room for its name");
+                assert!(b.y >= 0.0 && b.bottom() <= l.bar.h, "inside the bar");
+                assert!(b.right() < l.mail.x, "before the mail at {screen}");
+                assert!(l.text_limit() <= b.x, "text stops before it");
+                assert_eq!(l.click(b.center()), Some(UiAction::Shop));
             }
         }
     }

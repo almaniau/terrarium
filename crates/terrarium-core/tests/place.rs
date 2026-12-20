@@ -725,6 +725,38 @@ fn villagers_walk_over_paths_and_around_everything_else() {
 
 // ---------------------------------------------------------------- saves
 
+/// The ground's picture is drawn again where something changed (nothing grows
+/// through a path), and not for only looking.
+#[test]
+fn the_ground_is_drawn_again_where_something_was_placed() {
+    let (cfg, mut s) = rich(42);
+    let path = id(&cfg, "dirt_path");
+    let a = spot(&mut s, path, 0, &cfg);
+    let chunk = |s: &SimState, t: u32| {
+        let (x, y) = s.world.xy(t as usize);
+        let c = terrarium_core::world::CHUNK_SIZE;
+        s.world.chunk_revision(x / c, y / c)
+    };
+    let mut was = chunk(&s, a);
+    s.can_place(path, a, 0, None, &cfg).unwrap();
+    assert_eq!(chunk(&s, a), was, "only looking");
+    let n = s.place(path, a, 0, &cfg).unwrap();
+    assert_ne!(chunk(&s, a), was, "placed");
+    let b = spot(&mut s, path, 0, &cfg);
+    was = chunk(&s, b);
+    s.move_placed(n, b, 0, &cfg).unwrap();
+    assert_ne!(chunk(&s, b), was, "moved");
+    was = chunk(&s, a);
+    s.undo(&cfg).unwrap();
+    assert_ne!(chunk(&s, a), was, "moved back");
+    was = chunk(&s, a);
+    s.take_away(n, &cfg);
+    assert_ne!(chunk(&s, a), was, "taken away");
+    was = chunk(&s, a);
+    s.undo(&cfg).unwrap();
+    assert_ne!(chunk(&s, a), was, "put back");
+}
+
 #[test]
 fn placed_things_survive_a_save_and_the_town_goes_on_the_same() {
     let (cfg, mut s) = rich(42);

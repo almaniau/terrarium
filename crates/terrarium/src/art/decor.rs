@@ -10,7 +10,7 @@ use super::canvas::{Canvas, Rgb, hex, luma};
 use super::kit::{self, O, Species, Stage, TILE};
 
 /// Everything that can be bought or built, in the shop's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     // Always for sale.
     DirtPath,
@@ -79,6 +79,9 @@ pub const E: u8 = 1 << 1;
 pub const S: u8 = 1 << 2;
 pub const W: u8 = 1 << 3;
 
+/// The picture on a card in the shop.
+pub const CARD: (i32, i32) = (53, 48);
+
 /// A finished town project; below it are the marked-out site and two
 /// stages of building.
 pub const DONE: u8 = 3;
@@ -116,6 +119,12 @@ pub struct DecorArt {
 }
 
 impl Item {
+    /// The picture of the catalog's thing number `id`.
+    pub fn of(id: u16) -> Option<Item> {
+        let _ = id;
+        None
+    }
+
     /// Lies on the ground, under whoever walks there.
     pub fn flat(self) -> bool {
         matches!(
@@ -1087,6 +1096,13 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
     }
 }
 
+/// An item as its card in the shop shows it, on a patch of the season's
+/// grass: enough of it to see how it looks in use.
+pub fn card(item: Item, season: Season) -> Canvas {
+    let _ = (item, season);
+    Canvas::new(CARD.0, CARD.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1110,6 +1126,57 @@ mod tests {
 
     fn top(c: &Canvas) -> i32 {
         pixels(c).iter().map(|p| p.1).min().unwrap_or(c.h)
+    }
+
+    /// The shop file and the pictures say the same about every thing.
+    #[test]
+    fn everything_for_sale_has_its_picture() {
+        use terrarium_core::SimConfig;
+        use terrarium_core::catalog::Sale;
+        let cfg = SimConfig::embedded().unwrap();
+        let things = &cfg.catalog.things;
+        let shown: Vec<_> = things.iter().filter_map(|t| Item::of(t.id)).collect();
+        let want: Vec<_> = all().filter(|i| !i.project()).collect();
+        assert_eq!(shown, want, "each once, in the shop's order");
+        for t in things {
+            let item = Item::of(t.id).unwrap();
+            let name: String = format!("{item:?}").to_lowercase();
+            assert_eq!(t.key.replace('_', ""), name);
+            assert_eq!((t.flat, t.turns), (item.flat(), item.turns()), "{name}");
+            for turn in 0..t.turns {
+                let (w, h) = item.size(turn);
+                assert_eq!(t.size(turn), (w as u32, h as u32), "{name}");
+            }
+            let list: &[Item] = match t.sale {
+                Sale::Always => &ALWAYS,
+                Sale::Special => &SPECIALS,
+                Sale::Season(_) => &SEASONAL,
+            };
+            assert!(list.contains(&item), "{name}");
+        }
+        assert_eq!((Item::of(0), Item::of(24)), (None, None));
+    }
+
+    #[test]
+    fn every_card_shows_its_thing_on_the_seasons_grass() {
+        for season in SEASONS {
+            let grass = kit::palette(season).grass[1];
+            let mut seen: Vec<Canvas> = Vec::new();
+            for item in all().filter(|i| !i.project()) {
+                let c = card(item, season);
+                assert_eq!((c.w, c.h), CARD);
+                let xy = (0..c.h).flat_map(|y| (0..c.w).map(move |x| (x, y)));
+                let drawn = xy.filter(|&(x, y)| c.rgb(x, y) != grass).count();
+                assert!(drawn > 100, "{item:?} {season:?}: {drawn}");
+                for x in 0..c.w {
+                    for y in [0, c.h - 1] {
+                        assert_eq!(c.rgb(x, y), grass, "{item:?} is cut off");
+                    }
+                }
+                assert!(!seen.contains(&c), "{item:?} looks like another");
+                seen.push(c);
+            }
+        }
     }
 
     #[test]

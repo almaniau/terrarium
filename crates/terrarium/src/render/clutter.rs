@@ -468,8 +468,8 @@ fn everywhere(world: &World, paths: &[bool], town: Option<u32>, season: Season) 
 mod tests {
     use super::*;
     use crate::render::paint::stands;
-    use terrarium_core::SimConfig;
     use terrarium_core::worldgen::generate;
+    use terrarium_core::{SimConfig, SimState};
 
     fn world() -> World {
         generate(3, &SimConfig::embedded().unwrap().worldgen).unwrap()
@@ -485,6 +485,37 @@ mod tests {
             t,
             Terrain::ShallowWater | Terrain::DeepWater | Terrain::River
         )
+    }
+
+    /// Neither flowers nor saplings push through a path.
+    #[test]
+    fn nothing_grows_through_what_is_placed() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        sim.overseer.grant(50_000, &cfg.economy);
+        let camp = sim.camp.tile;
+        let (cx, cy) = sim.world.xy(camp as usize);
+        let (cx, cy) = (cx as i32, cy as i32);
+        let (a, b, c, d) = (cx - 24, cy - 24, cx + 24, cy + 24);
+        let grown = |w: &World| -> std::collections::BTreeSet<u32> {
+            let bits = scatter(w, &[], Some(camp), Season::Summer, a, b, c, d);
+            let young = stands(w, Some(camp), a, b, c, d);
+            let young = young.iter().filter(|s| s.stage == Stage::Sapling);
+            let bits = bits.iter().map(|b| b.tile);
+            bits.chain(young.map(|s| s.tile)).collect()
+        };
+        let before = grown(&sim.world);
+        let mut on = Vec::new();
+        for &t in &before {
+            if on.len() < 60 && sim.place(1, t, 0, &cfg).is_ok() {
+                on.push(t);
+            }
+        }
+        assert!(on.len() > 20, "{}", on.len());
+        let after = grown(&sim.world);
+        assert!(on.iter().all(|t| !after.contains(t)));
+        assert_eq!(after.len(), before.len() - on.len(), "the rest still grows");
     }
 
     /// A lowland grass tile with plenty of grass around: where a camp goes.

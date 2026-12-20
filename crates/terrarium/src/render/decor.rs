@@ -234,7 +234,12 @@ impl DecorSprites {
                 stage: p.stage,
                 ..Dress::new(season)
             };
-            let tall = decor::tall(p.item, dress);
+            // What is being built counts as whole, so its panel stays put.
+            let whole = Dress {
+                stage: DONE,
+                ..dress
+            };
+            let tall = decor::tall(p.item, whole);
             for beat in 0..beats {
                 let p = Piece { beat, ..*p };
                 let a = decor::bake(p.item, Dress { beat, ..dress });
@@ -311,7 +316,8 @@ impl DecorSprites {
         }
     }
 
-    /// The middle of the top of the picture of `p`, in tiles.
+    /// The middle of the top of the picture of `p`, in tiles; of a project,
+    /// where it will be once it is done.
     pub fn top(&self, p: &Piece) -> Vec2 {
         let up = self.extra.get(&p.key()).map_or(0, |e| e.tall);
         p.foot - vec2(0.0, up as f32 / TILE_PX as f32)

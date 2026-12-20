@@ -86,6 +86,9 @@ pub const CARD: (i32, i32) = (53, 48);
 /// stages of building.
 pub const DONE: u8 = 3;
 
+/// How many pictures what moves goes through before it starts over.
+pub const BEATS: u8 = 8;
+
 /// How an item is dressed where it stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dress {
@@ -95,6 +98,10 @@ pub struct Dress {
     pub joins: u8,
     /// 0 to `DONE`, for town projects.
     pub stage: u8,
+    /// Where turning sails and running water are, 0 to `BEATS` - 1.
+    pub beat: u8,
+    /// What a clock shows: the hour (0 to 11) and the minute.
+    pub time: (u8, u8),
 }
 
 impl Dress {
@@ -104,6 +111,8 @@ impl Dress {
             turn: 0,
             joins: 0,
             stage: DONE,
+            beat: 0,
+            time: (10, 10),
         }
     }
 }
@@ -1386,6 +1395,84 @@ mod tests {
             for (x, y, r) in a.lights {
                 assert!(solid(&a.canvas, x, y), "{item:?} light off its picture");
                 assert!((8..=48).contains(&r), "{item:?} light reaches {r}");
+            }
+        }
+    }
+
+    fn at_beat(item: super::Item, beat: u8) -> Canvas {
+        let d = Dress {
+            beat,
+            ..Dress::new(Season::Summer)
+        };
+        bake(item, d).canvas
+    }
+
+    #[test]
+    fn sails_turn_and_water_runs_and_nothing_else_moves() {
+        for item in all() {
+            let frames: Vec<Canvas> = (0..BEATS).map(|b| at_beat(item, b)).collect();
+            let same = |a: &Canvas, b: &Canvas| pixels(a) == pixels(b) && a.rgba() == b.rgba();
+            let moves = matches!(item, Windmill | Fountain);
+            for k in 0..frames.len() {
+                let next = &frames[(k + 1) % frames.len()];
+                assert_eq!(!same(&frames[k], next), moves, "{item:?} {k}");
+                assert_eq!((next.w, next.h), (frames[0].w, frames[0].h));
+            }
+            if item == Fountain {
+                // The stone stays put: only what is wet changes.
+                let shape = |c: &Canvas| pixels(c);
+                assert!(frames.iter().all(|f| shape(f) == shape(&frames[0])));
+            }
+        }
+        // The sails never leave the picture, and the door stays clear of them.
+        for b in 0..BEATS {
+            let c = at_beat(Windmill, b);
+            assert!(
+                pixels(&c)
+                    .iter()
+                    .all(|&(x, y)| x > 0 && y > 0 && x < c.w - 1)
+            );
+            let low = |c: &Canvas| -> Vec<(i32, i32)> {
+                pixels(c).into_iter().filter(|p| p.1 > c.h - 18).collect()
+            };
+            assert_eq!(low(&c), low(&at_beat(Windmill, 0)), "{b}");
+        }
+    }
+
+    #[test]
+    fn the_clock_tells_the_time() {
+        let at = |hour, minute| {
+            let d = Dress {
+                time: (hour, minute),
+                ..Dress::new(Season::Summer)
+            };
+            bake(ClockTower, d).canvas.rgba()
+        };
+        for a in 0..12 {
+            for b in 0..a {
+                assert!(at(3, a * 5) != at(3, b * 5), "minutes {a} {b}");
+                assert!(at(a, 0) != at(b, 0), "hours {a} {b}");
+            }
+        }
+        assert!(at(3, 10) == at(3, 12), "it moves every five minutes");
+    }
+
+    /// A card is too small for a whole tower: it shows it from the top down.
+    #[test]
+    fn a_projects_card_shows_its_top_uncut() {
+        for item in PROJECTS {
+            for season in SEASONS {
+                let c = card(item, season);
+                assert_eq!((c.w, c.h), CARD);
+                let grass = c.rgb(0, 0);
+                let edge = (0..c.h).flat_map(|y| [(0, y), (c.w - 1, y)]);
+                let mut edge = edge.chain((0..c.w).map(|x| (x, 0)));
+                assert!(
+                    edge.all(|(x, y)| c.rgb(x, y) == grass),
+                    "{item:?} is cut off"
+                );
+                let inked = (0..c.w).filter(|&x| c.rgb(x, c.h - 1) != grass).count();
+                assert_eq!(inked > 0, item != Fountain, "{item:?}");
             }
         }
     }

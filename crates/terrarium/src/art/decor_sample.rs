@@ -31,6 +31,8 @@ pub enum Scene {
     Sheet,
     /// A corner of a town with most of them in it.
     Corner,
+    /// Town projects: their page in the shop, a site, the finish, and motion.
+    Projects,
 }
 
 impl Scene {
@@ -38,6 +40,7 @@ impl Scene {
         Some(match s {
             "decor" => Scene::Sheet,
             "corner" => Scene::Corner,
+            "projects" => Scene::Projects,
             _ => return None,
         })
     }
@@ -348,6 +351,7 @@ pub fn render(scene: Scene, season: Season, light: Light) -> Canvas {
     match scene {
         Scene::Sheet => sheet(season).scaled(3),
         Scene::Corner => corner(season, light),
+        Scene::Projects => Canvas::new(1, 1),
     }
 }
 
@@ -383,7 +387,7 @@ mod tests {
 
     #[test]
     fn every_scene_draws_and_night_is_darker_but_lit() {
-        for name in ["decor", "corner"] {
+        for name in ["decor", "corner", "projects"] {
             let scene = Scene::parse(name).unwrap();
             let c = render(scene, Season::Winter, Light::Day);
             assert!(c.w > 1000 && c.h > 600, "{name}");

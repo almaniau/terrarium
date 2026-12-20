@@ -417,3 +417,12 @@ Land nobody has seen lies under a bank of fog (`render/fog.rs`).
 - **Without the shader** the same fog is drawn plain: one tone, soft edge.
 
 ![Fog: a fresh save and the same save 25 days on, then close to the edge by day and at night](fog.png)
+
+## The sprig (overseer O1)
+
+![The wallet, prices, and ledger](sprigs.png)
+
+The currency's mark is a drawn sprig, 7 by 7 font pixels so it stands level
+with the text beside it: light leaves lit from the top left, a darker shaded
+side, and a brown stem. It stands before every amount on the HUD (the wallet
+and the powers' prices); sentences spell the name out.

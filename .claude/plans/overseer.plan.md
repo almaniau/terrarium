@@ -2,7 +2,9 @@
 
 **Source**: user request (`/ecc:plan`, 2026-12-11), free-form.
 **Complexity**: Large (7 milestones, O0 to O6).
-**Status**: awaiting approval. No code until approved.
+**Status**: approved. O1 built (`.claude/tdd/overseer-o1.tdd.md`); each later
+step needs its own yes. O1 landed as save v11, not v9: cuts and islands took
+v9 and v10 first.
 
 ## Summary
 

@@ -1,5 +1,6 @@
 pub mod chunks;
 pub mod clutter;
+pub mod critters;
 pub mod decor;
 pub mod entities;
 pub mod finds;

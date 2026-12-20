@@ -84,6 +84,8 @@ pub enum View {
     Side,
 }
 
+/// Every view. The game takes it up in V2; until then only the tests do.
+#[cfg(test)]
 pub const VIEWS: [View; 3] = [View::Front, View::Back, View::Side];
 
 impl View {

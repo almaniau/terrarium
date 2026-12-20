@@ -112,7 +112,8 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
                   picks the moment and --light day|gold|night the light
   --scene NAME    which art sample: cottage (default) or world (the cozy world kit;
                   --season spring|summer|autumn|winter, S cycles it in the preview)
-  --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
+  --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit;
+                  --hour H pretends the local time is H o'clock (0 to 23)
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
   --look X,Y      start looking X tiles east and Y tiles south of the camp
   --ledger        start with the ledger of Sprigs open
@@ -155,6 +156,8 @@ struct Args {
     art_shot: Option<PathBuf>,
     /// Save a frame of the running game to this PNG, then quit.
     shot: Option<PathBuf>,
+    /// `--hour H`: pretend the local time is H o'clock, for a `--shot`.
+    hour: Option<u32>,
     /// `--zoom PX`: start zoom in screen pixels per tile.
     zoom: Option<f32>,
     /// `--look X,Y`: where to look first, in tiles from the camp.
@@ -242,6 +245,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.export_bakes = Some((dir.into(), rows));
             }
             "--shot" => a.shot = Some(it.next().ok_or("--shot needs a path")?.into()),
+            "--hour" => {
+                let v = it.next().ok_or("--hour needs an hour from 0 to 23")?;
+                let h = v.parse::<u32>().ok().filter(|h| *h < 24);
+                a.hour = Some(h.ok_or_else(|| format!("bad hour: {v} (0 to 23)"))?);
+            }
             "--at" => {
                 let v = it.next().ok_or("--at needs a number of seconds")?;
                 let t = v.parse::<f32>().ok().filter(|t| t.is_finite() && *t >= 0.0);
@@ -295,6 +303,9 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         if pending.is_none() {
             pending = it.next();
         }
+    }
+    if a.hour.is_some() && a.shot.is_none() {
+        return Err("--hour only works with --shot".into());
     }
     Ok(a)
 }
@@ -568,6 +579,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let save_path = args.save.clone().unwrap_or_else(default_save_path);
     let (mut sim, first_notice) = load_or_create(&args, &cfg, &save_path);
     sim.set_utc_offset(local_utc_offset());
+    // A picture at another hour: --hour only comes with --shot. Should an
+    // autosave catch the moved clock, the next start sets it right above.
+    let shift = args.hour.map_or(0, |h| {
+        let now = sim.calendar(&cfg).minute_of_day as i32;
+        (h as i32 * 60 - now) * 60
+    });
+    sim.set_utc_offset(local_utc_offset() + shift);
     let mut last_offset_check = Instant::now();
     let keep_up_gap = KEEP_UP_GAP_SECONDS * cfg.time.ticks_per_hour() / 3600;
     // Message and the time it disappears.
@@ -729,7 +747,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
         };
         if last_offset_check.elapsed() >= OFFSET_CHECK_EVERY {
-            let offset = local_utc_offset();
+            let offset = local_utc_offset() + shift;
             if offset != sim.clock.utc_offset_s {
                 sim.set_utc_offset(offset);
             }

@@ -1678,4 +1678,35 @@ mod tests {
         assert_eq!(note, "Taking one away pays it all back");
         assert!(note.len() <= 36);
     }
+
+    /// Clicking Pay 50 again and again never hits anything else.
+    #[test]
+    fn the_pay_buttons_stay_under_the_mouse() {
+        let (cfg, mut sim) = town();
+        sim.overseer.grant(20_000, &cfg.economy);
+        let mut shop = Shop::default();
+        for key in ["fountain", "pavilion", "windmill", "clock_tower"] {
+            let n = start(&mut shop, &mut sim, &cfg, key);
+            for (screen, s) in WINDOWS {
+                let l = Layout::new(screen, s, false);
+                let at = screen * 0.5;
+                let bubble = |sim: &SimState| {
+                    let p = sim.overseer.placed.last().unwrap();
+                    Bubble::new(talk(p, false, sim, &cfg), (at, at), &l, screen)
+                };
+                let mut sim = sim.clone();
+                let mouse = bubble(&sim).buttons[0].rect.center();
+                while sim.under_way(&cfg).is_some() {
+                    assert_eq!(
+                        bubble(&sim).press(mouse),
+                        Some(Press::Pay(50)),
+                        "{key} {screen}"
+                    );
+                    sim.pay_towards(n, 50, &cfg).unwrap();
+                }
+            }
+            let rest = *pays(&sim, &cfg).last().unwrap();
+            shop.press(Press::Pay(rest), &mut sim, &cfg);
+        }
+    }
 }

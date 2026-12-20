@@ -473,6 +473,24 @@ mod tests {
         assert!((1.75..3.0).contains(&lamp), "{lamp}");
     }
 
+    /// A project's panel stays where it is while the building grows.
+    #[test]
+    fn the_top_of_a_project_is_where_it_will_be_when_it_is_done() {
+        let mut d = DecorSprites::default();
+        for item in decor::PROJECTS {
+            let tops = (0..=DONE).map(|stage| {
+                let p = Piece {
+                    stage,
+                    ..Piece::new(1, item, 4050, 0, 100)
+                };
+                d.prepare(Season::Summer, &[p], &[]);
+                d.top(&p)
+            });
+            let tops: Vec<Vec2> = tops.collect();
+            assert!(tops.iter().all(|&t| t == tops[3]), "{item:?} {tops:?}");
+        }
+    }
+
     /// Tiles of a path side by side meet on the same pixel at every zoom:
     /// no line of ground shows between them.
     #[test]

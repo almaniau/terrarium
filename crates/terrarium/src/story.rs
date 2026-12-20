@@ -6,6 +6,7 @@ use terrarium_core::away::{Letter, LetterBody};
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::neighbors::RequestKind;
+use terrarium_core::overseer::SOURCES;
 use terrarium_core::settlement::Settlement;
 use terrarium_core::terrain::Terrain;
 use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
@@ -301,9 +302,38 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
     lines
 }
 
-/// STUB.
-pub fn ledger_lines(_sim: &SimState, _cfg: &SimConfig) -> Vec<String> {
-    Vec::new()
+/// The ledger: what is in the wallet, what each part of village life has
+/// earned today, and what it earned on the last day that was paid.
+pub fn ledger_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
+    let name = &cfg.economy.name;
+    let (today, last) = (sim.earned_today(cfg), sim.overseer.last_payday());
+    let paid_before = last.total() > 0;
+    let row = |label: &str, now: &str, then: &str| format!("{label:<20}{now:>10}{then:>14}");
+    let amounts = |label: &str, now: u32, then: u32| {
+        let then = if paid_before {
+            then.to_string()
+        } else {
+            "-".into()
+        };
+        row(label, &now.to_string(), &then)
+    };
+    let mut lines = vec![
+        format!("{} {name}", sim.overseer.sprigs()),
+        row("", "Today", "Last payday"),
+    ];
+    lines.extend(
+        SOURCES
+            .iter()
+            .map(|&s| amounts(s.name(), today.amount(s), last.amount(s))),
+    );
+    lines.push(amounts("Total", today.total(), last.total()));
+    lines.push(String::new());
+    lines.push(format!(
+        "Paid when the day turns at {}.",
+        time_label(cfg.time.rollover_hour * 60)
+    ));
+    lines.push("The morning gift is paid when you claim it.".into());
+    lines
 }
 
 /// Letter text wraps at this many characters (the centered panel fits 56).
@@ -916,7 +946,7 @@ mod tests {
         assert_eq!(row(&lines, "Harvests"), ["0", "-"]);
         assert_eq!(row(&lines, "Morning gift"), ["40", "-"]);
         assert_eq!(
-            row(&lines, "Together"),
+            row(&lines, "Total"),
             [(village + 40).to_string(), "-".into()]
         );
         assert!(
@@ -930,7 +960,7 @@ mod tests {
         let lines = ledger_lines(&sim, &cfg);
         assert_eq!(lines[0], format!("{} Sprigs", sim.overseer.sprigs()));
         assert_eq!(row(&lines, "Morning gift"), ["0", "40"]);
-        let both = row(&lines, "Together");
+        let both = row(&lines, "Total");
         assert_eq!(both[1], sim.overseer.last_payday().total().to_string());
         assert!(both[0].parse::<u32>().unwrap() > 0);
         for l in &lines {

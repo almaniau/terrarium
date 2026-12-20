@@ -1,4 +1,4 @@
-//! Top bar (population, influence, settlement, date, stockpile, mail, speed
+//! Top bar (the wallet, population, settlement, date, stockpile, mail, speed
 //! buttons), the power bar along the bottom, the villager and building
 //! inspect panel, the chronicle, the rename box, and the centered panel for
 //! catching up, letters, and the daily card. Layout is computed from
@@ -37,6 +37,10 @@ pub const POWER_KEYS: [&str; 5] = ["4", "5", "6", "7", "8"];
 const POWER_CHARS: f32 = 8.0;
 /// The mail button is sized for its widest label.
 const MAIL_WIDEST: &str = "Mail 99";
+/// The wallet is sized for the most it can hold.
+const WALLET_WIDEST: &str = "99999";
+/// Between the sprig and its amount, in font pixels.
+const SPRIG_GAP: f32 = 3.0;
 /// Widest centered panel line, in characters, when the screen allows.
 const MODAL_CHARS: f32 = 56.0;
 
@@ -77,16 +81,49 @@ pub fn status_text(villagers: usize) -> String {
     format!("Pop {villagers}")
 }
 
-/// STUB.
-pub fn hint_text(kind: PowerKind, _cfg: &SimConfig) -> String {
-    power_hint(kind).into()
+/// A power's name, how to use it, and its price.
+pub fn hint_text(kind: PowerKind, cfg: &SimConfig) -> String {
+    format!(
+        "{}: {} ({} {})",
+        kind.name(),
+        power_hint(kind),
+        cfg.powers.cost(kind),
+        cfg.economy.name
+    )
 }
 
-/// STUB: the sprig, drawn with the currency's amounts.
-const SPRIG: [&str; 7] = ["......."; 7];
+/// The sprig drawn beside amounts, one font pixel a cell: `l` leaf, `d` the
+/// leaf's shaded side, `s` stem.
+#[rustfmt::skip]
+const SPRIG: [&str; 7] = [
+    "....ll.",
+    "ll.lld.",
+    "lldsd..",
+    ".dds.ll",
+    "...slld",
+    "...sdd.",
+    "..s....",
+];
+/// Cells across and down the sprig.
+const SPRIG_SIZE: f32 = 7.0;
 
-fn sprig_color(_: char) -> Option<Color> {
-    None
+fn sprig_color(cell: char) -> Option<Color> {
+    match cell {
+        'l' => Some(Color::new(0.62, 0.86, 0.42, 1.0)),
+        'd' => Some(Color::new(0.36, 0.64, 0.32, 1.0)),
+        's' => Some(Color::new(0.66, 0.52, 0.34, 1.0)),
+        _ => None,
+    }
+}
+
+fn draw_sprig(x: f32, y: f32, s: f32) {
+    for (row, cells) in SPRIG.iter().enumerate() {
+        for (col, cell) in cells.chars().enumerate() {
+            if let Some(c) = sprig_color(cell) {
+                draw_rectangle(x + col as f32 * s, y + row as f32 * s, s, s, c);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +164,7 @@ impl Modal {
                 ("Newer", UiAction::NewerLetter),
                 ("Close", UiAction::CloseModal),
             ],
-            Modal::Ledger => &[],
+            Modal::Ledger => &[("Close", UiAction::CloseModal)],
             Modal::Card => &[
                 ("Claim gift", UiAction::ClaimGift),
                 ("Later", UiAction::CloseModal),
@@ -258,7 +295,12 @@ impl Layout {
             close,
             chronicle: None,
             mail: Rect::default(),
-            wallet: Rect::default(),
+            wallet: Rect::new(
+                pad * 0.5,
+                pad * 0.5,
+                (SPRIG_SIZE + SPRIG_GAP) * s + Font::width(WALLET_WIDEST, s) + 2.0 * pad,
+                bar_h - pad,
+            ),
             modal: None,
             modal_kind: None,
             modal_buttons: [Rect::default(); 3],
@@ -395,9 +437,9 @@ impl Layout {
         self
     }
 
-    /// STUB.
+    /// Left edge for top bar text (after the wallet).
     pub fn text_start(&self) -> f32 {
-        self.pad
+        self.wallet.x + self.wallet.w + 2.0 * self.pad
     }
 
     /// Right edge for top bar text (the mail button starts after it).
@@ -426,6 +468,9 @@ impl Layout {
         }
         if self.mail.contains(p) {
             return Some(UiAction::Mail);
+        }
+        if self.wallet.contains(p) {
+            return Some(UiAction::Wallet);
         }
         if let Some(k) = self.power_at(p) {
             return Some(UiAction::Power(k));
@@ -491,7 +536,7 @@ impl Ui {
         let housed = sim.villagers.iter().filter(|v| v.home.is_some()).count();
         let limit = l.text_limit();
         let gap = 3.0 * ADVANCE * s;
-        let mut x = pad;
+        let mut x = l.text_start();
         for seg in 0..4 {
             self.text.clear();
             let _ = match seg {
@@ -517,7 +562,8 @@ impl Ui {
             if x + w > limit {
                 break;
             }
-            font.draw(&self.text, x, pad, s, TEXT);
+            // Level with the text in the wallet and the buttons.
+            font.draw(&self.text, x, (l.bar.h - 7.0 * s) * 0.5, s, TEXT);
             x += w + gap;
         }
 
@@ -553,6 +599,21 @@ impl Ui {
         }
         let tc = if unread > 0 { BLACK } else { TEXT };
         font.draw(&self.text, m.x + pad, m.y + (m.h - 7.0 * s) * 0.5, s, tc);
+
+        let w = l.wallet;
+        draw_rectangle(w.x, w.y, w.w, w.h, BUTTON_BG);
+        let y = w.y + (w.h - 7.0 * s) * 0.5;
+        draw_sprig(w.x + pad, y, s);
+        self.text.clear();
+        let _ = write!(self.text, "{}", sim.overseer.sprigs());
+        let tx = w.x + pad + (SPRIG_SIZE + SPRIG_GAP) * s;
+        font.draw(&self.text, tx, y, s, TEXT);
+        if l.modal.is_none() && w.contains(st.mouse) {
+            let tip = format!("{}: see what the village earned (L)", cfg.economy.name);
+            let (tw, ty) = (Font::width(&tip, s) + 2.0 * pad, l.bar.h + pad * 0.5);
+            draw_rectangle(w.x, ty, tw, LINE * s + pad, PANEL_BG);
+            font.draw(&tip, w.x + pad, ty + pad * 0.5, s, TEXT);
+        }
 
         self.draw_powers(l, font, sim, cfg, st);
 
@@ -610,13 +671,12 @@ impl Ui {
             } else {
                 let _ = write!(self.text, "{cost}");
             }
-            font.draw(
-                &self.text,
-                b.x + pad,
-                b.y + pad + LINE * s,
-                s,
-                if on { BLACK } else { DIM },
-            );
+            let (mut tx, ty) = (b.x + pad, b.y + pad + LINE * s);
+            if wait == 0 {
+                draw_sprig(tx, ty, s);
+                tx += (SPRIG_SIZE + SPRIG_GAP) * s;
+            }
+            font.draw(&self.text, tx, ty, s, if on { BLACK } else { DIM });
         }
 
         // Usage hint for the hovered power, else the armed one.
@@ -624,14 +684,7 @@ impl Ui {
             return;
         };
         self.text.clear();
-        let _ = write!(
-            self.text,
-            "{}: {} ({} {})",
-            kind.name(),
-            power_hint(kind),
-            cfg.powers.cost(kind),
-            cfg.economy.name
-        );
+        self.text.push_str(&hint_text(kind, cfg));
         if st.armed == Some(kind) {
             self.text.push_str(". Right-click or Esc to stop");
         }

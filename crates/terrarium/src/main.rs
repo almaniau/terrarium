@@ -111,14 +111,15 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
   --look X,Y      start looking X tiles east and Y tiles south of the camp
+  --ledger        start with the ledger of Sprigs open
   --atlas PATH    write every sprite on one labeled sheet to a PNG and exit;
                   --scale K sets image pixels per art pixel (1 to 16; default 4)
   --export-bakes DIR FAMILY...
                   write families' baked frames (hut, pine, ...) for scripts/import-art
 controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to center,
           click a villager to inspect, F to follow them, Esc to close,
-          C chronicle, M mail, N rename, F3 debug overlay (with --dev: Space to
-          pause, 1/2/3 for 1x/2x/4x speed)
+          C chronicle, M mail, L ledger of Sprigs, N rename, F3 debug overlay
+          (with --dev: Space to pause, 1/2/3 for 1x/2x/4x speed)
 desktop:  Ctrl+Alt+T (set in settings.ron) or the tray icon brings the world
           forward full screen to play; Ctrl+Alt+T or Esc sends it back to the
           desktop; quit from the tray menu
@@ -147,6 +148,8 @@ struct Args {
     zoom: Option<f32>,
     /// `--look X,Y`: where to look first, in tiles from the camp.
     look: Option<(f32, f32)>,
+    /// `--ledger`: start with the ledger open.
+    ledger: bool,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
     /// `--scene cottage|world`: which style sample.
@@ -232,6 +235,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 let z = v.parse::<f32>().ok().filter(|z| z.is_finite() && *z > 0.0);
                 a.zoom = Some(z.ok_or_else(|| format!("bad zoom: {v}"))?);
             }
+            "--ledger" => a.ledger = true,
             "--look" => {
                 let v = it.next().ok_or("--look needs X,Y in tiles from the camp")?;
                 let at = v
@@ -403,12 +407,14 @@ fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2, bottom: f32) {
 }
 
 /// What the centered panel shows, its lines, and the catch-up progress.
-/// Catching up comes first, then an open letter, then the daily card.
+/// Catching up comes first, then an open letter or the ledger, then the daily
+/// card.
 fn modal_view(
     sim: &SimState,
     cfg: &SimConfig,
     catch_up: Option<&CatchUp>,
     letter: Option<usize>,
+    ledger: bool,
     card_put_off: Option<i64>,
     naming: bool,
 ) -> (Option<Modal>, Vec<String>, Option<f32>) {
@@ -427,6 +433,9 @@ fn modal_view(
         let mut lines = vec![format!("Letter {} of {n}", i + 1)];
         lines.extend(story::letter_lines(l, &sim.clock, &cfg.time));
         return (Some(Modal::Letter), lines, None);
+    }
+    if ledger {
+        return (Some(Modal::Ledger), story::ledger_lines(sim, cfg), None);
     }
     if !naming && card_due(sim.gift_ready(cfg), sim.calendar(cfg).day, card_put_off) {
         return (Some(Modal::Card), story::daily_card_lines(sim, cfg), None);
@@ -545,6 +554,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut catch_up: Option<CatchUp> = None;
     // The open letter (index into the mailbox, oldest first).
     let mut letter: Option<usize> = None;
+    let mut ledger_open = args.ledger;
     // The game day the player put the daily card off.
     // A review frame shows the world: the day's card counts as put off.
     let mut card_put_off: Option<i64> = args.shot.as_ref().map(|_| sim.calendar(&cfg).day);
@@ -689,6 +699,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &cfg,
                 catch_up.as_ref(),
                 letter,
+                ledger_open,
                 card_put_off,
                 naming.is_some(),
             );
@@ -732,8 +743,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 if is_key_pressed(KeyCode::M) {
                     ui_action = Some(UiAction::Mail);
                 }
+                if is_key_pressed(KeyCode::L) {
+                    ui_action = Some(UiAction::Wallet);
+                }
                 if is_key_pressed(KeyCode::Escape) {
-                    if matches!(modal, Some(Modal::Letter | Modal::Card)) {
+                    if matches!(modal, Some(Modal::Letter | Modal::Ledger | Modal::Card)) {
                         ui_action = Some(UiAction::CloseModal);
                     } else if targeting.armed().is_some() {
                         targeting.cancel();
@@ -824,7 +838,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         }
                     }
                 }
-                Some(UiAction::Mail) if catch_up.is_some() => {}
+                Some(UiAction::Mail | UiAction::Wallet) if catch_up.is_some() => {}
+                Some(UiAction::Wallet) => {
+                    ledger_open = !ledger_open;
+                    letter = None;
+                }
                 Some(UiAction::Mail) => {
                     if letter.is_some() {
                         letter = None;
@@ -832,6 +850,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         notice = Some(("No letters yet".into(), get_time() + OUTCOME_SECONDS));
                     } else {
                         letter = open_newest(&mut sim);
+                        ledger_open = false;
                     }
                 }
                 Some(UiAction::SkipCatchUp) => {
@@ -853,14 +872,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         letter = Some(i);
                     }
                 }
-                Some(UiAction::CloseModal) => {
-                    if modal == Some(Modal::Letter) {
-                        letter = None;
-                    } else {
-                        card_put_off = Some(sim.calendar(&cfg).day);
-                    }
-                }
-                Some(UiAction::Wallet | UiAction::Nothing) | None => {}
+                Some(UiAction::CloseModal) => match modal {
+                    Some(Modal::Letter) => letter = None,
+                    Some(Modal::Ledger) => ledger_open = false,
+                    _ => card_put_off = Some(sim.calendar(&cfg).day),
+                },
+                Some(UiAction::Nothing) | None => {}
             }
 
             controller.no_double_click = targeting.armed().is_some();
@@ -1009,6 +1026,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &cfg,
                 catch_up.as_ref(),
                 letter,
+                ledger_open,
                 card_put_off,
                 naming.is_some(),
             );
@@ -1248,6 +1266,7 @@ mod tests {
         assert!(parse("--zoom -2").is_err());
         assert_eq!(parse("--look -40,12.5").unwrap().look, Some((-40.0, 12.5)));
         assert!(parse("--look").is_err());
+        assert!(parse("--ledger").unwrap().ledger && !parse("--dev").unwrap().ledger);
         assert!(parse("--look 4").is_err());
         assert!(parse("--look a,b").is_err());
     }

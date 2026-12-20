@@ -10,6 +10,7 @@ use terrarium_core::time::Season;
 use super::book::{self, Pose};
 use super::buildings;
 use super::canvas::{Canvas, Rgb, hex};
+use super::critter_sample;
 use super::decor::{
     self, ALWAYS, DONE, DecorArt, Dress, E, Item, N, PROJECTS, S, SEASONAL, SPECIALS, W,
 };
@@ -33,6 +34,10 @@ pub enum Scene {
     Corner,
     /// Town projects: their page in the shop, a site, the finish, and motion.
     Projects,
+    /// Every small animal, with its poses.
+    Critters,
+    /// A shore with all of them about.
+    Shore,
 }
 
 impl Scene {
@@ -41,6 +46,8 @@ impl Scene {
             "decor" => Scene::Sheet,
             "corner" => Scene::Corner,
             "projects" => Scene::Projects,
+            "critters" => Scene::Critters,
+            "shore" => Scene::Shore,
             _ => return None,
         })
     }
@@ -65,7 +72,7 @@ fn label(item: Item) -> (String, u32) {
     }
 }
 
-fn text(c: &mut Canvas, x: i32, y: i32, s: &str, col: Rgb) {
+pub fn text(c: &mut Canvas, x: i32, y: i32, s: &str, col: Rgb) {
     for (i, ch) in s.chars().enumerate() {
         for (row, bits) in glyph(ch).into_iter().enumerate() {
             for k in 0..5 {
@@ -437,16 +444,18 @@ fn projects(season: Season) -> Canvas {
     c
 }
 
-pub fn render(scene: Scene, season: Season, light: Light) -> Canvas {
+pub fn render(scene: Scene, season: Season, light: Light, t: f32) -> Canvas {
     match scene {
         Scene::Sheet => sheet(season).scaled(3),
         Scene::Corner => corner(season, light),
         Scene::Projects => projects(season).scaled(ZOOM),
+        Scene::Critters => critter_sample::sheet(season),
+        Scene::Shore => critter_sample::shore(season, light, t),
     }
 }
 
-pub fn shot(path: &Path, scene: Scene, season: Season, light: Light) -> Result<(), String> {
-    preview::save_png(path, &render(scene, season, light))
+pub fn shot(path: &Path, scene: Scene, season: Season, light: Light, t: f32) -> Result<(), String> {
+    preview::save_png(path, &render(scene, season, light, t))
 }
 
 #[cfg(test)]
@@ -477,9 +486,9 @@ mod tests {
 
     #[test]
     fn every_scene_draws_and_night_is_darker_but_lit() {
-        for name in ["decor", "corner", "projects"] {
+        for name in ["decor", "corner", "projects", "critters", "shore"] {
             let scene = Scene::parse(name).unwrap();
-            let c = render(scene, Season::Winter, Light::Day);
+            let c = render(scene, Season::Winter, Light::Day, 2.0);
             assert!(c.w > 1000 && c.h > 600, "{name}");
         }
         assert_eq!(Scene::parse("cottage"), None);

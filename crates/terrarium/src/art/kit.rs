@@ -1199,15 +1199,18 @@ pub enum Critter {
     Fish,
     Dragonfly,
     Firefly,
+    Crab,
+    Owl,
 }
 
-#[cfg(test)]
-pub const CRITTERS: [Critter; 5] = [
+pub const CRITTERS: [Critter; 7] = [
     Critter::Butterfly,
     Critter::Bird,
     Critter::Fish,
     Critter::Dragonfly,
     Critter::Firefly,
+    Critter::Crab,
+    Critter::Owl,
 ];
 
 /// Whether a critter is out in this season and light.
@@ -1218,6 +1221,8 @@ pub fn critter_awake(c: Critter, season: Season, light: Light) -> bool {
         Critter::Butterfly | Critter::Dragonfly => warm && !night,
         Critter::Bird => !night,
         Critter::Fish => true,
+        Critter::Crab => season != Season::Winter && !night,
+        Critter::Owl => night,
         Critter::Firefly => season == Season::Summer && night,
     }
 }
@@ -1244,6 +1249,9 @@ pub fn critter_pos(c: Critter, home: (f32, f32), seed: u32, t: f32) -> (f32, f32
             8.0 * (0.7 * t + q).sin().powi(3) - 6.0,
         ),
         Critter::Firefly => (14.0 * (0.5 * t + p).sin(), 8.0 * (0.7 * t + q).sin() - 4.0),
+        // Sideways, with rests at both ends.
+        Critter::Crab => (12.0 * (1.6 * (0.5 * t + p).sin()).clamp(-1.0, 1.0), 0.0),
+        Critter::Owl => (0.0, 0.0),
     };
     (home.0 + dx, home.1 + dy)
 }
@@ -1881,6 +1889,11 @@ mod tests {
         assert!(!critter_awake(Bird, Season::Summer, Light::Night));
         assert!(critter_awake(Fish, Season::Winter, Light::Night));
         assert!(!critter_awake(Dragonfly, Season::Autumn, Light::Day));
+        assert!(critter_awake(Crab, Season::Autumn, Light::Day));
+        assert!(!critter_awake(Crab, Season::Winter, Light::Day));
+        assert!(!critter_awake(Crab, Season::Summer, Light::Night));
+        assert!(critter_awake(Owl, Season::Winter, Light::Night));
+        assert!(!critter_awake(Owl, Season::Summer, Light::Day));
     }
 
     #[test]

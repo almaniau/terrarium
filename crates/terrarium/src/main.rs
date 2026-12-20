@@ -112,7 +112,8 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
                   picks the moment and --light day|gold|night the light
   --scene NAME    which art sample: cottage (default) or world (the cozy world kit;
                   --season spring|summer|autumn|winter, S cycles it in the preview)
-  --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit
+  --shot PATH     save a frame of the game to a PNG after --at SECONDS (default 3), then quit;
+                  --hour H pretends the local time is H o'clock (0 to 23)
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
   --look X,Y      start looking X tiles east and Y tiles south of the camp
   --ledger        start with the ledger of Sprigs open
@@ -155,6 +156,8 @@ struct Args {
     art_shot: Option<PathBuf>,
     /// Save a frame of the running game to this PNG, then quit.
     shot: Option<PathBuf>,
+    /// `--hour H`: pretend the local time is H o'clock, for a `--shot`.
+    hour: Option<u32>,
     /// `--zoom PX`: start zoom in screen pixels per tile.
     zoom: Option<f32>,
     /// `--look X,Y`: where to look first, in tiles from the camp.
@@ -242,6 +245,11 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.export_bakes = Some((dir.into(), rows));
             }
             "--shot" => a.shot = Some(it.next().ok_or("--shot needs a path")?.into()),
+            "--hour" => {
+                let v = it.next().ok_or("--hour needs an hour from 0 to 23")?;
+                let h = v.parse::<u32>().ok().filter(|h| *h < 24);
+                a.hour = Some(h.ok_or_else(|| format!("bad hour: {v} (0 to 23)"))?);
+            }
             "--at" => {
                 let v = it.next().ok_or("--at needs a number of seconds")?;
                 let t = v.parse::<f32>().ok().filter(|t| t.is_finite() && *t >= 0.0);
@@ -295,6 +303,9 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         if pending.is_none() {
             pending = it.next();
         }
+    }
+    if a.hour.is_some() && a.shot.is_none() {
+        return Err("--hour only works with --shot".into());
     }
     Ok(a)
 }
@@ -568,6 +579,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let save_path = args.save.clone().unwrap_or_else(default_save_path);
     let (mut sim, first_notice) = load_or_create(&args, &cfg, &save_path);
     sim.set_utc_offset(local_utc_offset());
+    // A picture at another hour: --hour only comes with --shot. Should an
+    // autosave catch the moved clock, the next start sets it right above.
+    let shift = args.hour.map_or(0, |h| {
+        let now = sim.calendar(&cfg).minute_of_day as i32;
+        (h as i32 * 60 - now) * 60
+    });
+    sim.set_utc_offset(local_utc_offset() + shift);
     let mut last_offset_check = Instant::now();
     let keep_up_gap = KEEP_UP_GAP_SECONDS * cfg.time.ticks_per_hour() / 3600;
     // Message and the time it disappears.
@@ -621,6 +639,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut tree_sprites = render::trees::TreeSprites::new();
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
     let mut find_sprites = finds::FindSprites::default();
+    let mut critters = render::critters::Critters::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
     let mut clock = SimClock::new(Instant::now(), MAX_TICKS_PER_FRAME);
@@ -728,7 +747,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
         };
         if last_offset_check.elapsed() >= OFFSET_CHECK_EVERY {
-            let offset = local_utc_offset();
+            let offset = local_utc_offset() + shift;
             if offset != sim.clock.utc_offset_s {
                 sim.set_utc_offset(offset);
             }
@@ -1192,6 +1211,26 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.draw(&view, screen);
             let t = get_time();
             let marks_found = finds::marks(&sim, &cfg);
+            if render::critters::presence(view.scale) > 0.0 {
+                let d = cal.date;
+                let scene = render::critters::Scene {
+                    world: &sim.world,
+                    camp: sim.camp.tile,
+                    paths: &worn.on,
+                    season: cal.season,
+                    day: terrarium_core::time::days_from_civil(d.year, d.month, d.day),
+                    minute: cal.minute_of_day,
+                };
+                let feet = vec2(0.0, render::folk::FEET);
+                let people = sim.villagers.iter().filter(|v| !v.sleeping);
+                let people = people.map(|v| entities::villager_pos(v, ww, alpha) + feet);
+                let seen = view.visible_world(screen);
+                critters.prepare(cal.season);
+                critters.update(&scene, seen, people, t, get_frame_time());
+                critters.draw_water(&view, screen);
+            } else {
+                critters.clear();
+            }
             // Close up, tufts, reeds, and flowers sway as sprites.
             if render::lod::chunk_level(view.scale) == render::lod::Level::Full
                 && render::lod::tier(view.scale) != render::lod::Tier::Far
@@ -1243,7 +1282,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 cal.season,
                 &marks_found,
                 (&decor_sprites, &placed),
+                &critters,
             );
+            critters.draw_air(&view, screen);
             // Over everything on the ground, and under the night.
             fog.update(&sim.world, get_frame_time());
             fog.draw(&view, screen, t);
@@ -1259,6 +1300,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     Color::new(0.04, 0.06, 0.18, darkness * NIGHT_ALPHA),
                 );
                 entities::draw_lights(&sim, &view, screen, darkness, (&decor_sprites, &placed));
+                critters.draw_lights(&view, screen, t);
             }
             let marks = diorama::news_marks(sim.mailbox.unread(), sim.gift_ready(&cfg));
             entities::draw_news(&sim, &marks, &view, screen, t);
@@ -1433,7 +1475,7 @@ fn main() -> ExitCode {
     if let Some(path) = &args.art_shot {
         let at = args.art_at.unwrap_or(2.0);
         let written = if let Some(scene) = args.decor_scene {
-            art::decor_sample::shot(path, scene, season, light)
+            art::decor_sample::shot(path, scene, season, light, at)
         } else if world {
             art::world_sample::shot(path, at, light, season, 3)
         } else {
@@ -1648,6 +1690,18 @@ mod tests {
         assert_eq!(a.art_at, Some(4.0));
         assert_eq!(parse("").unwrap().shot, None);
         assert!(parse("--shot").is_err());
+    }
+
+    /// Night pictures by day: only for a picture, so no real save changes.
+    #[test]
+    fn hour_flag_is_for_pictures_only() {
+        assert_eq!(parse("--shot w.png --hour 22").unwrap().hour, Some(22));
+        assert_eq!(parse("--hour 0 --shot w.png").unwrap().hour, Some(0));
+        assert_eq!(parse("--shot w.png").unwrap().hour, None);
+        assert!(parse("--hour 22").is_err(), "not without --shot");
+        assert!(parse("--shot w.png --hour 24").is_err());
+        assert!(parse("--shot w.png --hour dusk").is_err());
+        assert!(parse("--shot w.png --hour").is_err());
     }
 
     #[test]

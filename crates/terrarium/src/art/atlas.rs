@@ -15,7 +15,8 @@ use super::assets::{self, Assets};
 use super::book::{self, BODY_ROWS, HEAD_ROWS, HEIGHT, WIDTH};
 use super::buildings::{self, PILE_LEVELS};
 use super::canvas::{Canvas, Rgb, hex};
-use super::kit::{SPECIES, STAGES, Stage, TREE_LOOKS, WOOD_SPECIES};
+use super::critters::{self, Pose};
+use super::kit::{CRITTERS, Critter, SPECIES, STAGES, Stage, TREE_LOOKS, WOOD_SPECIES};
 use super::preview::save_png;
 use super::props;
 use super::sprite::Grid;
@@ -103,6 +104,16 @@ pub fn entries() -> Vec<Entry> {
 /// Every sprite as baked in code, before any hand-drawn asset.
 pub fn bakes() -> Vec<Entry> {
     catalog(&Assets::none())
+}
+
+/// A critter's cell: its coloring, counted from 1, and its pose.
+pub fn critter_label(look: u8, pose: Pose) -> String {
+    format!("{} {}", look + 1, lower(pose))
+}
+
+/// A critter stands just under its picture; the sheet marks its last row.
+fn on_canvas(a: &critters::CritterArt) -> (i32, i32) {
+    (a.foot.0, a.foot.1.min(a.canvas.h - 1))
 }
 
 fn one(c: Canvas) -> Vec<(&'static str, Canvas)> {
@@ -226,6 +237,28 @@ fn catalog(art: &Assets) -> Vec<Entry> {
         let c = grid_canvas(p.emote(e), &pal);
         let foot = bottom(&c);
         push("emotes", props::emote_name(e).to_string(), one(c), foot);
+    }
+    for who in CRITTERS {
+        let row = lower(who);
+        for look in 0..critters::looks(who) {
+            for &pose in critters::poses(who) {
+                let a = critters::art(who, look, pose, Season::Summer);
+                let foot = on_canvas(&a);
+                push(&row, critter_label(look, pose), one(a.canvas), foot);
+            }
+        }
+        if who == Critter::Bird {
+            for look in 0..critters::looks(who) {
+                let a = critters::art(who, look, Pose::Rest, Season::Winter);
+                let foot = on_canvas(&a);
+                push(&row, format!("{} winter", look + 1), one(a.canvas), foot);
+            }
+        }
+        if who == Critter::Owl {
+            let c = critters::hoo();
+            let foot = bottom(&c);
+            push(&row, "hoo".to_string(), one(c), foot);
+        }
     }
     out
 }
@@ -432,6 +465,7 @@ mod tests {
     use crate::art::acts::{EMOTES, PROPS};
     use crate::art::assets::{self, Assets};
     use crate::art::buildings::{FIRE_FRAMES, PILE_LEVELS};
+    use crate::art::critters;
     use crate::art::kit::{self, SPECIES, STAGES};
     use crate::art::{book, props};
     use crate::font;
@@ -460,6 +494,15 @@ mod tests {
             + villagers
             + prop_frames
             + EMOTES.len()
+            + critter_frames()
+    }
+
+    /// Every critter's every look and pose, a winter bird, and the owl's call.
+    fn critter_frames() -> usize {
+        let each = kit::CRITTERS
+            .iter()
+            .map(|&c| usize::from(critters::looks(c)) * critters::poses(c).len());
+        each.sum::<usize>() + usize::from(critters::looks(kit::Critter::Bird)) + 1
     }
 
     #[test]
@@ -751,6 +794,21 @@ mod tests {
             let x = find("smoke", &assets::anim_label("rise", i + 1));
             assert_eq!((&x.canvas, x.foot), (f, smoke.foot), "smoke rise {}", i + 1);
         }
+        for c in kit::CRITTERS {
+            let row = format!("{c:?}").to_lowercase();
+            for look in 0..critters::looks(c) {
+                for &pose in critters::poses(c) {
+                    let label = critter_label(look, pose);
+                    let a = critters::art(c, look, pose, Season::Summer);
+                    let x = find(&row, &label);
+                    let foot = (a.foot.0, a.foot.1.min(a.canvas.h - 1));
+                    assert_eq!((&x.canvas, x.foot), (&a.canvas, foot), "{row} {label}");
+                }
+            }
+        }
+        let puffed = critters::art(kit::Critter::Bird, 2, critters::Pose::Rest, Season::Winter);
+        assert_eq!(find("bird", "3 winter").canvas, puffed.canvas);
+        assert_eq!(find("owl", "hoo").canvas, critters::hoo());
         // Without hand-drawn art, the atlas is the bakes, and has no smoke.
         let none = Assets::none();
         assert!(bakes().iter().all(|x| x.row != "smoke"));

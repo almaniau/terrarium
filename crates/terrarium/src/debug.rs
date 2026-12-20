@@ -15,6 +15,22 @@ use crate::ui::Layout as UiLayout;
 
 static HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    /// Allocations made on this thread. Const and without a destructor, so
+    /// the allocator may touch it.
+    static MADE_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_here() {
+    let _ = MADE_HERE.try_with(|n| n.set(n.get() + 1));
+}
+
+/// How many allocations this thread has made, for tests that a frame makes none.
+#[cfg(test)]
+pub fn allocations_here() -> usize {
+    MADE_HERE.try_with(|n| n.get()).unwrap_or(0)
+}
+
 /// Wraps the system allocator to report live heap bytes. Process RSS on a GPU
 /// app is dominated by the graphics driver, so this is the number we own.
 pub struct CountingAlloc;
@@ -25,6 +41,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let p = unsafe { System.alloc(l) };
         if !p.is_null() {
             HEAP_BYTES.fetch_add(l.size(), Relaxed);
+            count_here();
         }
         p
     }
@@ -33,6 +50,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
         let p = unsafe { System.alloc_zeroed(l) };
         if !p.is_null() {
             HEAP_BYTES.fetch_add(l.size(), Relaxed);
+            count_here();
         }
         p
     }
@@ -45,6 +63,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new_size: usize) -> *mut u8 {
         let q = unsafe { System.realloc(p, l, new_size) };
         if !q.is_null() {
+            count_here();
             HEAP_BYTES.fetch_add(new_size, Relaxed);
             HEAP_BYTES.fetch_sub(l.size(), Relaxed);
         }

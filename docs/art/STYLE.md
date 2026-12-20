@@ -476,3 +476,34 @@ and the powers' prices); sentences spell the name out.
   stone of the fountain never moves.
 - **The clock** is drawn once. Only its face is laid over it, every five minutes.
 - **On a card** a project shows from its top down, over its price, its bar, or Done.
+
+## Critters (W4)
+
+![Every critter, its looks and poses, and when it is out; a summer shore in the game; an owl calling on a winter night](critters.png)
+
+Small animals living in the world (`art/critters.rs` draws them, `render/critters.rs`
+places and moves them). Drawing only: the sim and the world hash are unchanged.
+
+- **Smaller than a villager, and their own colors.** Every critter is one piece, outlined
+  like everything else, and stands out from the grass in the seasons it is out. All face
+  right and are flipped to face left. A butterfly or bird comes in several colors.
+- **Where they live.** The land is cut into areas; each kind's chance, area, and flock
+  size are in `render::critters::KINDS`. Butterflies hover over a flower, birds on grass,
+  hills, and fields (more within 12 tiles of camp), dragonflies over water by the shore,
+  crabs on three tiles of open sand, fish where water runs two tiles each way, fireflies
+  over grass and woods, owls in the crown of a full-grown tree. None near the campfire,
+  on anything built or placed, or in the fog.
+- **When.** Butterflies and dragonflies on spring and summer days, birds every day (puffed
+  up in winter), crabs by day except in winter, fireflies on summer nights, owls every
+  night, fish always. Each comes and goes on its own at dawn and dusk. They move house
+  every day while they sleep, so the town looks a little different each morning.
+- **Motion.** Pure functions of time that repeat every 20 pi seconds, so nothing stutters
+  however long the game runs. Birds hop and peck, crabs scuttle sideways and rest, the
+  owl blinks, looks aside, rides its tree's crown in the wind, and says "hoo" for three
+  seconds about once a minute. Fireflies are lit most of the time and glow over the
+  night's dark, as do an owl's eyes.
+- **Birds take off.** A villager within 2.5 tiles sends a bird up and away from them, beak
+  first, fading out as it goes. It comes back a few seconds after nobody is within 4
+  tiles. A bird already scared when it comes into view is not there.
+- **Sizes.** Shown from 12 px per tile in, fading in to 15; none on the map. At most 200
+  in a frame; a frame of them costs well under a tenth of a millisecond.

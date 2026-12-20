@@ -406,6 +406,38 @@ fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2, bottom: f32) {
     font.draw(text, x, y, s, WHITE);
 }
 
+/// What a click on the world is for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Clicked {
+    /// Where to use the aimed power.
+    Power,
+    Find(render::finds::Target),
+    Villager(u32),
+    Building(u32),
+    Ground,
+}
+
+/// What a click at `at` (in tiles) is for: an aimed power first, then
+/// something to find, then a villager, then a building.
+fn clicked_on(
+    sim: &SimState,
+    cfg: &SimConfig,
+    aiming: bool,
+    at: Vec2,
+    scale: f32,
+    alpha: f32,
+) -> Clicked {
+    let _ = cfg;
+    if aiming {
+        return Clicked::Power;
+    }
+    let radius = (8.0 / scale).max(0.8);
+    entities::pick_villager(sim, at, alpha, radius)
+        .map(Clicked::Villager)
+        .or_else(|| entities::pick_building(sim, at).map(Clicked::Building))
+        .unwrap_or(Clicked::Ground)
+}
+
 /// What the centered panel shows, its lines, and the catch-up progress.
 /// Catching up comes first, then an open letter or the ledger, then the daily
 /// card.
@@ -877,7 +909,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     Some(Modal::Ledger) => ledger_open = false,
                     _ => card_put_off = Some(sim.calendar(&cfg).day),
                 },
-                Some(UiAction::Nothing) | None => {}
+                Some(UiAction::Plant | UiAction::Nothing) | None => {}
             }
 
             controller.no_double_click = targeting.armed().is_some();
@@ -1184,6 +1216,29 @@ mod tests {
         assert_eq!(a.seed, Some(9));
         assert!(a.new_world);
         assert_eq!(a.save, Some(PathBuf::from("x.sav")));
+    }
+
+    #[test]
+    fn a_click_goes_to_the_power_then_finds_then_villagers() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        let tile = sim.finds.items()[0].tile;
+        let w = sim.world.width();
+        let at = vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
+        // A villager stands right on it.
+        let v = &mut sim.villagers[0];
+        (v.tile, v.next, v.progress) = (tile, None, 0);
+        v.prev_fp = v.fp(w);
+        let id = v.id;
+        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, aiming, at, 24.0, 1.0);
+        assert_eq!(on(&sim, true), Clicked::Power);
+        let find = render::finds::Target::Find(tile);
+        assert_eq!(on(&sim, false), Clicked::Find(find));
+        sim.pick_find(tile, &cfg);
+        assert_eq!(on(&sim, false), Clicked::Villager(id), "the second click");
+        let none = clicked_on(&sim, &cfg, false, vec2(-20.0, -20.0), 24.0, 1.0);
+        assert_eq!(none, Clicked::Ground);
     }
 
     #[test]

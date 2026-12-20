@@ -1,6 +1,7 @@
 pub mod chunks;
 pub mod clutter;
 pub mod entities;
+pub mod finds;
 pub mod fog;
 pub mod folk;
 pub mod ground;

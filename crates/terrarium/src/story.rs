@@ -926,6 +926,34 @@ mod tests {
     }
 
     #[test]
+    fn the_daily_card_tells_what_there_is_to_find() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        let best = cfg.finds.def(sim.finds.favorite().unwrap());
+        let lines = daily_card_lines(&sim, &cfg);
+        let i = lines.iter().position(|l| l == "8 things to find today");
+        let i = i.unwrap_or_else(|| panic!("what there is to find: {lines:?}"));
+        assert_eq!(lines[i + 1], format!("{} pay double", best.plural));
+        assert_eq!(lines.last().unwrap(), "A gift of 40 Sprigs is waiting");
+        assert!(lines.iter().all(|l| l.chars().count() <= 51));
+        // It counts what is left.
+        let items = sim.finds.items().to_vec();
+        for f in &items[1..] {
+            sim.pick_find(f.tile, &cfg);
+        }
+        let lines = daily_card_lines(&sim, &cfg);
+        assert!(lines.iter().any(|l| l == "1 thing to find today"));
+        sim.pick_find(items[0].tile, &cfg);
+        let lines = daily_card_lines(&sim, &cfg);
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("to find") || l.contains("double"))
+        );
+    }
+
+    #[test]
     fn the_ledger_shows_where_todays_sprigs_came_from() {
         let cfg = SimConfig::embedded().unwrap();
         let mut sim = SimState::new(42, &cfg).unwrap();
@@ -945,6 +973,13 @@ mod tests {
         );
         assert_eq!(row(&lines, "Harvests"), ["0", "-"]);
         assert_eq!(row(&lines, "Morning gift"), ["40", "-"]);
+        for earned_by_hand in ["Finds and treasure", "Plantings", "Favors"] {
+            assert_eq!(row(&lines, earned_by_hand), ["0", "-"]);
+        }
+        assert!(
+            lines.last().unwrap().contains("at once"),
+            "what is not paid at the day's turn: {lines:?}"
+        );
         assert_eq!(
             row(&lines, "Total"),
             [(village + 40).to_string(), "-".into()]

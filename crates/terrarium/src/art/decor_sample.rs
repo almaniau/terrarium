@@ -140,12 +140,18 @@ fn show(c: &mut Canvas, item: Item, season: Season, mid: i32, base: i32) {
         }
         return;
     }
+    // A card has room for three of the flower bed's four colors.
+    let turns = if c.w < 60 {
+        item.turns().min(3)
+    } else {
+        item.turns()
+    };
     let (mut x, gap) = match item {
-        Item::FlowerBed => (mid - 24, 16),
+        Item::FlowerBed => (mid - i32::from(turns - 1) * 17 / 2, 17),
         Item::Bench => (mid - 10, 26),
         _ => (mid, 0),
     };
-    for turn in 0..item.turns() {
+    for turn in 0..turns {
         stand(c, &decor::bake(item, dressed(season, turn, 0)), x, base);
         x += gap;
     }
@@ -301,8 +307,11 @@ fn joins(all: &[Put], &(item, x, y, _): &Put) -> u8 {
     [(N, 0, -1), (E, 1, 0), (S, 0, 1), (W, -1, 0)]
         .into_iter()
         .filter(|&(_, dx, dy)| {
-            all.iter()
-                .any(|p| (p.0, p.1, p.2) == (item, x + dx, y + dy))
+            let at = (x + dx, y + dy);
+            // Paths run on past the edge of the picture.
+            let off = !(0..24).contains(&at.0) || !(0..14).contains(&at.1);
+            let met = |p: &Put| (p.1, p.2) == at && item.meets(p.0);
+            (off && item.flat()) || all.iter().any(met)
         })
         .fold(0, |bits, (bit, ..)| bits | bit)
 }
@@ -340,10 +349,10 @@ fn corner(season: Season, light: Light) -> Canvas {
     let mut c = ground.scaled(ZOOM);
     let looks = book::embedded();
     let folk = [
-        (190, 150, 0, 1),
+        (201, 196, 0, 1),
         (262, 140, 1, 0),
         (96, 126, 2, 2),
-        (330, 150, 3, 0),
+        (358, 127, 3, 0),
     ];
     things.sort_by_key(|t| t.0);
     let mut waiting: Vec<_> = folk.into_iter().collect();
@@ -381,8 +390,10 @@ fn corner(season: Season, light: Light) -> Canvas {
                 for &(lx, ly, r) in &a.lights {
                     let (px, py) = (x - a.foot.0 + lx, y - a.foot.1 + ly);
                     let (px, py) = (px * ZOOM, py * ZOOM);
-                    c.glow(px, py, r * ZOOM, WARM, 0.34);
-                    c.glow(px, py, 9 * ZOOM, WARM, 0.5);
+                    // Lights close together share their strength.
+                    let k = (a.lights.len() as f32).sqrt();
+                    c.glow(px, py, r * ZOOM, WARM, 0.34 / k);
+                    c.glow(px, py, 9 * ZOOM, WARM, 0.5 / k);
                 }
             }
         }
@@ -455,7 +466,13 @@ fn shop(season: Season, today: bool) -> Canvas {
         let patch = kit::palette(season).grass[1];
         ui.rect(cx + 2, cy + 2, CARDS.0 - 7, 48, patch);
         let mut pic = Canvas::new(CARDS.0 - 7, 48);
-        show(&mut pic, item, season, 27, 47);
+        show(
+            &mut pic,
+            item,
+            season,
+            27,
+            if item.flat() { 32 } else { 44 },
+        );
         ui.draw(&pic, cx + 2, cy + 2);
         let (_, cost) = label(item);
         let wide = 10 + width(&cost.to_string());
@@ -463,11 +480,14 @@ fn shop(season: Season, today: bool) -> Canvas {
         price(&mut ui, cx + (CARDS.0 - 3 - wide) / 2, cy + 53, cost, col);
     }
     let (name, _) = label(items[chosen]);
+    let until = match season {
+        Season::Spring => "In season until summer",
+        Season::Summer => "In season until autumn",
+        Season::Autumn => "In season until winter",
+        Season::Winter => "In season until spring",
+    };
     let (about, note) = if today {
-        (
-            "In season until spring",
-            "Today's things change at 5:00 AM.",
-        )
+        (until, "Today's things change at 5:00 AM.")
     } else {
         ("2 by 1 tiles, R turns it", "You pay when you put it down.")
     };
@@ -489,8 +509,8 @@ fn placing(season: Season, light: Light) -> Canvas {
     let help = "R turns   Ctrl+Z undoes   Esc puts it away";
     text(&mut ui, 52, HIGH - 12, help, TEXT);
     for (x, y, ok, lines) in [
-        (16, 8, true, ["Bench 60", "480 left"]),
-        (3, 4, false, ["Something is", "in the way"]),
+        (14, 12, true, ["Bench 60", "480 left"]),
+        (3, 12, false, ["Something is", "in the way"]),
     ] {
         let at = foot(Item::Bench, x, y, 0);
         let a = decor::bake(Item::Bench, Dress::new(season));
@@ -508,7 +528,7 @@ fn placing(season: Season, light: Light) -> Canvas {
             }
         }
         let wide = lines.iter().map(|l| width(l)).max().unwrap_or(0) + 8;
-        let (bx, by) = ((x + 2) * TILE + 4, y * TILE - 8);
+        let (bx, by) = ((x + 1) * TILE - wide / 2, y * TILE - 36);
         back.push((bx, by, wide, 22, 0.88));
         for (k, l) in lines.into_iter().enumerate() {
             let col = match (ok, k) {

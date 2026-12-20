@@ -124,12 +124,13 @@ impl Item {
         )
     }
 
-    /// Carries on into the same thing next to it.
-    /// The two run into each other when they lie side by side.
+    /// The two run into each other when they lie side by side: any path
+    /// into any other, and a fence or hedge into its own kind.
     pub fn meets(self, other: Item) -> bool {
-        self.joins() && self == other
+        self.joins() && (self == other || (self.flat() && other.flat() && other.joins()))
     }
 
+    /// Carries on into what it meets next to it.
     pub fn joins(self) -> bool {
         matches!(
             self,
@@ -289,28 +290,42 @@ fn paving(item: Item, x: i32, y: i32, rim: bool) -> Rgb {
             }
         }
         BrickPath => {
-            let row = y / 4;
-            let along = x + (row % 2) * 4;
-            if y % 4 == 3 || along % 8 == 7 {
-                hex(0x8a5148)
-            } else if y % 4 == 0 {
-                hex(0xe29a7c)
+            // Basket weave: pairs of bricks, turned block by block.
+            let (u, v) = match (x / 8 + y / 8) % 2 {
+                0 => (x % 8, y % 8),
+                _ => (y % 8, x % 8),
+            };
+            if u == 7 || v % 4 == 3 {
+                hex(0xa35f50)
             } else {
-                let brick = speck(along / 8, row, 3) % 3;
-                [hex(0xcf7a60), hex(0xc06a54), hex(0xd88a6c)][brick as usize]
+                let brick = speck(x / 8 * 2 + v / 4, y / 8, 3) % 3;
+                [hex(0xcf7f65), hex(0xc4735b), hex(0xd68b6f)][brick as usize]
             }
         }
         _ => {
-            // Flagstones in mossy joints.
-            let row = y / 5;
-            let along = x + [0, 5, 2, 7][(row % 4) as usize];
-            if y % 5 == 4 || along % 8 == 7 {
-                hex(0x7f7f74)
-            } else if y % 5 == 0 || along % 8 == 0 {
-                hex(0xddd6cc)
+            // Flagstones of every size, with grass in the joints.
+            const SLABS: [(i32, i32, i32, i32); 7] = [
+                (0, 0, 9, 7),
+                (9, 0, 7, 5),
+                (9, 5, 7, 6),
+                (0, 7, 5, 9),
+                (5, 7, 4, 4),
+                (5, 11, 6, 5),
+                (11, 11, 5, 5),
+            ];
+            let on = |&(a, b, w, h): &(i32, i32, i32, i32)| {
+                (a..a + w).contains(&x) && (b..b + h).contains(&y)
+            };
+            let i = SLABS.iter().position(on).unwrap_or(0);
+            let (a, b, w, h) = SLABS[i];
+            let (u, v) = (x - a, y - b);
+            let corner = (u == 0 || u == w - 2) && (v == 0 || v == h - 2);
+            if u == w - 1 || v == h - 1 {
+                hex(0x8b9276)
+            } else if corner {
+                hex(0xa3a38f)
             } else {
-                let stone = speck(along / 8, row, 5) % 3;
-                [hex(0xc2bab0), hex(0xb2aaa2), hex(0xcbc4ba)][stone as usize]
+                [hex(0xc6beb3), hex(0xbab2a8), hex(0xd0c9be)][i % 3]
             }
         }
     }
@@ -329,7 +344,7 @@ fn path(item: Item, d: Dress) -> DecorArt {
                 (0..TILE).contains(&p) && (0..TILE).contains(&q) && !inside(p, q)
             });
             // Snow lies in drifts along the open edges.
-            let drift = rim || speck(x, y, 2) % 12 == 0;
+            let drift = rim || speck(x, y, 2).is_multiple_of(12);
             let white = d.season == Season::Winter && drift;
             c.put(x, y, if white { SNOW } else { paving(item, x, y, rim) });
         }
@@ -339,12 +354,12 @@ fn path(item: Item, d: Dress) -> DecorArt {
 
 fn stepping_stones(season: Season) -> DecorArt {
     let mut c = Canvas::new(TILE, TILE);
-    for (x, y, rx) in [(4, 4, 3), (11, 7, 4), (5, 12, 4)] {
-        c.oval_a(x, y + 1, rx, 2, hex(0x77706a), 1.0);
-        c.oval_a(x, y, rx, 2, hex(0xbfb7ac), 1.0);
-        c.rect(x - 1, y - 1, 2, 1, hex(0xe6dfd4));
+    for (x, y, rx) in [(5, 3, 4), (11, 8, 4), (5, 12, 4)] {
+        c.oval_a(x, y + 1, rx, 2, hex(0x6f6a64), 1.0);
+        c.oval_a(x, y, rx, 2, hex(0xc6beb3), 1.0);
+        c.rect(x - 2, y - 1, 3, 1, hex(0xece6dc));
         if season == Season::Winter {
-            c.rect(x - 1, y - 2, 2, 1, hex(0xdfe9f2));
+            c.rect(x - 2, y - 2, 4, 1, hex(0xdfe9f2));
         }
     }
     unlit(c, (8, 15))
@@ -432,9 +447,10 @@ fn hedge(d: Dress) -> DecorArt {
                 c.put(x, k, leaf);
             }
             let lit = !inside(x - 2, y) || !inside(x, y - 2);
-            let col = match speck(x / 2, y / 2, 13) % 5 {
-                0 => GREEN[2],
-                1 | 2 => GREEN[0],
+            // Small clumps of leaves, brighter along the lit edges.
+            let col = match speck(x, y / 2, 13) % 8 {
+                0 if !lit => GREEN[2],
+                0..=2 => GREEN[0],
                 _ if lit => GREEN[0],
                 _ => GREEN[1],
             };
@@ -442,10 +458,18 @@ fn hedge(d: Dress) -> DecorArt {
         }
     }
     let mut a = finish(c, (8, 25), d.season);
+    if d.joins & N != 0 {
+        // No line where it runs on behind: the top's own color instead.
+        for x in (0..TILE).filter(|&x| inside(x, 0)) {
+            let leaf = GREEN[usize::from(speck(x / 2, 9, 13).is_multiple_of(3))];
+            let white = d.season == Season::Winter;
+            a.canvas.put(x, 0, if white { SNOW } else { leaf });
+        }
+    }
     if d.season == Season::Winter {
         for y in 1..26 - HIGH {
             for x in 0..TILE {
-                let drift = speck(x / 2, y / 2, 17) % 3 != 0;
+                let drift = !speck(x / 2, y / 2, 17).is_multiple_of(3);
                 if inside(x, y - 1) && drift && a.canvas.rgb(x, y) != O {
                     a.canvas.put(x, y, SNOW);
                 }
@@ -495,7 +519,7 @@ fn flower_bed(d: Dress) -> DecorArt {
 }
 
 fn bench(d: Dress) -> DecorArt {
-    if d.turn % 2 == 0 {
+    if d.turn.is_multiple_of(2) {
         let mut c = Canvas::new(32, 26);
         // Back legs and slats, the seat, then the front legs.
         for x in [5, 25] {
@@ -514,16 +538,24 @@ fn bench(d: Dress) -> DecorArt {
         return finish(c, (16, 25), d.season);
     }
     let mut c = Canvas::new(TILE, 42);
-    // Seen from its end: the back on the left, the seat running away.
-    c.rect(4, 5, 2, 26, WOOD[1]);
-    c.rect(4, 5, 1, 26, WOOD[0]);
-    c.rect(6, 12, 7, 22, WOOD[1]);
-    c.rect(6, 12, 1, 22, WOOD[2]);
-    c.rect(8, 12, 2, 22, WOOD[0]);
-    c.rect(11, 12, 1, 22, WOOD[0]);
-    c.rect(5, 34, 8, 1, WOOD[2]);
-    block(&mut c, 5, 34, 2, 4, &WOOD);
-    block(&mut c, 11, 34, 2, 4, &WOOD);
+    // Turned to face east: slats running away, with gaps between them, the
+    // back rail raised along the left, and legs showing at the near end.
+    c.rect(6, 13, 8, 22, O);
+    for (x, w) in [(6, 3), (10, 4)] {
+        c.rect(x, 13, w, 21, WOOD[1]);
+        c.rect(x, 13, 1, 21, WOOD[0]);
+        c.rect(x, 33, w, 2, WOOD[2]);
+    }
+    for y in [15, 30] {
+        c.put(7, y, WOOD[2]);
+        c.put(12, y, WOOD[2]);
+    }
+    c.rect(3, 8, 2, 22, WOOD[0]);
+    c.rect(3, 30, 2, 5, WOOD[1]);
+    c.rect(5, 9, 1, 26, O);
+    for x in [3, 12] {
+        block(&mut c, x, 35, 2, 5, &WOOD);
+    }
     finish(c, (8, 41), d.season)
 }
 
@@ -580,7 +612,7 @@ fn tree(item: Item, season: Season) -> DecorArt {
     let mut c = Canvas::new(t.trunk.w, t.foot.1 + 4);
     c.draw(&t.trunk, 0, 0);
     c.draw(&canopy, 0, 0);
-    if item == BlossomTree {
+    if item == BlossomTree && season != Season::Winter {
         for (x, y) in [(10, 47), (13, 48), (19, 48), (22, 46), (21, 48)] {
             c.put(x, y, hex(0xf4a6c8));
         }
@@ -795,15 +827,14 @@ fn fountain(season: Season) -> DecorArt {
     c.oval_a(16, 22, 8, 3, STONE[2], 1.0);
     c.oval_a(16, 20, 8, 3, STONE[0], 1.0);
     c.oval_a(16, 20, 6, 2, water, 1.0);
-    // The jet, and the water falling from the bowl.
-    c.rect(15, 8, 2, 12, GLINT);
-    c.rect(16, 9, 1, 11, water);
-    for (x, y, h) in [(12, 11, 4), (19, 11, 4), (13, 9, 2), (18, 9, 2)] {
-        c.rect(x, y, 1, h, GLINT);
-    }
-    for (x, y) in [(8, 23), (23, 23), (11, 24), (20, 24)] {
-        c.rect(x, y, 1, 12, GLINT);
-        c.rect(x, y + 4, 1, 5, water);
+    // The jet, and the water falling from the bowl on either side.
+    c.rect(15, 9, 2, 11, GLINT);
+    c.rect(16, 10, 1, 10, water);
+    c.oval_a(16, 9, 3, 1, GLINT, 1.0);
+    for x in [9, 19] {
+        c.rect(x, 23, 4, 13, water);
+        c.rect(x + 1, 23, 1, 12, GLINT);
+        c.rect(x + 3, 25, 1, 8, GLINT);
     }
     finish(c, (16, 51), season)
 }
@@ -835,7 +866,7 @@ fn pavilion(season: Season) -> DecorArt {
         }
     }
     c.rect(3, 27, 32, 2, PAINT[1]);
-    gable(&mut c, 7, 27, 0, 38, 8, &TEAL);
+    gable(&mut c, 7, 27, 1, 37, 8, &TEAL);
     c.rect(17, 2, 4, 5, TEAL[2]);
     c.rect(18, 1, 2, 3, BRASS);
     edge(&mut c);
@@ -895,7 +926,7 @@ fn windmill(season: Season, sails: bool) -> DecorArt {
         let (cx, cy) = (25, 26);
         for (dx, dy) in [(1, 1), (-1, 1), (-1, -1), (1, -1)] {
             // Each sail: cloth on one side of its spar, with ribs.
-            for k in 6..22 {
+            for k in 6..19 {
                 for w in 1..6 {
                     let (x, y) = (cx + dx * k - dy * w, cy + dy * k + dx * w);
                     let rib = k % 4 == 0 || w == 5;
@@ -905,7 +936,7 @@ fn windmill(season: Season, sails: bool) -> DecorArt {
                     }
                 }
             }
-            let tip = (cx + dx * 22, cy + dy * 22);
+            let tip = (cx + dx * 19, cy + dy * 19);
             line(&mut v, (cx, cy), tip, 2, WOOD[2]);
         }
         edge(&mut v);
@@ -1197,6 +1228,12 @@ mod tests {
             let c = bake(Hedge, d).canvas;
             let across = (4..12).filter(|&x| solid(&c, x, 0) && c.rgb(x, 0) == O);
             assert_eq!(across.count(), 0, "{season:?}");
+            if season == Season::Winter {
+                assert!(
+                    (4..12).all(|x| c.rgb(x, 0) == SNOW),
+                    "a green line in the snow"
+                );
+            }
         }
     }
 

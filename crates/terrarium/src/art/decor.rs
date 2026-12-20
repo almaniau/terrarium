@@ -127,11 +127,34 @@ pub struct DecorArt {
     pub lights: Vec<Light>,
 }
 
+/// How high an item reaches from its foot, at its highest if it moves. A
+/// site is low, though its canvas has room for the whole building.
+pub fn tall(item: Item, d: Dress) -> i32 {
+    let beats = if d.stage == DONE && item.moves() {
+        BEATS
+    } else {
+        1
+    };
+    let reach = |beat| {
+        let a = bake(item, Dress { beat, ..d });
+        let c = &a.canvas;
+        let inked = |y: &i32| (0..c.w).any(|x| solid(c, x, *y));
+        a.foot.1 + 1 - (0..c.h).find(inked).unwrap_or(0)
+    };
+    (0..beats).map(reach).max().unwrap_or(0)
+}
+
 impl Item {
     /// The picture of the catalog's thing number `id`.
     pub fn of(id: u16) -> Option<Item> {
         let shop = ALWAYS.iter().chain(&SPECIALS).chain(&SEASONAL);
-        shop.copied().nth(usize::from(id.checked_sub(1)?))
+        let all = shop.chain(&PROJECTS);
+        all.copied().nth(usize::from(id.checked_sub(1)?))
+    }
+
+    /// Has sails that turn or water that runs.
+    pub fn moves(self) -> bool {
+        matches!(self, Windmill | Fountain)
     }
 
     /// Lies on the ground, under whoever walks there.
@@ -1126,6 +1149,22 @@ fn under_way(item: Item, season: Season, stage: u8) -> DecorArt {
     finish(c, whole.foot, season)
 }
 
+/// Where the clock tower's face is in its picture: left, top, and size.
+pub const FACE: (i32, i32, i32) = (10, 28, 17);
+
+/// The clock tower's face at `time`, to lay over the tower at `FACE`.
+pub fn clock_face(season: Season, time: (u8, u8)) -> Canvas {
+    let d = Dress {
+        time,
+        ..Dress::new(season)
+    };
+    let (x, y, size) = FACE;
+    let mut c = Canvas::new(size, size);
+    let tower = bake(ClockTower, d).canvas;
+    c.draw_region(&tower, x, y, size, size, 0, 0);
+    c
+}
+
 pub fn bake(item: Item, d: Dress) -> DecorArt {
     if item.project() && d.stage < DONE {
         return under_way(item, d.season, d.stage);
@@ -1261,7 +1300,7 @@ mod tests {
             };
             assert!(list.contains(&item), "{name}");
         }
-        assert_eq!((Item::of(0), Item::of(24)), (None, None));
+        assert_eq!((Item::of(0), Item::of(28)), (None, None));
     }
 
     #[test]

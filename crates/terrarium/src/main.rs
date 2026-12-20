@@ -132,7 +132,8 @@ desktop:  Ctrl+Alt+T (set in settings.ron) or the tray icon brings the world
           desktop; quit from the tray menu
 shop:     pick a thing, then click where it goes (drag for paths, fences,
           and hedges); R turns it, Ctrl+Z undoes, right-click or Esc puts it
-          away; click a placed thing to move it or take it away
+          away; click a placed thing to move it or take it away. Town
+          projects take a free site: pay towards them as you like
 powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
           8 send traveler; aimed powers: click to use (Shift+click lowers
           land), right-click or Esc to stop";
@@ -1165,10 +1166,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             placed = decor::pieces(&sim, &cfg, hidden, fits);
             let ghost = match (fits, aim) {
                 (Some(_), _) => placed.pop(),
-                (None, Some(a)) => art::decor::Item::of(a.hand.item)
-                    .map(|item| Piece::new(0, item, a.tile, a.hand.turn, ww)),
+                (None, Some(a)) => {
+                    let hand = (a.hand.item, a.tile, a.hand.turn);
+                    decor::held(&sim, &cfg, hand, a.hand.moving)
+                }
                 _ => None,
             };
+            decor::stir(&mut placed, get_time());
             decor_sprites.prepare(cal.season, &placed, &[]);
             decor_sprites.prepare(cal.season, ghost.as_slice(), &[]);
             decor_sprites.upload();

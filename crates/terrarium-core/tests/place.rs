@@ -6,7 +6,7 @@ use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::catalog::{Sale, Thing};
 use terrarium_core::passage::Object;
 use terrarium_core::path::{Pathfinder, beside};
-use terrarium_core::place::{Refusal, Undone};
+use terrarium_core::place::{Paid, Refusal, Undone};
 use terrarium_core::player::Command;
 use terrarium_core::rng::SplitMix64;
 use terrarium_core::time::Season;
@@ -117,7 +117,7 @@ fn seasonal_things_are_for_sale_in_season_and_for_good_once_bought() {
             match t.sale {
                 Sale::Season(x) => assert_eq!(s.for_sale(t.id, &cfg), x == now, "{}", t.name),
                 Sale::Always => assert!(s.for_sale(t.id, &cfg)),
-                Sale::Special => {}
+                Sale::Special | Sale::Project => {}
             }
         }
         s.rest_until(s.tick + u64::from(cfg.time.ticks_per_day) * 20);
@@ -143,7 +143,8 @@ fn seasonal_things_are_for_sale_in_season_and_for_good_once_bought() {
 fn placing_takes_exactly_the_price_or_nothing() {
     let (cfg, mut s) = rich(42);
     own_all(&mut s, &cfg);
-    for t in &cfg.catalog.things {
+    let bought = |t: &&Thing| t.sale != Sale::Project;
+    for t in cfg.catalog.things.iter().filter(bought) {
         let at = spot(&mut s, t.id, 0, &cfg);
         let had = s.overseer.sprigs();
         let n = s.place(t.id, at, 0, &cfg).unwrap();
@@ -842,4 +843,184 @@ fn a_thing_the_shop_no_longer_knows_is_paid_back() {
         "the lamp's placement is passed over: {next:?}"
     );
     assert_eq!(t.undo(&later), Err(Refusal::NothingToUndo));
+}
+
+// ---------------------------------------------------------------- town projects
+
+const PROJECTS: [(&str, u32); 4] = [
+    ("fountain", 500),
+    ("pavilion", 1200),
+    ("windmill", 2500),
+    ("clock_tower", 5000),
+];
+
+/// Mark out a site for `key` where there is room.
+fn site(s: &mut SimState, key: &str, cfg: &SimConfig) -> u32 {
+    let item = id(cfg, key);
+    let t = spot(s, item, 0, cfg);
+    s.place(item, t, 0, cfg).unwrap()
+}
+
+fn paid(s: &SimState, id: u32) -> u32 {
+    s.overseer.placed.iter().find(|p| p.id == id).unwrap().paid
+}
+
+#[test]
+fn a_site_is_free_and_any_amount_up_to_what_is_missing_can_be_paid() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        let had = s.overseer.sprigs();
+        let f = site(&mut s, "fountain", &cfg);
+        assert_eq!((paid(&s, f), s.overseer.sprigs()), (0, had));
+        let mut sum = 0;
+        for amount in [1, 50, 249, 50] {
+            let got = s.pay_towards(f, amount, &cfg);
+            let want = Paid {
+                amount,
+                done: false,
+            };
+            assert_eq!(got, Ok(want));
+            sum += amount;
+            assert_eq!((paid(&s, f), s.overseer.sprigs()), (sum, had - sum));
+        }
+        // More than is missing: it takes only that.
+        let rest = Paid {
+            amount: 150,
+            done: true,
+        };
+        assert_eq!(s.pay_towards(f, 1_000, &cfg), Ok(rest));
+        assert_eq!((paid(&s, f), s.overseer.sprigs()), (500, had - 500));
+        // And then nothing.
+        assert!(s.pay_towards(f, 50, &cfg).is_err());
+        assert_eq!(s.overseer.sprigs(), had - 500);
+    }
+}
+
+#[test]
+fn paying_without_enough_or_for_nothing_takes_nothing() {
+    let (mut cfg, mut s) = rich(42);
+    let f = site(&mut s, "fountain", &cfg);
+    let bench = id(&cfg, "bench");
+    let i = cfg.catalog.things.iter().position(|t| t.id == bench);
+    cfg.catalog.things[i.unwrap()].price = s.overseer.sprigs() - 49;
+    let t = spot(&mut s, bench, 0, &cfg);
+    let b = s.place(bench, t, 0, &cfg).unwrap();
+    assert_eq!(s.pay_towards(f, 50, &cfg), Err(Refusal::NotEnoughSprigs));
+    assert!(s.pay_towards(f, 0, &cfg).is_err());
+    assert!(s.pay_towards(b, 10, &cfg).is_err(), "a bench is no project");
+    assert!(s.pay_towards(999, 10, &cfg).is_err());
+    assert_eq!((paid(&s, f), s.overseer.sprigs()), (0, 49));
+}
+
+#[test]
+fn the_town_builds_one_at_a_time_and_in_order() {
+    let (cfg, mut s) = rich(7);
+    // Having had one before changes nothing.
+    own_all(&mut s, &cfg);
+    for (i, (key, price)) in PROJECTS.into_iter().enumerate() {
+        for (k, (other, _)) in PROJECTS.into_iter().enumerate() {
+            assert_eq!(
+                s.for_sale(id(&cfg, other), &cfg),
+                k == i,
+                "{other} at {key}"
+            );
+        }
+        assert_eq!(s.next_project(&cfg), Some(id(&cfg, key)));
+        let p = site(&mut s, key, &cfg);
+        // While it is being built, no other one can start.
+        assert!(s.pay_towards(p, price - 1, &cfg).is_ok());
+        for (other, _) in PROJECTS {
+            let t = near_camp(&s, 9)[200];
+            let no = s.place(id(&cfg, other), t, 0, &cfg);
+            assert_eq!(no, Err(Refusal::OneAtATime), "{other} at {key}");
+        }
+        assert_eq!(s.next_project(&cfg), Some(id(&cfg, key)), "still this one");
+        assert!(s.pay_towards(p, 1, &cfg).unwrap().done);
+    }
+    assert_eq!(s.next_project(&cfg), None);
+    assert_eq!(s.overseer.placed.len(), 4);
+}
+
+#[test]
+fn taking_a_site_away_pays_back_all_that_went_in() {
+    let (cfg, mut s) = rich(5);
+    let had = s.overseer.sprigs();
+    let f = site(&mut s, "fountain", &cfg);
+    s.pay_towards(f, 50, &cfg).unwrap();
+    s.pay_towards(f, 250, &cfg).unwrap();
+    assert_eq!(s.take_away(f, &cfg), Some(300));
+    assert_eq!(s.overseer.sprigs(), had);
+    assert!(s.for_sale(id(&cfg, "fountain"), &cfg), "it can start again");
+    // Undoing that puts it back as far along as it was, for the same.
+    let put = s.undo(&cfg);
+    assert!(matches!(put, Ok(Undone::Removed { cost: 300, .. })));
+    assert_eq!((paid(&s, f), s.overseer.sprigs()), (300, had - 300));
+    // A finished one pays back everything too, and comes round again.
+    s.pay_towards(f, 200, &cfg).unwrap();
+    assert_eq!(s.take_away(f, &cfg), Some(500));
+    assert_eq!(s.overseer.sprigs(), had);
+    assert_eq!(s.next_project(&cfg), Some(id(&cfg, "fountain")));
+}
+
+#[test]
+fn undo_never_takes_a_project_that_was_paid_into_nor_makes_a_second() {
+    let (cfg, mut s) = rich(11);
+    // A site nothing went into yet can be undone like anything else.
+    site(&mut s, "fountain", &cfg);
+    assert!(matches!(s.undo(&cfg), Ok(Undone::Placed { back: 0, .. })));
+    assert!(s.overseer.placed.is_empty());
+    let f = site(&mut s, "fountain", &cfg);
+    s.pay_towards(f, 50, &cfg).unwrap();
+    assert_eq!(s.undo(&cfg), Err(Refusal::NothingToUndo));
+    assert_eq!(paid(&s, f), 50);
+    // Taken away, then started again: the old one does not come back too.
+    s.take_away(f, &cfg).unwrap();
+    let g = site(&mut s, "fountain", &cfg);
+    s.pay_towards(g, 500, &cfg).unwrap();
+    assert_eq!(s.undo(&cfg), Err(Refusal::OneAtATime));
+    assert_eq!(s.undo(&cfg), Err(Refusal::NothingToUndo));
+    assert_eq!(s.overseer.placed.len(), 1);
+    // Nor does one half built while the next is under way.
+    let p = site(&mut s, "pavilion", &cfg);
+    s.pay_towards(p, 50, &cfg).unwrap();
+    s.take_away(p, &cfg).unwrap();
+    s.take_away(g, &cfg).unwrap();
+    let h = site(&mut s, "fountain", &cfg);
+    s.pay_towards(h, 50, &cfg).unwrap();
+    let sprigs = s.overseer.sprigs();
+    assert_eq!(s.undo(&cfg), Err(Refusal::OneAtATime));
+    assert_eq!(s.undo(&cfg), Err(Refusal::OneAtATime));
+    assert_eq!((s.overseer.placed.len(), s.overseer.sprigs()), (1, sprigs));
+}
+
+#[test]
+fn a_site_can_move_and_keeps_what_was_paid() {
+    let (cfg, mut s) = rich(42);
+    let f = site(&mut s, "fountain", &cfg);
+    s.pay_towards(f, 250, &cfg).unwrap();
+    let item = id(&cfg, "fountain");
+    let to = near_camp(&s, 30)
+        .into_iter()
+        .rev()
+        .find(|&t| s.can_place(item, t, 0, Some(f), &cfg).is_ok())
+        .unwrap();
+    s.move_placed(f, to, 0, &cfg).unwrap();
+    assert_eq!((paid(&s, f), s.overseer.placed[0].tile), (250, to));
+}
+
+#[test]
+fn a_half_paid_project_survives_a_save() {
+    let (cfg, mut s) = rich(7);
+    let f = site(&mut s, "fountain", &cfg);
+    s.pay_towards(f, 333, &cfg).unwrap();
+    let mut back = save::decode(&save::encode(&s, 7).unwrap(), &cfg)
+        .unwrap()
+        .sim;
+    assert_eq!(back.overseer, s.overseer);
+    assert_eq!(back.next_project(&cfg), Some(id(&cfg, "fountain")));
+    let rest = Paid {
+        amount: 167,
+        done: true,
+    };
+    assert_eq!(back.pay_towards(f, 250, &cfg), Ok(rest));
 }

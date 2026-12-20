@@ -16,6 +16,8 @@ pub enum Sale {
     /// On some days.
     Special,
     Season(Season),
+    /// Built by the town, one after another, for what you pay towards it.
+    Project,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -110,6 +112,12 @@ impl SimState {
             .collect()
     }
 
+    /// The project the town is building, or the one it could build next.
+    pub fn next_project(&self, cfg: &SimConfig) -> Option<u16> {
+        let _ = cfg;
+        None
+    }
+
     /// For sale now: always, today, this season, or because you have bought
     /// it before.
     pub fn for_sale(&self, id: u16, cfg: &SimConfig) -> bool {
@@ -121,6 +129,7 @@ impl SimState {
                 Sale::Always => true,
                 Sale::Special => self.specials(cfg).contains(&id),
                 Sale::Season(season) => self.calendar(cfg).season == season,
+                Sale::Project => false,
             }
     }
 }
@@ -141,6 +150,7 @@ mod tests {
         assert_eq!(of(|s| *s == Sale::Always), 11);
         assert_eq!(of(|s| *s == Sale::Special), 8);
         assert_eq!(of(|s| matches!(s, Sale::Season(_))), 4);
+        assert_eq!(of(|s| *s == Sale::Project), 4);
         for season in [
             Season::Spring,
             Season::Summer,

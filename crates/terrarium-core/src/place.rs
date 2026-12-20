@@ -20,6 +20,8 @@ use crate::world::World;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Refusal {
     NotForSale,
+    /// The town builds its projects in order, one at a time.
+    OneAtATime,
     NotEnoughSprigs,
     OffTheMap,
     Unseen,
@@ -45,6 +47,7 @@ impl Refusal {
     pub fn message(self) -> &'static str {
         match self {
             Refusal::NotForSale => "That is not for sale today",
+            Refusal::OneAtATime => "The town builds one thing at a time",
             Refusal::NotEnoughSprigs => "You have not saved up enough for that",
             Refusal::OffTheMap => "That is beyond the edge of the world",
             Refusal::Unseen => "Nobody has seen that land yet",
@@ -62,6 +65,13 @@ impl Refusal {
             Refusal::NothingToUndo => "There is nothing to undo",
         }
     }
+}
+
+/// What went into a project, and whether that finished it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paid {
+    pub amount: u32,
+    pub done: bool,
 }
 
 /// What `undo` did.
@@ -486,6 +496,13 @@ impl SimState {
         }
         self.overseer.grant(p.paid, &cfg.economy);
         p
+    }
+
+    /// Pay `amount` towards project `id`, or only what is missing if that is
+    /// less. Takes nothing if refused.
+    pub fn pay_towards(&mut self, id: u32, amount: u32, cfg: &SimConfig) -> Result<Paid, Refusal> {
+        let _ = (id, amount, cfg);
+        Err(Refusal::NotForSale)
     }
 
     /// Take a placed thing away. Returns the Sprigs paid back: all of them.

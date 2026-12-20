@@ -828,7 +828,13 @@ fn candle_arch(season: Season) -> DecorArt {
     a
 }
 
-fn fountain(season: Season) -> DecorArt {
+fn fountain(season: Season, beat: u8) -> DecorArt {
+    // In winter it stands frozen.
+    let beat = if season == Season::Winter {
+        0
+    } else {
+        i32::from(beat)
+    };
     let mut c = Canvas::new(32, 52);
     let water = pool(season);
     // The basin's wall, its rim, and the pool.
@@ -838,8 +844,10 @@ fn fountain(season: Season) -> DecorArt {
     c.oval_a(16, 36, 14, 7, STONE[0], 1.0);
     c.oval_a(16, 36, 12, 5, STONE[3], 1.0);
     c.oval_a(16, 37, 12, 4, water, 1.0);
-    for (x, y) in [(6, 37), (9, 39), (22, 38), (25, 36), (19, 40)] {
-        c.rect(x, y, 3, 1, GLINT);
+    for (x, y) in [(6_i32, 37), (9, 39), (22, 38), (25, 36), (19, 40)] {
+        // The glints wander out and back.
+        let out = (beat - 4).abs() / 2 * (x - 16).signum();
+        c.rect(x + out, y, 3, 1, GLINT);
     }
     block(&mut c, 14, 22, 4, 15, &STONE);
     c.oval_a(16, 22, 8, 3, STONE[2], 1.0);
@@ -853,6 +861,10 @@ fn fountain(season: Season) -> DecorArt {
         c.rect(x, 23, 4, 13, water);
         c.rect(x + 1, 23, 1, 12, GLINT);
         c.rect(x + 3, 25, 1, 8, GLINT);
+        // Gaps in the glints run down with the water.
+        for y in (23..35).filter(|y| (y - beat) % 8 == 2) {
+            c.rect(x, y, 4, 2, water);
+        }
     }
     finish(c, (16, 51), season)
 }
@@ -902,7 +914,8 @@ fn pavilion(season: Season) -> DecorArt {
     a
 }
 
-fn windmill(season: Season, sails: bool) -> DecorArt {
+/// `sails`: the beat they are at, or none yet.
+fn windmill(season: Season, sails: Option<u8>) -> DecorArt {
     let mut c = Canvas::new(50, 80);
     for y in 28..74 {
         let h = 8 + (y - 28) * 5 / 44;
@@ -939,33 +952,54 @@ fn windmill(season: Season, sails: bool) -> DecorArt {
     c.rect(25, 48, 1, 5, PAINT[0]);
     c.rect(23, 50, 5, 1, PAINT[0]);
     let mut a = finish(c, (25, 79), season);
-    if sails {
-        let mut v = Canvas::new(50, 80);
-        let (cx, cy) = (25, 26);
-        for (dx, dy) in [(1, 1), (-1, 1), (-1, -1), (1, -1)] {
-            // Each sail: cloth on one side of its spar, with ribs.
-            for k in 6..19 {
-                for w in 1..6 {
-                    let (x, y) = (cx + dx * k - dy * w, cy + dy * k + dx * w);
-                    let rib = k % 4 == 0 || w == 5;
-                    v.put(x, y, if rib { WOOD[0] } else { PAINT[0] });
-                    if !solid(&v, x, y + 1) {
-                        v.put(x, y + 1, if rib { WOOD[1] } else { PAINT[1] });
-                    }
+    let mut whole = Canvas::new(60, 84);
+    whole.draw(&a.canvas, 5, 4);
+    if let Some(beat) = sails {
+        let mut v = Canvas::new(60, 84);
+        // A quarter turn brings the next sail round, so the beats cover that.
+        let turn = 0.5 + f32::from(beat) / f32::from(BEATS);
+        let (sin, cos) = (turn * std::f32::consts::FRAC_PI_2).sin_cos();
+        for (x, y) in (2..59).flat_map(|y| (2..59).map(move |x| (x, y))) {
+            let (dx, dy) = ((x - HUB.0) as f32, (y - HUB.1) as f32);
+            let (mut u, mut w) = (dx * cos + dy * sin, dy * cos - dx * sin);
+            for _ in 0..4 {
+                if let Some(col) = sail(u, w) {
+                    v.put(x, y, col);
                 }
+                (u, w) = (w, -u);
             }
-            let tip = (cx + dx * 19, cy + dy * 19);
-            line(&mut v, (cx, cy), tip, 2, WOOD[2]);
         }
         edge(&mut v);
-        v.disc(cx, cy, 3, O);
-        v.disc(cx, cy, 2, BRASS);
-        a.canvas.draw(&v, 0, 0);
+        v.disc(HUB.0, HUB.1, 3, O);
+        v.disc(HUB.0, HUB.1, 2, BRASS);
+        whole.draw(&v, 0, 0);
     }
+    a.canvas = whole;
+    a.foot = (30, 83);
     a
 }
 
-fn clock_tower(season: Season) -> DecorArt {
+/// What the windmill's sails turn around.
+const HUB: (i32, i32) = (30, 30);
+
+/// A sail lying along `u` from the hub, `w` across it: a spar, with cloth and
+/// ribs on one side.
+fn sail(u: f32, w: f32) -> Option<Rgb> {
+    if (0.0..27.0).contains(&u) && w.abs() < 1.0 {
+        return Some(WOOD[2]);
+    }
+    if !(8.0..26.5).contains(&u) || !(1.0..7.5).contains(&w) {
+        return None;
+    }
+    let rib = (u - 8.0) % 5.8 < 1.2 || w > 6.3;
+    Some(match (rib, w < 2.3) {
+        (true, _) => WOOD[0],
+        (_, true) => PAINT[1],
+        _ => PAINT[0],
+    })
+}
+
+fn clock_tower(season: Season, (hour, minute): (u8, u8)) -> DecorArt {
     let mut c = Canvas::new(36, 80);
     for y in 26..72 {
         for x in 8..28 {
@@ -991,15 +1025,30 @@ fn clock_tower(season: Season) -> DecorArt {
     gable(&mut c, 6, 23, 3, 33, 4, &BLUES);
     c.rect(17, 1, 2, 5, BRASS);
     edge(&mut c);
-    // The face, at ten past ten.
+    // The face.
     c.disc(18, 36, 8, O);
     c.disc(18, 36, 7, BRASS);
     c.disc(18, 36, 6, PAINT[0]);
     for (x, y) in [(18, 31), (18, 41), (13, 36), (23, 36)] {
         c.put(x, y, O);
     }
-    line(&mut c, (18, 36), (15, 33), 1, O);
-    line(&mut c, (18, 36), (22, 33), 1, O);
+    let minute = minute / 5 * 5;
+    let hand = |turn: f32, long: f32| {
+        let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+        (
+            18 + (sin * long).round() as i32,
+            36 - (cos * long).round() as i32,
+        )
+    };
+    let turn = f32::from(minute) / 60.0;
+    line(
+        &mut c,
+        (18, 36),
+        hand((f32::from(hour) + turn) / 12.0, 3.0),
+        1,
+        O,
+    );
+    line(&mut c, (18, 36), hand(turn, 5.0), 1, O);
     c.rect(13, 56, 10, 19, O);
     c.rect(14, 58, 8, 17, TEAL[2]);
     c.rect(15, 57, 6, 1, TEAL[2]);
@@ -1017,7 +1066,7 @@ fn clock_tower(season: Season) -> DecorArt {
 fn under_way(item: Item, season: Season, stage: u8) -> DecorArt {
     const ROPE: Rgb = hex(0xe8d6b4);
     let whole = match item {
-        Windmill => windmill(season, false),
+        Windmill => windmill(season, None),
         _ => bake(item, Dress::new(season)),
     };
     let (fx, fy) = whole.foot;
@@ -1098,10 +1147,10 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
         PaperLanterns => paper_lanterns(season),
         PumpkinStack => pumpkin_stack(season),
         CandleArch => candle_arch(season),
-        Fountain => fountain(season),
+        Fountain => fountain(season, d.beat),
         Pavilion => pavilion(season),
-        Windmill => windmill(season, true),
-        ClockTower => clock_tower(season),
+        Windmill => windmill(season, Some(d.beat)),
+        ClockTower => clock_tower(season, d.time),
     }
 }
 
@@ -1141,6 +1190,15 @@ pub fn show(c: &mut Canvas, item: Item, season: Season, mid: i32, base: i32) {
 /// grass: enough of it to see how it looks in use.
 pub fn card(item: Item, season: Season) -> Canvas {
     let mut c = Canvas::filled(CARD.0, CARD.1, kit::palette(season).grass[1]);
+    if item.project() {
+        // Too tall for a card: it shows from the top down.
+        let a = bake(item, Dress::new(season));
+        let w = a.canvas.w;
+        let inked = |y: &i32| (0..w).any(|x| solid(&a.canvas, x, *y));
+        let top = (0..a.canvas.h).find(inked).unwrap_or(0);
+        c.draw(&a.canvas, 26 - a.foot.0, 2 - top);
+        return c;
+    }
     // The candle arch needs a little more headroom than the rest.
     let base = match item {
         CandleArch => 46,

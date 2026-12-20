@@ -347,11 +347,101 @@ fn corner(season: Season, light: Light) -> Canvas {
     c
 }
 
+const PANEL: Rgb = hex(0x1b1d24);
+const BUTTON: Rgb = hex(0x3a3f4c);
+const ON: Rgb = hex(0xdcb64e);
+const FAINT: Rgb = hex(0x9a9da8);
+
+/// A button as the HUD draws them. Returns where the next one starts.
+fn button(c: &mut Canvas, x: i32, y: i32, s: &str, on: bool) -> i32 {
+    let (back, ink) = if on { (ON, PANEL) } else { (BUTTON, TEXT) };
+    c.rect(x, y, width(s) + 8, 13, back);
+    text(c, x + 4, y + 3, s, ink);
+    x + width(s) + 12
+}
+
+/// How much of `cost` is paid.
+fn progress(c: &mut Canvas, x: i32, y: i32, w: i32, (paid, cost): (u32, u32)) {
+    c.rect(x, y, w, 4, BUTTON);
+    c.rect(x, y, w * paid as i32 / cost as i32, 4, ON);
+}
+
+/// What the town projects add to the screen, drawn at the size of the HUD's
+/// text: their page in the shop, a site with its bubble, the finish, and
+/// what moves.
+fn projects(season: Season) -> Canvas {
+    let mut c = Canvas::filled(320, 452, kit::palette(season).grass[1]);
+    let dress = Dress::new(season);
+
+    // The shop's new page: one is done, one is under way, two come later.
+    c.rect(6, 6, 308, 114, PANEL);
+    let mut x = 11;
+    for tab in ["Always", "Today", "Town", "Yours"] {
+        x = button(&mut c, x, 10, tab, tab == "Town");
+    }
+    for (i, item) in PROJECTS.into_iter().enumerate() {
+        let x = 11 + i as i32 * 60;
+        c.rect(x, 28, 57, 63, if i == 1 { ON } else { BUTTON });
+        c.rect(x + 1, 29, 55, 61, hex(0x2a2e36));
+        c.draw(&decor::card(item, season), x + 2, 30);
+        let (_, cost) = label(item);
+        match i {
+            0 => centered(&mut c, x + 28, 81, "Done", ON),
+            1 => {
+                centered(&mut c, x + 28, 81, "430", TEXT);
+                progress(&mut c, x + 2, 74, 53, (430, cost));
+            }
+            _ => {
+                let w = 10 + width(&cost.to_string());
+                price(&mut c, x + 28 - w / 2, 81, cost, FAINT);
+            }
+        }
+    }
+    text(&mut c, 12, 96, "Pavilion", TEXT);
+    text(&mut c, 66, 96, "430 of 1200 paid", FAINT);
+    text(&mut c, 12, 107, "Pay a little whenever you like", FAINT);
+    button(&mut c, 273, 105, "Close", false);
+
+    // The site, clicked.
+    let site = Dress { stage: 1, ..dress };
+    stand(&mut c, &decor::bake(Item::Pavilion, site), 84, 226);
+    c.rect(6, 130, 158, 58, PANEL);
+    text(&mut c, 10, 134, "Pavilion", TEXT);
+    text(&mut c, 64, 134, "430 of 1200", FAINT);
+    progress(&mut c, 10, 145, 150, (430, 1200));
+    let mut x = 10;
+    for pay in ["Pay 50", "Pay 250", "Pay 770"] {
+        x = button(&mut c, x, 153, pay, false);
+    }
+    let x = button(&mut c, 10, 171, "Move", false);
+    button(&mut c, x, 171, "Take away", false);
+
+    // The finish.
+    stand(&mut c, &decor::bake(Item::Pavilion, dress), 240, 260);
+    c.rect(170, 130, 144, 58, PANEL);
+    text(&mut c, 174, 134, "The pavilion is done!", ON);
+    text(&mut c, 174, 147, "Next: a windmill", TEXT);
+    price(&mut c, 174, 158, 2500, TEXT);
+    button(&mut c, 273, 171, "Close", false);
+
+    // What moves: the sails, the water, and the clock.
+    for (i, beat) in [0, 2, 4, 6].into_iter().enumerate() {
+        let d = Dress { beat, ..dress };
+        let x = 40 + i as i32 * 80;
+        stand(&mut c, &decor::bake(Item::Windmill, d), x, 356);
+        stand(&mut c, &decor::bake(Item::Fountain, d), x - 14, 442);
+        let time = [(8, 0), (10, 10), (3, 45), (6, 15)][i];
+        let d = Dress { time, ..dress };
+        stand(&mut c, &decor::bake(Item::ClockTower, d), x + 20, 446);
+    }
+    c
+}
+
 pub fn render(scene: Scene, season: Season, light: Light) -> Canvas {
     match scene {
         Scene::Sheet => sheet(season).scaled(3),
         Scene::Corner => corner(season, light),
-        Scene::Projects => Canvas::new(1, 1),
+        Scene::Projects => projects(season).scaled(ZOOM),
     }
 }
 

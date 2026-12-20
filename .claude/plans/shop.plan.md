@@ -4,7 +4,8 @@
 `overseer.plan.md`, plus the town projects suggested in `daily-finds.plan.md`.
 **Complexity**: Large (4 steps, S1 to S4; two PRs).
 **Status**: approved 2026-12-19 ("Approve the plan"). S1 look approved the same day;
-S1 to S3 are built (first PR). S4 is next. Each merge needs its own yes.
+S1 to S3 are merged (PR #34, 2026-12-19). S4 started the same day ("Yes, start
+projects"); its look has its own approval. Each merge needs its own yes.
 **Place in the roadmap**: now, ahead of W4 (critters).
 
 ## Summary
@@ -133,6 +134,8 @@ up what the finds add. All prices are in a data file and easy to change.
 - **First PR: S1 to S3.** Useful by itself.
 
 ### S4. Town projects
+- Added while drawing: the sails turn, the fountain runs (it stands frozen in winter),
+  and the clock tower shows the real time.
 - The site, three building stages that follow what is paid, the pay panel, and a panel
   when it is finished.
 - **Tests first:** any amount up to what is missing can be paid, never more; half-paid

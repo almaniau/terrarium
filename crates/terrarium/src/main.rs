@@ -168,7 +168,7 @@ struct Args {
     art_at: Option<f32>,
     /// `--scene cottage|world`: which style sample.
     art_scene: Option<art::world_sample::SampleScene>,
-    /// `--scene decor|corner|shop|today|placing`: a picture of the shop.
+    /// `--scene decor|corner|projects`: a picture of the shop's things.
     decor_scene: Option<art::decor_sample::Scene>,
     /// `--season spring|summer|autumn|winter` for the world sample.
     art_season: Option<terrarium_core::time::Season>,
@@ -269,7 +269,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.decor_scene = art::decor_sample::Scene::parse(&v);
                 if a.art_scene.is_none() && a.decor_scene.is_none() {
                     return Err(format!(
-                        "bad scene: {v} (cottage, world, decor, corner, shop, today, or placing)"
+                        "bad scene: {v} (cottage, world, decor, corner, or projects)"
                     ));
                 }
             }

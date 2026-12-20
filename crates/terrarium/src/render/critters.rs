@@ -1176,7 +1176,11 @@ mod tests {
         let before = c.room();
         let made = crate::debug::allocations_here();
         run(&mut c, &s, vec2(-9.0, -9.0), 1.0, 5.0);
-        assert_eq!(crate::debug::allocations_here() - made, 0, "allocations in 5 s");
+        assert_eq!(
+            crate::debug::allocations_here() - made,
+            0,
+            "allocations in 5 s"
+        );
         assert_eq!(c.room(), before);
     }
 

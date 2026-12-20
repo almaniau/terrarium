@@ -58,7 +58,6 @@ fn the_shipped_settings_match_the_plan() {
     assert_eq!(a.max_quiet_days, 30);
     assert_eq!(a.letter_after_minutes, 60);
     assert_eq!(a.mailbox_cap, 30);
-    assert!(a.gift_influence > 0);
     // About 20 seconds of simulation at roughly one microsecond per
     // villager per tick.
     assert_eq!(a.catch_up_villager_ticks, 20_000_000);
@@ -512,12 +511,9 @@ fn a_gift_waits_each_game_day() {
     let cfg = real();
     let mut s = SimState::new(42, &cfg).unwrap();
     assert!(s.gift_ready(&cfg), "a new world starts with a gift");
-    let before = s.player.influence();
-    assert_eq!(s.claim_gift(&cfg), Some(cfg.away.gift_influence));
-    assert_eq!(
-        s.player.influence(),
-        (before + cfg.away.gift_influence).min(cfg.powers.influence.cap)
-    );
+    let before = s.overseer.sprigs();
+    assert_eq!(s.claim_gift(&cfg), Some(cfg.economy.gift));
+    assert_eq!(s.overseer.sprigs(), before + cfg.economy.gift);
     assert!(!s.gift_ready(&cfg));
     assert_eq!(s.claim_gift(&cfg), None, "one a day");
     // The default world starts at 08:00 UTC; the next gift comes at 05:00.
@@ -574,9 +570,9 @@ fn v7_saves_load_exactly() {
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made was
     // 0x68A9_40FC_F7FC_D782. The whole-sim hash moved in v8, which adds
-    // neighbors, and again in v9, which counts the cuts through the woods;
-    // the land did not.
-    assert_eq!(s.hash(), 0xCFA1_EE9B_6FCE_4791);
+    // neighbors, in v9, which counts the cuts through the woods, and in
+    // v11, where Sprigs replace influence; the land did not.
+    assert_eq!(s.hash(), 0xC979_89D9_A8D6_A612);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!(s.tick, 9500);
     assert_eq!(loaded.saved_at_unix, 1_796_130_000);

@@ -317,7 +317,7 @@ fn a_moved_save_keeps_everything_through_a_round_trip() {
         u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
         FORMAT_VERSION
     );
-    assert_eq!(FORMAT_VERSION, 10);
+    const { assert!(FORMAT_VERSION >= 10) };
     let again = save::decode(&bytes, &c).unwrap().sim;
     assert_eq!(again.hash(), s.hash());
     assert_eq!(again.world.origin(), s.world.origin());

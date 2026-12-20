@@ -32,7 +32,7 @@ fn main() {
     // Fields worth saving (v5+): run until the first farm has crops.
     for t in 0..30_000 {
         // Player state worth saving (v3+): an active blessing, a cooldown,
-        // spent influence, and a command still queued at save time.
+        // spent Sprigs, and a command still queued at save time.
         if t == 1_000 {
             s.command(Command::BlessHarvest);
             let housed: Vec<usize> = (0..s.villagers.len())
@@ -122,8 +122,8 @@ fn main() {
         s.chronicle.len()
     );
     println!(
-        "influence {}  effects {}  pending {}",
-        s.player.influence(),
+        "sprigs {}  effects {}  pending {}",
+        s.overseer.sprigs(),
         s.player.effects().len(),
         s.player.pending().count()
     );

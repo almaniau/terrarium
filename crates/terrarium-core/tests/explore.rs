@@ -234,7 +234,7 @@ fn no_power_reaches_land_nobody_has_seen() {
             Command::Terraform { tile, raise: true },
             Command::PlantForest { tile },
         ] {
-            s.player.add_influence(1_000, &c);
+            s.overseer.grant(1_000, &c.economy);
             s.command(cmd);
             s.step(&c);
             for o in s.take_outcomes() {

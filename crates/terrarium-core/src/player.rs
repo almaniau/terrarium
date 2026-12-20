@@ -1,5 +1,6 @@
-//! The player: influence and powers (Section 5.5). The player never controls
-//! villagers directly; powers reshape the world or nudge the settlement.
+//! The player's powers (Section 5.5), paid in Sprigs (see `overseer`). The
+//! player never controls villagers directly; powers reshape the world or nudge
+//! the settlement.
 //!
 //! Powers arrive as `Command`s, are queued in saved state, and are applied at
 //! the start of the next tick in queue order, so a game is fully determined by
@@ -89,8 +90,6 @@ impl Command {
 /// Why a command did nothing. Rejected commands cost nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
-    NotEnoughInfluence,
-    /// STUB: replaces the one above.
     NotEnoughSprigs,
     OnCooldown,
     OutOfBounds,
@@ -105,7 +104,6 @@ pub enum Rejection {
 impl Rejection {
     pub fn message(self) -> &'static str {
         match self {
-            Rejection::NotEnoughInfluence => "Not enough influence",
             Rejection::NotEnoughSprigs => "You have not saved up enough for that",
             Rejection::OnCooldown => "That power is still recovering",
             Rejection::OutOfBounds => "That is beyond the edge of the world",
@@ -143,16 +141,11 @@ impl Effect {
     }
 }
 
-/// `Default` (zero influence) is only the placeholder serde puts in
+/// `Default` is only the placeholder serde puts in
 /// `SimState` while decoding; the save loader always replaces it. Use
 /// `PlayerState::new`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayerState {
-    /// Influence in thousandths of a point.
-    influence_milli: u32,
-    /// Regeneration carried below one tick's worth, so a day's regeneration
-    /// is exact.
-    regen_acc: u32,
     pending: Vec<(u32, Command)>,
     next_serial: u32,
     /// First tick each power (by `PowerKind` index) may be used again.
@@ -161,10 +154,8 @@ pub struct PlayerState {
 }
 
 impl PlayerState {
-    pub fn new(cfg: &PowersConfig) -> Self {
+    pub fn new() -> Self {
         Self {
-            influence_milli: cfg.influence.start * 1000,
-            regen_acc: 0,
             pending: Vec::new(),
             next_serial: 1,
             ready_at: [0; POWERS.len()],
@@ -172,18 +163,19 @@ impl PlayerState {
         }
     }
 
-    /// Whole influence points available.
-    pub fn influence(&self) -> u32 {
-        self.influence_milli / 1000
-    }
-
-    /// Add points (capped). For tests, tools, and future events.
-    pub fn add_influence(&mut self, points: u32, cfg: &SimConfig) {
-        let cap = cfg.powers.influence.cap * 1000;
-        self.influence_milli = self
-            .influence_milli
-            .saturating_add(points.saturating_mul(1000))
-            .min(cap);
+    /// Rebuild from a save's parts.
+    pub(crate) fn from_parts(
+        pending: Vec<(u32, Command)>,
+        next_serial: u32,
+        ready_at: [u64; POWERS.len()],
+        effects: Vec<Effect>,
+    ) -> Self {
+        Self {
+            pending,
+            next_serial,
+            ready_at,
+            effects,
+        }
     }
 
     /// Move every tile a queued command or an effect names (the world grew
@@ -225,26 +217,15 @@ impl PlayerState {
         std::mem::take(&mut self.pending)
     }
 
-    /// Check cooldown and affordability, without charging.
-    pub(crate) fn check(
-        &self,
+    /// Start the cooldown of a power that took effect. `pace` converts the
+    /// configured slow ticks into ticks.
+    pub(crate) fn start_cooldown(
+        &mut self,
         kind: PowerKind,
         tick: u64,
         cfg: &PowersConfig,
-    ) -> Result<(), Rejection> {
-        if tick < self.ready_at[kind.index()] {
-            return Err(Rejection::OnCooldown);
-        }
-        if self.influence() < cfg.cost(kind) {
-            return Err(Rejection::NotEnoughInfluence);
-        }
-        Ok(())
-    }
-
-    /// Charge for a power that took effect and start its cooldown.
-    /// `pace` converts the configured slow ticks into ticks.
-    pub(crate) fn charge(&mut self, kind: PowerKind, tick: u64, cfg: &PowersConfig, pace: u32) {
-        self.influence_milli -= cfg.cost(kind) * 1000;
+        pace: u32,
+    ) {
         self.ready_at[kind.index()] = tick + u64::from(cfg.cooldown_ticks(kind)) * u64::from(pace);
     }
 
@@ -257,36 +238,10 @@ impl PlayerState {
         for e in &mut self.effects {
             e.until_tick *= factor;
         }
-        self.regen_acc = (u64::from(self.regen_acc) * factor).min(u64::from(u32::MAX)) as u32;
     }
 
     pub(crate) fn add_effect(&mut self, e: Effect) {
         self.effects.push(e);
-    }
-
-    /// One tick of regeneration for a population of `villagers`.
-    pub(crate) fn regen(&mut self, villagers: u32, cfg: &PowersConfig, ticks_per_day: u32) {
-        self.regen_ticks(villagers, cfg, ticks_per_day, 1);
-    }
-
-    /// `regen` for `ticks` ticks at once (quiet days), exactly as if called
-    /// once per tick while the cap is not reached.
-    pub(crate) fn regen_ticks(
-        &mut self,
-        villagers: u32,
-        cfg: &PowersConfig,
-        ticks_per_day: u32,
-        ticks: u64,
-    ) {
-        let ic = &cfg.influence;
-        let per_day_milli = (u64::from(ic.base_per_day)
-            + u64::from(ic.per_villager_per_day) * u64::from(villagers))
-            * 1000;
-        let tpd = u64::from(ticks_per_day);
-        let acc = u64::from(self.regen_acc) + per_day_milli * ticks;
-        self.regen_acc = (acc % tpd) as u32;
-        let cap = u64::from(ic.cap) * 1000;
-        self.influence_milli = (u64::from(self.influence_milli) + acc / tpd).min(cap) as u32;
     }
 
     /// Drop effects that ended before `tick`.
@@ -493,34 +448,15 @@ mod tests {
     }
 
     #[test]
-    fn regeneration_is_exact_over_a_day() {
+    fn a_used_power_has_to_recover() {
         let c = cfg();
-        let mut p = PlayerState::new(&c.powers);
-        p.influence_milli = 0;
-        let tpd = 7_919; // prime: almost every tick leaves a remainder
-        for _ in 0..tpd {
-            p.regen(3, &c.powers, tpd);
-        }
-        let ic = &c.powers.influence;
-        let want = (ic.base_per_day + 3 * ic.per_villager_per_day).min(ic.cap);
-        assert_eq!(p.influence(), want);
-        assert_eq!(p.influence_milli % 1000, 0);
-    }
-
-    #[test]
-    fn add_influence_caps_and_charge_starts_cooldown() {
-        let c = cfg();
-        let mut p = PlayerState::new(&c.powers);
-        p.add_influence(u32::MAX, &c);
-        assert_eq!(p.influence(), c.powers.influence.cap);
-        assert_eq!(p.check(PowerKind::Traveler, 10, &c.powers), Ok(()));
-        p.charge(PowerKind::Traveler, 10, &c.powers, 1);
-        assert_eq!(
-            p.check(PowerKind::Traveler, 10, &c.powers),
-            Err(Rejection::OnCooldown)
-        );
+        let mut p = PlayerState::new();
+        assert_eq!(p.cooldown_left(PowerKind::Traveler, 10), 0);
+        p.start_cooldown(PowerKind::Traveler, 10, &c.powers, 1);
         let cd = u64::from(c.powers.cooldown_ticks(PowerKind::Traveler));
+        assert!(cd > 0);
         assert_eq!(p.cooldown_left(PowerKind::Traveler, 10), cd);
+        assert_eq!(p.cooldown_left(PowerKind::Traveler, 10 + cd), 0);
     }
 
     #[test]

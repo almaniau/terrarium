@@ -342,14 +342,6 @@ impl EcologyConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct InfluenceConfig {
-    pub start: u32,
-    pub cap: u32,
-    pub base_per_day: u32,
-    pub per_villager_per_day: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PowerDef {
     pub kind: PowerKind,
     pub cost: u32,
@@ -390,7 +382,6 @@ pub struct TravelerConfig {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PowersConfig {
-    pub influence: InfluenceConfig,
     pub powers: Vec<PowerDef>,
     pub terraform: TerraformConfig,
     pub forest: ForestPowerConfig,
@@ -407,7 +398,7 @@ impl PowersConfig {
             .expect("validated: every power has a definition")
     }
 
-    /// Influence points the power costs.
+    /// Sprigs the power costs.
     pub fn cost(&self, kind: PowerKind) -> u32 {
         self.def(kind).cost
     }
@@ -418,10 +409,6 @@ impl PowersConfig {
 
     fn validate(&self) -> Result<(), ConfigError> {
         let f = "powers.ron";
-        let i = &self.influence;
-        if i.cap == 0 || i.start > i.cap {
-            return Err(invalid(f, "influence needs cap > 0 and start <= cap"));
-        }
         for k in POWERS {
             if self.powers.iter().filter(|d| d.kind == k).count() != 1 {
                 return Err(invalid(f, "every power needs exactly one entry"));
@@ -509,8 +496,6 @@ pub struct AwayConfig {
     pub letter_after_minutes: u32,
     /// Letters kept in the mailbox.
     pub mailbox_cap: u32,
-    /// Influence in each day's gift.
-    pub gift_influence: u32,
 }
 
 /// Everything the sim needs besides its own state.

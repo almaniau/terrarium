@@ -1,12 +1,5 @@
-// Player influence and powers (M3). Influence is whole points; regeneration
-// is per in-game day and exact (no rounding drift).
+// The player's powers (M3). Costs are in Sprigs (economy.ron).
 (
-    influence: (
-        start: 50,
-        cap: 100,
-        base_per_day: 48,
-        per_villager_per_day: 6,
-    ),
     // Every power needs exactly one entry. cooldown_ticks counts slow ticks
     // (12000 = one day).
     powers: [

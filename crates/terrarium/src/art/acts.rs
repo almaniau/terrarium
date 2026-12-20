@@ -102,7 +102,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
         Action::Eat => Act::Eat,
         Action::Socialize => Act::Chat,
         Action::Sleep => Act::Sleep,
-        Action::Idle | Action::Deliver | Action::Wander => Act::Idle,
+        Action::Idle | Action::Deliver | Action::Wander | Action::Explore => Act::Idle,
     }
 }
 

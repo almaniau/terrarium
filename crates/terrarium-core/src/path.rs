@@ -105,6 +105,8 @@ pub struct Pathfinder {
     /// the `passage_rev` it was labeled under.
     label: Vec<u32>,
     label_rev: Option<u64>,
+    /// What each label was joined to as land was found (itself until then).
+    joined: Vec<u32>,
     pub stats: PathStats,
 }
 
@@ -166,6 +168,7 @@ impl Pathfinder {
             cache_cap,
             rev: 0,
             label: Vec::new(),
+            joined: Vec::new(),
             label_rev: None,
             stats: PathStats::default(),
         }
@@ -204,6 +207,50 @@ impl Pathfinder {
         }
         let key = (from, object | BESIDE_KEY);
         self.cached_search(world, from, Goal::Beside(object), key, max_nodes)
+    }
+
+    /// The way from `from` to the nearest edge of the known land (a tile
+    /// with unknown ground next to it, by walking cost). An edge with more
+    /// land beyond it is worth `detour` more walking than one with only sea.
+    pub fn find_edge(&mut self, world: &World, from: u32, detour: u32) -> Option<Vec<u32>> {
+        let cur = self.fresh();
+        self.heap.clear();
+        self.g[from as usize] = 0;
+        self.stamp[from as usize] = cur;
+        self.heap.push(Reverse((0, 0, from)));
+        let mut sea: Option<(u32, u32)> = None;
+        while let Some(Reverse((_, g, node))) = self.heap.pop() {
+            if self.closed[node as usize] == cur || g > self.g[node as usize] {
+                continue;
+            }
+            if sea.is_some_and(|(s, _)| g > s + detour) {
+                break;
+            }
+            self.closed[node as usize] = cur;
+            self.stats.nodes_expanded += 1;
+            let mut beyond = around(world, node)
+                .filter(|&t| !world.is_known(t as usize))
+                .peekable();
+            if beyond.peek().is_some() {
+                if beyond.any(|t| !world.terrain_at(t as usize).is_water()) {
+                    return Some(self.reconstruct(from, node));
+                }
+                sea = sea.or(Some((g, node)));
+            }
+            for nb in around(world, node) {
+                let Some(c) = known_step(world, node, nb) else {
+                    continue;
+                };
+                let (ng, i) = (g + c, nb as usize);
+                if self.stamp[i] != cur || ng < self.g[i] {
+                    self.stamp[i] = cur;
+                    self.g[i] = ng;
+                    self.parent[i] = node;
+                    self.heap.push(Reverse((ng, ng, nb)));
+                }
+            }
+        }
+        sea.map(|(_, node)| self.reconstruct(from, node))
     }
 
     fn cached_search(
@@ -247,20 +294,18 @@ impl Pathfinder {
         // up), the first step is onto an open neighbor: any of theirs is
         // home.
         let mut homes = [NO_LABEL; 9];
-        homes[0] = self.label[from as usize];
+        homes[0] = self.home(from);
         if homes[0] == NO_LABEL {
             for (k, n) in around(world, from).enumerate() {
                 if known_step(world, from, n).is_some() {
-                    homes[k + 1] = self.label[n as usize];
+                    homes[k + 1] = self.home(n);
                 }
             }
         }
         let home = |l: u32| l != NO_LABEL && homes.contains(&l);
         match goal {
-            Goal::At(to) => !home(self.label[to as usize]),
-            Goal::Beside(o) => {
-                !around(world, o).any(|t| home(self.label[t as usize]) && beside(world, t, o))
-            }
+            Goal::At(to) => !home(self.home(to)),
+            Goal::Beside(o) => !around(world, o).any(|t| home(self.home(t)) && beside(world, t, o)),
         }
     }
 
@@ -292,6 +337,62 @@ impl Pathfinder {
             }
             next += 1;
         }
+        self.joined = (0..next).collect();
+    }
+
+    /// The walk component of `t`: its label, or the one that label was
+    /// joined to as land was found.
+    fn home(&self, t: u32) -> u32 {
+        let mut l = self.label[t as usize];
+        while l != NO_LABEL && self.joined[l as usize] != l {
+            l = self.joined[l as usize];
+        }
+        l
+    }
+
+    /// Each tile's component as the first tile in it, to compare labels.
+    #[cfg(test)]
+    pub(crate) fn components(&mut self, world: &World) -> Vec<u32> {
+        if self.label_rev != Some(world.passage_rev()) {
+            self.relabel(world);
+            self.label_rev = Some(world.passage_rev());
+        }
+        let mut first = HashMap::new();
+        (0..world.len() as u32)
+            .map(|t| match self.home(t) {
+                NO_LABEL => NO_LABEL,
+                l => *first.entry(l).or_insert(t),
+            })
+            .collect()
+    }
+
+    /// `tiles` become known. New land only adds ways, so the labels are
+    /// extended rather than rebuilt: explorers find land with nearly every
+    /// step, and a rebuild looks at the whole map. Paths found before are
+    /// dropped, as a shorter way may now lead over the new land.
+    pub fn reveal(&mut self, world: &mut World, tiles: &[u32]) {
+        let current = self.label_rev == Some(world.passage_rev());
+        world.reveal(tiles);
+        if !current {
+            return;
+        }
+        for &t in tiles.iter().filter(|&&t| passable(world, t)) {
+            let new = self.joined.len() as u32;
+            self.joined.push(new);
+            self.label[t as usize] = new;
+        }
+        for &t in tiles.iter().filter(|&&t| passable(world, t)) {
+            for n in around(world, t) {
+                if known_step(world, t, n).is_some() {
+                    let (a, b) = (self.home(t), self.home(n));
+                    if b != NO_LABEL {
+                        // The older label wins, which keeps the chains short.
+                        self.joined[a.max(b) as usize] = a.min(b);
+                    }
+                }
+            }
+        }
+        self.label_rev = Some(world.passage_rev());
     }
 
     fn remember(&mut self, from: u32, to: u32, path: Vec<u32>) {

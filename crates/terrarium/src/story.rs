@@ -37,6 +37,9 @@ pub fn event_text(e: &Event) -> String {
         Event::Helped { name, kind, .. } => {
             format!("You granted {name}'s wish for {}", request_text(*kind))
         }
+        Event::Sighted { name, side, .. } => {
+            format!("{name} sighted new land to the {}", side.name())
+        }
     }
 }
 
@@ -160,6 +163,18 @@ pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<
                 ));
             }
             lines.push(name.clone());
+            return lines;
+        }
+        LetterBody::Sighted { name, side, .. } => {
+            let mut lines = vec![format!("News from {name}")];
+            lines.extend(wrap(
+                &format!(
+                    "I went past the edge of the land we know, and there is an island to \
+                     the {}! I can't wait to see more of it. {name}",
+                    side.name()
+                ),
+                LETTER_CHARS,
+            ));
             return lines;
         }
     };
@@ -1057,6 +1072,33 @@ mod tests {
         assert_eq!(bye[0], "Farewell from Cy");
         assert!(bye.join(" ").contains("82"), "{bye:?}");
         assert!(bye.join(" ").contains("3 hearts"), "{bye:?}");
+    }
+
+    #[test]
+    fn news_of_a_new_island_says_who_saw_it_and_where() {
+        let t = SimConfig::embedded().unwrap().time;
+        let clock = WorldClock::default();
+        let side = terrarium_core::regions::Side::NorthEast;
+        let news = letter_lines(
+            &letter(LetterBody::Sighted {
+                id: 1,
+                name: s("Ada"),
+                side,
+            }),
+            &clock,
+            &t,
+        );
+        assert_eq!(news[0], "News from Ada");
+        assert!(news.join(" ").contains("northeast"), "{news:?}");
+        assert!(news.iter().all(|l| l.chars().count() <= LETTER_CHARS));
+        assert_eq!(
+            event_text(&Event::Sighted {
+                id: 1,
+                name: s("Ada"),
+                side
+            }),
+            "Ada sighted new land to the northeast"
+        );
     }
 
     #[test]

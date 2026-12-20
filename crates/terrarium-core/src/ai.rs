@@ -29,6 +29,9 @@ pub enum Action {
     Socialize,
     Build,
     Wander,
+    // P2 of explore and fog. Appended so older saves still decode. Never
+    // scored: `explore` sends villagers out.
+    Explore,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -56,6 +59,7 @@ impl Action {
             Action::Socialize => "Chatting",
             Action::Build => "Building",
             Action::Wander => "Wandering",
+            Action::Explore => "Exploring",
         }
     }
 
@@ -355,6 +359,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             420 + homeless_bonus
         }
         Action::Wander => 40,
+        Action::Explore => return None,
     };
     if base == 0 {
         return None;
@@ -395,7 +400,7 @@ pub fn decide(v: &mut Villager, ctx: &mut Ctx) {
     }
 }
 
-fn begin(v: &mut Villager, action: Action, score: u32, target: Option<u32>) {
+pub(crate) fn begin(v: &mut Villager, action: Action, score: u32, target: Option<u32>) {
     v.task = Task {
         action,
         stage: Stage::Idle,
@@ -492,7 +497,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
     match a {
-        Action::Idle => false,
+        Action::Idle | Action::Explore => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -583,7 +588,10 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                     continue;
                 }
                 let t = (ny * w + nx) as u32;
-                if passable(ctx.world, t) && wander_target_ok(w as u32, ctx.camp.tile, v.tile, t) {
+                if passable(ctx.world, t)
+                    && ctx.world.is_known(t as usize)
+                    && wander_target_ok(w as u32, ctx.camp.tile, v.tile, t)
+                {
                     begin(v, a, s, Some(t));
                     request_path(v, t, Leg::Target, ctx);
                     return true;
@@ -739,6 +747,8 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             deposit(v, ctx.camp);
             end_task(v, ctx.claims);
         }
+        // At an edge of the known land: `explore` looks and goes on.
+        Action::Explore => v.task.stage = Stage::Work,
         Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
 }
@@ -841,6 +851,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                 None => end_task(v, ctx.claims),
             }
         }
+        Action::Explore => {}
         Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
 }

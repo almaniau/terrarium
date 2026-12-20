@@ -91,6 +91,7 @@ fn main() {
             terrarium_core::chronicle::Event::BecameElder { .. } => "became elder",
             terrarium_core::chronicle::Event::Retired { .. } => "retired",
             terrarium_core::chronicle::Event::Helped { .. } => "helped",
+            terrarium_core::chronicle::Event::Sighted { .. } => "sighted",
         };
         *kinds.entry(k).or_default() += 1;
     }

@@ -11,6 +11,8 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::WorldGenConfig;
 use crate::path::tile_cost;
 use crate::rng::SplitMix64;
@@ -25,6 +27,50 @@ const REGION_SALT: u64 = 0x15_1A4D_5EED_0B0A;
 
 /// The middle of the grid, where the home island sits.
 pub const HOME: (u32, u32) = (GRID / 2, GRID / 2);
+
+/// Which way a new island lies from home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Side {
+    North,
+    NorthEast,
+    East,
+    SouthEast,
+    South,
+    SouthWest,
+    West,
+    NorthWest,
+}
+
+impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::North => "north",
+            Side::NorthEast => "northeast",
+            Side::East => "east",
+            Side::SouthEast => "southeast",
+            Side::South => "south",
+            Side::SouthWest => "southwest",
+            Side::West => "west",
+            Side::NorthWest => "northwest",
+        }
+    }
+
+    /// The side the island at grid position `g` lies on; None for home.
+    pub fn of(g: (u32, u32)) -> Option<Side> {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        match (g.0.cmp(&HOME.0), g.1.cmp(&HOME.1)) {
+            (Equal, Equal) => None,
+            (Equal, Less) => Some(Side::North),
+            (Greater, Less) => Some(Side::NorthEast),
+            (Greater, Equal) => Some(Side::East),
+            (Greater, Greater) => Some(Side::SouthEast),
+            (Equal, Greater) => Some(Side::South),
+            (Less, Greater) => Some(Side::SouthWest),
+            (Less, Equal) => Some(Side::West),
+            (Less, Less) => Some(Side::NorthWest),
+        }
+    }
+}
 
 /// The seed of the island at grid position (`gx`, `gy`). The middle one is
 /// the world's own seed, so the home island is the one a single-island world

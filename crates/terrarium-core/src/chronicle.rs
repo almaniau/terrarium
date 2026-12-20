@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camp::BuildingKind;
 use crate::neighbors::RequestKind;
+use crate::regions::Side;
 use crate::settlement::Tier;
 
 /// Entries kept; older ones are dropped first.
@@ -93,6 +94,13 @@ pub enum Event {
         id: u32,
         name: String,
         kind: RequestKind,
+    },
+    // Explore and fog, P2. Appended so v9 chronicles still decode.
+    /// An explorer was the first to see a new island.
+    Sighted {
+        id: u32,
+        name: String,
+        side: Side,
     },
 }
 

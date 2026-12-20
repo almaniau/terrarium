@@ -437,6 +437,14 @@ fn skipping_rests_whatever_is_left() {
 
 // ---- the letter ----
 
+/// Letters about time away (explorers write home too).
+fn away_letters(s: &SimState) -> Vec<&Letter> {
+    s.mailbox
+        .letters()
+        .filter(|l| matches!(l.body, LetterBody::Away(_)))
+        .collect()
+}
+
 #[test]
 fn coming_back_brings_a_letter_about_the_time_away() {
     let (mut s, cfg, real_tick) = owed();
@@ -445,8 +453,7 @@ fn coming_back_brings_a_letter_about_the_time_away() {
     let food = s.camp.food;
     let c = catch_up(&mut s, &cfg, real_tick, 5_000);
     assert!(c.finish(&mut s, &cfg), "away over an hour: a letter");
-    assert_eq!(s.mailbox.len(), 1);
-    assert_eq!(s.mailbox.unread(), 1);
+    assert_eq!(away_letters(&s).len(), 1);
     let letter: &Letter = s.mailbox.letters().last().unwrap();
     assert!(!letter.read);
     assert_eq!(letter.tick, real_tick);
@@ -475,7 +482,7 @@ fn a_short_absence_sends_no_letter() {
     let real_tick = s.tick + hours(&cfg, 1) - 1;
     let c = catch_up(&mut s, &cfg, real_tick, 5_000);
     assert!(!c.finish(&mut s, &cfg));
-    assert_eq!(s.mailbox.len(), 0);
+    assert!(away_letters(&s).is_empty());
 }
 
 #[test]

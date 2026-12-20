@@ -1,0 +1,14 @@
+// Exploring trips (explore and fog, P2). Now and then a villager with time
+// on their hands walks to the edge of the known land, looks around, and goes
+// on from there until the trip is long enough, then walks home.
+(
+    // How far an explorer sees, in tiles.
+    sight: 6,
+    // Tiles walked past the first edge before turning home.
+    trip_tiles: 60,
+    // A trip a day for every this many villagers and finished buildings, so
+    // trips come more often as the town grows...
+    town_per_trip: 4,
+    // ...up to this many a day (and always at least one).
+    max_trips_per_day: 8,
+)

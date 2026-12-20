@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::chronicle::{Entry, Event};
 use crate::config::SimConfig;
 use crate::neighbors::RequestKind;
+use crate::regions::Side;
 use crate::settlement::Tier;
 use crate::sim::SimState;
 
@@ -103,6 +104,13 @@ pub enum LetterBody {
         name: String,
         age: u32,
         hearts: u32,
+    },
+    // Explore and fog, P2. Appended so v9 mailboxes still decode.
+    /// An explorer tells of a new island.
+    Sighted {
+        id: u32,
+        name: String,
+        side: Side,
     },
 }
 
@@ -324,5 +332,6 @@ fn is_notable(e: &Event) -> bool {
             | Event::CameOfAge { .. }
             | Event::BecameElder { .. }
             | Event::Retired { .. }
+            | Event::Sighted { .. }
     )
 }

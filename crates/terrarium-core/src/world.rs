@@ -343,6 +343,50 @@ impl World {
         self.known.is_empty() || self.known[idx]
     }
 
+    /// Some land may still be unknown (there is fog at all).
+    pub fn has_unknown(&self) -> bool {
+        !self.known.is_empty()
+    }
+
+    /// The unknown tiles within about `sight` tiles of `center`, in order.
+    pub(crate) fn unknown_near(&self, center: u32, sight: u32) -> Vec<u32> {
+        if self.known.is_empty() {
+            return Vec::new();
+        }
+        let (cx, cy) = self.xy(center as usize);
+        let mut out = Vec::new();
+        for y in cy.saturating_sub(sight)..=(cy + sight).min(self.height - 1) {
+            for x in cx.saturating_sub(sight)..=(cx + sight).min(self.width - 1) {
+                let (dx, dy) = (x.abs_diff(cx), y.abs_diff(cy));
+                let i = self.idx(x, y);
+                // A little over the radius, for a rounder edge.
+                if dx * dx + dy * dy <= sight * (sight + 1) && !self.known[i] {
+                    out.push(i as u32);
+                }
+            }
+        }
+        out
+    }
+
+    /// These tiles are known from now on: what grows there is offered, and
+    /// ways lead over them.
+    pub(crate) fn reveal(&mut self, tiles: &[u32]) {
+        for &t in tiles {
+            let i = t as usize;
+            self.edit(i, |w| w.known[i] = true);
+        }
+        if !tiles.is_empty() {
+            self.passage_rev = self.passage_rev.wrapping_add(1);
+        }
+    }
+
+    /// Make only the tiles `f` picks known.
+    #[cfg(test)]
+    pub(crate) fn know_only(&mut self, f: impl Fn(u32) -> bool) {
+        self.known = (0..self.len() as u32).map(f).collect();
+        self.validate().unwrap();
+    }
+
     pub fn terrain_at(&self, idx: usize) -> Terrain {
         self.terrain[idx]
     }

@@ -553,10 +553,10 @@ fn renaming_a_villager_is_free_and_chronicled() {
     let (_, mut s) = new_sim(42);
     let id = s.villagers[2].id;
     let old = s.villagers[2].name.clone();
-    let influence = s.player.influence();
+    let sprigs = s.overseer.sprigs();
     assert_eq!(s.rename_villager(id, "Ada"), Ok(()));
     assert_eq!(s.villager(id).unwrap().name, "Ada");
-    assert_eq!(s.player.influence(), influence, "naming costs nothing");
+    assert_eq!(s.overseer.sprigs(), sprigs, "naming costs nothing");
     assert_eq!(
         last_event(&s),
         Some(&Event::Renamed {

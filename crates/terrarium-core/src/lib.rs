@@ -10,6 +10,7 @@ pub mod explore;
 pub mod hash;
 pub mod life;
 pub mod neighbors;
+pub mod overseer;
 pub mod passage;
 pub mod path;
 pub mod player;

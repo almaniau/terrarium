@@ -275,6 +275,7 @@ const LIFE_RON: &str = include_str!("../../../data/life.ron");
 const SETTLEMENT_RON: &str = include_str!("../../../data/settlement.ron");
 const AWAY_RON: &str = include_str!("../../../data/away.ron");
 const NEIGHBORS_RON: &str = include_str!("../../../data/neighbors.ron");
+const ECONOMY_RON: &str = include_str!("../../../data/economy.ron");
 const EXPLORE_RON: &str = include_str!("../../../data/explore.ron");
 
 impl WorldGenConfig {
@@ -341,14 +342,6 @@ impl EcologyConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct InfluenceConfig {
-    pub start: u32,
-    pub cap: u32,
-    pub base_per_day: u32,
-    pub per_villager_per_day: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PowerDef {
     pub kind: PowerKind,
     pub cost: u32,
@@ -389,7 +382,6 @@ pub struct TravelerConfig {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PowersConfig {
-    pub influence: InfluenceConfig,
     pub powers: Vec<PowerDef>,
     pub terraform: TerraformConfig,
     pub forest: ForestPowerConfig,
@@ -406,7 +398,7 @@ impl PowersConfig {
             .expect("validated: every power has a definition")
     }
 
-    /// Influence points the power costs.
+    /// Sprigs the power costs.
     pub fn cost(&self, kind: PowerKind) -> u32 {
         self.def(kind).cost
     }
@@ -417,10 +409,6 @@ impl PowersConfig {
 
     fn validate(&self) -> Result<(), ConfigError> {
         let f = "powers.ron";
-        let i = &self.influence;
-        if i.cap == 0 || i.start > i.cap {
-            return Err(invalid(f, "influence needs cap > 0 and start <= cap"));
-        }
         for k in POWERS {
             if self.powers.iter().filter(|d| d.kind == k).count() != 1 {
                 return Err(invalid(f, "every power needs exactly one entry"));
@@ -508,8 +496,6 @@ pub struct AwayConfig {
     pub letter_after_minutes: u32,
     /// Letters kept in the mailbox.
     pub mailbox_cap: u32,
-    /// Influence in each day's gift.
-    pub gift_influence: u32,
 }
 
 /// Everything the sim needs besides its own state.
@@ -526,6 +512,7 @@ pub struct SimConfig {
     pub away: AwayConfig,
     pub neighbors: NeighborsConfig,
     pub explore: crate::explore::ExploreConfig,
+    pub economy: crate::overseer::EconomyConfig,
 }
 
 impl SimConfig {
@@ -542,6 +529,7 @@ impl SimConfig {
             away: parse_ron(AWAY_RON, "away.ron")?,
             neighbors: parse_ron(NEIGHBORS_RON, "neighbors.ron")?,
             explore: parse_ron(EXPLORE_RON, "explore.ron")?,
+            economy: parse_ron(ECONOMY_RON, "economy.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -613,6 +601,9 @@ impl SimConfig {
         self.neighbors
             .validate()
             .map_err(|why| invalid("neighbors.ron", &why))?;
+        self.economy
+            .validate()
+            .map_err(|why| invalid("economy.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

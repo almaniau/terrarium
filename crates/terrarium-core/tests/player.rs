@@ -1,4 +1,4 @@
-//! M3: influence and the first five powers, applied as deterministic
+//! M3: the first five powers, applied as deterministic
 //! commands at tick boundaries.
 
 use terrarium_core::hash::Fnv64;
@@ -39,34 +39,12 @@ fn far_grass(s: &SimState, min_dist: u32) -> u32 {
         .expect("a grass tile far from camp")
 }
 
-// ---------------------------------------------------------------- influence
+// ---------------------------------------------------------------- paying
 
 #[test]
-fn influence_starts_at_configured_value() {
-    let (cfg, s) = new_sim(42);
-    assert_eq!(s.player.influence(), cfg.powers.influence.start);
-}
-
-#[test]
-fn influence_regenerates_exactly_and_caps() {
+fn commands_cost_sprigs_and_report_outcomes() {
     let (cfg, mut s) = new_sim(42);
-    let ic = &cfg.powers.influence;
-    let tpd = u64::from(cfg.time.ticks_per_day);
-    let n = s.villagers.len() as u64;
-    let per_day = u64::from(ic.base_per_day) + u64::from(ic.per_villager_per_day) * n;
-
-    steps(&mut s, &cfg, tpd / 2);
-    let expected = (u64::from(ic.start) + per_day / 2).min(u64::from(ic.cap));
-    assert_eq!(u64::from(s.player.influence()), expected);
-
-    steps(&mut s, &cfg, 3 * tpd);
-    assert_eq!(s.player.influence(), ic.cap);
-}
-
-#[test]
-fn commands_cost_influence_and_report_outcomes() {
-    let (cfg, mut s) = new_sim(42);
-    let before = s.player.influence();
+    let before = s.overseer.sprigs();
     let food = s.camp.food;
     let serial = s.command(Command::DropCache);
     s.step(&cfg);
@@ -79,11 +57,7 @@ fn commands_cost_influence_and_report_outcomes() {
     assert!(s.take_outcomes().is_empty(), "outcomes are drained");
 
     let cost = cfg.powers.cost(PowerKind::Cache);
-    let after = s.player.influence();
-    assert!(
-        after + cost >= before && after + cost <= before + 1,
-        "{before} -> {after}"
-    );
+    assert_eq!(s.overseer.sprigs(), before - cost);
     assert_eq!(s.camp.food, food + cfg.powers.cache.food);
 }
 
@@ -91,7 +65,7 @@ fn commands_cost_influence_and_report_outcomes() {
 fn unaffordable_command_is_rejected_and_free() {
     let (cfg, mut s) = new_sim(42);
     let cost = cfg.powers.cost(PowerKind::Cache);
-    let affordable = s.player.influence() / cost;
+    let affordable = s.overseer.sprigs() / cost;
     let food = s.camp.food;
     for _ in 0..=affordable {
         s.command(Command::DropCache);
@@ -106,7 +80,7 @@ fn unaffordable_command_is_rejected_and_free() {
     );
     assert_eq!(
         outcomes[affordable as usize].result,
-        Err(Rejection::NotEnoughInfluence)
+        Err(Rejection::NotEnoughSprigs)
     );
     assert_eq!(s.camp.food, food + affordable * cfg.powers.cache.food);
 }
@@ -115,7 +89,7 @@ fn unaffordable_command_is_rejected_and_free() {
 fn cooldown_blocks_repeat_use() {
     let (cfg, mut s) = new_sim(42);
     assert!(cfg.powers.cooldown_ticks(PowerKind::Traveler) > 0);
-    s.player.add_influence(1_000, &cfg);
+    s.overseer.grant(1_000, &cfg.economy);
     s.command(Command::SendTraveler);
     s.command(Command::SendTraveler);
     s.step(&cfg);
@@ -128,7 +102,7 @@ fn cooldown_blocks_repeat_use() {
         &cfg,
         u64::from(cfg.powers.cooldown_ticks(PowerKind::Traveler)),
     );
-    s.player.add_influence(1_000, &cfg);
+    s.overseer.grant(1_000, &cfg.economy);
     s.command(Command::SendTraveler);
     s.step(&cfg);
     assert_eq!(s.take_outcomes()[0].result, Ok(()));
@@ -140,7 +114,7 @@ fn same_commands_give_same_hash_and_different_ones_diverge() {
         let (cfg, mut s) = new_sim(7);
         steps(&mut s, &cfg, 300);
         if let Some(c) = cmd {
-            s.player.add_influence(1_000, &cfg);
+            s.overseer.grant(1_000, &cfg.economy);
             s.command(c);
         }
         steps(&mut s, &cfg, 2_000);
@@ -165,7 +139,7 @@ fn lowering_floods_land_and_raising_restores_it() {
     let t = far_grass(&s, 20);
     let mut lowered = false;
     for _ in 0..20 {
-        s.player.add_influence(1_000, &cfg);
+        s.overseer.grant(1_000, &cfg.economy);
         s.command(Command::Terraform {
             tile: t,
             raise: false,
@@ -180,7 +154,7 @@ fn lowering_floods_land_and_raising_restores_it() {
     assert_eq!(s.world.resource_at(t as usize), Resource::None);
 
     for _ in 0..20 {
-        s.player.add_influence(1_000, &cfg);
+        s.overseer.grant(1_000, &cfg.economy);
         s.command(Command::Terraform {
             tile: t,
             raise: true,
@@ -201,7 +175,7 @@ fn terraform_never_strands_villagers_or_touches_the_camp() {
         if i % 40 == 0 {
             let v = &s.villagers[(i / 40) as usize % s.villagers.len()];
             let target = v.next.unwrap_or(v.tile);
-            s.player.add_influence(1_000, &cfg);
+            s.overseer.grant(1_000, &cfg.economy);
             s.command(Command::Terraform {
                 tile: target,
                 raise: false,
@@ -269,11 +243,11 @@ fn planting_with_nothing_to_plant_is_rejected_and_free() {
         .filter(|&t| s.world.is_known(t as usize))
         .find(|&t| s.world.terrain_at(t as usize) == Terrain::DeepWater)
         .unwrap();
-    let before = s.player.influence();
+    let before = s.overseer.sprigs();
     s.command(Command::PlantForest { tile: sea });
     s.step(&cfg);
     assert_eq!(s.take_outcomes()[0].result, Err(Rejection::NothingToChange));
-    assert!(s.player.influence() >= before);
+    assert_eq!(s.overseer.sprigs(), before);
 }
 
 #[test]
@@ -292,7 +266,7 @@ fn out_of_bounds_target_is_rejected() {
 #[test]
 fn traveler_arrives_on_land_reachable_from_camp() {
     let (cfg, mut s) = new_sim(42);
-    s.player.add_influence(1_000, &cfg);
+    s.overseer.grant(1_000, &cfg.economy);
     let n = s.villagers.len();
     s.command(Command::SendTraveler);
     s.step(&cfg);
@@ -331,7 +305,7 @@ fn bless_speeds_regrowth_near_camp_only_and_expires() {
     };
     let (cfg, mut plain) = bare();
     let (_, mut blessed) = bare();
-    blessed.player.add_influence(1_000, &cfg);
+    blessed.overseer.grant(1_000, &cfg.economy);
     blessed.command(Command::BlessHarvest);
 
     let day = u64::from(cfg.time.ticks_per_day);
@@ -366,13 +340,13 @@ fn bless_speeds_regrowth_near_camp_only_and_expires() {
 #[test]
 fn queued_command_survives_save_and_load() {
     let (cfg, mut a) = new_sim(42);
-    a.player.add_influence(1_000, &cfg);
+    a.overseer.grant(1_000, &cfg.economy);
     a.command(Command::SendTraveler);
     a.command(Command::BlessHarvest);
     let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg)
         .unwrap()
         .sim;
-    assert_eq!(b.player.influence(), a.player.influence());
+    assert_eq!(b.overseer.sprigs(), a.overseer.sprigs());
     for _ in 0..3_000 {
         a.step(&cfg);
         b.step(&cfg);
@@ -406,7 +380,7 @@ fn v2_save_loads_with_default_player_state() {
         (s.camp.tile, s.camp.food, s.camp.wood, s.camp.stone),
         (32543, 43, 32, 20)
     );
-    assert_eq!(s.player.influence(), cfg.powers.influence.start);
+    assert_eq!(s.overseer.sprigs(), cfg.economy.start);
     assert!(s.player.effects().is_empty());
 }
 
@@ -418,7 +392,7 @@ fn v3_save_keeps_player_state_exactly() {
     // Printed by examples/write_fixture.rs when the fixture was made. (The
     // whole-sim hash changed in v4, which adds lineage and the chronicle.)
     assert_eq!(s.world.hash(), 0x19F7_F420_8E3A_F940);
-    assert_eq!(s.player.influence(), 36);
+    assert_eq!(s.overseer.sprigs(), 36);
     assert_eq!(s.player.effects().len(), 1, "blessing still active");
     assert_eq!(
         s.player.pending().collect::<Vec<_>>(),

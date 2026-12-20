@@ -329,7 +329,7 @@ fn chronicle_opens_with_the_founding() {
 #[test]
 fn traveler_arrival_is_chronicled() {
     let (cfg, mut s) = new_sim(42);
-    s.player.add_influence(1_000, &cfg);
+    s.overseer.grant(1_000, &cfg.economy);
     s.command(Command::SendTraveler);
     s.step(&cfg);
     assert!(

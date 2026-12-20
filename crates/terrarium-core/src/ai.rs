@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
+use crate::overseer::DayTally;
 use crate::path::{Pathfinder, beside, passable, step_cost};
 use crate::rng::SplitMix64;
 use crate::spatial::SpatialHash;
@@ -150,6 +151,8 @@ pub struct Ctx<'a> {
     pub seen: &'a [Seen],
     pub spatial: &'a SpatialHash,
     pub scratch: &'a mut Vec<(u32, u32)>,
+    /// What the village does today, to be paid when the day turns.
+    pub(crate) tally: &'a mut DayTally,
 }
 
 /// Utility at which an active task is interrupted by a better option.
@@ -649,9 +652,12 @@ fn take_carried(v: &mut Villager, g: Good) -> bool {
     }
 }
 
-fn deposit(v: &mut Villager, camp: &mut Camp) {
+fn deposit(v: &mut Villager, camp: &mut Camp, tally: &mut DayTally) {
     if let Some((g, n)) = v.carrying.take() {
         camp.add(g, u32::from(n));
+        if g != Good::Food {
+            tally.goods += u32::from(n);
+        }
     }
 }
 
@@ -709,7 +715,7 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
     if leg == Leg::Camp {
-        deposit(v, ctx.camp);
+        deposit(v, ctx.camp, ctx.tally);
         end_task(v, ctx.claims);
         return;
     }
@@ -744,7 +750,7 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
         }
         Action::Build => v.task.stage = Stage::Work,
         Action::Deliver => {
-            deposit(v, ctx.camp);
+            deposit(v, ctx.camp, ctx.tally);
             end_task(v, ctx.claims);
         }
         // At an edge of the known land: `explore` looks and goes on.
@@ -778,10 +784,13 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             let i = t as usize;
             let good = v.task.action.gathers().expect("gather action");
             let got = match v.task.action {
-                Action::Forage => matches!(
-                    ctx.world.take_resource(i),
-                    Some(Resource::Berries | Resource::Crop)
-                ),
+                Action::Forage => match ctx.world.take_resource(i) {
+                    Some(Resource::Crop) => {
+                        ctx.tally.crops += 1;
+                        true
+                    }
+                    r => r == Some(Resource::Berries),
+                },
                 Action::Chop => ctx.world.chop(i),
                 _ => ctx.world.take_resource(i) == Some(Resource::Stone),
             };

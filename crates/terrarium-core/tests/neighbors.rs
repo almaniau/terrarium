@@ -66,7 +66,7 @@ fn with_request(seed: u64, cfg: &SimConfig) -> (SimState, Request) {
 }
 
 fn rich(s: &mut SimState, cfg: &SimConfig) {
-    s.player.add_influence(u32::MAX, cfg);
+    s.overseer.grant(u32::MAX, &cfg.economy);
 }
 
 /// Apply `cmd` at the next tick and return its result.
@@ -200,13 +200,13 @@ fn travelers_are_turned_away_when_the_town_is_full() {
     let mut s = new_sim(5, &cfg);
     fill_town(&mut s, &cfg);
     rich(&mut s, &cfg);
-    let before = s.player.influence();
+    let before = s.overseer.sprigs();
     assert_eq!(
         use_power(&mut s, &cfg, Command::SendTraveler),
         Err(Rejection::TownFull)
     );
     assert_eq!(s.villagers.len() as u32, cfg.neighbors.town_cap);
-    assert!(s.player.influence() >= before, "nothing was charged");
+    assert!(s.overseer.sprigs() >= before, "nothing was charged");
     assert!(!Rejection::TownFull.message().is_empty());
 }
 
@@ -566,8 +566,9 @@ fn v8_saves_load_exactly() {
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made was
     // 0x4EE6_3B22_9343_3064. The whole-sim hash moved in v9, which counts
-    // the cuts through the woods; the land did not.
-    assert_eq!(s.hash(), 0xF6A8_DCF2_9777_7C8D);
+    // the cuts through the woods, and in v11, where Sprigs replace influence;
+    // the land did not.
+    assert_eq!(s.hash(), 0xA9D9_D423_7351_7216);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!((s.tick, loaded.saved_at_unix), (9500, 1_796_130_000));
     assert_eq!(

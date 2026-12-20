@@ -80,8 +80,8 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
     let run_start = Instant::now();
     for i in 0..ticks {
         if i % every == 0 {
-            // Keep influence topped up so every power is exercised.
-            sim.player.add_influence(cfg.powers.influence.cap, cfg);
+            // Keep the wallet full so every power is exercised.
+            sim.overseer.grant(cfg.economy.cap, &cfg.economy);
             sim.command(bench_command(&sim, i / every));
         }
         let t = Instant::now();

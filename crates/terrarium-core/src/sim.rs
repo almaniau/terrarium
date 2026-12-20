@@ -13,6 +13,7 @@ use crate::config::SimConfig;
 use crate::explore;
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
+use crate::overseer::{Ledger, Overseer};
 use crate::path::{Pathfinder, passable};
 use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
 use crate::rng::SplitMix64;
@@ -84,11 +85,14 @@ pub struct SimState {
     pub mailbox: Mailbox,
     /// Friendships with the player and open requests (save v8+).
     pub neighbors: Neighbors,
-    /// Influence, queued commands, cooldowns, and lasting effects. Real
+    /// Queued commands, cooldowns, and lasting effects. Real
     /// state, but saved as its own block after the rest (save format v3) so
     /// v2 saves still decode; `hash()` includes it.
     #[serde(skip)]
     pub player: PlayerState,
+    /// The wallet and what it bought: saved as its own block (v11).
+    #[serde(skip)]
+    pub overseer: Overseer,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -204,7 +208,8 @@ impl SimState {
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
-            player: PlayerState::new(&cfg.powers),
+            player: PlayerState::new(),
+            overseer: Overseer::new(&cfg.economy),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -295,7 +300,8 @@ impl SimState {
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
-            player: PlayerState::new(&cfg.powers),
+            player: PlayerState::new(),
+            overseer: Overseer::new(&cfg.economy),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -319,7 +325,8 @@ impl SimState {
             clock: old.clock,
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
-            player: PlayerState::new(&cfg.powers),
+            player: PlayerState::new(),
+            overseer: Overseer::new(&cfg.economy),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -346,6 +353,7 @@ impl SimState {
             mailbox: old.mailbox,
             neighbors: Neighbors::default(),
             player: PlayerState::default(),
+            overseer: Overseer::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -373,7 +381,8 @@ impl SimState {
             clock: WorldClock::default(),
             mailbox: Mailbox::default(),
             neighbors: Neighbors::default(),
-            player: PlayerState::new(&cfg.powers),
+            player: PlayerState::new(),
+            overseer: Overseer::new(&cfg.economy),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -469,7 +478,13 @@ impl SimState {
         if cmd.tile().is_some_and(|t| !self.world.is_known(t as usize)) {
             return Err(Rejection::Unseen);
         }
-        self.player.check(kind, self.tick, &cfg.powers)?;
+        if self.player.cooldown_left(kind, self.tick) > 0 {
+            return Err(Rejection::OnCooldown);
+        }
+        let cost = cfg.powers.cost(kind);
+        if self.overseer.sprigs() < cost {
+            return Err(Rejection::NotEnoughSprigs);
+        }
         match cmd {
             Command::Terraform { tile, raise } => {
                 let protected = self.protected_tiles(true);
@@ -510,6 +525,7 @@ impl SimState {
                     name: v.name.clone(),
                 };
                 self.villagers.push(v);
+                self.overseer.tally.travelers += 1;
                 self.chronicle.push(self.tick, event);
             }
             Command::BlessHarvest => {
@@ -524,8 +540,9 @@ impl SimState {
                 });
             }
         }
+        self.overseer.spend(cost);
         self.player
-            .charge(kind, self.tick, &cfg.powers, cfg.time.pace);
+            .start_cooldown(kind, self.tick, &cfg.powers, cfg.time.pace);
         neighbors::on_power(self, kind, cmd.tile(), cfg);
         Ok(())
     }
@@ -672,11 +689,14 @@ impl SimState {
                 self.quiet_chats(cfg);
             }
         }
+        let people = self.villagers.len() as u32;
+        self.overseer
+            .turn_day(prev.day, cal.day, people, &cfg.economy);
         cal
     }
 
     /// One day passes quietly (time away): the calendar, life, crops, the
-    /// land, influence, and the camp's meals move on, but nobody walks,
+    /// land, the day's pay, and the camp's meals move on, but nobody walks,
     /// works, or gets hungry. Lasting effects run out on time. Calendar
     /// events fire on the exact tick they would in `step`; the land changes
     /// on the same slow ticks.
@@ -711,12 +731,6 @@ impl SimState {
             self.tick = next;
             let cal = self.on_time_passed(prev, cfg, true);
             self.player.expire(self.tick);
-            self.player.regen_ticks(
-                self.villagers.len() as u32,
-                &cfg.powers,
-                t.ticks_per_day,
-                next - prev,
-            );
             if self.tick.is_multiple_of(pace) {
                 let islands = self.islands(cfg);
                 ecology_step(
@@ -837,7 +851,9 @@ impl SimState {
         let mut got = 0;
         for (_, i) in spots {
             while got < want && self.world.amount_at(i) > 0 {
-                self.world.take_resource(i);
+                if self.world.take_resource(i) == Some(Resource::Crop) {
+                    self.overseer.tally.crops += 1;
+                }
                 got += 1;
             }
             if got >= want {
@@ -870,16 +886,21 @@ impl SimState {
         self.calendar(cfg).day > self.mailbox.last_gift_day
     }
 
-    /// Claim today's gift: influence (capped). An input, like a command.
-    /// Returns the points given, or None if today's gift is already taken.
+    /// Today's page of the ledger so far: what is paid and what is still to
+    /// be paid when the day turns.
+    pub fn earned_today(&self, cfg: &SimConfig) -> Ledger {
+        self.overseer
+            .today(self.villagers.len() as u32, &cfg.economy)
+    }
+
+    /// Claim today's gift of Sprigs. An input, like a command. Returns the
+    /// Sprigs given, or None if today's gift is already taken.
     pub fn claim_gift(&mut self, cfg: &SimConfig) -> Option<u32> {
         if !self.gift_ready(cfg) {
             return None;
         }
         self.mailbox.last_gift_day = self.calendar(cfg).day;
-        let points = cfg.away.gift_influence;
-        self.player.add_influence(points, cfg);
-        Some(points)
+        Some(self.overseer.pay_gift(&cfg.economy))
     }
 
     /// Mark the campfire and every building (sites too) as standing on its
@@ -909,11 +930,6 @@ impl SimState {
             });
         }
         self.player.expire(self.tick);
-        self.player.regen(
-            self.villagers.len() as u32,
-            &cfg.powers,
-            cfg.time.ticks_per_day,
-        );
 
         // The land changes on slow ticks only.
         if self.tick.is_multiple_of(u64::from(t.pace.max(1))) {
@@ -983,6 +999,7 @@ impl SimState {
             seen: &rt.seen,
             spatial: rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut rt.scratch,
+            tally: &mut self.overseer.tally,
         };
         for v in &mut self.villagers {
             // Needs advance on the villager's slow ticks only.
@@ -1030,6 +1047,7 @@ impl SimState {
             seen: &self.rt.seen,
             spatial: self.rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut self.rt.scratch,
+            tally: &mut self.overseer.tally,
         };
         for v in &mut self.villagers {
             ai::act(v, &mut ctx);
@@ -1063,6 +1081,7 @@ impl SimState {
         let mut h = Fnv64::new();
         h.bytes(&postcard::to_stdvec(self).expect("sim state always serializes"));
         h.bytes(&postcard::to_stdvec(&self.player).expect("player state always serializes"));
+        h.bytes(&postcard::to_stdvec(&self.overseer).expect("overseer always serializes"));
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());
         // Saved beside the sim from v10, when the world is a grid of islands.

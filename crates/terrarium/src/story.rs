@@ -6,6 +6,7 @@ use terrarium_core::away::{Letter, LetterBody};
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::neighbors::RequestKind;
+use terrarium_core::overseer::SOURCES;
 use terrarium_core::settlement::Settlement;
 use terrarium_core::terrain::Terrain;
 use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
@@ -295,9 +296,43 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         )
     });
     lines.push(format!(
-        "A gift of {} influence is waiting",
-        cfg.away.gift_influence
+        "A gift of {} {} is waiting",
+        cfg.economy.gift, cfg.economy.name
     ));
+    lines
+}
+
+/// The ledger: what is in the wallet, what each part of village life has
+/// earned today, and what it earned on the last day that was paid.
+pub fn ledger_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
+    let name = &cfg.economy.name;
+    let (today, last) = (sim.earned_today(cfg), sim.overseer.last_payday());
+    let paid_before = last.total() > 0;
+    let row = |label: &str, now: &str, then: &str| format!("{label:<20}{now:>10}{then:>14}");
+    let amounts = |label: &str, now: u32, then: u32| {
+        let then = if paid_before {
+            then.to_string()
+        } else {
+            "-".into()
+        };
+        row(label, &now.to_string(), &then)
+    };
+    let mut lines = vec![
+        format!("{} {name}", sim.overseer.sprigs()),
+        row("", "Today", "Last payday"),
+    ];
+    lines.extend(
+        SOURCES
+            .iter()
+            .map(|&s| amounts(s.name(), today.amount(s), last.amount(s))),
+    );
+    lines.push(amounts("Total", today.total(), last.total()));
+    lines.push(String::new());
+    lines.push(format!(
+        "Paid when the day turns at {}.",
+        time_label(cfg.time.rollover_hour * 60)
+    ));
+    lines.push("The morning gift is paid when you claim it.".into());
     lines
 }
 
@@ -886,11 +921,51 @@ mod tests {
             "a villager to visit: {}",
             lines[2]
         );
-        assert_eq!(
-            lines.last().unwrap(),
-            &format!("A gift of {} influence is waiting", cfg.away.gift_influence)
-        );
+        assert_eq!(lines.last().unwrap(), "A gift of 40 Sprigs is waiting");
         assert_eq!(daily_card_lines(&sim, &cfg), lines, "the same all day");
+    }
+
+    #[test]
+    fn the_ledger_shows_where_todays_sprigs_came_from() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let people = sim.villagers.len() as u32;
+        let village = 20 + 4 * people;
+        let row = |lines: &[String], name: &str| -> Vec<String> {
+            let l = lines.iter().find(|l| l.starts_with(name));
+            let l = l.unwrap_or_else(|| panic!("no {name} row in {lines:?}"));
+            l[name.len()..].split_whitespace().map(Into::into).collect()
+        };
+        sim.claim_gift(&cfg);
+        let lines = ledger_lines(&sim, &cfg);
+        assert_eq!(lines[0], "90 Sprigs");
+        assert_eq!(
+            row(&lines, "The village"),
+            [village.to_string(), "-".into()]
+        );
+        assert_eq!(row(&lines, "Harvests"), ["0", "-"]);
+        assert_eq!(row(&lines, "Morning gift"), ["40", "-"]);
+        assert_eq!(
+            row(&lines, "Total"),
+            [(village + 40).to_string(), "-".into()]
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("5:00 AM")),
+            "when the day is paid: {lines:?}"
+        );
+
+        // The next day, yesterday's page stands beside the new one.
+        sim.step(&cfg);
+        sim.quiet_day(&cfg);
+        let lines = ledger_lines(&sim, &cfg);
+        assert_eq!(lines[0], format!("{} Sprigs", sim.overseer.sprigs()));
+        assert_eq!(row(&lines, "Morning gift"), ["0", "40"]);
+        let both = row(&lines, "Total");
+        assert_eq!(both[1], sim.overseer.last_payday().total().to_string());
+        assert!(both[0].parse::<u32>().unwrap() > 0);
+        for l in &lines {
+            assert!(l.chars().count() <= 51, "fits a small window: {l}");
+        }
     }
 
     #[test]

@@ -210,5 +210,6 @@ pub(crate) fn on_built(s: &mut SimState, id: u32) {
             }
         }
     }
+    s.overseer.tally.built += 1;
     s.chronicle.push(s.tick, Event::Built { kind });
 }

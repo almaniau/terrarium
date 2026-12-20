@@ -35,7 +35,7 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 1. World is procedurally generated from a seed: terrain (water, sand, grass, forest, hills, mountains), rivers, resource deposits.
 2. A small band of villagers spawns. They run on their own needs-based AI.
 3. The world lives on the desktop. A slow camera drifts between the camp, buildings, and villagers. Signs in the world say when something is waiting: a mailbox flag for unread letters, a twinkle for the daily gift.
-4. When the player wants to, a hotkey brings the world forward. They read letters, claim the gift, inspect villagers, and intervene with "influence" (a regenerating resource). Esc sends it back to the desktop.
+4. When the player wants to, a hotkey brings the world forward. They read letters, claim the gift, inspect villagers, and step in with powers paid in Sprigs, which the village earns by living. Esc sends it back to the desktop.
 5. The world keeps evolving in real time. Glancing at the desktop shows small changes; coming back after a break shows visible ones.
 
 ## 5. Systems
@@ -46,7 +46,7 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Pace: the sim ticks 10 times a second so villagers walk at normal speed, but needs, work, and the land advance every 7.2 seconds, so a real day holds the same amount of living at any tick rate. Life (aging, partnering, births) runs hourly: a life year is 28 hours, so a child grows up in about 19 days.
 - Offline progression (M5b, decided): when the world is more than a minute behind the clock (on launch or after a sleep), it catches up oldest time first. Anything older than 30 days plus the lived window simply rests. Then up to 30 quiet days pass: daily life only (meals from a food ledger, crops, aging, partnering, births, deaths, and visits), with no walking. Then the most recent hours are lived in full: up to 12, capped at 20 million villager-ticks so big towns live fewer hours and catching up stays under about 20 seconds. A progress screen shows meanwhile, with Skip to let the rest pass quietly.
 - "While you were away" letter (M5b): after an absence of an hour or more, a letter tells how long you were gone, population and food before and after, a tier rise, counts of births, deaths, departures, arrivals, couples, buildings, and milestone birthdays, how the time was spent, and up to 8 dated highlights. A mailbox (M, or the Mail button with an unread count) keeps the latest 30 letters.
-- Daily card (M5b): on the first visit of each game day (the day turns at 05:00) a card greets the player with the date, season, a villager to drop by and see, and a gift of 20 influence to claim once per game day. "Later" puts it off until tomorrow.
+- Daily card (M5b): on the first visit of each game day (the day turns at 05:00) a card greets the player with the date, season, a villager to drop by and see, and a gift of 40 Sprigs to claim once per game day. "Later" puts it off until tomorrow.
 - Milestone birthdays (M5b): a life year is 28 hours, so birthdays cannot follow the real calendar. Instead the chronicle and the letter mark coming of age (16) and becoming an elder (60).
 - Speed controls are for developers only (`--dev`): the world keeps the player's time.
 
@@ -67,15 +67,15 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - One cozy town, not an empire: the population is capped at 16 neighbors (M7): births wait and travelers are turned away when it is full, so each one is known by name. Tiers need 10, 12, 14, and 16 villagers plus their buildings. Tech eras, multiple settlements, and trade are out (decided when M6 was replanned).
 - Charm (track O, was M9): levels 1 to 5 from decorations, variety, and happiness, shown as blooms on the town sign (not stars); it draws move-ins, and unhappy neighbors may move out with a letter. See `.claude/plans/overseer.plan.md`.
 
-### 5.5 Player influence (no avatar)
-Spend influence points (regenerate over time, more with population) on:
+### 5.5 The overseer and Sprigs (no avatar)
+Sprigs are the town's one currency (O1, `data/economy.ron`; before save v11 it was influence, which turned into Sprigs one for one). The village earns them by living: 20 a day and 4 for each villager, 1 for every 4 food from the fields, 25 for a finished building, 5 for every 10 wood or stone brought to the store, and 15 for a traveler who stays. The day is paid when it turns at 05:00, on days away too; a world that rested past the turn is paid once. The morning gift of 40 is paid when claimed. The wallet (first in the top bar) holds at most 99,999, and a click or L opens the ledger: today's page beside the last payday's. An untouched village of 10 or 11 earned 113 and 118 a day over 60 days in two worlds, gifts included. Spend them on:
 - Terraform: raise or lower land, plant forest, create a spring or pond.
 - Weather: call rain, end a drought, calm a storm.
 - Gifts: drop a resource cache, inspire an invention, bless a harvest.
 - Events: send a wandering traveler (new villager), reveal a resource deposit.
 - Light touch: name villagers and settlements, mark favorites to follow.
 
-No direct control of villagers. Influence nudges; villagers decide.
+No direct control of villagers. Powers nudge; villagers decide.
 
 ### 5.6 Events
 - Random and seasonal events: festivals, births, droughts, wildfires, discoveries, migrations, disease (non-graphic).
@@ -92,7 +92,7 @@ No direct control of villagers. Influence nudges; villagers decide.
 - Mouse lock: the game never frees a mouse it did not grab, so games in front of the wallpaper keep their mouse lock (a one-line change to miniquad, kept in `vendor/miniquad`).
 - Camera: mouse drag or WASD to pan, scroll to zoom, double-click to center. The desktop has its own drifting camera, so playing resumes the player's view. Neither view ever shows past the edge of the world: panning stops where the view's edge meets the world's, and zooming out stops once the world fills the screen one way (on a large screen that is before the far map fades in).
 - Click a villager or building to inspect (small side panel). For a villager it shows personality and hearts, today's chatter, and any wish with the power that grants it (M7). Villagers with a wish show a speech bubble, and the daily card points to one of them. In a small window the panel leaves out the rows that do not fit.
-- Bottom bar: influence powers. Top bar: date, season, population, era, influence, mail.
+- Bottom bar: powers and their prices. Top bar: Sprigs, population, era, date, season, mail.
 - Speed controls: pause, 1x, 2x, 4x, for developers only (`--dev`).
 - Overlays toggle: resources, happiness, territory.
 - Cozy, readable art style. Soft palette. Day/night tint.
@@ -116,7 +116,8 @@ src/
   sim/             # world, time, villagers, ai, settlements, tech, events
   worldgen/        # seeded terrain generation
   render/          # chunk cache, sprites, overlays, ui
-  player/          # influence powers, input
+  player/          # powers, input
+  overseer/        # Sprigs: the wallet, its ledger, and what they buy
   save/            # serialization, versioning, backups
   chronicle/       # history log
 data/              # tunable values (balance, events, buildings, tech tree)
@@ -127,7 +128,7 @@ tests/
 
 1. **M1 Skeleton:** window, camera, seeded terrain gen, chunked rendering, debug overlay, save/load.
 2. **M2 Life:** villagers with needs, utility AI, gathering, simple huts, day/night, seasons.
-3. **M3 Player:** influence system and first 5 powers.
+3. **M3 Player:** influence (since O1, Sprigs) and first 5 powers.
 4. **M4 Growth:** settlements and tiers, more buildings, births/deaths, chronicle.
 5. **M5 Persistence:** real-time clock, offline catch-up, "While you were away" summary.
 6. **M6 Living desktop:** wallpaper mode, desktop and covered frame pacing, diorama camera, in-world news signs, hotkey and tray, `settings.ron`, opt-in autostart.

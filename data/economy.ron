@@ -1,0 +1,26 @@
+// Sprigs, the town's one currency (overseer O1). The village earns them by
+// living; powers, and later the catalog, are paid with them. A day's earnings
+// are added up as they happen and paid when the game day turns
+// (time.ron: rollover_hour). Embedded at build time.
+(
+    // What the currency is called, everywhere it is named.
+    name: "Sprigs",
+    // A new world's wallet, and the most one holds.
+    start: 50,
+    cap: 99999,
+
+    // Every day, for the village itself and for each villager.
+    village: 20,
+    per_villager: 4,
+    // Harvests: one for every this much food brought in from the fields.
+    crops_per_sprig: 4,
+    // Crafts: for each building finished, and `bundle_pays` for every
+    // `bundle` wood or stone villagers bring to the store.
+    building: 25,
+    bundle: 10,
+    bundle_pays: 5,
+    // Visitors: for each traveler who comes to stay.
+    traveler: 15,
+    // The morning gift, paid as soon as it is claimed.
+    gift: 40,
+)

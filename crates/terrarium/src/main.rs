@@ -643,6 +643,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut shop = Shop::default();
     shop.open = args.shop;
     let mut decor_sprites = DecorSprites::default();
+    let mut placed: Vec<Piece> = Vec::new();
     // The panel over the open hole.
     let mut hole_asking = false;
     // The game day the player put the daily card off.
@@ -813,7 +814,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let buying = modal.is_none() && catch_up.is_none();
             let panel =
                 (shop.open && buying).then(|| Panel::new(&shop, &layout, screen, &sim, &cfg));
-            let bubble = Bubble::over(&shop, &sim, &cfg, &camera, &layout, screen);
+            let bubble = Bubble::over(
+                &shop,
+                (&decor_sprites, &placed),
+                (&sim, &cfg),
+                &camera,
+                &layout,
+                screen,
+            );
             let bubble = bubble.filter(|_| buying);
             let over_ui = |p: Vec2| {
                 layout.contains(p)
@@ -1154,7 +1162,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let fits = aim.filter(|a| a.can.is_ok());
             let fits = fits.map(|a| (a.hand.item, a.tile, a.hand.turn));
             let hidden = aim.and_then(|a| a.hand.moving);
-            let mut placed = decor::pieces(&sim, &cfg, hidden, fits);
+            placed = decor::pieces(&sim, &cfg, hidden, fits);
             let ghost = match (fits, aim) {
                 (Some(_), _) => placed.pop(),
                 (None, Some(a)) => art::decor::Item::of(a.hand.item)
@@ -1303,14 +1311,21 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 let mut shop_top = None;
                 if modal.is_none() && catch_up.is_none() {
                     if let Some(a) = &aim {
-                        let top = ghost.map_or(Vec2::ZERO, |p| p.foot - vec2(0.0, 2.5));
+                        let top = ghost.map_or(Vec2::ZERO, |p| decor_sprites.top(&p));
                         let top = view.world_to_screen(top, screen);
-                        shop::draw_tag(a, &font, &layout, top, &sim, &cfg);
+                        shop::draw_tag(a, &font, (&layout, screen), top, &sim, &cfg);
                     }
                     if shop.hand().is_some() && layout.power_at(mouse).is_none() {
                         shop::draw_help(&shop, &font, &layout, screen);
                     }
-                    if let Some(b) = Bubble::over(&shop, &sim, &cfg, &view, &layout, screen) {
+                    if let Some(b) = Bubble::over(
+                        &shop,
+                        (&decor_sprites, &placed),
+                        (&sim, &cfg),
+                        &view,
+                        &layout,
+                        screen,
+                    ) {
                         b.draw(&font);
                     }
                     if shop.open {

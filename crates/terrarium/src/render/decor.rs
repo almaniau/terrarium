@@ -223,6 +223,13 @@ impl DecorSprites {
         self.blit(slot, on_screen(p, extra.foot, size, cam, screen), tint);
     }
 
+    /// The middle of the top of the picture of `p`, in tiles.
+    pub fn top(&self, p: &Piece) -> Vec2 {
+        let key = Key::Placed(p.item, p.turn, p.joins);
+        let up = self.extra.get(&key).map_or(0, |e| e.foot.1 + 1);
+        p.foot - vec2(0.0, up as f32 / TILE_PX as f32)
+    }
+
     /// The thing in hand where it would go, over the tiles it would cover.
     pub fn draw_ghost(&self, p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
         draw_ground(p, ok, cam, screen);
@@ -311,6 +318,18 @@ mod tests {
     use terrarium_core::overseer::Placed;
 
     /// A town with a full wallet, and everything for sale.
+    #[test]
+    fn the_top_of_a_picture_is_its_own() {
+        let mut d = DecorSprites::default();
+        let [path, lamp] = [1, 8].map(|id| {
+            let p = Piece::new(0, Item::of(id).unwrap(), 4050, 0, 100);
+            d.prepare(Season::Summer, &[p], &[]);
+            p.foot.y - d.top(&p).y
+        });
+        assert_eq!(path, 1.0);
+        assert!((1.75..3.0).contains(&lamp), "{lamp}");
+    }
+
     /// Tiles of a path side by side meet on the same pixel at every zoom:
     /// no line of ground shows between them.
     #[test]

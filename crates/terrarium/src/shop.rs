@@ -11,7 +11,7 @@ use terrarium_core::{SimConfig, SimState};
 use crate::art::decor::Item;
 use crate::camera::Camera;
 use crate::font::{ADVANCE, Font, LINE};
-use crate::render::decor::{BAD, DecorSprites};
+use crate::render::decor::{BAD, DecorSprites, Piece};
 use crate::ui::{BUTTON_BG, BUTTON_ON, DIM, Layout, TEXT, draw_price, price_width};
 
 /// A card with the gap after it, in font pixels.
@@ -634,26 +634,30 @@ pub struct Bubble {
     away: Rect,
 }
 
+/// The top-left corner of a box of this size just above the point `top` on
+/// the screen.
+fn above(top: Vec2, size: Vec2, l: &Layout, screen: Vec2) -> Vec2 {
+    (top - vec2(size.x * 0.5, size.y))
+        .min(screen - size)
+        .max(vec2(0.0, l.bar.h))
+        .round()
+}
+
 impl Bubble {
     /// The bubble for what `shop` has picked, over its picture.
     pub fn over(
         shop: &Shop,
-        sim: &SimState,
-        cfg: &SimConfig,
+        (pictures, placed): (&DecorSprites, &[Piece]),
+        (sim, cfg): (&SimState, &SimConfig),
         cam: &Camera,
         l: &Layout,
         screen: Vec2,
     ) -> Option<Bubble> {
         let id = shop.picked?;
-        let p = sim.overseer.placed.iter().find(|p| p.id == id)?;
-        let t = cfg.catalog.thing(p.item)?;
-        let (w, _) = t.size(p.turn);
-        let (x, y) = sim.world.xy(p.tile as usize);
-        // Most things are a tile taller than the ground they cover.
-        let up = if t.flat { 0.0 } else { 1.0 };
-        let top = vec2(x as f32 + w as f32 * 0.5, y as f32 - up);
-        let top = cam.world_to_screen(top, screen);
-        Some(Bubble::new(t.name.clone(), top, l, screen))
+        let p = placed.iter().find(|p| p.id == id)?;
+        let item = sim.overseer.placed.iter().find(|p| p.id == id)?.item;
+        let top = cam.world_to_screen(pictures.top(p), screen);
+        Some(Bubble::new(name(item, cfg), top, l, screen))
     }
 
     /// Above `top` (a point on screen), but never off it.
@@ -662,9 +666,7 @@ impl Bubble {
         let (go, away) = (wide("Move"), wide("Take away"));
         let w = (go + away + 4.0).max(title.len() as f32 * ADVANCE) + 8.0;
         let size = vec2(w, LINE + BUTTON_H + 10.0) * s;
-        let least = vec2(0.0, l.bar.h);
-        let want = top - vec2(size.x * 0.5, size.y + 4.0 * s);
-        let at = want.min(screen - size).max(least).round();
+        let at = above(top - vec2(0.0, 4.0 * s), size, l, screen);
         let y = at.y + (LINE + 6.0) * s;
         Bubble {
             s,
@@ -694,13 +696,19 @@ impl Bubble {
     }
 }
 
-/// The tag over the thing in hand, its bottom middle at `at`.
-pub fn draw_tag(aim: &Aim, font: &Font, l: &Layout, at: Vec2, sim: &SimState, cfg: &SimConfig) {
+/// The tag over the thing in hand, whose picture has its top at `top`.
+pub fn draw_tag(
+    aim: &Aim,
+    font: &Font,
+    (l, screen): (&Layout, Vec2),
+    top: Vec2,
+    sim: &SimState,
+    cfg: &SimConfig,
+) {
     let (s, lines) = (l.s, tag(aim, sim, cfg));
     let chars = lines.iter().map(String::len).max().unwrap_or(0) as f32;
     let size = vec2(chars * ADVANCE + 7.0, lines.len() as f32 * LINE + 4.0) * s;
-    let at = (at - vec2(size.x * 0.5, size.y)).max(vec2(0.0, l.bar.h));
-    let at = at.round();
+    let at = above(top - vec2(0.0, 2.0 * s), size, l, screen);
     draw_rectangle(at.x, at.y, size.x, size.y, PANEL_BG);
     for (k, line) in lines.iter().enumerate() {
         let ink = match (aim.can, k) {
@@ -967,6 +975,24 @@ mod tests {
         assert!(shop.put(over(&sim, blocked), &mut sim, &cfg).is_some());
         assert_eq!(shop.draw_to(over(&sim, blocked + 1), &mut sim, &cfg), None);
         assert_eq!(sim.overseer.placed.len(), 6);
+    }
+
+    #[test]
+    fn a_box_over_a_thing_never_leaves_the_screen() {
+        for screen in SIZES {
+            let l = Layout::new(screen, 2.0, false);
+            let size = vec2(200.0, 60.0);
+            let mid = screen * 0.5;
+            let at = above(mid, size, &l, screen);
+            assert_eq!(at + vec2(size.x * 0.5, size.y), mid);
+            for x in [-40.0, 3.0, screen.x - 3.0, screen.x + 90.0] {
+                for y in [-50.0, 10.0, screen.y + 300.0] {
+                    let at = above(vec2(x, y), size, &l, screen);
+                    assert!(at.x >= 0.0 && at.x + size.x <= screen.x, "{at}");
+                    assert!(at.y >= l.bar.h && at.y + size.y <= screen.y, "{at}");
+                }
+            }
+        }
     }
 
     /// Even a quick flick or tap, all between two frames, is drawn in full.

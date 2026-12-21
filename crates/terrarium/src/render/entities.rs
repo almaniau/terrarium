@@ -668,6 +668,12 @@ mod tests {
     use terrarium_core::SimConfig;
 
     #[test]
+    fn a_carried_load_stays_on_the_hand_side() {
+        assert_eq!(carried_x(false), 6.5, "facing right, the hand is right");
+        assert_eq!(carried_x(true), 0.0, "facing left, it moves across");
+    }
+
+    #[test]
     fn interpolation_moves_between_ticks() {
         let cfg = SimConfig::embedded().unwrap();
         let mut sim = SimState::new(42, &cfg).unwrap();

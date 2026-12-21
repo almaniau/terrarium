@@ -3,6 +3,7 @@ pub mod clutter;
 pub mod critters;
 pub mod decor;
 pub mod entities;
+pub mod facing;
 pub mod finds;
 pub mod fog;
 pub mod folk;

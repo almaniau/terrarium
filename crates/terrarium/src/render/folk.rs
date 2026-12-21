@@ -348,16 +348,72 @@ mod tests {
         let before = f.baked();
         let v = f.variant("gentle", 9);
         assert!(f.prepare(v));
+        let look = f.book.dressed(v);
+        let each: usize = book::VIEWS
+            .iter()
+            .map(|&view| 2 + 2 * look.legs_in(view).len())
+            .sum();
         assert_eq!(
             f.baked() - before,
-            8,
-            "two heads and three walk frames, each standing and on an out-breath"
+            each,
+            "in every view two heads and each walk frame, standing and on an out-breath"
         );
         assert!(f.prepare(v));
-        assert_eq!(f.baked() - before, 8);
+        assert_eq!(f.baked() - before, each);
         let old = Variant { elder: true, ..v };
         assert!(f.prepare(old));
-        assert_eq!(f.baked() - before, 16, "an elder is a variant of their own");
+        assert_eq!(
+            f.baked() - before,
+            2 * each,
+            "an elder is a variant of their own"
+        );
+    }
+
+    #[test]
+    fn every_view_is_baked_and_differs() {
+        let mut f = Folk::new();
+        let v = f.variant("bookish", 4);
+        assert!(f.prepare(v));
+        let crop = |view| {
+            let key = Key::Part(v, Part::Head { blink: false, view });
+            let s = f.sheet.get(&key).expect("baked");
+            f.sheet.canvas().crop(s.x, s.y, s.w, s.h)
+        };
+        let [front, back, side] = book::VIEWS.map(crop);
+        assert_ne!(front, back);
+        assert_ne!(front, side);
+        assert_ne!(back, side);
+        for view in book::VIEWS {
+            for leg in 0..f.book.dressed(v).legs_in(view).len() as u8 {
+                let key = Key::Part(
+                    v,
+                    Part::Lower {
+                        leg,
+                        breath: true,
+                        view,
+                    },
+                );
+                assert!(f.sheet.get(&key).is_some(), "{view:?} leg {leg}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_prop_is_mirrored_with_the_villager() {
+        assert_eq!(across(11, 3, false), 11, "facing right, as drawn");
+        assert_eq!(across(11, 3, true), WIDTH - 11 - 3, "facing left");
+        assert_eq!(across(0, WIDTH, true), 0);
+        for x in -4..WIDTH + 4 {
+            assert_eq!(across(across(x, 5, true), 5, true), x, "mirroring twice");
+        }
+    }
+
+    #[test]
+    fn from_behind_the_prop_is_hidden_by_the_body() {
+        use book::View::*;
+        assert_eq!(layers(Front), [Layer::Lower, Layer::Head, Layer::Prop]);
+        assert_eq!(layers(Side), [Layer::Lower, Layer::Head, Layer::Prop]);
+        assert_eq!(layers(Back), [Layer::Prop, Layer::Lower, Layer::Head]);
     }
 
     #[test]
@@ -366,7 +422,14 @@ mod tests {
         let v = f.variant("cheery", 3);
         assert!(f.prepare(v));
         let crop = |breath| {
-            let key = Key::Part(v, Part::Lower { leg: 0, breath });
+            let key = Key::Part(
+                v,
+                Part::Lower {
+                    leg: 0,
+                    breath,
+                    view: book::View::Front,
+                },
+            );
             let s = f.sheet.get(&key).expect("baked");
             f.sheet.canvas().crop(s.x, s.y, s.w, s.h)
         };

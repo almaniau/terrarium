@@ -1,9 +1,11 @@
 //! Villagers in the world, drawn with the hand-placed looks from the look
 //! book. Each villager's parts (head open and blinking, body with each walk
-//! frame), every prop, and every emote bubble are baked once into a shared
-//! sprite sheet, then drawn from one texture. What a villager is doing comes
+//! frame, from the front, the back, and the side), every prop, and every
+//! emote bubble are baked once into a shared sprite sheet, then drawn from
+//! one texture. Facing left is the side view mirrored. What a villager is doing comes
 //! from [`crate::art::acts`], a pure function of who they are and the time.
 
+use std::collections::HashSet;
 use std::f32::consts::FRAC_PI_2;
 
 use macroquad::prelude::*;
@@ -12,6 +14,7 @@ use crate::art::acts::{EMOTES, Emote, Frame, PROPS, Prop};
 use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, Variant, WIDTH};
 use crate::art::props::{self, EMOTE_AT, Props};
 use crate::art::sheet::{Sheet, Slot};
+use crate::render::facing::{Facing, Facings};
 
 /// Art pixels per world tile: a villager is a little over a tile tall.
 pub const ART_PER_TILE: f32 = 16.0;
@@ -19,7 +22,10 @@ pub const ART_PER_TILE: f32 = 16.0;
 pub const FEET: f32 = 0.35;
 /// Rows in the lower part: the body and a walk frame of legs.
 pub const LOWER_ROWS: i32 = HEIGHT - HEAD_ROWS;
-const SHEET_SIZE: i32 = 1024;
+/// The sprite sheet: three views of a town of villagers, within the 2048
+/// texture size every GPU takes.
+const SHEET_W: i32 = 2048;
+const SHEET_H: i32 = 1536;
 /// Children are drawn at this fraction of adult size.
 pub const CHILD_SIZE: f32 = 0.7;
 
@@ -70,13 +76,38 @@ pub fn shadow(unit: f32, asleep: bool) -> Shadow {
 pub enum Part {
     Head {
         blink: bool,
+        view: book::View,
     },
     /// The body over a walk frame of legs; on an out-breath the body sits
     /// a row lower over the same legs.
     Lower {
         leg: u8,
         breath: bool,
+        view: book::View,
     },
+}
+
+/// The x of something `w` wide drawn at `x` across a villager's sprite,
+/// mirrored with the villager when `mirrored`.
+pub fn across(x: i32, w: i32, mirrored: bool) -> i32 {
+    if mirrored { WIDTH - x - w } else { x }
+}
+
+/// One layer of a drawn villager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Lower,
+    Head,
+    Prop,
+}
+
+/// The order a villager's layers are drawn in: seen from behind, what they
+/// hold is hidden by their body.
+pub fn layers(view: book::View) -> [Layer; 3] {
+    match view {
+        book::View::Back => [Layer::Prop, Layer::Lower, Layer::Head],
+        book::View::Front | book::View::Side => [Layer::Lower, Layer::Head, Layer::Prop],
+    }
 }
 
 /// Everything on the sheet.
@@ -92,6 +123,10 @@ pub struct Folk {
     props: Props,
     sheet: Sheet<Key>,
     texture: Option<Texture2D>,
+    /// Variants with every part baked.
+    ready: HashSet<Variant>,
+    /// Which way each villager faces.
+    pub facings: Facings,
 }
 
 impl Folk {
@@ -99,8 +134,10 @@ impl Folk {
         let mut f = Self {
             book: book::embedded_book(),
             props: props::embedded(),
-            sheet: Sheet::new(SHEET_SIZE, SHEET_SIZE),
+            sheet: Sheet::new(SHEET_W, SHEET_H),
             texture: None,
+            ready: HashSet::new(),
+            facings: Facings::default(),
         };
         // Props and bubbles are shared by everyone: bake them up front.
         let pal = |ch| f.props.color(ch);
@@ -126,58 +163,49 @@ impl Folk {
         self.book.variant(personality, id)
     }
 
-    /// Bakes every part of `v` onto the sheet; false when the sheet is full
-    /// (the villager then draws as a dot).
+    /// Bakes every part of `v` in every view onto the sheet; false when the
+    /// sheet is full (the villager then draws as a dot).
     pub fn prepare(&mut self, v: Variant) -> bool {
-        // Parts go on in order, so the last one says they all did.
-        if self
-            .sheet
-            .get(&Key::Part(
-                v,
-                Part::Lower {
-                    leg: 2,
-                    breath: false,
-                },
-            ))
-            .is_some()
-        {
+        if self.ready.contains(&v) {
             return true;
         }
         let look = self.book.dressed(v);
         let pal = |ch| look.color(ch);
-        for blink in [false, true] {
-            let head = look.head(blink);
-            let key = Key::Part(v, Part::Head { blink });
-            if self
-                .sheet
-                .insert_with(key, WIDTH, HEAD_ROWS, |c, x, y| head.draw(c, x, y, &pal))
-                .is_none()
-            {
-                return false;
-            }
-        }
-        // The out-breath frames first, so the standing walk frame 2 (checked
-        // above) is the last part baked.
-        for breath in [true, false] {
-            for (leg, legs) in look.legs().iter().enumerate() {
-                let body = look.body();
-                let key = Key::Part(
-                    v,
-                    Part::Lower {
-                        leg: leg as u8,
-                        breath,
-                    },
-                );
-                let dip = i32::from(breath);
-                let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
-                    legs.draw(c, x, y + BODY_ROWS, &pal);
-                    body.draw(c, x, y + dip, &pal);
-                });
-                if placed.is_none() {
+        for view in book::VIEWS {
+            for blink in [false, true] {
+                let head = look.head_in(view, blink);
+                let key = Key::Part(v, Part::Head { blink, view });
+                if self
+                    .sheet
+                    .insert_with(key, WIDTH, HEAD_ROWS, |c, x, y| head.draw(c, x, y, &pal))
+                    .is_none()
+                {
                     return false;
                 }
             }
+            let body = look.body_in(view);
+            for breath in [true, false] {
+                for (leg, legs) in look.legs_in(view).iter().enumerate() {
+                    let key = Key::Part(
+                        v,
+                        Part::Lower {
+                            leg: leg as u8,
+                            breath,
+                            view,
+                        },
+                    );
+                    let dip = i32::from(breath);
+                    let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
+                        legs.draw(c, x, y + BODY_ROWS, &pal);
+                        body.draw(c, x, y + dip, &pal);
+                    });
+                    if placed.is_none() {
+                        return false;
+                    }
+                }
+            }
         }
+        self.ready.insert(v);
         true
     }
 
@@ -204,22 +232,28 @@ impl Folk {
         }
     }
 
-    /// Draws a villager with feet at screen point `feet`, `unit` screen
-    /// pixels per art pixel. Asleep, they lie on their side.
-    pub fn draw(&self, v: Variant, f: Frame, feet: Vec2, unit: f32, asleep: bool) {
+    /// Draws a villager facing `facing` with feet at screen point `feet`,
+    /// `unit` screen pixels per art pixel. Asleep, they lie on their side.
+    pub fn draw(&self, v: Variant, f: Frame, facing: Facing, feet: Vec2, unit: f32, asleep: bool) {
         let Some(tex) = &self.texture else {
             return;
         };
         let pose = f.pose;
-        let head = self
-            .sheet
-            .get(&Key::Part(v, Part::Head { blink: pose.blink }));
-        let leg = pose.leg as u8;
+        let view = facing.view();
+        let flip = facing.mirrored();
+        let head = self.sheet.get(&Key::Part(
+            v,
+            Part::Head {
+                blink: pose.blink,
+                view,
+            },
+        ));
         let lower = self.sheet.get(&Key::Part(
             v,
             Part::Lower {
-                leg,
+                leg: pose.leg as u8,
                 breath: pose.breath > 0,
+                view,
             },
         ));
         let (Some(head), Some(lower)) = (head, lower) else {
@@ -233,56 +267,85 @@ impl Folk {
         } else {
             (0.0, None)
         };
-        let blit = |slot: Slot, x: f32, y: f32, rotation: f32, pivot: Option<Vec2>| {
-            draw_texture_ex(
-                tex,
-                x,
-                y,
-                WHITE,
-                DrawTextureParams {
-                    dest_size: Some(vec2(slot.w as f32 * unit, slot.h as f32 * unit)),
-                    source: Some(Rect::new(
-                        slot.x as f32,
-                        slot.y as f32,
-                        slot.w as f32,
-                        slot.h as f32,
-                    )),
-                    rotation,
-                    pivot,
-                    ..Default::default()
-                },
-            );
-        };
-        blit(lower, left, top + HEAD_ROWS as f32 * unit, rotation, pivot);
-        blit(head, left, top + pose.breath as f32 * unit, rotation, pivot);
-        if let Some((p, i)) = f.prop
-            && let (Some(fr), Some(slot)) = (
-                self.props.frames(p).get(i),
-                self.sheet.get(&Key::Prop(p, i as u8)),
-            )
-        {
-            let (x, y) = fr.at;
-            blit(
-                slot,
-                left + x as f32 * unit,
-                top + y as f32 * unit,
-                0.0,
-                None,
-            );
+        let blit =
+            |slot: Slot, x: f32, y: f32, rotation: f32, pivot: Option<Vec2>, flip_x: bool| {
+                draw_texture_ex(
+                    tex,
+                    x,
+                    y,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(slot.w as f32 * unit, slot.h as f32 * unit)),
+                        source: Some(Rect::new(
+                            slot.x as f32,
+                            slot.y as f32,
+                            slot.w as f32,
+                            slot.h as f32,
+                        )),
+                        rotation,
+                        pivot,
+                        flip_x,
+                        ..Default::default()
+                    },
+                );
+            };
+        for layer in layers(view) {
+            match layer {
+                Layer::Lower => {
+                    blit(
+                        lower,
+                        left,
+                        top + HEAD_ROWS as f32 * unit,
+                        rotation,
+                        pivot,
+                        flip,
+                    );
+                }
+                Layer::Head => {
+                    blit(
+                        head,
+                        left,
+                        top + pose.breath as f32 * unit,
+                        rotation,
+                        pivot,
+                        flip,
+                    );
+                }
+                Layer::Prop => {
+                    if let Some((p, i)) = f.prop
+                        && let (Some(fr), Some(slot)) = (
+                            self.props.frames(p).get(i),
+                            self.sheet.get(&Key::Prop(p, i as u8)),
+                        )
+                    {
+                        let (x, y) = fr.at;
+                        let x = across(x, slot.w, flip);
+                        blit(
+                            slot,
+                            left + x as f32 * unit,
+                            top + y as f32 * unit,
+                            0.0,
+                            None,
+                            flip,
+                        );
+                    }
+                }
+            }
         }
         if let Some(e) = f.emote
             && let Some(slot) = self.sheet.get(&Key::Emote(e))
         {
-            // Bubbles stay upright, even over someone lying down.
+            // Bubbles stay upright and readable, even over someone lying
+            // down; facing left, the bubble moves to that side.
             let (x, y) = if asleep {
                 (feet.x + 2.0 * unit, feet.y - 16.0 * unit)
             } else {
                 (
-                    left + EMOTE_AT.0 as f32 * unit,
+                    left + across(EMOTE_AT.0, slot.w, flip) as f32 * unit,
                     top + EMOTE_AT.1 as f32 * unit,
                 )
             };
-            blit(slot, x, y, 0.0, None);
+            blit(slot, x, y, 0.0, None, false);
         }
     }
 }

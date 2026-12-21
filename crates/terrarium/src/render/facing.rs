@@ -2,6 +2,191 @@
 //! whoever they are talking to, and at the viewer when idle. Drawing only:
 //! nothing here is saved or touches the sim.
 
+use std::collections::HashMap;
+
+use terrarium_core::ai::{Action, Stage};
+use terrarium_core::villager::{STEP, Villager};
+
+use crate::art::book::View;
+
+/// Which way a villager faces on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Facing {
+    /// Toward the viewer (south).
+    #[default]
+    Front,
+    /// Away from the viewer (north).
+    Back,
+    Left,
+    Right,
+}
+
+impl Facing {
+    /// The look book's drawing for this facing.
+    pub fn view(self) -> View {
+        match self {
+            Facing::Front => View::Front,
+            Facing::Back => View::Back,
+            Facing::Left | Facing::Right => View::Side,
+        }
+    }
+
+    /// The side view is drawn facing right; facing left it is mirrored.
+    pub fn mirrored(self) -> bool {
+        self == Facing::Left
+    }
+}
+
+/// What a villager would face this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Want {
+    /// Nothing new: keep facing as before.
+    Keep,
+    Face(Facing),
+    /// Toward this offset, in fixed-point tiles (east and south positive).
+    Toward(i32, i32),
+}
+
+/// Tiles of the path ahead that set the walking direction, so a staircase
+/// of straight steps reads as one diagonal.
+const AHEAD: usize = 4;
+/// To turn from one axis to the other, the new axis must lead by this much.
+const LEAD: i32 = 2;
+/// Seconds a new facing must be wanted before it is drawn.
+const HOLD: f64 = 0.2;
+
+fn fp_of(tile: u32, w: u32) -> (i32, i32) {
+    let s = STEP as i32;
+    ((tile % w) as i32 * s, (tile / w) as i32 * s)
+}
+
+/// What `v` would face: along the path ahead when walking, toward the job
+/// when working, toward their partner (`(id, fixed-point position)`) when
+/// talking, and at the viewer when idle or asleep.
+pub fn want(v: &Villager, w: u32, partner: Option<(u32, (i32, i32))>) -> Want {
+    if v.sleeping {
+        return Want::Face(Facing::Front);
+    }
+    let here = v.fp(w);
+    let toward = |at: (i32, i32)| Want::Toward(at.0 - here.0, at.1 - here.1);
+    if v.is_moving() {
+        // The next tile first, then the path from its end.
+        let ahead = v
+            .next
+            .into_iter()
+            .chain(v.path.iter().rev().copied())
+            .take(AHEAD)
+            .last();
+        return ahead.map_or(Want::Keep, |t| toward(fp_of(t, w)));
+    }
+    match v.task.stage {
+        Stage::Idle => Want::Face(Facing::Front),
+        Stage::Work => {
+            if v.task.action == Action::Socialize
+                && let Some((id, at)) = partner
+            {
+                if at == here {
+                    // On one spot: the lower id looks right, the other left.
+                    let f = if v.id < id {
+                        Facing::Right
+                    } else {
+                        Facing::Left
+                    };
+                    return Want::Face(f);
+                }
+                return toward(at);
+            }
+            match v.task.target {
+                Some(t) if t != v.tile => toward(fp_of(t, w)),
+                _ => Want::Face(Facing::Front),
+            }
+        }
+        Stage::Walk(_) | Stage::AwaitPath(_) => Want::Keep,
+    }
+}
+
+/// The facing for offset (`dx`, `dy`), keeping `now` unless the other axis
+/// clearly leads.
+fn resolve(dx: i32, dy: i32, now: Option<Facing>) -> Option<Facing> {
+    if dx == 0 && dy == 0 {
+        return None;
+    }
+    let across = if dx > 0 { Facing::Right } else { Facing::Left };
+    let along = if dy > 0 { Facing::Front } else { Facing::Back };
+    let (ax, ay) = (i64::from(dx).abs(), i64::from(dy).abs());
+    let lead = i64::from(LEAD);
+    match now {
+        Some(n) if n == across && dx != 0 && ay < lead * ax => Some(n),
+        Some(n) if n == along && dy != 0 && ax < lead * ay => Some(n),
+        // A tie goes sideways: the side view reads best on a diagonal.
+        _ => Some(if ax >= ay { across } else { along }),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    now: Facing,
+    /// What is wanted instead, and since when.
+    next: Facing,
+    since: f64,
+}
+
+/// Every villager's facing, held steady: a new one shows only once it has
+/// been wanted for `HOLD` seconds.
+#[derive(Debug, Default)]
+pub struct Facings {
+    held: HashMap<u32, Held>,
+}
+
+impl Facings {
+    /// Villager `id`'s facing at time `t` (seconds), given what they want.
+    pub fn face(&mut self, id: u32, want: Want, t: f64) -> Facing {
+        let Some(h) = self.held.get_mut(&id) else {
+            let f = match want {
+                Want::Face(f) => f,
+                Want::Toward(dx, dy) => resolve(dx, dy, None).unwrap_or_default(),
+                Want::Keep => Facing::Front,
+            };
+            self.held.insert(
+                id,
+                Held {
+                    now: f,
+                    next: f,
+                    since: t,
+                },
+            );
+            return f;
+        };
+        let wanted = match want {
+            Want::Face(f) => f,
+            Want::Toward(dx, dy) => resolve(dx, dy, Some(h.now)).unwrap_or(h.now),
+            Want::Keep => h.now,
+        };
+        if wanted == h.now {
+            h.next = h.now;
+            return h.now;
+        }
+        if wanted != h.next {
+            h.next = wanted;
+            h.since = t;
+        }
+        if t - h.since >= HOLD {
+            h.now = wanted;
+        }
+        h.now
+    }
+
+    /// Forgets everyone not in `ids`.
+    pub fn keep_only(&mut self, ids: &[u32]) {
+        self.held.retain(|id, _| ids.contains(id));
+    }
+
+    /// Villagers remembered.
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

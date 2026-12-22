@@ -13,6 +13,7 @@ use crate::camera::Camera;
 use crate::diorama::NewsMark;
 use crate::render::critters::Critters;
 use crate::render::decor::{self, DecorSprites, Piece};
+use crate::render::facing;
 use crate::render::finds::{self, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::lod::{self, Level, Tier};
@@ -288,6 +289,14 @@ pub fn draw(
     items.extend(stands.iter().enumerate().map(|(i, s)| tree_drawn(i, s)));
     let mut variants = vec![None; sim.villagers.len()];
     for (i, v) in sim.villagers.iter().enumerate() {
+        // Everyone keeps turning, seen or not, so no one snaps around on
+        // coming into view.
+        let partner = v
+            .task
+            .partner
+            .and_then(|id| sim.villagers.iter().find(|o| o.id == id))
+            .map(|o| (o.id, o.fp(w)));
+        let facing = folk.facings.face(v.id, facing::want(v, w, partner), t);
         let p = villager_pos(v, w, alpha);
         if !visible(p, min, max) || indoors(v, &sim.buildings, w) {
             continue;
@@ -303,13 +312,17 @@ pub fn draw(
         let mut var = folk.variant(who.name(), v.id);
         var.elder = age == Age::Elder;
         if folk.prepare(var) {
-            variants[i] = Some((var, who, age));
+            variants[i] = Some((var, who, age, facing));
         }
         items.push(Drawn {
             base: p.y + FEET,
             x: p.x,
             thing: Thing::Villager(i),
         });
+    }
+    if folk.facings.len() > sim.villagers.len() + 32 {
+        let ids: Vec<u32> = sim.villagers.iter().map(|v| v.id).collect();
+        folk.facings.keep_only(&ids);
     }
     folk.upload();
     let (pictures, placed) = things;
@@ -378,7 +391,7 @@ pub fn draw(
                 let child = v.is_child(sim.tick, cfg);
                 let k = folk::size(child);
                 match variants[i] {
-                    Some((var, who, age)) => {
+                    Some((var, who, age, facing)) => {
                         let unit = cam.scale * k / ART_PER_TILE;
                         let feet = cam.world_to_screen(p + vec2(0.0, FEET), screen);
                         let working = matches!(v.task.stage, Stage::Work);
@@ -401,9 +414,16 @@ pub fn draw(
                             0.0,
                             Color { a: sh.alpha, ..ink },
                         );
-                        folk.draw(var, frame, feet, unit, v.sleeping);
                         let sprite = Sprite::scaled(p - 0.5, k, cam, screen);
-                        draw_carried(v, &sprite);
+                        let behind = facing.view() == crate::art::book::View::Back;
+                        if behind {
+                            // Seen from behind, the load is hidden by the body.
+                            draw_carried(v, &sprite, facing.mirrored());
+                        }
+                        folk.draw(var, frame, facing, feet, unit, v.sleeping);
+                        if !behind {
+                            draw_carried(v, &sprite, facing.mirrored());
+                        }
                         if sim.neighbors.request_of(v.id).is_some() {
                             draw_wish(&sprite, v.id, t);
                         }
@@ -534,9 +554,17 @@ fn draw_wish(s: &Sprite, id: u32, t: f64) {
 }
 
 /// What a villager carries home. The villager itself comes from [`Folk`].
-fn draw_carried(v: &Villager, s: &Sprite) {
+/// Where a carried load sits across the sprite's 8 units: by the right
+/// hand, or the left when the villager faces left.
+fn carried_x(mirrored: bool) -> f32 {
+    const AT: f32 = 6.5;
+    const WIDE: f32 = 1.5;
+    if mirrored { UNITS - AT - WIDE } else { AT }
+}
+
+fn draw_carried(v: &Villager, s: &Sprite, mirrored: bool) {
     if let Some((g, _)) = v.carrying {
-        s.rect(6.5, 3.6, 1.5, 1.5, good_color(g));
+        s.rect(carried_x(mirrored), 3.6, 1.5, 1.5, good_color(g));
     }
 }
 
@@ -666,6 +694,12 @@ mod tests {
 
     use super::*;
     use terrarium_core::SimConfig;
+
+    #[test]
+    fn a_carried_load_stays_on_the_hand_side() {
+        assert_eq!(carried_x(false), 6.5, "facing right, the hand is right");
+        assert_eq!(carried_x(true), 0.0, "facing left, it moves across");
+    }
 
     #[test]
     fn interpolation_moves_between_ticks() {

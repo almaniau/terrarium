@@ -5,7 +5,8 @@ art changes. I dont like how the art breaks down if you zoom too far out.")
 **Folds in**: art phase 3 (world) and phase 4 (buildings and light) from
 `next-steps.plan.md`.
 **Complexity**: Large (7 milestones, each its own branch and PR).
-**Status**: awaiting the user's confirmation.
+**Status**: awaiting the user's confirmation. E1 was built. The UI steps U1 to U3 are
+replaced by `ui-and-facing.plan.md` (2026-12-20).
 
 ## Requirements restated
 

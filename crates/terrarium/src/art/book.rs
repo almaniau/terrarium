@@ -23,8 +23,14 @@ pub const HEIGHT: i32 = HEAD_ROWS + BODY_ROWS + LEG_ROWS;
 struct BookFile {
     colors: HashMap<char, String>,
     faces: HashMap<String, FaceFile>,
+    /// Each face kind from the side, facing right.
+    side_faces: HashMap<String, FaceFile>,
+    /// The lower head from behind: hair and the nape.
+    back_face: Vec<String>,
     body: Vec<String>,
+    side_body: Vec<String>,
     legs: Vec<Vec<String>>,
+    side_legs: Vec<Vec<String>>,
     villagers: Vec<VillagerFile>,
     variants: VariantsFile,
 }
@@ -52,12 +58,43 @@ struct VillagerFile {
     name: String,
     personality: String,
     top: Vec<String>,
+    side_top: Vec<String>,
+    back_top: Vec<String>,
     face: String,
     #[serde(default)]
+    back_face: Option<Vec<String>>,
+    #[serde(default)]
     body: Option<Vec<String>>,
+    #[serde(default)]
+    side_body: Option<Vec<String>>,
+    #[serde(default)]
+    back_body: Option<Vec<String>>,
     #[serde(default = "every_group")]
     vary: Vec<Group>,
     colors: HashMap<char, String>,
+}
+
+/// Which way a villager is seen. The side view faces right; facing left
+/// is the side view mirrored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum View {
+    #[default]
+    Front,
+    Back,
+    Side,
+}
+
+/// Every view, in the order a look keeps them.
+pub const VIEWS: [View; 3] = [View::Front, View::Back, View::Side];
+
+impl View {
+    fn index(self) -> usize {
+        match self {
+            View::Front => 0,
+            View::Back => 1,
+            View::Side => 2,
+        }
+    }
 }
 
 /// How a villager is posed this frame.
@@ -71,6 +108,17 @@ pub struct Pose {
     pub breath: i32,
     /// Sitting: the legs are hidden by whatever they sit on.
     pub seated: bool,
+    /// Which way they are seen.
+    pub view: View,
+}
+
+/// A look's parts in one view.
+#[derive(Clone, Debug)]
+struct Parts {
+    head_open: Grid,
+    head_blink: Grid,
+    body: Grid,
+    legs: Vec<Grid>,
 }
 
 /// One villager's sprites and colors, checked and ready to draw.
@@ -78,10 +126,8 @@ pub struct Pose {
 pub struct Look {
     pub name: String,
     pub personality: String,
-    head_open: Grid,
-    head_blink: Grid,
-    body: Grid,
-    legs: Vec<Grid>,
+    /// Front, back, and side, in `VIEWS` order.
+    views: [Parts; 3],
     pal: HashMap<char, Rgb>,
     vary: Vec<Group>,
 }
@@ -92,19 +138,28 @@ impl Look {
     }
 
     pub fn head(&self, blink: bool) -> &Grid {
-        if blink {
-            &self.head_blink
-        } else {
-            &self.head_open
-        }
+        self.head_in(View::Front, blink)
     }
 
     pub fn body(&self) -> &Grid {
-        &self.body
+        self.body_in(View::Front)
     }
 
     pub fn legs(&self) -> &[Grid] {
-        &self.legs
+        self.legs_in(View::Front)
+    }
+
+    pub fn head_in(&self, view: View, blink: bool) -> &Grid {
+        let p = &self.views[view.index()];
+        if blink { &p.head_blink } else { &p.head_open }
+    }
+
+    pub fn body_in(&self, view: View) -> &Grid {
+        &self.views[view.index()].body
+    }
+
+    pub fn legs_in(&self, view: View) -> &[Grid] {
+        &self.views[view.index()].legs
     }
 
     /// Every color this look uses.
@@ -116,22 +171,26 @@ impl Look {
     /// Draws the villager with the top-left of the head at (x, y).
     pub fn draw(&self, c: &mut Canvas, x: i32, y: i32, pose: Pose) {
         let pal = |ch| self.color(ch);
+        let view = pose.view;
         if !pose.seated {
-            let legs = self.legs();
+            let legs = self.legs_in(view);
             let leg = legs.get(pose.leg).unwrap_or(&legs[0]);
             leg.draw(c, x, y + HEAD_ROWS + BODY_ROWS, &pal);
         }
         // On an out-breath head and body dip together; the feet stay.
-        self.body().draw(c, x, y + HEAD_ROWS + pose.breath, &pal);
-        self.head(pose.blink).draw(c, x, y + pose.breath, &pal);
+        self.body_in(view)
+            .draw(c, x, y + HEAD_ROWS + pose.breath, &pal);
+        self.head_in(view, pose.blink)
+            .draw(c, x, y + pose.breath, &pal);
     }
 
     /// Where a standing villager has pixels, for comparing silhouettes.
     #[cfg(test)]
     pub fn silhouette(&self) -> Vec<bool> {
-        let mut m = self.head_open.mask();
-        m.extend(self.body.mask());
-        m.extend(self.legs[0].mask());
+        let p = &self.views[0];
+        let mut m = p.head_open.mask();
+        m.extend(p.body.mask());
+        m.extend(p.legs[0].mask());
         m
     }
 }
@@ -307,57 +366,85 @@ pub fn load(text: &str) -> Result<Vec<Look>, String> {
 
 fn looks(f: &BookFile) -> Result<Vec<Look>, String> {
     let base = colors("looks.ron", &f.colors)?;
-    if f.legs.len() != 3 {
-        return Err(format!(
-            "looks.ron: {} leg frames, expected 3",
-            f.legs.len()
-        ));
+    for (what, legs) in [("legs", &f.legs), ("side_legs", &f.side_legs)] {
+        if legs.len() != 3 {
+            return Err(format!(
+                "looks.ron: {} {what} frames, expected 3",
+                legs.len()
+            ));
+        }
     }
     let mut looks = Vec::with_capacity(f.villagers.len());
     for v in &f.villagers {
         let mut pal = base.clone();
         pal.extend(colors(&v.name, &v.colors)?);
-        let face = f
-            .faces
-            .get(&v.face)
-            .ok_or_else(|| format!("{}: unknown face \"{}\"", v.name, v.face))?;
-        if v.top.len() != TOP_ROWS || face.open.len() != FACE_ROWS || face.blink.len() != FACE_ROWS
-        {
-            return Err(format!(
-                "{}: a head is {TOP_ROWS} rows of top and {FACE_ROWS} of face",
-                v.name
-            ));
-        }
-        let head = |face_rows: &[String]| {
-            let rows: Vec<String> = v.top.iter().chain(face_rows).cloned().collect();
-            grid(&format!("{} head", v.name), &rows, HEAD_ROWS)
+        let unknown = || format!("{}: unknown face \"{}\"", v.name, v.face);
+        let face = f.faces.get(&v.face).ok_or_else(unknown)?;
+        let side_face = f.side_faces.get(&v.face).ok_or_else(unknown)?;
+        let back_face = v.back_face.as_ref().unwrap_or(&f.back_face);
+        let parts = |what: &str,
+                     top: &[String],
+                     open: &[String],
+                     blink: &[String],
+                     body: &[String],
+                     legs: &[Vec<String>]|
+         -> Result<Parts, String> {
+            let name = format!("{} {what}", v.name);
+            if top.len() != TOP_ROWS || open.len() != FACE_ROWS || blink.len() != FACE_ROWS {
+                return Err(format!(
+                    "{name}: a head is {TOP_ROWS} rows of top and {FACE_ROWS} of face"
+                ));
+            }
+            let head = |face_rows: &[String]| {
+                let rows: Vec<String> = top.iter().chain(face_rows).cloned().collect();
+                grid(&format!("{name} head"), &rows, HEAD_ROWS)
+            };
+            Ok(Parts {
+                head_open: head(open)?,
+                head_blink: head(blink)?,
+                body: grid(&format!("{name} body"), body, BODY_ROWS)?,
+                legs: legs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| grid(&format!("{name} legs {i}"), l, LEG_ROWS))
+                    .collect::<Result<Vec<_>, _>>()?,
+            })
         };
-        let legs = f
-            .legs
-            .iter()
-            .enumerate()
-            .map(|(i, l)| grid(&format!("{} legs {i}", v.name), l, LEG_ROWS))
-            .collect::<Result<Vec<_>, _>>()?;
+        let body = v.body.as_deref().unwrap_or(&f.body);
+        let views = [
+            parts("front", &v.top, &face.open, &face.blink, body, &f.legs)?,
+            parts(
+                "back",
+                &v.back_top,
+                back_face,
+                back_face,
+                v.back_body.as_deref().unwrap_or(body),
+                &f.legs,
+            )?,
+            parts(
+                "side",
+                &v.side_top,
+                &side_face.open,
+                &side_face.blink,
+                v.side_body.as_deref().unwrap_or(&f.side_body),
+                &f.side_legs,
+            )?,
+        ];
         let look = Look {
             name: v.name.clone(),
             personality: v.personality.clone(),
-            head_open: head(&face.open)?,
-            head_blink: head(&face.blink)?,
-            body: grid(
-                &format!("{} body", v.name),
-                v.body.as_deref().unwrap_or(&f.body),
-                BODY_ROWS,
-            )?,
-            legs,
+            views,
             pal,
             vary: v.vary.clone(),
         };
-        for g in [&look.head_open, &look.head_blink, &look.body]
-            .into_iter()
-            .chain(&look.legs)
-        {
-            g.check(&|ch| look.color(ch))
-                .map_err(|e| format!("{}: {e}", look.name))?;
+        for p in &look.views {
+            for g in [&p.head_open, &p.head_blink, &p.body]
+                .into_iter()
+                .chain(&p.legs)
+            {
+                g.check(&|ch| look.color(ch))
+                    .map_err(|e| format!("{}: {e}", look.name))?;
+            }
         }
         looks.push(look);
     }
@@ -372,6 +459,8 @@ pub fn embedded() -> Vec<Look> {
 #[cfg(test)]
 mod tests {
     use crate::art::canvas::delta_e;
+    use std::collections::HashSet;
+
     use crate::art::kit;
     use terrarium_core::time::Season;
 
@@ -613,6 +702,155 @@ mod tests {
                 l.name
             );
         }
+    }
+
+    /// A whole villager in one view and walk frame.
+    fn figure(l: &Look, view: View, leg: usize, blink: bool) -> Canvas {
+        let mut c = Canvas::new(WIDTH, HEIGHT);
+        let pose = Pose {
+            leg,
+            blink,
+            view,
+            ..Pose::default()
+        };
+        l.draw(&mut c, 0, 0, pose);
+        c
+    }
+
+    fn opaque(c: &Canvas) -> Vec<(i32, i32)> {
+        (0..c.h)
+            .flat_map(|y| (0..c.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| c.get(x, y).unwrap()[3] > 0)
+            .collect()
+    }
+
+    #[test]
+    fn every_look_is_drawn_in_three_views() {
+        for l in embedded() {
+            for view in VIEWS {
+                for blink in [false, true] {
+                    let h = l.head_in(view, blink);
+                    assert_eq!((h.w(), h.h()), (WIDTH, HEAD_ROWS), "{} {view:?}", l.name);
+                }
+                let b = l.body_in(view);
+                assert_eq!((b.w(), b.h()), (WIDTH, BODY_ROWS), "{} {view:?}", l.name);
+                assert_eq!(l.legs_in(view).len(), 3, "{} {view:?}", l.name);
+                for g in l.legs_in(view) {
+                    assert_eq!((g.w(), g.h()), (WIDTH, LEG_ROWS), "{} {view:?}", l.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_view_is_its_own_picture() {
+        for l in embedded() {
+            let [front, back, side] = VIEWS.map(|v| figure(&l, v, 0, false));
+            assert_ne!(front, back, "{}: back is the front", l.name);
+            assert_ne!(front, side, "{}: side is the front", l.name);
+            assert_ne!(back, side, "{}: side is the back", l.name);
+        }
+    }
+
+    #[test]
+    fn every_view_is_one_piece_on_the_same_feet() {
+        for l in embedded() {
+            for view in VIEWS {
+                for leg in 0..3 {
+                    let c = figure(&l, view, leg, false);
+                    let px = opaque(&c);
+                    let set: HashSet<(i32, i32)> = px.iter().copied().collect();
+                    let mut seen = HashSet::from([px[0]]);
+                    let mut todo = vec![px[0]];
+                    while let Some((x, y)) = todo.pop() {
+                        for n in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                            if set.contains(&n) && seen.insert(n) {
+                                todo.push(n);
+                            }
+                        }
+                    }
+                    assert_eq!(seen.len(), px.len(), "{} {view:?} {leg}: in pieces", l.name);
+                    let feet: Vec<i32> = px
+                        .iter()
+                        .filter(|p| p.1 == HEIGHT - 1)
+                        .map(|p| p.0)
+                        .collect();
+                    assert!(!feet.is_empty(), "{} {view:?} {leg}: no feet", l.name);
+                    // Standing, the feet are under the middle; mid-stride one
+                    // foot is up, and the other stays under the body.
+                    let mid = feet.iter().sum::<i32>() as f32 / feet.len() as f32;
+                    let room = if leg == 0 { 2.0 } else { 4.0 };
+                    assert!(
+                        (mid - WIDTH as f32 / 2.0).abs() <= room,
+                        "{} {view:?} {leg}: feet at {mid}",
+                        l.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn walking_moves_the_legs_in_every_view() {
+        for l in embedded() {
+            for view in VIEWS {
+                let [a, b, c] = [0, 1, 2].map(|leg| figure(&l, view, leg, false));
+                assert!(a != b && b != c && a != c, "{} {view:?}", l.name);
+            }
+        }
+    }
+
+    #[test]
+    fn side_and_back_silhouettes_are_distinct() {
+        let looks = embedded();
+        for view in [View::Back, View::Side] {
+            for i in 0..looks.len() {
+                for j in i + 1..looks.len() {
+                    let a = opaque(&figure(&looks[i], view, 0, false));
+                    let b = opaque(&figure(&looks[j], view, 0, false));
+                    let (a, b): (HashSet<_>, HashSet<_>) =
+                        (a.into_iter().collect(), b.into_iter().collect());
+                    let diff = a.symmetric_difference(&b).count();
+                    assert!(
+                        diff >= 4,
+                        "{view:?}: {} and {} differ in {diff} pixels",
+                        looks[i].name,
+                        looks[j].name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn from_the_side_only_the_eye_blinks_and_from_behind_nothing() {
+        for l in embedded() {
+            let (a, b) = (
+                figure(&l, View::Side, 0, false),
+                figure(&l, View::Side, 0, true),
+            );
+            let changed: Vec<i32> = (0..HEIGHT)
+                .filter(|&y| (0..WIDTH).any(|x| a.get(x, y) != b.get(x, y)))
+                .collect();
+            assert!(!changed.is_empty(), "{} never blinks from the side", l.name);
+            assert!(
+                changed.iter().all(|y| (8..=9).contains(y)),
+                "{}: {changed:?}",
+                l.name
+            );
+            assert_eq!(
+                figure(&l, View::Back, 0, false),
+                figure(&l, View::Back, 0, true),
+                "{}: no eyes from behind",
+                l.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_look_without_its_side_view_is_reported() {
+        let bad = LOOKS_RON.replacen("side_top:", "sidetop:", 1);
+        assert!(load(&bad).is_err());
     }
 
     #[test]

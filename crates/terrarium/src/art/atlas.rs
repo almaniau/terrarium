@@ -218,6 +218,31 @@ fn catalog(art: &Assets) -> Vec<Entry> {
             push(&row, label, one(frame(false, leg)), foot);
         }
         push(&row, "blink".to_string(), one(frame(true, 0)), foot);
+        // From behind (no eyes, so no blink) and from the side, facing right.
+        for (view, name) in [(book::View::Back, "back"), (book::View::Side, "side")] {
+            let drawn = |leg: usize, blink: bool| {
+                let mut c = Canvas::new(WIDTH, HEIGHT);
+                let pose = book::Pose {
+                    leg,
+                    blink,
+                    view,
+                    ..book::Pose::default()
+                };
+                look.draw(&mut c, 0, 0, pose);
+                c
+            };
+            for leg in 0..look.legs_in(view).len() {
+                let label = if leg == 0 {
+                    format!("{name} stand")
+                } else {
+                    format!("{name} step {leg}")
+                };
+                push(&row, label, one(drawn(leg, false)), foot);
+            }
+            if view == book::View::Side {
+                push(&row, format!("{name} blink"), one(drawn(0, true)), foot);
+            }
+        }
     }
     let p = props::embedded();
     let pal = |ch| p.color(ch);
@@ -479,7 +504,8 @@ mod tests {
         let villagers: usize = b
             .looks
             .iter()
-            .map(|l| l.legs().len() + 1) // each stride frame, plus a blink
+            // Front and side: each stride frame and a blink; back: the strides.
+            .map(|l| (l.legs().len() + 1) * 2 + l.legs_in(book::View::Back).len())
             .sum();
         let p = props::embedded();
         let prop_frames: usize = PROPS.iter().map(|&x| p.frames(x).len()).sum();
@@ -805,6 +831,30 @@ mod tests {
                     assert_eq!((&x.canvas, x.foot), (&a.canvas, foot), "{row} {label}");
                 }
             }
+        }
+        for look in &book::embedded_book().looks {
+            let row = look.name.to_lowercase();
+            for (view, name) in [(book::View::Back, "back"), (book::View::Side, "side")] {
+                for leg in 0..3 {
+                    let label = if leg == 0 {
+                        format!("{name} stand")
+                    } else {
+                        format!("{name} step {leg}")
+                    };
+                    let mut c = Canvas::new(book::WIDTH, book::HEIGHT);
+                    let pose = book::Pose {
+                        leg,
+                        view,
+                        ..book::Pose::default()
+                    };
+                    look.draw(&mut c, 0, 0, pose);
+                    assert_eq!(find(&row, &label).canvas, c, "{row} {label}");
+                }
+            }
+            assert!(
+                e.iter().any(|x| x.row == row && x.label == "side blink"),
+                "{row}"
+            );
         }
         let puffed = critters::art(kit::Critter::Bird, 2, critters::Pose::Rest, Season::Winter);
         assert_eq!(find("bird", "3 winter").canvas, puffed.canvas);

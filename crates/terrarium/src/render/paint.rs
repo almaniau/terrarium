@@ -1014,12 +1014,58 @@ mod tests {
             })
             .count();
         assert!(open > 100, "the woods have open ground: {open}");
-        assert_eq!(saplings.len(), open, "one sapling per open forest tile");
+        let n = saplings.len();
+        assert!(
+            n * 5 > open && n * 5 < open * 2,
+            "about a third of the gaps grow one: {n} of {open}"
+        );
         for s in &saplings {
             let i = s.tile as usize;
             assert!(w.object_at(i).is_none(), "a sapling never blocks");
             assert!(!w.cut_at(i), "no sapling on a cut through the woods");
         }
+    }
+
+    #[test]
+    fn no_two_boulders_stand_side_by_side_and_every_quarry_has_one() {
+        let w = world();
+        let quarry: Vec<usize> = (0..w.len()).filter(|&i| rocky(w.resource_at(i))).collect();
+        assert!(quarry.len() > 100);
+        let mut stand = 0;
+        for &i in &quarry {
+            if boulder_at(&w, i).is_none() {
+                continue;
+            }
+            stand += 1;
+            let beside = w.neighbors4(i).find(|&j| boulder_at(&w, j).is_some());
+            assert_eq!(beside, None, "boulders at {:?} touch", w.xy(i));
+        }
+        assert!(
+            stand * 2 < quarry.len(),
+            "{stand} on {} tiles",
+            quarry.len()
+        );
+        // Every quarry, down to a single tile, shows at least one.
+        let mut seen = vec![false; w.len()];
+        for &i in &quarry {
+            if seen[i] {
+                continue;
+            }
+            let (mut todo, mut any) = (vec![i], false);
+            seen[i] = true;
+            while let Some(j) = todo.pop() {
+                any |= boulder_at(&w, j).is_some();
+                for k in w.neighbors4(j).filter(|&k| rocky(w.resource_at(k))) {
+                    if !std::mem::replace(&mut seen[k], true) {
+                        todo.push(k);
+                    }
+                }
+            }
+            assert!(any, "the quarry at {:?} shows no boulder", w.xy(i));
+        }
+        assert!(w.resource_at(quarry[0]) != Resource::None);
+        let open = (0..w.len()).find(|&i| !rocky(w.resource_at(i))).unwrap();
+        assert_eq!(boulder_at(&w, open), None);
     }
 
     #[test]
@@ -1045,14 +1091,19 @@ mod tests {
         assert!(low_trees(town) > 10);
         let fruit = |s: &Stand| s.look / TREE_LOOKS == 3;
         let all = whole(&w, Some(town));
-        let mut near = 0;
+        let (mut near, mut bearing) = (0, 0);
         for s in &all {
             let i = s.tile as usize;
             let close = cheb(s.tile, town) <= FRUIT_RADIUS && w.level_at(i) < 2;
-            assert_eq!(fruit(s), close, "{:?} at {:?}", s, w.xy(i));
+            assert!(close || !fruit(s), "{:?} at {:?}", s, w.xy(i));
             near += usize::from(close);
+            bearing += usize::from(fruit(s));
         }
-        assert!(near > 10, "an orchard around town: {near}");
+        // Small orchards among other trees, not a wood of nothing else.
+        assert!(
+            bearing > 10 && bearing * 2 < near,
+            "{bearing} of {near} trees near town bear fruit"
+        );
         let _ = ww;
     }
 
@@ -1181,13 +1232,18 @@ mod tests {
             differ > 20,
             "the small sizes bake swaying clutter: {differ} texels"
         );
-        // Still bits are in the full-size ground: an outline beside each.
+        // Still bits are in the full-size ground: most of each one shows.
         let g = Canvas::from_rgba(side, side, &ground).unwrap();
         let (x0, y0) = (cx * side, cy * side);
         let still: Vec<_> = (0..w.chunks_y() as i32)
             .flat_map(|cy| (0..w.chunks_x() as i32).map(move |cx| (cx, cy)))
             .flat_map(|(cx, cy)| bits_of(cx, cy))
-            .filter(|b| matches!(b.kind, Kind::Rock | Kind::Lily | Kind::Mushroom))
+            .filter(|b| {
+                matches!(
+                    b.kind,
+                    Kind::Rock(_) | Kind::Lily | Kind::Mushroom | Kind::Log(_)
+                )
+            })
             .take(40)
             .collect();
         assert!(!still.is_empty());
@@ -1196,13 +1252,21 @@ mod tests {
             let (bx, by) = (b.foot.0.div_euclid(side), b.foot.1.div_euclid(side));
             let c = p.paint_window(&w, &paths, bx * side, by * side, side, side);
             let (fx, fy) = (b.foot.0 - bx * side, b.foot.1 - by * side);
-            let outlined = (-4..=4)
-                .flat_map(|dy| (-4..=4).map(move |dx| (dx, dy)))
-                .any(|(dx, dy)| {
-                    c.get(fx + dx, fy + dy)
-                        .is_some_and(|q| [q[0], q[1], q[2]] == O)
-                });
-            assert!(outlined, "{b:?} is not in the ground");
+            let (look, _, foot) = clutter::art(b.kind, Season::Summer);
+            let (mut seen, mut all) = (0, 0);
+            for (x, y) in (0..look.h).flat_map(|y| (0..look.w).map(move |x| (x, y))) {
+                let Some(q) = c.get(fx - foot.0 + x, fy - foot.1 + y) else {
+                    continue;
+                };
+                if let Some(p) = look.get(x, y).filter(|p| p[3] > 0) {
+                    all += 1;
+                    seen += usize::from(p[..3] == q[..3]);
+                }
+            }
+            assert!(
+                seen * 2 > all,
+                "{b:?}: {seen} of {all} texels in the ground"
+            );
         }
         let _ = (g, x0, y0);
     }
@@ -1419,7 +1483,8 @@ mod tests {
         while w.take_resource(i).is_some() {}
         let picked = tile(&w);
         assert_eq!(count(&picked, red), 0, "a picked bush still has berries");
-        assert!(count(&picked, |p| p == O) >= 6, "the bush itself is gone");
+        let leaf = |p: [u8; 3]| p == hex(0x4f9a52);
+        assert!(count(&picked, leaf) >= 6, "the bush itself is gone");
     }
 
     #[test]

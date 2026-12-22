@@ -717,8 +717,10 @@ mod tests {
         assert!(n(Season::Summer, Kind::Lily) > 20);
         assert_eq!(n(Season::Winter, Kind::Lily), 0);
         assert!(n(Season::Winter, Kind::Reed) > 20, "winter keeps its reeds");
-        assert!(n(Season::Winter, Kind::Rock) > 20);
-        assert!(n(Season::Summer, Kind::Tuft) > n(Season::Winter, Kind::Tuft));
+        let stones = |season| (0..5).map(|k| n(season, Kind::Rock(k))).sum::<usize>();
+        let tufts = |season| (0..5).map(|k| n(season, Kind::Tuft(k))).sum::<usize>();
+        assert!(stones(Season::Winter) > 20);
+        assert!(tufts(Season::Summer) > tufts(Season::Winter));
     }
 
     #[test]
@@ -748,6 +750,89 @@ mod tests {
     }
 
     #[test]
+    fn loose_stones_gather_by_quarries_and_cliffs() {
+        let w = world();
+        let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
+        // Tiles by whether stone or higher ground lies beside them.
+        let near = |i: usize| {
+            let (x, y) = w.xy(i);
+            (y.saturating_sub(1)..=(y + 1).min(w.height() - 1)).any(|b| {
+                (x.saturating_sub(1)..=(x + 1).min(w.width() - 1)).any(|a| {
+                    let n = w.idx(a, b);
+                    super::super::paint::rocky(w.resource_at(n))
+                        || w.terrain_at(n) == Terrain::Mountain
+                        || w.level_at(n) != w.level_at(i)
+                })
+            })
+        };
+        let open = |i: usize| {
+            w.object_at(i).is_none() && matches!(w.terrain_at(i), Terrain::Grass | Terrain::Hills)
+        };
+        let rate = |by: bool| {
+            let of = |i: usize| open(i) && near(i) == by;
+            let tiles = (0..w.len()).filter(|&i| of(i)).count();
+            let stones = bits
+                .iter()
+                .filter(|b| matches!(b.kind, Kind::Rock(_)) && of(b.tile as usize))
+                .count();
+            stones as f64 / tiles as f64
+        };
+        let (by, away) = (rate(true), rate(false));
+        assert!(by > 0.02 && by > 8.0 * away, "by {by:.4}, away {away:.4}");
+    }
+
+    #[test]
+    fn grass_and_ferns_grow_in_patches_with_bare_land_between() {
+        let w = world();
+        let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
+        // Counts over open 8 x 8 blocks: scattered evenly their variance
+        // would be about their mean; patches spread them much wider.
+        let spread = |of: &dyn Fn(usize) -> bool, kind: &dyn Fn(Kind) -> bool| {
+            let mut n: std::collections::BTreeMap<(u32, u32), (u32, u32)> = Default::default();
+            for i in (0..w.len()).filter(|&i| of(i)) {
+                let (x, y) = w.xy(i);
+                n.entry((x / 8, y / 8)).or_default().0 += 1;
+            }
+            for b in bits.iter().filter(|b| kind(b.kind)) {
+                let (x, y) = w.xy(b.tile as usize);
+                if let Some(e) = n.get_mut(&(x / 8, y / 8)) {
+                    e.1 += 1;
+                }
+            }
+            let full: Vec<f64> = n
+                .values()
+                .filter(|e| e.0 >= 48)
+                .map(|e| f64::from(e.1))
+                .collect();
+            assert!(full.len() > 20, "{} open blocks", full.len());
+            let mean = full.iter().sum::<f64>() / full.len() as f64;
+            assert!(mean > 0.3, "hardly any: {mean:.2} a block");
+            full.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / full.len() as f64 / mean
+        };
+        let grass = spread(&|i| w.terrain_at(i) == Terrain::Grass, &|k| {
+            matches!(k, Kind::Tuft(_))
+        });
+        assert!(grass > 2.0, "grass is spread evenly: {grass:.2}");
+        let ferns = spread(&|i| w.terrain_at(i) == Terrain::Forest, &|k| {
+            matches!(k, Kind::Fern(_))
+        });
+        assert!(ferns > 1.5, "ferns are spread evenly: {ferns:.2}");
+    }
+
+    #[test]
+    fn every_shape_of_every_kind_lies_somewhere() {
+        let w = world();
+        let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
+        for kind in KINDS {
+            assert!(bits.iter().any(|b| b.kind == kind), "no {kind:?} anywhere");
+        }
+        let woods = |k: Kind| matches!(k, Kind::Fern(_) | Kind::Log(_));
+        for b in bits.iter().filter(|b| woods(b.kind)) {
+            assert_eq!(w.terrain_at(b.tile as usize), Terrain::Forest, "{b:?}");
+        }
+    }
+
+    #[test]
     fn swaying_bits_lean_a_texel_at_most_and_still_ones_never() {
         let w = world();
         let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
@@ -767,16 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_has_an_outlined_look_in_every_season() {
-        let kinds = [
-            Kind::Flower(Flower::Daisy),
-            Kind::Flower(Flower::Rose),
-            Kind::Tuft,
-            Kind::Reed,
-            Kind::Rock,
-            Kind::Mushroom,
-            Kind::Lily,
-        ];
+    fn every_kind_has_a_look_in_every_season() {
         let solid = |c: &Canvas| {
             (0..c.h)
                 .flat_map(|y| (0..c.w).map(move |x| (x, y)))
@@ -789,7 +865,7 @@ mod tests {
             Season::Autumn,
             Season::Winter,
         ] {
-            for kind in kinds {
+            for kind in KINDS {
                 let (base, top, foot) = art(kind, season);
                 assert_eq!((base.w, base.h), (top.w, top.h));
                 assert!((0..base.w).contains(&foot.0) && (0..base.h).contains(&foot.1));
@@ -802,7 +878,11 @@ mod tests {
                     kind.sways(),
                     "{kind:?}: top only if it sways"
                 );
-                assert!(base.w <= 9 && base.h <= 10, "{kind:?} too big for clutter");
+                let most = if matches!(kind, Kind::Log(_)) { 15 } else { 9 };
+                assert!(
+                    base.w <= most && base.h <= 10,
+                    "{kind:?} too big for clutter"
+                );
             }
         }
     }

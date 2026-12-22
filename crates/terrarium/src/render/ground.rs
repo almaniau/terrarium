@@ -302,6 +302,32 @@ mod tests {
     }
 
     #[test]
+    fn a_quarry_across_the_border_changes_the_key_only_once_it_is_mined_out() {
+        let mut w = world();
+        let paths = vec![false; w.len()];
+        let last = CHUNK_SIZE - 1;
+        // Boulders lean and gravel runs over a chunk's edge, so stone up to
+        // two tiles beyond it shows inside.
+        let (i, cx, cy) = (0..w.len())
+            .filter(|&i| w.resource_at(i) == Resource::Stone && w.amount_at(i) > 1)
+            .find_map(|i| {
+                let (x, y) = w.xy(i);
+                let into = x % CHUNK_SIZE;
+                let near = into < 2 && x > into;
+                let far = into > last - 2 && x + 2 < w.width();
+                let (cx, cy) = (x / CHUNK_SIZE, y / CHUNK_SIZE);
+                near.then(|| (i, cx - 1, cy))
+                    .or_else(|| (far && cx + 1 < w.chunks_x()).then_some((i, cx + 1, cy)))
+            })
+            .expect("stone beside a chunk's edge");
+        let before = margin_key(&w, &paths, cx, cy);
+        assert!(w.take_resource(i).is_some());
+        assert_eq!(before, margin_key(&w, &paths, cx, cy), "one stone taken");
+        while w.take_resource(i).is_some() {}
+        assert_ne!(before, margin_key(&w, &paths, cx, cy), "mined out");
+    }
+
+    #[test]
     fn the_border_of_a_neighbor_changes_the_key_but_its_crops_do_not() {
         let mut w = world();
         let paths = vec![false; w.len()];

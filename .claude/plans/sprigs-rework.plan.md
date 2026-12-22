@@ -1,0 +1,204 @@
+# Plan: Sprigs that decide things (the powers rework)
+
+**Source**: user request (2026-12-21): "Lets plan for a rework of how sprigs
+work because i do nopt like the current powers system it feels completely
+useless". Direction chosen the same day: replace the powers AND give the town
+real needs ("Why not the top two"). To spend on: building and homes, people,
+and gatherings. Expeditions were not picked and are left out.
+**Complexity**: Large (a look gate and 5 steps, each its own PR and yes).
+**Status**: approved 2026-12-21 ("Approve the plan"). S0 comes first; each step needs its own yes.
+
+## Summary
+
+The five powers go away. Sprigs buy decisions you can see: what the town
+builds and where, who moves in, presents, and gatherings. The town gets a few
+gentle, seasonal needs, and each has a cure you can buy. Villagers still run
+their own lives, and the town still grows by itself while you are away.
+
+## Why the powers feel useless (measured)
+
+Ten simulated days in seven towns (six new ones and a copy of the user's),
+each with and without a power. Averages of the six new towns:
+
+| | Villagers | Buildings | Ever hungry | Cost |
+|---|---|---|---|---|
+| Nothing | 12.0 | 7.5 | never | 0 |
+| Gift supplies, daily | 12.3 | 7.8 | never | 200 |
+| Bless harvest, whenever ready | 12.8 | 7.5 | never | 150 |
+| Send traveler, once | 13.2 | 9.2 | never | 50 |
+
+Towns differ by a person or two by luck alone, so only Send traveler shows a
+clear effect.
+
+1. **The town wants for nothing.** All four needs sat at 82 to 99% in every
+   run. Gift and Bless solve a problem that does not exist. Gifted wood only
+   piles up (about 160 by day ten, against about 27).
+2. **Send traveler stops at 16 villagers** (`neighbors.ron`, `town_cap`).
+3. **Bless is weakest in winter**, when berries regrow at 25%
+   (`ecology.ron`), and the town lives on its fields anyway.
+4. **Wishes make powers an errand.** Granting one pays back the whole price
+   and 20 more (`economy.ron`, `favor`), so nothing is ever decided.
+5. **Hearts lead nowhere.** They bring a note now and then, and nothing else.
+
+## What replaces them
+
+The belt keeps its place and its fold. Its buttons become **Build** (4),
+**Invite** (5), and **Gather** (6). Presents are given from a villager's
+panel. All prices are first guesses in RON; the user's town earns about 100
+to 190 a day.
+
+### Build
+
+- **Choose what comes next, and where.** A ghost shows whether it fits. It
+  uses the town's own rules, so nobody gets walled in. Villagers do the
+  building; the Sprigs pay for the materials.
+- **Move** a finished building; its people and fields go with it.
+- **Improve homes**, one house at a time:
+
+| Thing | Price | What it does |
+|---|---|---|
+| Home / farm / well / storehouse | 120 / 150 / 100 / 200 | One more than the town would build by itself |
+| Move a building | 40 | The same building, somewhere else |
+| Bigger home | 180 | Sleeps 4, not 2 |
+| Hearth | 90 | Warm in winter |
+| Garden | 60 | A little food, and a prettier house |
+| Roof and door color | 20 | Looks only |
+
+- If you choose nothing, the town builds as it does now, for free.
+- With bigger homes the town can hold 24 villagers, not 16.
+
+### Invite
+
+- Each day brings **two postcards** from people who would like to move in,
+  with a face, a personality, traits, and what they like.
+- Inviting one costs 80 and needs a free bed. The postcards change every day;
+  ignoring them costs nothing.
+
+### Presents and friendship
+
+- Each villager likes 2 of 6 kinds of present, shown once you know them.
+  Prices are 15 to 60, with one present per villager a day.
+- **Hearts start to matter:**
+  - 2 hearts: they work a little faster on what you asked for;
+  - 3 hearts: now and then they give something back;
+  - 5 hearts: they take on one thing for good, such as mending or watering.
+
+### Gather
+
+| Gathering | Price | What happens |
+|---|---|---|
+| Picnic | 60 | Up to 8 villagers eat together outdoors |
+| Campfire evening | 100 | Everyone comes to the fire after dark |
+| Market day | 200 | Stalls and visitors; earns part of its price back, and brings a third postcard |
+
+- Villagers walk there and stay about an hour. One gathering a day.
+- Friendships between them grow, and **good spirits** follow: for two days
+  they work faster.
+
+### Needs
+
+Each is announced a day ahead by letter, shows on the building or villager,
+and has a cure you can buy.
+
+| Need | When | If you do nothing | The cure |
+|---|---|---|---|
+| Cold homes | Winter | People in them sleep longer and work less | A hearth |
+| Dry fields | A dry week in summer | Fields far from a well give half | A well |
+| Storm damage | Now and then, all year | One roof leaks until the town mends it, about 3 days | Pay 30 to have it mended today |
+| Crowded homes | When families grow | No more children, and lower spirits | A home, or a bigger one |
+| Low spirits | After long quiet weeks | Slower work | A gathering |
+
+**The limit, tested:** a need never kills anyone, never makes anyone leave,
+never destroys anything, and always passes by itself. None begins while you
+are away.
+
+### What happens to the old powers
+
+| Power | Becomes |
+|---|---|
+| Shape land, Plant forest | Tools in a **Land** tab in the shop, same prices, now with undo |
+| Gift supplies, Bless harvest | Gone |
+| Send traveler | Invite |
+
+Sprigs already saved stay as they are.
+
+**Wishes** ask for the new things: a tree or a bench near home, a hearth, a
+gathering, or a new neighbor. Granting one no longer pays the price back. It
+gives hearts and 20 Sprigs, so spending is a real choice.
+
+## Steps (each: RED, GREEN, evidence, its own PR, and its own merge yes)
+
+| Step | What | You see |
+|---|---|---|
+| S0 | **Look gate**: the new belt, the build menu, postcards, presents, the three gatherings, home improvements, and the marks for needs | Pictures to approve; nothing in the game |
+| S1 | **Build**: choose, place, and move buildings; the Land tab with undo; Gift and Bless go away; save v13 | You plan your town |
+| S2 | **Homes**: bigger homes, hearths, gardens, colors, and room for 24 | Houses differ |
+| S3 | **People**: postcards, presents, likes, and what hearts do; Send traveler goes away; the new wishes | You choose neighbors |
+| S4 | **Gatherings** and good spirits | The town comes together |
+| S5 | **Needs**, then a balance pass over every price | Spending answers something |
+
+Needs come last on purpose, so that every need has its cure from its first
+day. Until S5, hearths only look warm.
+
+## How "useful" is proven
+
+The same experiment becomes a test. For each thing Sprigs buy, except colors,
+towns with it and towns without it are simulated and compared:
+
+- every purchase must move the number it promises by a clear margin, more
+  than towns differ by luck;
+- a town that never spends must still be content, with nobody lost;
+- no single purchase may be best all the time.
+
+## Technical notes
+
+- **Save v13**, once, in S1, with every new field defined up front. v12 is
+  frozen in `save/v12.rs`, and old wishes run out in their 3 days.
+- **`Command`** (`player.rs:58`): the old variants stay so that old saves
+  decode, but only the land tools still run. New variants are appended.
+- **Sites** reuse `find_site` and `walls_in` (`camp.rs:325`), so a chosen site
+  follows the same rules as the town's own.
+- **Undo for land** stores the heights and terrain it replaced, in the undo
+  list the shop already has (`place.rs:542`).
+- **Side random streams** for postcards, likes, and needs, salted like
+  `NAME_SALT`, so they do not shift the sim's other draws.
+- **The bench hash changes** when the sim does, once per step, with the reason
+  recorded. The bench stops using the retired powers in S1.
+- **Time away** (`quiet_day`): chosen buildings go on; needs do not start.
+- **No windows on the user's screen.** Pictures come from the windowless
+  picture mode. A live trial is asked for first.
+
+## Files to change
+
+| File | Steps |
+|---|---|
+| `terrarium-core/src/{player,sim,camp,config}.rs`, `data/{powers,buildings,economy}.ron` | S1, S2 |
+| `terrarium-core/src/save.rs`, `save/v12.rs` (new) | S1 |
+| `terrarium-core/src/{neighbors,away,chronicle,ai}.rs`, `data/neighbors.ron` | S3, S4, S5 |
+| `terrarium-core/src/{gather,troubles}.rs` (new), `data/{gatherings,troubles}.ron` (new) | S4, S5 |
+| `terrarium/src/{hud,ui,shop,targeting,main}.rs`, `art/` | every step |
+| `SPEC.md`, `docs/art/STYLE.md`, `.claude/tdd/sprigs-*.tdd.md` | every step |
+
+## Risks
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| Needs feel like nagging | Medium | At most one new need at a time, announced once, always passing by itself; S5 has a switch in `settings.ron` |
+| Spending becomes a chore | Medium | A town that never spends stays content (tested) |
+| Badly placed buildings block the town | Medium | The town's own site rules and the tests that guard them |
+| 24 villagers make the town crowded or slow | Low | The sim is measured with 500; the look is checked in S2 |
+| Too close to a well-known series | Low | The originality guard in `roadmap.plan.md` holds: no housing loans, no star rating, no shopkeeper |
+
+## What this replaces in older plans
+
+- `overseer.plan.md`: gifts (O5), plots, and moving buildings (O6). Charm (O4)
+  stays for later.
+- `roadmap.plan.md`: "a say in who stays" and "gifts back" (L2) come early,
+  in S3.
+
+## Decisions that approval covers
+
+1. The five powers go away; only the two land tools stay, in the shop.
+2. Needs slow the town down but never harm anyone.
+3. The town may grow from 16 to 24 villagers.
+4. Granting a wish no longer pays the price back.

@@ -48,9 +48,10 @@ fn steps(s: &mut SimState, cfg: &SimConfig, n: u32) {
 }
 
 /// A home there is room for a garden beside.
-fn with_room(s: &SimState, cfg: &SimConfig) -> u32 {
+fn with_room(s: &mut SimState, cfg: &SimConfig) -> u32 {
+    let all = homes(s);
     let fits = |id: &u32| s.can_improve(*id, Upgrade::Garden, cfg).is_ok();
-    homes(s).into_iter().find(fits).expect("room for a garden")
+    all.into_iter().find(fits).expect("room for a garden")
 }
 
 const ALL: [Upgrade; 5] = [
@@ -64,7 +65,7 @@ const ALL: [Upgrade; 5] = [
 #[test]
 fn each_improvement_costs_its_price_once_and_shows_on_the_home() {
     let (cfg, mut s) = town(42);
-    let id = with_room(&s, &cfg);
+    let id = with_room(&mut s, &cfg);
     for what in ALL {
         let had = s.overseer.sprigs();
         s.improve(id, what, &cfg).unwrap();
@@ -200,19 +201,19 @@ fn bigger_homes_let_a_full_town_grow_and_it_stays_content() {
 }
 
 #[test]
-fn a_garden_lies_beside_its_home_and_leaves_the_way_open() {
+fn a_garden_lies_by_its_home_and_shuts_nobody_in() {
     for seed in [42, 7, 5] {
         let (cfg, mut s) = town(seed);
-        let id = with_room(&s, &cfg);
+        let id = with_room(&mut s, &cfg);
         s.improve(id, Upgrade::Garden, &cfg).unwrap();
-        let bed = s.garden_tiles(id);
-        assert_eq!(bed.len(), 2);
+        let plot = s.garden_tiles(id);
+        assert_eq!(plot.len(), 2);
         let house = camp::footprint(&s.world, BuildingKind::Hut, tile(&s, id));
         let w = s.world.width();
-        for &t in &bed {
+        for &t in &plot {
             assert!(!house.contains(&t));
-            assert!(house.iter().any(|&h| camp::chebyshev(w, h, t) == 1));
-            assert!(passable(&s.world, t), "people walk through it");
+            assert!(house.iter().any(|&h| camp::chebyshev(w, h, t) <= 2));
+            assert!(!passable(&s.world, t), "people walk around it");
             let item = cfg.catalog.things.iter().find(|t| t.price > 0).unwrap().id;
             assert_eq!(
                 s.can_place(item, t, 0, None, &cfg),
@@ -220,7 +221,23 @@ fn a_garden_lies_beside_its_home_and_leaves_the_way_open() {
                 "nothing is put down on it"
             );
         }
+        // Everybody still gets home and eats.
+        steps(&mut s, &cfg, 3 * cfg.time.ticks_per_day);
+        assert!(s.villagers.iter().all(|v| v.hungry_ticks == 0), "{seed}");
     }
+}
+
+#[test]
+fn most_homes_have_room_for_a_garden() {
+    let (mut fit, mut all) = (0, 0);
+    for seed in [42, 7, 5, 11, 23, 99] {
+        let (cfg, mut s) = town(seed);
+        for id in homes(&s) {
+            all += 1;
+            fit += u32::from(s.improve(id, Upgrade::Garden, &cfg).is_ok());
+        }
+    }
+    assert!(fit * 4 >= all * 3, "{fit} of {all}");
 }
 
 #[test]
@@ -229,7 +246,7 @@ fn a_garden_brings_in_a_little_food_every_day() {
     let mut with = save::decode(&save::encode(&s, 0).unwrap(), &cfg)
         .unwrap()
         .sim;
-    let id = with_room(&with, &cfg);
+    let id = with_room(&mut with, &cfg);
     with.improve(id, Upgrade::Garden, &cfg).unwrap();
     let day = s.calendar(&cfg).day;
     while s.clock.calendar(s.tick + 1, &cfg.time).day == day {
@@ -249,7 +266,7 @@ fn a_garden_brings_in_a_little_food_every_day() {
 #[test]
 fn a_home_moves_with_its_garden() {
     let (cfg, mut s) = town(42);
-    let id = with_room(&s, &cfg);
+    let id = with_room(&mut s, &cfg);
     s.improve(id, Upgrade::Garden, &cfg).unwrap();
     let old = s.garden_tiles(id);
     let to = (0..s.world.len() as u32)
@@ -270,7 +287,7 @@ fn a_home_moves_with_its_garden() {
 #[test]
 fn undo_takes_back_every_improvement_and_pays_it_back() {
     let (cfg, mut s) = town(42);
-    let id = with_room(&s, &cfg);
+    let id = with_room(&mut s, &cfg);
     let mut was = vec![(s.hash(), s.overseer.sprigs())];
     for what in ALL {
         s.improve(id, what, &cfg).unwrap();
@@ -300,7 +317,7 @@ fn a_bigger_home_somebody_moved_into_stays_big() {
 #[test]
 fn improved_homes_survive_a_save_and_go_on_the_same() {
     let (cfg, mut s) = town(42);
-    let id = with_room(&s, &cfg);
+    let id = with_room(&mut s, &cfg);
     for what in ALL {
         s.improve(id, what, &cfg).unwrap();
     }
@@ -335,4 +352,36 @@ fn a_v13_save_keeps_everything() {
     // An older game must refuse what it cannot read, not misread it.
     let bytes = save::encode(&s, 7).unwrap();
     assert_eq!(bytes[4..8], 14u32.to_le_bytes(), "saved in the new format");
+}
+
+/// The food in store, on average over a week.
+fn stored(mut s: SimState, cfg: &SimConfig) -> f64 {
+    let mut sum = 0.0;
+    for _ in 0..7 * 24 {
+        steps(&mut s, cfg, cfg.time.ticks_per_day / 24);
+        sum += f64::from(s.camp.food);
+    }
+    sum / (7.0 * 24.0)
+}
+
+#[test]
+fn towns_with_gardens_have_more_in_store() {
+    let gain = |seed: u64| {
+        let (cfg, plain) = town(seed);
+        let mut dug = save::decode(&save::encode(&plain, 0).unwrap(), &cfg)
+            .unwrap()
+            .sim;
+        for id in homes(&dug) {
+            let _ = dug.improve(id, Upgrade::Garden, &cfg);
+        }
+        stored(dug, &cfg) - stored(plain, &cfg)
+    };
+    let seeds = [42, 7, 5, 11, 23, 99, 3, 64];
+    let gains: Vec<f64> = std::thread::scope(|t| {
+        let all: Vec<_> = seeds.map(|k| t.spawn(move || gain(k))).into();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mean = gains.iter().sum::<f64>() / gains.len() as f64;
+    let more = gains.iter().filter(|&&g| g > 0.0).count();
+    assert!(mean > 1.0 && more >= 6, "{gains:?}");
 }

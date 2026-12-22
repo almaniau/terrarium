@@ -19,7 +19,7 @@
         beds: 4,
         hearth: 90,
         garden: 60,
-        garden_food: 3,
+        garden_food: 6,
         paint: 20,
     ),
     // How often (ticks) the camp considers planning a new building.

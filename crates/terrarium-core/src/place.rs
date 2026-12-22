@@ -315,7 +315,7 @@ impl SimState {
 
     /// Blocking `tiles` would keep somebody from the fire, a building, or a
     /// field, or close off more land than a yard.
-    fn cuts_off(&mut self, tiles: &[u32], cfg: &SimConfig) -> bool {
+    pub(crate) fn cuts_off(&mut self, tiles: &[u32], cfg: &SimConfig) -> bool {
         let fire = self.camp.tile;
         let places = std::iter::once(fire).chain(self.buildings.iter().map(|b| b.tile));
         // Where each can be used from, as things are.
@@ -389,7 +389,7 @@ impl SimState {
 
     /// With `tiles` covered, fewer of the buildings still to come would find
     /// a site.
-    fn chokes_town(&mut self, tiles: &[u32], flat: bool, cfg: &SimConfig) -> bool {
+    pub(crate) fn chokes_town(&mut self, tiles: &[u32], flat: bool, cfg: &SimConfig) -> bool {
         let b = &cfg.buildings;
         let reach = b.max_radius.max(b.crowded_radius) + 3;
         let (w, fire) = (self.world.width(), self.camp.tile);

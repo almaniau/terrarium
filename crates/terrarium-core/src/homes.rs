@@ -83,7 +83,17 @@ impl SimState {
     }
 
     /// Whether `what` could be done to home `id` now, Sprigs aside.
-    pub fn can_improve(&self, id: u32, what: Upgrade, cfg: &SimConfig) -> Result<(), Refusal> {
+    pub fn can_improve(&mut self, id: u32, what: Upgrade, cfg: &SimConfig) -> Result<(), Refusal> {
+        self.judge_upgrade(id, what, cfg).map(|_| ())
+    }
+
+    /// `can_improve`, giving where a garden would go.
+    fn judge_upgrade(
+        &mut self,
+        id: u32,
+        what: Upgrade,
+        cfg: &SimConfig,
+    ) -> Result<Garden, Refusal> {
         let home = |b: &&Building| b.id == id && b.kind == BuildingKind::Hut;
         let b = self.buildings.iter().find(home);
         let b = b.ok_or(Refusal::NotForSale)?;
@@ -101,15 +111,17 @@ impl SimState {
         if !new {
             return Err(Refusal::NotForSale);
         }
-        if what == Upgrade::Garden && self.garden_side(b.tile).is_none() {
-            return Err(Refusal::Crowded);
+        if what != Upgrade::Garden {
+            return Ok(Garden::None);
         }
-        Ok(())
+        let tile = b.tile;
+        self.sync_structures();
+        self.garden_side(tile, cfg).ok_or(Refusal::Crowded)
     }
 
     /// Improve home `id`. Takes nothing if refused.
     pub fn improve(&mut self, id: u32, what: Upgrade, cfg: &SimConfig) -> Result<(), Refusal> {
-        self.can_improve(id, what, cfg)?;
+        let garden = self.judge_upgrade(id, what, cfg)?;
         let paid = what.price(&cfg.buildings);
         if !self.overseer.spend(paid) {
             return Err(Refusal::NotEnoughSprigs);
@@ -129,7 +141,7 @@ impl SimState {
         }
         self.estate.keep(lot);
         if what == Upgrade::Garden {
-            self.lay_garden(id);
+            self.lay_garden(id, garden);
         }
         self.note(Edit::Improved { id, paid, was }, cfg);
         Ok(())
@@ -172,55 +184,101 @@ impl SimState {
         }
     }
 
-    /// The two tiles beside a home on `tile`, on its east or west side, if
-    /// they are on the map.
-    fn beside_home(&self, tile: u32, side: Garden) -> Option<[u32; 2]> {
-        let w = self.world.width();
-        let (x, y) = (tile % w, tile / w);
-        let gx = match side {
+    /// The two tiles a garden lies on, `side` of a home on `tile`, if they
+    /// are on the map.
+    fn plot(&self, tile: u32, side: Garden) -> Option<[u32; 2]> {
+        let (dx, dy) = match side {
             Garden::None => return None,
-            Garden::East => x + camp::size(BuildingKind::Hut).0,
-            Garden::West => x.checked_sub(1)?,
+            Garden::SouthEast => (2, 1),
+            Garden::SouthWest => (-2, 1),
+            Garden::East => (2, 0),
+            Garden::West => (-2, 0),
+            Garden::South => (0, 2),
         };
-        (gx < w && y > 0).then(|| [(y - 1) * w + gx, y * w + gx])
+        let (w, h) = (self.world.width(), self.world.height());
+        let x = (tile % w).checked_add_signed(dx)?;
+        let y = tile / w + dy;
+        (x + 1 < w && y < h).then(|| [y * w + x, y * w + x + 1])
     }
 
-    /// The side of a home on `tile` with open, level ground for a garden.
-    pub(crate) fn garden_side(&self, tile: u32) -> Option<Garden> {
+    /// Where a home on `tile` has room for a garden: open, level ground that
+    /// nobody needs to walk over and the town does not need to build on.
+    fn garden_side(&mut self, tile: u32, cfg: &SimConfig) -> Option<Garden> {
+        const SIDES: [Garden; 5] = [
+            Garden::SouthEast,
+            Garden::SouthWest,
+            Garden::East,
+            Garden::West,
+            Garden::South,
+        ];
+        let before = self.world.begin_trial();
+        let side = SIDES
+            .into_iter()
+            .find(|&side| self.fits_garden(tile, side, cfg));
+        self.world.end_trial(before);
+        side
+    }
+
+    fn fits_garden(&mut self, tile: u32, side: Garden, cfg: &SimConfig) -> bool {
+        let Some(plot) = self.plot(tile, side) else {
+            return false;
+        };
         let level = |t: u32| self.world.level_at(t as usize);
-        [Garden::East, Garden::West].into_iter().find(|&side| {
-            self.beside_home(tile, side).is_some_and(|bed| {
-                bed.iter().all(|&t| {
-                    land_allows(&self.world, t).is_ok()
-                        && level(t) == level(tile)
-                        && !self.finds.dug_at(t)
-                })
-            })
-        })
+        let open = |t: u32| {
+            land_allows(&self.world, t).is_ok() && level(t) == level(tile) && !self.finds.dug_at(t)
+        };
+        let here = |t: u32| plot.contains(&t);
+        let mut people = self.villagers.iter();
+        plot.into_iter().all(open)
+            && !people.any(|v| here(v.tile) || v.next.is_some_and(here))
+            && !self.cuts_off(&plot, cfg)
+            && !self.chokes_town(&plot, false, cfg)
     }
 
-    /// The ground home `id`'s garden lies on, north first; none without one.
+    /// Where the garden of home `id` would go with the home on `tile`. The
+    /// old house and garden are off the ground already.
+    pub(crate) fn garden_after_move(
+        &mut self,
+        id: u32,
+        tile: u32,
+        cfg: &SimConfig,
+    ) -> Option<Garden> {
+        let i = self.buildings.iter().position(|b| b.id == id)?;
+        let foot = camp::footprint(&self.world, BuildingKind::Hut, tile);
+        let from = std::mem::replace(&mut self.buildings[i].tile, tile);
+        for &t in &foot {
+            self.world.set_structure(t as usize, true);
+        }
+        let side = self.garden_side(tile, cfg);
+        for &t in &foot {
+            self.world.set_structure(t as usize, false);
+        }
+        self.buildings[i].tile = from;
+        side
+    }
+
+    /// The ground home `id`'s garden lies on, west first; none without one.
     pub fn garden_tiles(&self, id: u32) -> Vec<u32> {
         let side = self.estate.lot(id).garden;
         let b = self.buildings.iter().find(|b| b.id == id);
-        b.and_then(|b| self.beside_home(b.tile, side))
+        b.and_then(|b| self.plot(b.tile, side))
             .map_or(Vec::new(), Vec::from)
     }
 
-    /// Dig the garden of home `id`, on whichever side has room.
-    pub(crate) fn lay_garden(&mut self, id: u32) {
-        let b = self.buildings.iter().find(|b| b.id == id);
-        let side = b.and_then(|b| self.garden_side(b.tile));
+    /// Dig the garden of home `id`.
+    pub(crate) fn lay_garden(&mut self, id: u32, side: Garden) {
         let mut lot = self.estate.lot(id);
-        lot.garden = side.unwrap_or_default();
-        self.estate.keep(lot);
-        let bed = self.garden_tiles(id);
-        settle(&mut self.world, &bed, Some(true));
+        if lot.garden != side {
+            lot.garden = side;
+            self.estate.keep(lot);
+        }
+        let plot = self.garden_tiles(id);
+        settle(&mut self.world, &plot, Some(false));
     }
 
     pub(crate) fn lift_garden(&mut self, id: u32) {
-        let bed = self.garden_tiles(id);
-        settle(&mut self.world, &bed, None);
+        let plot = self.garden_tiles(id);
+        settle(&mut self.world, &plot, None);
     }
 
     /// Food the gardens bring in on a growing day.
@@ -252,8 +310,8 @@ impl SimState {
             if lot.big {
                 self.set_beds(lot.building, cfg.buildings.homes.beds);
             }
-            let bed = self.garden_tiles(lot.building);
-            settle(&mut self.world, &bed, Some(true));
+            let plot = self.garden_tiles(lot.building);
+            settle(&mut self.world, &plot, Some(false));
         }
     }
 }

@@ -333,10 +333,10 @@ Drawing only: the sim and the world hash are unchanged.
   every chop takes one: 4 or 3 is a full tree, 2 young, 1 a stump, and the
   last chop leaves grass. A chop repaints its chunk, so the half and
   quarter sizes keep up.
-- **Saplings** grow on the woods' open ground (forest tiles with no tree,
-  rock, or bush, and never on a cut). They never block.
-- **Fruit trees** stand on low ground within 10 tiles of camp
-  (`paint::FRUIT_RADIUS`): blossom in spring, apples in summer, gold with
+- **Saplings** grow on about a third of the woods' open ground (forest tiles
+  with no tree, rock, or bush, and never on a cut). They never block.
+- **Fruit trees** stand in small orchards on low ground within 10 tiles of
+  camp (`paint::FRUIT_RADIUS`), fewer than half the trees there: blossom in spring, apples in summer, gold with
   apples in autumn. Hills keep their pines.
 - **Shadows** shrink with the tree: full 7 x 3, young 5 x 2, sapling and
   stump 3 x 1.
@@ -359,7 +359,8 @@ are unchanged.
   building. Calm ground: well under one bit per open tile.
 - **What.** Flower clusters of 2 to 5 blooms on grass and hills (a fifth of
   them another kind), thickest within 12 tiles of camp
-  (`clutter::TOWN_RADIUS`); tall-grass tufts; reeds on banks; small rocks;
+  (`clutter::TOWN_RADIUS`); tall-grass tufts; reeds on banks; loose stones;
+  ferns, logs, and sticks in the woods;
   mushrooms in the woods; lily pads on still water by the shore.
 - **Seasons.** Flowers bloom in spring and summer, thin out in autumn, and
   are gone in winter. Mushrooms peak in autumn and are gone in winter.
@@ -378,6 +379,33 @@ are unchanged.
   tree's foot in orange, red, or gold.
 
 ![W2b: the camp in summer and winter, then one shore in spring, summer, autumn, and winter (flowers, tufts, reeds, lilies, rocks, a falling leaf)](w2b.png)
+
+## Scenery that does not repeat
+
+What lies on the land is drawn by hand in several shapes
+(`art/scenery.rs`) and placed where it belongs (`render/clutter.rs`,
+`render/paint.rs`). Drawing only: the sim and the world hash are unchanged.
+
+- **Many shapes.** 10 boulders in three sizes, 4 berry bushes, 5 loose
+  stones, 5 grass tufts, 2 ferns, a log, a stump, and sticks. Boulders and
+  bushes are mirrored by the tile's hash too.
+- **Soft edges.** Boulders, bushes, stones, and logs have no plum outline:
+  their rim is a tint of their own color, lighter above and darker below.
+  The dark outline is kept for villagers, critters, finds, buildings, and
+  trees, so those stand in front of the land.
+- **Quarries are places.** Stone and ore stand on one soft bed of gravel. A
+  boulder is drawn only where its tile outranks the four beside it, so no
+  two stand shoulder to shoulder and every quarry shows at least one. The
+  other quarry tiles still hold stone and still block. Ore flecks show on
+  every boulder, in winter on the stone below the snow.
+- **Loose stones lie by stone.** They gather beside quarries and at the foot
+  of ledges, and are rare in the open.
+- **Patches, with bare land between.** Flowers grow in drifts of one kind,
+  tall grass and ferns in patches, from smooth noise. Most ground is empty:
+  scenery that is spread evenly reads as crowded.
+- **Off the grid.** Boulders, bushes, and tree feet are nudged by tile.
+
+![Scenery that does not repeat: a quarry, drifts of flowers, and an orchard in summer, then a quarry and a berry patch in winter](scenery.png)
 
 ## Villagers that read on any ground
 

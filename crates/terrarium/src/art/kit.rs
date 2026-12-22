@@ -610,7 +610,9 @@ pub fn bake_window(
                 continue;
             }
             let (px, py) = (x - x0, y - y0);
-            if g.green() && (r >> 12) % 100 < 22 {
+            // Sprigs of grass come in patches, too.
+            let thick = hash(cx.div_euclid(5), cy.div_euclid(4), seed ^ 0x51ab).is_multiple_of(4);
+            if g.green() && (r >> 12) % 100 < if thick { 24 } else { 3 } {
                 c.put(px - 1, py - 1, pal.tuft);
                 c.put(px + 1, py - 1, pal.tuft);
                 c.put(px, py, pal.tuft);

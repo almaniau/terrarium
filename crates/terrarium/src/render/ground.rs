@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use terrarium_core::{CHUNK_SIZE, Terrain, World};
 
+use super::paint::rocky;
 use crate::art::kit::{Ground, GroundMap};
 
 pub const GROUND_RON: &str = include_str!("../../../../data/art/ground.ron");
@@ -125,7 +126,7 @@ impl GroundMap for WorldGround {
 }
 
 /// A digest of what a chunk's look depends on outside its own revision:
-/// the terrain and elevation of the tiles within [`MARGIN`] around it, and
+/// the terrain, elevation, and quarries within [`MARGIN`] tiles around it, and
 /// the worn paths, ramps, and bridges on and around it (crossings move
 /// when the land is reshaped anywhere, without touching the chunk). A crop growing inside a
 /// neighbor does not change it; the land rising at its border does.
@@ -142,6 +143,8 @@ pub fn margin_key(world: &World, paths: &[bool], cx: u32, cy: u32) -> u64 {
             if !inside {
                 mix(world.terrain_at(i) as u64);
                 mix(u64::from(world.elevation_at(i)));
+                // Quarries spill over the edge: their boulders and gravel.
+                mix(u64::from(rocky(world.resource_at(i))));
             }
             mix(u64::from(paths[i]));
             mix(u64::from(world.crossing_at(i)));
@@ -299,6 +302,32 @@ mod tests {
             [mean(0), mean(1), mean(2)]
         );
         assert!(mean(2) > 2.0, "mountains stand tall: {}", mean(2));
+    }
+
+    #[test]
+    fn a_quarry_across_the_border_changes_the_key_only_once_it_is_mined_out() {
+        let mut w = world();
+        let paths = vec![false; w.len()];
+        let last = CHUNK_SIZE - 1;
+        // Boulders lean and gravel runs over a chunk's edge, so stone up to
+        // two tiles beyond it shows inside.
+        let (i, cx, cy) = (0..w.len())
+            .filter(|&i| w.resource_at(i) == Resource::Stone && w.amount_at(i) > 1)
+            .find_map(|i| {
+                let (x, y) = w.xy(i);
+                let into = x % CHUNK_SIZE;
+                let near = into < 2 && x > into;
+                let far = into > last - 2 && x + 2 < w.width();
+                let (cx, cy) = (x / CHUNK_SIZE, y / CHUNK_SIZE);
+                near.then(|| (i, cx - 1, cy))
+                    .or_else(|| (far && cx + 1 < w.chunks_x()).then_some((i, cx + 1, cy)))
+            })
+            .expect("stone beside a chunk's edge");
+        let before = margin_key(&w, &paths, cx, cy);
+        assert!(w.take_resource(i).is_some());
+        assert_eq!(before, margin_key(&w, &paths, cx, cy), "one stone taken");
+        while w.take_resource(i).is_some() {}
+        assert_ne!(before, margin_key(&w, &paths, cx, cy), "mined out");
     }
 
     #[test]

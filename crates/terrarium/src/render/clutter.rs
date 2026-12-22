@@ -10,10 +10,11 @@
 
 use macroquad::prelude::*;
 use terrarium_core::time::Season;
-use terrarium_core::{Terrain, World};
+use terrarium_core::{Resource, Terrain, World};
 
 use crate::art::canvas::{Canvas, hex};
 use crate::art::kit::{self, Flower, O, Stage, TREE_LOOKS};
+use crate::art::scenery;
 use crate::camera::Camera;
 use crate::render::paint::{Stand, TILE_PX};
 
@@ -30,24 +31,42 @@ pub const SWAY_BUDGET: usize = 2_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Flower(Flower),
-    Tuft,
+    /// Grass, in one of its shapes.
+    Tuft(u8),
     Reed,
-    Rock,
+    /// Loose stones, in one of their shapes.
+    Rock(u8),
     Mushroom,
     Lily,
+    Fern(u8),
+    /// A fallen log, a stump, or sticks.
+    Log(u8),
 }
 
 /// Every kind, in atlas order (`Kind::index`).
-pub const KINDS: [Kind; 9] = [
+pub const KINDS: [Kind; 22] = [
     Kind::Flower(Flower::Daisy),
     Kind::Flower(Flower::Buttercup),
     Kind::Flower(Flower::Bluebell),
     Kind::Flower(Flower::Rose),
-    Kind::Tuft,
+    Kind::Tuft(0),
+    Kind::Tuft(1),
+    Kind::Tuft(2),
+    Kind::Tuft(3),
+    Kind::Tuft(4),
     Kind::Reed,
-    Kind::Rock,
+    Kind::Rock(0),
+    Kind::Rock(1),
+    Kind::Rock(2),
+    Kind::Rock(3),
+    Kind::Rock(4),
     Kind::Mushroom,
     Kind::Lily,
+    Kind::Fern(0),
+    Kind::Fern(1),
+    Kind::Log(0),
+    Kind::Log(1),
+    Kind::Log(2),
 ];
 
 const BLOOMS: [Flower; 4] = [
@@ -60,7 +79,7 @@ const BLOOMS: [Flower; 4] = [
 impl Kind {
     /// Tufts, reeds, and flowers stir in the wind; the rest lie still.
     pub fn sways(self) -> bool {
-        matches!(self, Kind::Flower(_) | Kind::Tuft | Kind::Reed)
+        matches!(self, Kind::Flower(_) | Kind::Tuft(_) | Kind::Reed)
     }
 
     /// Where the kind sits in `KINDS`.
@@ -93,9 +112,53 @@ fn water(t: Terrain) -> bool {
     )
 }
 
-/// Chances per thousand tiles.
-fn flower_pm(season: Season, near_town: bool) -> u32 {
-    let base = if near_town { 200 } else { 30 };
+/// How much of something grows about tile (`x`, `y`): 0 to 999, changing
+/// softly over `cell` tiles, so it comes in patches with bare land between.
+fn patch(x: i32, y: i32, cell: i32, salt: u32) -> u32 {
+    let at = |cx: i32, cy: i32| {
+        let h = mix((cx as u32).wrapping_mul(0x9e37_79b1) ^ (cy as u32).wrapping_mul(0x85eb_ca77));
+        i64::from(mix(h ^ salt) % 1000)
+    };
+    let (cx, cy) = (x.div_euclid(cell), y.div_euclid(cell));
+    let (fx, fy) = (i64::from(x.rem_euclid(cell)), i64::from(y.rem_euclid(cell)));
+    let n = i64::from(cell);
+    let row = |cy: i32| at(cx, cy) * (n - fx) + at(cx + 1, cy) * fx;
+    ((row(cy) * (n - fy) + row(cy + 1) * fy) / (n * n)) as u32
+}
+
+/// Patches of one kind of growth (`patch` salts).
+const MEADOW: u32 = 0x3ead_0001;
+const TALL_GRASS: u32 = 0x3ead_0002;
+const FERNY: u32 = 0x3ead_0003;
+const SCREE: u32 = 0x3ead_0004;
+
+/// Loose stones belong here: by a quarry, a cliff, or bare rock.
+fn stony(world: &World, i: usize) -> bool {
+    let level = world.level_at(i);
+    let (x, y) = world.xy(i);
+    let (w, h) = (world.width(), world.height());
+    (y.saturating_sub(1)..=(y + 1).min(h - 1)).any(|yy| {
+        (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|xx| {
+            let n = world.idx(xx, yy);
+            matches!(
+                world.resource_at(n),
+                Resource::Stone | Resource::CopperOre | Resource::IronOre
+            ) || (world.terrain_at(n) == Terrain::Mountain && {
+                let (mx, my) = world.map_xy(n);
+                patch(mx, my, 6, SCREE) > 600
+            }) || (yy <= y && !water(world.terrain_at(n)) && world.level_at(n) > level)
+        })
+    })
+}
+
+/// Chances per thousand tiles; `meadow` is where flowers gather.
+fn flower_pm(season: Season, near_town: bool, meadow: bool) -> u32 {
+    let base = match (near_town, meadow) {
+        (true, true) => 210,
+        (true, false) => 40,
+        (false, true) => 30,
+        (false, false) => 2,
+    };
     match season {
         Season::Spring | Season::Summer => base,
         Season::Autumn => base * 3 / 10,
@@ -181,11 +244,17 @@ fn on_tile(
     }
     let r = mix(world.tile_hash_at(i) ^ 0xc107_7e55);
     let pm = |salt: u32| mix(r ^ salt) % 1000;
+    // A ledge's face covers the top of the tile below it.
+    let under = ty > 0 && {
+        let north = world.idx(tx as u32, ty as u32 - 1);
+        !water(world.terrain_at(north)) && world.level_at(north) > world.level_at(i)
+    };
     let spot = |salt: u32| {
         let q = mix(r ^ salt);
+        let y = 4 + ((q >> 8) % 10) as i32;
         (
             tx * ts + 3 + (q % 10) as i32,
-            ty * ts + 4 + ((q >> 8) % 10) as i32,
+            ty * ts + if under { y.max(12) } else { y },
         )
     };
     let bit = |kind, foot| Bit {
@@ -202,6 +271,10 @@ fn on_tile(
     }
     let by_water = world.neighbors4(i).any(|n| water(world.terrain_at(n)));
     let green = matches!(t, Terrain::Grass | Terrain::Hills | Terrain::Forest);
+    // Patches keep to the map, so home looks the same inside the grid of
+    // islands.
+    let (mx, my) = world.map_xy(i);
+    let middle = (tx * ts + 8, ty * ts + 12);
     let near_town = camp.is_some_and(|(cx, cy)| {
         (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= TOWN_RADIUS
     });
@@ -209,9 +282,29 @@ fn on_tile(
         put(bit(Kind::Reed, spot(12)));
     } else if t == Terrain::Forest && pm(3) < mushroom_pm(season) {
         put(bit(Kind::Mushroom, spot(13)));
-    } else if matches!(t, Terrain::Grass | Terrain::Hills) && pm(4) < flower_pm(season, near_town) {
+    } else if t == Terrain::Forest && pm(7) < 20 {
+        let k = [0, 1, 2, 2][(mix(r ^ 27) % 4) as usize];
+        put(bit(Kind::Log(k), middle));
+    // From here on the cheap roll comes first: few tiles pass it, and what
+    // lies about them is only looked up for those.
+    } else if t == Terrain::Forest && (pm(8) < 15 || pm(8) < 200 && patch(mx, my, 7, FERNY) > 480) {
+        put(bit(Kind::Fern((mix(r ^ 28) % 2) as u8), spot(18)));
+    } else if !water(t) && t != Terrain::Forest && (pm(6) < 1 || pm(6) < 70 && stony(world, i)) {
+        put(bit(Kind::Rock((mix(r ^ 26) % 5) as u8), spot(16)));
+    } else if matches!(t, Terrain::Grass | Terrain::Hills)
+        && pm(4) < flower_pm(season, near_town, true)
+        && pm(4) < flower_pm(season, near_town, patch(mx, my, 8, MEADOW) > 560)
+    {
         let q = mix(r ^ 14);
-        let kind = BLOOMS[(q % 4) as usize];
+        // Each drift has its own flower, with a stranger here and there.
+        let drift = (mx.div_euclid(7) as u32).wrapping_mul(0x9e37_79b1)
+            ^ (my.div_euclid(5) as u32).wrapping_mul(0x85eb_ca77);
+        let own = if (q >> 12).is_multiple_of(5) {
+            q >> 16
+        } else {
+            mix(drift ^ MEADOW)
+        };
+        let kind = BLOOMS[(own % 4) as usize];
         let n = 2 + ((q >> 4) % 4) as usize;
         let (cx, cy) = (
             tx * ts + 4 + ((q >> 8) % 8) as i32,
@@ -227,12 +320,35 @@ fn on_tile(
             };
             put(bit(Kind::Flower(f), (cx + dx, cy + dy)));
         }
-    } else if (green || t == Terrain::Sand)
-        && pm(5) < if season == Season::Winter { 40 } else { 100 }
-    {
-        put(bit(Kind::Tuft, spot(15)));
-    } else if !water(t) && pm(6) < 25 {
-        put(bit(Kind::Rock, spot(16)));
+    } else if (green || t == Terrain::Sand) && pm(5) < tuft_pm(season, 999) {
+        let tall = patch(mx, my, 7, TALL_GRASS);
+        if pm(5) >= tuft_pm(season, tall) {
+            return;
+        }
+        // Tall shapes in the thick of a patch, short ones about its edge.
+        let shapes: &[u8] = if tall > 680 {
+            &[1, 2, 4, 1]
+        } else {
+            &[0, 3, 0, 2]
+        };
+        put(bit(
+            Kind::Tuft(shapes[(mix(r ^ 25) % 4) as usize]),
+            spot(15),
+        ));
+    }
+}
+
+/// Grass by how thick its patch is (`patch`).
+fn tuft_pm(season: Season, tall: u32) -> u32 {
+    let base = match tall {
+        0..=480 => 4,
+        481..=600 => 45,
+        _ => 170,
+    };
+    if season == Season::Winter {
+        base * 6 / 10
+    } else {
+        base
     }
 }
 
@@ -278,6 +394,12 @@ fn shade(c: Rgb, d: i32) -> Rgb {
     c.map(|v| (i32::from(v) + d).clamp(0, 255) as u8)
 }
 
+/// A look that lies still, on its foot.
+fn still(c: Canvas) -> (Canvas, Canvas, (i32, i32)) {
+    let foot = (c.w / 2, c.h - 1);
+    (c.clone(), Canvas::new(c.w, c.h), foot)
+}
+
 /// A bit's look in `season`: its base, the part above that sways (empty
 /// for still bits), and its foot inside them. Both canvases share a size.
 pub fn art(kind: Kind, season: Season) -> (Canvas, Canvas, (i32, i32)) {
@@ -299,14 +421,14 @@ pub fn art(kind: Kind, season: Season) -> (Canvas, Canvas, (i32, i32)) {
             let (base, top) = split(&c, 3);
             (base, top, (1, 4))
         }
-        Kind::Tuft => {
-            let c = grid(
-                &["d...d", "l.d.l", ".ldl.", ".lll.", "..d.."],
-                &[('l', shade(grass, 16)), ('d', shade(grass, -34))],
-            );
-            let (base, top) = split(&c, 3);
-            (base, top, (2, 4))
+        Kind::Tuft(k) => {
+            let c = scenery::tuft(k as usize, grass);
+            let (base, top) = split(&c, c.h - 2);
+            (base, top, (c.w / 2, c.h - 1))
         }
+        Kind::Rock(k) => still(scenery::stones(k as usize, season)),
+        Kind::Fern(k) => still(scenery::fern(k as usize, season)),
+        Kind::Log(k) => still(scenery::log(k as usize, season)),
         Kind::Reed => {
             let stem = match season {
                 Season::Winter => hex(0xb8a47a),
@@ -321,24 +443,6 @@ pub fn art(kind: Kind, season: Season) -> (Canvas, Canvas, (i32, i32)) {
             );
             let (base, top) = split(&c, 6);
             (base, top, (2, 8))
-        }
-        Kind::Rock => {
-            let rows: &[&str] = if winter {
-                &[".ooo.", "oWWMo", "oMMSo", ".ooo."]
-            } else {
-                &[".ooo.", "oLMMo", "oMMSo", ".ooo."]
-            };
-            let c = grid(
-                rows,
-                &[
-                    ('o', O),
-                    ('L', hex(0xc8bcae)),
-                    ('M', hex(0xa89a8c)),
-                    ('S', hex(0x857a70)),
-                    ('W', hex(0xf4f8fc)),
-                ],
-            );
-            (c.clone(), Canvas::new(c.w, c.h), (2, 3))
         }
         Kind::Mushroom => {
             let c = grid(
@@ -717,8 +821,10 @@ mod tests {
         assert!(n(Season::Summer, Kind::Lily) > 20);
         assert_eq!(n(Season::Winter, Kind::Lily), 0);
         assert!(n(Season::Winter, Kind::Reed) > 20, "winter keeps its reeds");
-        assert!(n(Season::Winter, Kind::Rock) > 20);
-        assert!(n(Season::Summer, Kind::Tuft) > n(Season::Winter, Kind::Tuft));
+        let stones = |season| (0..5).map(|k| n(season, Kind::Rock(k))).sum::<usize>();
+        let tufts = |season| (0..5).map(|k| n(season, Kind::Tuft(k))).sum::<usize>();
+        assert!(stones(Season::Winter) > 20);
+        assert!(tufts(Season::Summer) > tufts(Season::Winter));
     }
 
     #[test]
@@ -748,6 +854,89 @@ mod tests {
     }
 
     #[test]
+    fn loose_stones_gather_by_quarries_and_cliffs() {
+        let w = world();
+        let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
+        // Tiles by whether stone or higher ground lies beside them.
+        let near = |i: usize| {
+            let (x, y) = w.xy(i);
+            (y.saturating_sub(1)..=(y + 1).min(w.height() - 1)).any(|b| {
+                (x.saturating_sub(1)..=(x + 1).min(w.width() - 1)).any(|a| {
+                    let n = w.idx(a, b);
+                    super::super::paint::rocky(w.resource_at(n))
+                        || w.terrain_at(n) == Terrain::Mountain
+                        || w.level_at(n) != w.level_at(i)
+                })
+            })
+        };
+        let open = |i: usize| {
+            w.object_at(i).is_none() && matches!(w.terrain_at(i), Terrain::Grass | Terrain::Hills)
+        };
+        let rate = |by: bool| {
+            let of = |i: usize| open(i) && near(i) == by;
+            let tiles = (0..w.len()).filter(|&i| of(i)).count();
+            let stones = bits
+                .iter()
+                .filter(|b| matches!(b.kind, Kind::Rock(_)) && of(b.tile as usize))
+                .count();
+            stones as f64 / tiles as f64
+        };
+        let (by, away) = (rate(true), rate(false));
+        assert!(by > 0.02 && by > 8.0 * away, "by {by:.4}, away {away:.4}");
+    }
+
+    #[test]
+    fn grass_and_ferns_grow_in_patches_with_bare_land_between() {
+        let w = world();
+        let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
+        // Counts over open 8 x 8 blocks: scattered evenly their variance
+        // would be about their mean; patches spread them much wider.
+        let spread = |of: &dyn Fn(usize) -> bool, kind: &dyn Fn(Kind) -> bool| {
+            let mut n: std::collections::BTreeMap<(u32, u32), (u32, u32)> = Default::default();
+            for i in (0..w.len()).filter(|&i| of(i)) {
+                let (x, y) = w.xy(i);
+                n.entry((x / 8, y / 8)).or_default().0 += 1;
+            }
+            for b in bits.iter().filter(|b| kind(b.kind)) {
+                let (x, y) = w.xy(b.tile as usize);
+                if let Some(e) = n.get_mut(&(x / 8, y / 8)) {
+                    e.1 += 1;
+                }
+            }
+            let full: Vec<f64> = n
+                .values()
+                .filter(|e| e.0 >= 48)
+                .map(|e| f64::from(e.1))
+                .collect();
+            assert!(full.len() > 20, "{} open blocks", full.len());
+            let mean = full.iter().sum::<f64>() / full.len() as f64;
+            assert!(mean > 0.3, "hardly any: {mean:.2} a block");
+            full.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / full.len() as f64 / mean
+        };
+        let grass = spread(&|i| w.terrain_at(i) == Terrain::Grass, &|k| {
+            matches!(k, Kind::Tuft(_))
+        });
+        assert!(grass > 2.0, "grass is spread evenly: {grass:.2}");
+        let ferns = spread(&|i| w.terrain_at(i) == Terrain::Forest, &|k| {
+            matches!(k, Kind::Fern(_))
+        });
+        assert!(ferns > 1.5, "ferns are spread evenly: {ferns:.2}");
+    }
+
+    #[test]
+    fn every_shape_of_every_kind_lies_somewhere() {
+        let w = world();
+        let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
+        for kind in KINDS {
+            assert!(bits.iter().any(|b| b.kind == kind), "no {kind:?} anywhere");
+        }
+        let woods = |k: Kind| matches!(k, Kind::Fern(_) | Kind::Log(_));
+        for b in bits.iter().filter(|b| woods(b.kind)) {
+            assert_eq!(w.terrain_at(b.tile as usize), Terrain::Forest, "{b:?}");
+        }
+    }
+
+    #[test]
     fn swaying_bits_lean_a_texel_at_most_and_still_ones_never() {
         let w = world();
         let bits = everywhere(&w, &vec![false; w.len()], None, Season::Summer);
@@ -767,16 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_has_an_outlined_look_in_every_season() {
-        let kinds = [
-            Kind::Flower(Flower::Daisy),
-            Kind::Flower(Flower::Rose),
-            Kind::Tuft,
-            Kind::Reed,
-            Kind::Rock,
-            Kind::Mushroom,
-            Kind::Lily,
-        ];
+    fn every_kind_has_a_look_in_every_season() {
         let solid = |c: &Canvas| {
             (0..c.h)
                 .flat_map(|y| (0..c.w).map(move |x| (x, y)))
@@ -789,7 +969,7 @@ mod tests {
             Season::Autumn,
             Season::Winter,
         ] {
-            for kind in kinds {
+            for kind in KINDS {
                 let (base, top, foot) = art(kind, season);
                 assert_eq!((base.w, base.h), (top.w, top.h));
                 assert!((0..base.w).contains(&foot.0) && (0..base.h).contains(&foot.1));
@@ -802,7 +982,11 @@ mod tests {
                     kind.sways(),
                     "{kind:?}: top only if it sways"
                 );
-                assert!(base.w <= 9 && base.h <= 10, "{kind:?} too big for clutter");
+                let most = if matches!(kind, Kind::Log(_)) { 15 } else { 9 };
+                assert!(
+                    base.w <= most && base.h <= 10,
+                    "{kind:?} too big for clutter"
+                );
             }
         }
     }

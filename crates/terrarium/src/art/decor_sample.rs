@@ -16,6 +16,7 @@ use super::decor::{
 };
 use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
+use super::ui_sample;
 use crate::font::glyph;
 use crate::ui::sprig_cells;
 
@@ -38,6 +39,8 @@ pub enum Scene {
     Critters,
     /// A shore with all of them about.
     Shore,
+    /// Mockups of the new interface, a file each.
+    Ui,
 }
 
 impl Scene {
@@ -48,6 +51,7 @@ impl Scene {
             "projects" => Scene::Projects,
             "critters" => Scene::Critters,
             "shore" => Scene::Shore,
+            "ui" => Scene::Ui,
             _ => return None,
         })
     }
@@ -55,7 +59,7 @@ impl Scene {
 
 /// Names and prices: the shop's from its file, and the projects' as the plan
 /// has them.
-fn label(item: Item) -> (String, u32) {
+pub fn label(item: Item) -> (String, u32) {
     let project = |name: &str, cost| (name.to_string(), cost);
     match item {
         Item::Fountain => project("Fountain", 500),
@@ -451,10 +455,14 @@ pub fn render(scene: Scene, season: Season, light: Light, t: f32) -> Canvas {
         Scene::Projects => projects(season).scaled(ZOOM),
         Scene::Critters => critter_sample::sheet(season),
         Scene::Shore => critter_sample::shore(season, light, t),
+        Scene::Ui => unreachable!("`shot` writes these"),
     }
 }
 
 pub fn shot(path: &Path, scene: Scene, season: Season, light: Light, t: f32) -> Result<(), String> {
+    if scene == Scene::Ui {
+        return ui_sample::shots(path);
+    }
     preview::save_png(path, &render(scene, season, light, t))
 }
 

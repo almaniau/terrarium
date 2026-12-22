@@ -18,4 +18,6 @@ pub mod preview;
 pub mod props;
 pub mod sheet;
 pub mod sprite;
+pub mod ui_kit;
+pub mod ui_sample;
 pub mod world_sample;

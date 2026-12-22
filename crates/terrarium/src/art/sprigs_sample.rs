@@ -8,7 +8,7 @@ use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
 
 use super::acts::Emote;
-use super::book::{self, HEAD_ROWS, Pose, View, WIDTH};
+use super::book::{self, Pose, View, WIDTH};
 use super::buildings;
 use super::canvas::{Canvas, Rgb, hex};
 use super::decor::{self, Dress, Item};
@@ -17,7 +17,7 @@ use super::homes::{self, DOORS, Home, ROOFS, Warmth};
 use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
 use super::props;
-use super::ui_kit::{self as ui, Icon, LINE, Press, Skin};
+use super::ui_kit::{self as ui, Icon, Press, Skin};
 
 const SEED: u64 = 11;
 /// Screen pixels an art pixel, and an interface pixel.
@@ -189,36 +189,6 @@ fn over(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, paint: impl FnOnce(&mut 
     c.draw(&p.scaled(SCALE), x, y);
 }
 
-/// A caption on paper: a heading, the price, and what it does.
-fn caption(c: &mut Canvas, mid: i32, y: i32, head: &str, price: Option<u32>, says: &[&str]) {
-    let k = ui::skin(false);
-    let tag = price.map(|p| p.to_string()).unwrap_or_default();
-    let cost = if price.is_some() {
-        22 + ui::width(&tag)
-    } else {
-        0
-    };
-    let widest = says.iter().map(|s| ui::width(s)).max().unwrap_or(0);
-    let w = (ui::width(head) + cost).max(widest) + 16;
-    let h = 17 + LINE * says.len() as i32;
-    over(c, mid - w * SCALE / 2, y, w + 3, h + 4, |p| {
-        ui::paper(p, 0, 0, w, h, &k);
-        let x = ui::text(p, 8, 5, head, k.ink);
-        if price.is_some() {
-            ui::icon(p, Icon::Sprig, x + 6, 2);
-            ui::text(p, x + 20, 5, &tag, k.ink);
-        }
-        for (i, s) in says.iter().enumerate() {
-            ui::text(p, 8, 5 + LINE * (i as i32 + 1), s, k.soft);
-        }
-    });
-}
-
-fn mark(c: &mut Canvas, i: Icon, (x, y): (i32, i32)) {
-    let m = gather::mark(i).scaled(SCALE + 1);
-    c.draw(&m, x * ZOOM - m.w / 2, y * ZOOM - m.h);
-}
-
 /// Every home and what can be done to it.
 fn home_sheet(season: Season) -> Canvas {
     let mut s = Stage::new(&["........................"; 14], season);
@@ -243,18 +213,7 @@ fn home_sheet(season: Season) -> Canvas {
         };
         s.home(h, (36 + i as i32 * 78, 172));
     }
-    let mut c = s.render(Light::Day);
-    let at = |x: i32| x * ZOOM;
-    let y = (row + 14) * ZOOM;
-    caption(&mut c, at(42), y, "A home today", None, &["Sleeps 2"]);
-    caption(&mut c, at(128), y, "Bigger home", Some(180), &["Sleeps 4"]);
-    let says = ["Warm in winter:", "lit windows and", "stacked logs"];
-    caption(&mut c, at(228), y, "Hearth", Some(90), &says);
-    let says = ["A little food,", "and prettier"];
-    caption(&mut c, at(326), y, "Garden", Some(60), &says);
-    let says = ["Five roofs and five doors, in any mix"];
-    caption(&mut c, at(192), 188 * ZOOM, "Colors", Some(20), &says);
-    c
+    s.render(Light::Day)
 }
 
 const LAWN: [&str; 12] = [
@@ -412,53 +371,34 @@ fn market() -> Canvas {
     s.render(Light::Day)
 }
 
-/// One need, before and after its cure.
-fn need(c: &mut Canvas, col: i32, icon: Icon, text: [&str; 4], shows: [Stage; 2], top: i32) {
-    let [name, trouble, cure, after] = text;
+/// One need, and below it how the town looks once it is met.
+fn need(c: &mut Canvas, col: i32, shows: [Stage; 2]) {
     for (i, s) in shows.into_iter().enumerate() {
         let pic = s.render(Light::Day);
-        let (x, y) = (16 + col * (pic.w + 16), 16 + i as i32 * (pic.h + 108));
+        let (x, y) = (16 + col * (pic.w + 16), 16 + i as i32 * (pic.h + 16));
         c.rect(x - 4, y - 4, pic.w + 8, pic.h + 8, O);
         c.draw(&pic, x, y);
-        let mid = x + pic.w / 2;
-        if i == 0 {
-            let side = if icon == Icon::Low { 16 } else { 0 };
-            mark(c, icon, (mid / ZOOM - side, y / ZOOM + top + 4));
-        }
-        let (head, says) = [(name, trouble), (cure, after)][i];
-        caption(c, mid, y + pic.h + 14, head, None, &[says]);
     }
 }
 
 fn needs() -> Canvas {
     const PLOT: [&str; 6] = ["......."; 6];
     let (w, h) = (7 * TILE * ZOOM, 6 * TILE * ZOOM);
-    let mut c = Canvas::filled(16 + 5 * (w + 16), 16 + 2 * (h + 108), hex(0x6f8f80));
-    let at = (56, 80);
+    let mut c = Canvas::filled(16 + 5 * (w + 16), 16 + 2 * (h + 16), hex(0x6f8f80));
     let house = |h: Home, season| {
         let mut s = Stage::new(&PLOT, season);
-        s.home(h, at);
+        s.home(h, (56, 72));
         s
     };
     let warm = |warmth| Home {
         warmth,
         ..Home::default()
     };
+    let cold = house(warm(Warmth::Cold), Season::Winter);
     need(
         &mut c,
         0,
-        Icon::Cold,
-        [
-            "Cold home",
-            "Sleeps badly, works less",
-            "A hearth",
-            "Warm all winter",
-        ],
-        [
-            house(warm(Warmth::Cold), Season::Winter),
-            house(warm(Warmth::Hearth), Season::Winter),
-        ],
-        34,
+        [cold, house(warm(Warmth::Hearth), Season::Winter)],
     );
     let field = |dry: bool| {
         let mut s = Stage::new(&PLOT, Season::Summer);
@@ -472,37 +412,14 @@ fn needs() -> Canvas {
         }
         s
     };
-    need(
-        &mut c,
-        1,
-        Icon::Dry,
-        [
-            "Dry field",
-            "Gives half the food",
-            "A well nearby",
-            "Green again",
-        ],
-        [field(true), field(false)],
-        46,
-    );
+    need(&mut c, 1, [field(true), field(false)]);
     let leak = Home {
         leaks: true,
         ..Home::default()
     };
-    let mended = house(Home::default(), Season::Autumn);
-    need(
-        &mut c,
-        2,
-        Icon::Leak,
-        [
-            "Storm damage",
-            "Mended in about 3 days",
-            "Mend it today",
-            "Good as new",
-        ],
-        [house(leak, Season::Autumn), mended],
-        34,
-    );
+    let leaky = house(leak, Season::Autumn);
+    need(&mut c, 2, [leaky, house(Home::default(), Season::Autumn)]);
+    // Too few beds: somebody sleeps outside, by the wall.
     let crowd = |big: bool| {
         let mut s = Stage::new(&PLOT, Season::Spring);
         s.home(
@@ -510,31 +427,20 @@ fn needs() -> Canvas {
                 big,
                 ..Home::default()
             },
-            (56, 68),
+            (52, 68),
         );
-        s.folk = vec![
-            folk((36, 84), "cheery", 1),
-            folk((56, 88), "dreamy", 4),
-            folk((76, 84), "gentle", 3),
-        ];
+        let e = if big { Emote::Heart } else { Emote::Sleep };
+        s.folk = vec![Folk {
+            seated: !big,
+            emote: Some(e),
+            ..folk((if big { 94 } else { 86 }, 78), "dreamy", 4)
+        }];
         s
     };
-    need(
-        &mut c,
-        3,
-        Icon::People,
-        [
-            "Crowded home",
-            "No room for children",
-            "A bigger home",
-            "Room for four",
-        ],
-        [crowd(false), crowd(true)],
-        22,
-    );
+    need(&mut c, 3, [crowd(false), crowd(true)]);
     let mood = |up: bool| {
         let mut s = Stage::new(&PLOT, Season::Summer);
-        s.decor(Item::Oak, 0, (24, 50));
+        s.decor(Item::Oak, 0, (24, 46));
         let e = |a| if up { Some(a) } else { None };
         s.folk = vec![
             Folk {
@@ -543,469 +449,244 @@ fn needs() -> Canvas {
             },
             Folk {
                 emote: e(Emote::Heart),
-                ..folk((74, 78), "gruff", 2)
+                ..folk((76, 78), "gruff", 2)
             },
         ];
+        if !up {
+            // A little cloud of their own.
+            for (x, y) in [(40, 74), (76, 78)] {
+                let mut cloud = Canvas::new(12, 9);
+                ui::icon(&mut cloud, Icon::Low, 0, 0);
+                s.things.push((90, cloud, (x - 6, y - 36)));
+            }
+        }
         s
     };
-    need(
-        &mut c,
-        4,
-        Icon::Low,
-        [
-            "Low spirits",
-            "Slower work",
-            "A gathering",
-            "Good spirits for 2 days",
-        ],
-        [mood(false), mood(true)],
-        42,
-    );
+    need(&mut c, 4, [mood(false), mood(true)]);
     c
 }
 
-// The panels.
+// Spending Sprigs, without a menu: things stand on a shelf, and everything
+// else happens in the town. Names and numbers only; nothing explains itself
+// in words.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
+enum Play {
+    Shelf,
     Build,
-    Place,
+    Move,
     Home,
+    Paint,
     Invite,
     Present,
     Gather,
 }
 
-const PANELS: [(Panel, &str); 6] = [
-    (Panel::Build, "build"),
-    (Panel::Place, "place"),
-    (Panel::Home, "home"),
-    (Panel::Invite, "invite"),
-    (Panel::Present, "present"),
-    (Panel::Gather, "gather"),
+const PANELS: [(Play, &str); 8] = [
+    (Play::Shelf, "1-shelf"),
+    (Play::Build, "2-build"),
+    (Play::Move, "3-move"),
+    (Play::Home, "4-home"),
+    (Play::Paint, "5-paint"),
+    (Play::Invite, "6-invite"),
+    (Play::Present, "7-present"),
+    (Play::Gather, "8-gather"),
 ];
 
-fn portrait(c: &mut Canvas, x: i32, y: i32, who: (&str, u32), z: i32) {
-    let book = book::embedded_book();
-    let look = book.dressed(book.variant(who.0, who.1));
-    let (w, h) = (WIDTH + 4, HEAD_ROWS + 5);
-    let mut face = Canvas::filled(w, h, hex(0xa9d8ea));
-    face.disc(3, h + 3, 7, hex(0x8fc46a));
-    face.disc(w - 4, h + 4, 9, hex(0x7ab35a));
-    look.draw(&mut face, 2, 2, Pose::default());
-    let face = face.scaled(z);
-    ui::slab(c, x, y, face.w + 6, face.h + 6, hex(0xfffaeb));
-    c.draw(&face, x + 3, y + 3);
-}
+/// Where the shelf's boards begin, in interface pixels.
+const SHELF: i32 = 316;
 
-fn rule(c: &mut Canvas, x: i32, y: i32, w: i32, k: &Skin) {
-    for dx in (0..w - 2).step_by(5) {
-        c.rect(x + dx, y, 3, 1, k.paper_edge);
-    }
-}
-
-fn close(c: &mut Canvas, x: i32, y: i32, k: &Skin) {
-    ui::button(c, (x, y, 19, 19), k, Press::Normal);
-    ui::icon(c, Icon::Close, x + 6, y + 5);
-}
-
-/// A button with a word and a price, `w` wide.
-fn buy(c: &mut Canvas, (x, y, w): (i32, i32, i32), s: &str, price: u32, k: &Skin, p: Press) {
-    ui::button(c, (x, y, w, 20), k, p);
-    let tag = price.to_string();
-    let wide = ui::width(s) + 21 + ui::width(&tag);
-    let x = ui::text(c, x + (w - wide) / 2, y + 6, s, k.ink);
-    ui::icon(c, Icon::Sprig, x + 5, y + 3);
-    ui::text(c, x + 19, y + 6, &tag, k.ink);
-}
-
-fn price(c: &mut Canvas, mid: i32, y: i32, n: u32, k: &Skin) {
-    let tag = n.to_string();
-    let x = mid - (ui::width(&tag) + 15) / 2;
-    ui::icon(c, Icon::Sprig, x, y - 3);
-    ui::text(c, x + 15, y, &tag, k.ink);
-}
-
-fn bars(c: &mut Canvas, k: &Skin, night: bool, open: Panel) {
+/// The town's sign and the round buttons.
+fn bars(c: &mut Canvas, k: &Skin) {
     ui::wood(c, 8, 8, 126, 44, k);
     ui::title(c, 18, 14, "Longstead", k.chalk);
     ui::icon(c, Icon::Sprig, 17, 34);
     let x = ui::text(c, 32, 37, "345", k.chalk);
     ui::icon(c, Icon::People, x + 12, 34);
-    ui::text(c, x + 27, 37, "13 of 24", k.chalk);
+    ui::text(c, x + 27, 37, "13", k.chalk);
     let mut x = c.w - 35;
     for i in [Icon::Ledger, Icon::Mail, Icon::Shop] {
         ui::knob(c, x, 8, k, Press::Normal);
         ui::icon_mid(c, i, x + 13, 20);
         x -= 33;
     }
-    let x = x + 27 - 96;
-    ui::wood(c, x, 9, 96, 25, k);
-    let (sky, i, time) = if night {
-        (hex(0x4a5a94), Icon::Moon, "9:04 PM")
-    } else {
-        (hex(0x9fd4ee), Icon::Sun, "11:20 AM")
-    };
-    ui::slab(c, x + 5, 13, 17, 17, sky);
-    ui::icon_mid(c, i, x + 13, 21);
-    ui::text(c, x + 28, 18, time, k.chalk);
-    // The belt: three things to decide, where the five powers were.
-    let (bw, gap) = (66, 6);
-    let w = 3 * bw + 2 * gap + 16;
-    let (x, y) = ((c.w - w) / 2, c.h - 58);
-    ui::wood(c, x + w / 2 - 14, y - 10, 28, 18, k);
-    ui::icon_faded(c, Icon::Fold, x + w / 2 - 3, y - 6, k.chalk, 1.0);
-    ui::wood(c, x, y, w, 52, k);
-    for (i, (icon, name, on)) in [
-        (
-            Icon::Build,
-            "Build",
-            matches!(open, Panel::Build | Panel::Place),
-        ),
-        (Icon::Invite, "Invite", open == Panel::Invite),
-        (Icon::Gather, "Gather", open == Panel::Gather),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let bx = x + 8 + i as i32 * (bw + gap);
-        let dip = ui::button(
-            c,
-            (bx, y + 6, bw, 40),
-            k,
-            if on { Press::Down } else { Press::Normal },
-        );
-        ui::icon_mid(c, icon, bx + bw / 2, y + 18 + dip / 2);
-        let tx = bx + (bw - ui::width(name)) / 2;
-        ui::text(c, tx, y + 30 + dip / 2, name, k.ink);
-        c.rect(bx + 3, y + 3 + dip, 9, 11, O);
-        c.rect(bx + 4, y + 4 + dip, 7, 9, k.paper);
-        ui::text(c, bx + 6, y + 5 + dip, &(i + 4).to_string(), k.ink);
+}
+
+/// A wooden shelf on two brackets, `w` wide and centered.
+fn shelf(c: &mut Canvas, w: i32, k: &Skin) {
+    let x = (c.w - w) / 2;
+    let [lit, mid, dark] = k.wood;
+    c.rect_a(x + 3, SHELF + 14, w - 2, 5, O, 0.25);
+    for bx in [x + 14, x + w - 22] {
+        c.rect(bx, SHELF + 12, 8, 16, O);
+        c.rect(bx + 1, SHELF + 12, 6, 15, dark);
+        c.rect(bx + 1, SHELF + 12, 2, 15, mid);
+    }
+    c.rect(x, SHELF, w, 15, O);
+    c.rect(x + 1, SHELF + 1, w - 2, 5, lit);
+    c.rect(x + 1, SHELF + 6, w - 2, 8, mid);
+    c.rect(x + 1, SHELF + 12, w - 2, 2, dark);
+    for i in 0..w / 23 {
+        let gx = x + 6 + i * 23;
+        c.rect(gx, SHELF + 8 + i % 2 * 2, 9 + i % 3 * 3, 1, dark);
+        c.rect(gx + 4, SHELF + 3, 8, 1, k.button[0]);
     }
 }
 
-/// A picture on a card, framed and centered at `mid`.
-fn framed(c: &mut Canvas, mid: i32, y: i32, (w, h): (i32, i32), a: &Canvas, back: Rgb, k: &Skin) {
-    let x = mid - w / 2;
-    c.rect(x - 1, y - 1, w + 2, h + 2, k.paper_edge);
-    c.rect(x, y, w, h, back);
-    let dy = if a.h < h { h - a.h - 2 } else { 0 };
-    // Whole when it fits; otherwise its lower middle.
-    let src = (a.w.min(w), a.h.min(h));
-    let (sx, sy) = ((a.w - src.0) / 2, a.h - src.1);
-    c.draw(&a.crop(sx, sy, src.0, src.1), mid - src.0 / 2, y + dy);
+/// A price on a string, hung with its top middle at (x, y).
+fn tag(c: &mut Canvas, x: i32, y: i32, n: u32, k: &Skin) {
+    let s = n.to_string();
+    let w = ui::width(&s) + 22;
+    c.rect(x, y, 1, 5, O);
+    ui::slab(c, x - w / 2, y + 4, w, 17, k.paper);
+    ui::icon(c, Icon::Sprig, x - w / 2 + 3, y + 6);
+    ui::text(c, x - w / 2 + 18, y + 9, &s, k.ink);
 }
 
-fn build_menu(c: &mut Canvas, k: &Skin, season: Season) {
-    let things: [(&str, u32, Canvas, &str); 5] = [
-        (
-            "Home",
-            120,
-            homes::bake(Home::default(), season).canvas,
-            "Sleeps 2",
-        ),
-        (
-            "Farm",
-            150,
-            buildings::bake(BuildingKind::Farm, season, true).canvas,
-            "Feeds 5",
-        ),
-        (
-            "Well",
-            100,
-            buildings::bake(BuildingKind::Well, season, true).canvas,
-            "Waters fields",
-        ),
-        (
-            "Storehouse",
-            200,
-            buildings::bake(BuildingKind::Storehouse, season, true).canvas,
-            "Shorter walks",
-        ),
-        (
-            "Move",
-            40,
-            homes::bake(
-                Home {
-                    roof: 1,
-                    ..Home::default()
-                },
-                season,
-            )
-            .canvas,
-            "Any building",
-        ),
-    ];
-    let back = kit::palette(season).grass[1];
-    let (cw, ch) = (78, 94);
-    let w = 5 * (cw + 6) + 18;
-    let (x, y) = ((c.w - w) / 2, c.h - 74 - ch - 52);
-    ui::paper(c, x, y, w, ch + 48, k);
-    ui::title(c, x + 14, y + 8, "What should the town build next?", k.ink);
-    close(c, x + w - 25, y + 6, k);
-    for (i, (name, cost, art, says)) in things.into_iter().enumerate() {
-        let lift = i32::from(i == 0) * 2;
-        let (cx, cy) = (x + 12 + i as i32 * (cw + 6), y + 30 - lift);
-        ui::paper(c, cx, cy, cw, ch, k);
-        framed(c, cx + cw / 2, cy + 6, (60, 46), &art, back, k);
-        let mid = |s: &str| cx + (cw - ui::width(s)) / 2;
-        ui::text(c, mid(name), cy + 57, name, k.ink);
-        ui::text(c, mid(says), cy + 57 + LINE, says, k.soft);
-        price(c, cx + cw / 2, cy + 82, cost, k);
-    }
-    let say = "Click one, then click where it goes. The villagers build it.";
-    ui::text(c, x + 14, y + ch + 34, say, k.soft);
+/// The one name on screen: of what the mouse is on.
+fn name(c: &mut Canvas, mid: i32, y: i32, s: &str, k: &Skin) {
+    let w = ui::width(s) + 14;
+    ui::wood(c, mid - w / 2, y, w, 17, k);
+    ui::text(c, mid - w / 2 + 7, y + 5, s, k.chalk);
 }
 
-fn home_panel(c: &mut Canvas, k: &Skin, season: Season) {
-    let (w, h) = (196, 214);
-    let shown = Home {
-        warmth: if season == Season::Winter {
-            Warmth::Cold
-        } else {
-            Warmth::Plain
-        },
-        ..Home::default()
-    };
-    let (x, y) = (c.w - w - 8, 44);
-    ui::paper(c, x, y, w, h, k);
-    let a = homes::bake(shown, season).canvas;
-    framed(
-        c,
-        x + 38,
-        y + 10,
-        (54, 48),
-        &a,
-        kit::palette(season).grass[1],
-        k,
-    );
-    ui::title(c, x + 74, y + 13, "Home 3", k.ink);
-    ui::text(c, x + 74, y + 34, "Wren and Alder", k.soft);
-    if season == Season::Winter {
-        ui::icon(c, Icon::Cold, x + 74, y + 45);
-        ui::text(c, x + 88, y + 46, "Cold at night", hex(0xa83a3c));
-    } else {
-        ui::text(c, x + 74, y + 46, "Sleeps 2", k.soft);
+/// The mouse, its tip at (x, y).
+fn mouse(c: &mut Canvas, x: i32, y: i32) {
+    for (dy, half) in (0..11).zip([1, 2, 3, 4, 5, 6, 7, 8, 5, 3, 2]) {
+        c.rect(x - 1, y - 1 + dy, half + 2, 2, O);
     }
-    close(c, x + w - 24, y + 5, k);
-    rule(c, x + 10, y + 66, w - 20, k);
-    for (i, (icon, name, says, cost)) in [
-        (Icon::Shelter, "Bigger home", "Sleeps 4", 180),
-        (Icon::Hearth, "Hearth", "Warm in winter", 90),
-        (Icon::Flowers, "Garden", "A little food", 60),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let ry = y + 73 + i as i32 * 27;
-        ui::icon_mid(c, icon, x + 18, ry + 10);
-        ui::text(c, x + 32, ry + 1, name, k.ink);
-        ui::text(c, x + 32, ry + 1 + LINE, says, k.soft);
-        let p = if i == 1 { Press::Hover } else { Press::Normal };
-        buy(c, (x + w - 64, ry, 54), "", cost, k, p);
-    }
-    rule(c, x + 10, y + 155, w - 20, k);
-    let mut row = |ry: i32, name: &str, cols: [Rgb; 5]| {
-        ui::text(c, x + 12, ry + 4, name, k.ink);
-        for (i, col) in cols.into_iter().enumerate() {
-            let sx = x + 44 + i as i32 * 19;
-            if i == 0 {
-                ui::slab(c, sx - 2, ry - 2, 19, 19, k.chalk);
-            }
-            ui::slab(c, sx, ry, 15, 15, col);
-        }
-    };
-    row(y + 163, "Roof", ROOFS.map(|r| r[1]));
-    row(y + 184, "Door", DOORS.map(|d| d[0]));
-    price(c, x + w - 26, y + 178, 20, k);
-}
-
-struct Card {
-    who: (&'static str, u32),
-    name: &'static str,
-    about: &'static str,
-    likes: [(Icon, &'static str); 2],
-    says: &'static str,
-}
-
-/// A postcard's stamp, with toothed edges.
-fn stamp(c: &mut Canvas, x: i32, y: i32, i: Icon, k: &Skin) {
-    c.rect(x, y, 24, 26, k.paper_edge);
-    c.rect(x + 1, y + 1, 22, 24, hex(0xfffaeb));
-    for d in (0..26).step_by(3) {
-        c.put(x + d.min(23), y, k.paper);
-        c.put(x + d.min(23), y + 25, k.paper);
-        c.put(x, y + d, k.paper);
-        c.put(x + 23, y + d, k.paper);
-    }
-    c.rect(x + 3, y + 3, 18, 20, hex(0x9fd4ee));
-    ui::icon_mid(c, i, x + 12, y + 13);
-}
-
-fn postcards(c: &mut Canvas, k: &Skin) {
-    let (cw, ch) = (238, 128);
-    let w = 2 * cw + 38;
-    let (x, y) = ((c.w - w) / 2, 58);
-    ui::paper(c, x, y, w, ch + 60, k);
-    ui::title(c, x + 14, y + 8, "Two people would like to move in", k.ink);
-    close(c, x + w - 25, y + 6, k);
-    for (i, p) in [
-        Card {
-            who: ("dreamy", 21),
-            name: "Marlow",
-            about: "Dreamy, night owl",
-            likes: [(Icon::Book, "Books"), (Icon::Treat, "Treats")],
-            says: "I draw maps of places I have only heard about. Is there a window that faces the sea?",
-        },
-        Card {
-            who: ("sporty", 34),
-            name: "Tansy",
-            about: "Sporty, hard worker",
-            likes: [(Icon::Flowers, "Flowers"), (Icon::Tools, "Tools")],
-            says: "I can carry two logs at once, and I am always up before the birds. Need a hand?",
-        },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (cx, cy) = (x + 14 + i as i32 * (cw + 10), y + 32);
-        ui::paper(c, cx, cy, cw, ch, k);
-        portrait(c, cx + 8, cy + 8, p.who, 3);
-        stamp(c, cx + cw - 32, cy + 8, [Icon::Forest, Icon::Land][i], k);
-        ui::title(c, cx + 76, cy + 10, p.name, k.ink);
-        ui::text(c, cx + 76, cy + 30, p.about, k.soft);
-        ui::text(c, cx + 76, cy + 47, "Likes", k.soft);
-        let mut lx = cx + 104;
-        for (icon, s) in p.likes {
-            ui::icon_mid(c, icon, lx + 5, cy + 51);
-            lx = ui::text(c, lx + 15, cy + 47, s, k.ink) + 8;
-        }
-        rule(c, cx + 10, cy + 74, cw - 20, k);
-        for (n, l) in ui::wrap(p.says, cw - 24).iter().enumerate() {
-            ui::text(c, cx + 12, cy + 81 + n as i32 * LINE, l, k.ink);
-        }
-        let hover = if i == 1 { Press::Hover } else { Press::Normal };
-        buy(c, (cx + cw - 90, cy + ch - 24, 82), "Invite", 80, k, hover);
-    }
-    let say = "1 free bed. New postcards come tomorrow, and waiting costs nothing.";
-    ui::text(c, x + 14, y + ch + 45, say, k.soft);
-}
-
-fn present_panel(c: &mut Canvas, k: &Skin) {
-    let (w, h) = (196, 252);
-    let (x, y) = (c.w - w - 8, 44);
-    ui::paper(c, x, y, w, h, k);
-    portrait(c, x + 9, y + 9, ("gentle", 3), 3);
-    ui::title(c, x + 77, y + 13, "Wren", k.ink);
-    ui::text(c, x + 77, y + 33, "Kind, early riser", k.soft);
-    for i in 0..5 {
-        let icon = if i < 3 { Icon::Heart } else { Icon::NoHeart };
-        ui::icon(c, icon, x + 77 + i * 10, y + 47);
-    }
-    close(c, x + w - 24, y + 5, k);
-    rule(c, x + 10, y + 76, w - 20, k);
-    ui::text(c, x + 12, y + 83, "Give a present (one a day)", k.ink);
-    for (i, (icon, name, cost)) in [
-        (Icon::Flowers, "Flowers", 15),
-        (Icon::Treat, "Treat", 20),
-        (Icon::Book, "Book", 30),
-        (Icon::Toy, "Kite", 35),
-        (Icon::Tools, "Tools", 45),
-        (Icon::Scarf, "Scarf", 60),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let i = i as i32;
-        let (bx, by) = (x + 11 + i % 3 * 59, y + 97 + i / 3 * 48);
-        let p = if i == 2 { Press::Hover } else { Press::Normal };
-        ui::button(c, (bx, by, 55, 44), k, p);
-        ui::icon_mid(c, icon, bx + 27, by + 11);
-        ui::text(c, bx + (55 - ui::width(name)) / 2, by + 20, name, k.ink);
-        price(c, bx + 27, by + 32, cost, k);
-        if name == "Book" || name == "Flowers" {
-            ui::icon(c, Icon::Heart, bx + 43, by + 4);
-        }
-    }
-    rule(c, x + 10, y + 198, w - 20, k);
-    for (i, (n, says)) in [
-        (2, "Works faster on what you ask"),
-        (3, "Now and then gives you something"),
-        (5, "Takes on a task for good"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let ry = y + 205 + i as i32 * 13;
-        ui::text(c, x + 12, ry, &n.to_string(), k.ink);
-        ui::icon(
-            c,
-            if n <= 3 { Icon::Heart } else { Icon::NoHeart },
-            x + 19,
-            ry,
-        );
-        ui::text(c, x + 32, ry, says, if n <= 3 { k.ink } else { k.soft });
+    for (dy, half) in (0..10).zip([1, 2, 3, 4, 5, 6, 7, 4, 2, 1]) {
+        c.rect(x, y + dy, half, 1, [255, 255, 255]);
     }
 }
 
-fn gather_menu(c: &mut Canvas, k: &Skin) {
-    let (cw, ch) = (142, 118);
-    let w = 3 * (cw + 8) + 18;
-    let (x, y) = ((c.w - w) / 2, c.h - 74 - ch - 52);
-    ui::paper(c, x, y, w, ch + 48, k);
-    ui::title(c, x + 14, y + 8, "Bring everyone together", k.ink);
-    close(c, x + w - 25, y + 6, k);
-    // Small pictures of the real scenes.
-    let shrink = |s: Canvas, (sx, sy): (i32, i32)| {
-        let mut small = Canvas::new(124, 54);
-        for py in 0..54 {
-            for px in 0..124 {
-                small.put(px, py, s.rgb((sx + px) * ZOOM + 1, (sy + py) * ZOOM + 1));
+/// `a` standing on the shelf at `x`, lifted a little when pointed at.
+fn stands(c: &mut Canvas, a: &Canvas, x: i32, lift: i32) {
+    c.oval_a(x, SHELF + 3, a.w / 2 - 3, 2, O, 0.25);
+    c.draw(a, x - a.w / 2, SHELF + 4 - lift - a.h);
+}
+
+fn sized(i: Icon, z: i32) -> Canvas {
+    let (w, h) = ui::icon_size(i);
+    let mut c = Canvas::new(w, h);
+    ui::icon(&mut c, i, 0, 0);
+    c.scaled(z)
+}
+
+/// A round token with a picture, its middle at (x, y).
+fn token(c: &mut Canvas, x: i32, y: i32, i: Icon, on: bool, k: &Skin) {
+    let p = if on { Press::Hover } else { Press::Normal };
+    ui::knob(c, x - 13, y - 13, k, p);
+    ui::icon_mid(c, i, x, y - 1);
+}
+
+/// See-through, for what is not there yet.
+fn ghost(s: &mut Stage, a: &Canvas, foot: (i32, i32), at: (i32, i32), solid: f32) {
+    let (x0, y0) = (at.0 - foot.0, at.1 - foot.1);
+    let back = s.ground.crop(x0, y0, a.w, a.h);
+    let mut g = Canvas::new(a.w, a.h);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            if a.get(x, y).is_some_and(|p| p[3] > 0) {
+                g.put(x, y, back.rgb(x, y));
+                g.blend(x, y, a.rgb(x, y), solid);
             }
         }
-        small
-    };
-    for (i, (name, cost, art, says)) in [
-        (
-            "Picnic",
-            60,
-            shrink(picnic(), (90, 90)),
-            "Up to 8 eat outdoors",
-        ),
-        (
-            "Campfire evening",
-            100,
-            shrink(campfire(), (98, 76)),
-            "Everyone, after dark",
-        ),
-        (
-            "Market day",
-            200,
-            shrink(market(), (100, 58)),
-            "Visitors come, and part of the price comes back",
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let lift = i32::from(i == 1) * 2;
-        let (cx, cy) = (x + 13 + i as i32 * (cw + 8), y + 30 - lift);
-        ui::paper(c, cx, cy, cw, ch, k);
-        c.rect(cx + 8, cy + 7, 126, 56, k.paper_edge);
-        c.draw(&art, cx + 9, cy + 8);
-        ui::text(c, cx + (cw - ui::width(name)) / 2, cy + 69, name, k.ink);
-        for (n, l) in ui::wrap(says, cw - 14).iter().enumerate() {
-            let lx = cx + (cw - ui::width(l)) / 2;
-            ui::text(c, lx, cy + 69 + LINE * (n as i32 + 1), l, k.soft);
-        }
-        price(c, cx + cw / 2, cy + 106, cost, k);
     }
-    let say = "One a day. Afterward the town is in good spirits for 2 days and works faster.";
-    ui::text(c, x + 14, y + ch + 34, say, k.soft);
+    s.things.push((at.1, g, (x0, y0)));
 }
 
-/// The town behind the panels.
-fn town(season: Season, light: Light, ghost: bool) -> Canvas {
+/// Light on the tiles where something would go.
+fn spot(s: &mut Stage, (x, y): (i32, i32), (w, h): (i32, i32)) {
+    for ty in 0..h {
+        for tx in 0..w {
+            let (px, py) = ((x + tx) * TILE, (y + ty) * TILE);
+            s.ground.rect_a(px, py, TILE, TILE, hex(0xfaffd8), 0.42);
+            s.ground
+                .rect_a(px + 1, py + 1, TILE - 2, TILE - 2, hex(0xb8ec8c), 0.35);
+        }
+    }
+}
+
+/// A pot of paint.
+fn pot(col: Rgb) -> Canvas {
+    let mut c = Canvas::new(12, 12);
+    c.rect(1, 1, 10, 10, O);
+    c.rect(2, 4, 8, 6, hex(0xc4cdd8));
+    c.rect(8, 4, 2, 6, hex(0x8e9aac));
+    c.rect(2, 2, 8, 3, col);
+    c.rect(4, 5, 2, 3, col);
+    c
+}
+
+/// A postcard from somebody who would like to move in: where they are now,
+/// what they love beside them, and the fare as the stamp.
+fn postcard(who: (&str, u32), called: &str, loves: [Icon; 2], sea: bool, k: &Skin) -> Canvas {
+    let (w, h) = (188, 138);
+    let mut c = Canvas::new(w + 3, h + 3);
+    c.rect_a(3, 3, w, h, O, 0.3);
+    c.rect(0, 0, w, h, O);
+    c.rect(1, 1, w - 2, h - 2, k.paper_lit);
+    // The view, inside a white border that is wider below.
+    let (vw, vh) = (w - 14, h - 34);
+    let mut v = Canvas::filled(vw, vh, hex(0xa9d8ea));
+    v.rect(0, 0, vw, 26, hex(0x93cbe6));
+    for (x, y) in [(18, 16), (92, 10)] {
+        v.disc(x, y, 5, hex(0xf4fafc));
+        v.disc(x + 8, y - 2, 7, hex(0xf4fafc));
+        v.disc(x + 17, y, 5, hex(0xf4fafc));
+        v.rect(x - 4, y + 2, 26, 4, hex(0xf4fafc));
+    }
+    if sea {
+        v.rect(0, 46, vw, 30, hex(0x4f9fc8));
+        for i in 0..13 {
+            let (x, y) = (i * 37 % vw, 50 + i * 11 % 22);
+            v.rect(x, y, 9, 1, hex(0xa6dcec));
+        }
+        v.rect(0, 74, vw, 2, hex(0xe8f6f4));
+        v.rect(0, 76, vw, vh - 76, hex(0xecd6a4));
+    } else {
+        for (x, r, col) in [(20, 46, 0x86a8b8), (76, 56, 0x7397a4), (150, 50, 0x86a8b8)] {
+            v.disc(x, 92, r, hex(col));
+        }
+        v.rect(0, 68, vw, vh - 68, hex(0x8cc26a));
+        for (x, y) in [(8, 72), (26, 78), (156, 74)] {
+            let a = decor::bake(Item::Pine, Dress::new(Season::Summer));
+            v.draw(&a.canvas, x - a.foot.0, y - a.foot.1);
+        }
+    }
+    let book = book::embedded_book();
+    let look = book.dressed(book.variant(who.0, who.1));
+    let mut p = Canvas::new(WIDTH, book::HEIGHT);
+    look.draw(&mut p, 0, 0, Pose::default());
+    v.oval_a(62, 97, 24, 4, O, 0.25);
+    v.draw(&p.scaled(4), 62 - WIDTH * 2, 98 - book::HEIGHT * 4);
+    for (i, love) in loves.into_iter().enumerate() {
+        let a = sized(love, 2);
+        let x = 102 + i as i32 * 30;
+        v.oval_a(x + a.w / 2, 96, a.w / 2, 2, O, 0.25);
+        v.draw(&a, x, 97 - a.h);
+    }
+    c.draw(&v, 7, 7);
+    // The stamp is the price.
+    let (sx, sy) = (w - 42, 12);
+    c.rect(sx, sy, 31, 34, hex(0xfffaeb));
+    for d in (0..34).step_by(4) {
+        for (x, y) in [(sx + d.min(30), sy), (sx + d.min(30), sy + 33)] {
+            c.rect(x, y, 2, 1, hex(0x93cbe6));
+        }
+        c.rect(sx, sy + d, 1, 2, hex(0x93cbe6));
+        c.rect(sx + 30, sy + d, 1, 2, hex(0x93cbe6));
+    }
+    c.rect(sx + 3, sy + 3, 25, 28, hex(0xe9c46a));
+    ui::icon(&mut c, Icon::Sprig, sx + 9, sy + 6);
+    ui::text(&mut c, sx + 9, sy + 20, "80", k.ink);
+    ui::title(&mut c, 12, h - 23, called, k.ink);
+    c
+}
+
+/// The town where it all happens.
+fn town(set: impl FnOnce(&mut Stage)) -> Canvas {
     const ROWS: [&str; 12] = [
         "....................",
         "..,,................",
@@ -1020,79 +701,213 @@ fn town(season: Season, light: Light, ghost: bool) -> Canvas {
         "....................",
         "....................",
     ];
-    let mut s = Stage::new(&ROWS, season);
-    s.home(Home::default(), (72, 62));
-    s.home(
-        Home {
-            roof: 1,
-            door: 2,
-            ..Home::default()
-        },
-        (196, 62),
-    );
+    let mut s = Stage::new(&ROWS, Season::Summer);
     s.decor(Item::Oak, 0, (24, 60));
-    s.decor(Item::Lamp, 0, (100, 62));
-    s.decor(Item::Birch, 0, (240, 52));
-    s.folk = vec![
-        folk((132, 76), "gentle", 3),
-        Folk {
-            view: View::Side,
-            leg: 1,
-            ..folk((40, 76), "cheery", 1)
-        },
-    ];
-    if ghost {
-        for y in 0..2 {
-            for x in 0..2 {
-                let (px, py) = (136 + x * TILE, 32 + y * TILE);
-                s.ground.rect_a(px, py, TILE, TILE, hex(0xeaffd0), 0.55);
-                s.ground
-                    .rect_a(px + 1, py + 1, TILE - 2, TILE - 2, hex(0x7fd06a), 0.4);
-            }
-        }
-        let a = homes::bake(Home::default(), season);
-        let mut g = Canvas::new(a.canvas.w, a.canvas.h);
-        let ground = s
-            .ground
-            .crop(152 - a.foot.0, 63 - a.foot.1, a.canvas.w, a.canvas.h);
-        for y in 0..g.h {
-            for x in 0..g.w {
-                if a.canvas.get(x, y).is_some_and(|p| p[3] > 0) {
-                    g.put(x, y, ground.rgb(x, y));
-                    g.blend(x, y, a.canvas.rgb(x, y), 0.6);
-                }
-            }
-        }
-        s.things.push((63, g, (152 - a.foot.0, 63 - a.foot.1)));
-        s.folk[0].at = (120, 90);
-    }
-    s.render(light).crop(0, 0, 1280, 720)
+    s.decor(Item::Birch, 0, (262, 58));
+    set(&mut s);
+    s.render(Light::Day).crop(0, 0, 1280, 720)
 }
 
-fn panel(p: Panel, night: bool) -> Canvas {
-    let k = ui::skin(night);
-    let (season, light) = if night {
-        (Season::Winter, Light::Night)
-    } else {
-        (Season::Summer, Light::Day)
-    };
-    let mut c = town(season, light, p == Panel::Place);
-    over(&mut c, 0, 0, 640, 360, |u| {
-        bars(u, &k, night, p);
-        match p {
-            Panel::Build => build_menu(u, &k, season),
-            Panel::Place => {
-                let say = "Click where the home goes. Esc puts it back.";
-                let w = ui::width(say) + 34;
-                let x = (640 - w) / 2;
-                ui::paper(u, x, 262, w, 23, &k);
-                ui::icon_mid(u, Icon::Shelter, x + 13, 273);
-                ui::text(u, x + 26, 270, say, k.ink);
+fn home(roof: usize, door: usize) -> Home {
+    Home {
+        roof,
+        door,
+        ..Home::default()
+    }
+}
+
+/// A villager on their way along the path.
+fn passer(at: (i32, i32)) -> Folk {
+    Folk {
+        view: View::Side,
+        leg: 1,
+        ..folk(at, "cheery", 1)
+    }
+}
+
+/// What can be built, as models; the one in hand is gone from the shelf.
+fn models(u: &mut Canvas, held: usize, k: &Skin) {
+    let built = |kind| buildings::bake(kind, Season::Summer, true).canvas;
+    let things = [
+        (homes::bake(home(0, 0), Season::Summer).canvas, 120),
+        (built(BuildingKind::Farm), 150),
+        (built(BuildingKind::Well), 100),
+        (built(BuildingKind::Storehouse), 200),
+    ];
+    shelf(u, 272, k);
+    for (i, (a, cost)) in things.iter().enumerate() {
+        let x = 220 + i as i32 * 67;
+        if i == held {
+            u.oval_a(x, SHELF + 3, a.w / 2 - 3, 2, O, 0.3);
+        } else {
+            stands(u, a, x, 0);
+        }
+        tag(u, x, SHELF + 11, *cost, k);
+    }
+}
+
+fn play(p: Play) -> Canvas {
+    let k = ui::skin(false);
+    let mut c = town(|s| match p {
+        Play::Build => {
+            // A well in hand: what it would water is already green.
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (212, 62));
+            for y in 5..7 {
+                for x in 5..11 {
+                    s.lay(&gather::crops(x < 8), x * TILE, y * TILE);
+                    if x >= 8 {
+                        let (px, py) = (x * TILE, y * TILE);
+                        s.ground.rect_a(px, py, TILE, TILE, hex(0xa8e4ff), 0.22);
+                    }
+                }
             }
-            Panel::Home => home_panel(u, &k, season),
-            Panel::Invite => postcards(u, &k),
-            Panel::Present => present_panel(u, &k),
-            Panel::Gather => gather_menu(u, &k),
+            spot(s, (12, 6), (1, 1));
+            let a = buildings::bake(BuildingKind::Well, Season::Summer, true);
+            ghost(s, &a.canvas, a.foot, (200, 111), 0.72);
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Move => {
+            // Picked up: it hangs in the air over where it would land.
+            s.home(home(1, 2), (212, 62));
+            spot(s, (4, 2), (2, 2));
+            spot(s, (8, 5), (2, 2));
+            s.ground.oval_a(145, 108, 16, 4, SHADOW, 0.35);
+            let a = homes::bake(home(0, 0), Season::Summer);
+            let at = (144 - a.foot.0, 98 - a.foot.1);
+            s.things.push((112, a.canvas, at));
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Home => {
+            s.home(home(1, 2), (240, 62));
+            let big = Home {
+                big: true,
+                ..home(0, 0)
+            };
+            let a = homes::bake(big, Season::Summer);
+            ghost(s, &a.canvas, a.foot, (152, 62), 0.82);
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Paint => {
+            s.home(home(1, 2), (240, 62));
+            s.home(home(3, 0), (128, 62));
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Present => {
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (240, 62));
+            s.folk = vec![folk((160, 90), "gentle", 3), passer((40, 76))];
+        }
+        Play::Gather => {
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (212, 62));
+            for (x, y) in [(118, 98), (202, 98)] {
+                ghost(s, &gather::log_seat(34), (17, 8), (x, y), 0.6);
+            }
+            ghost(s, &gather::tall_fire(1), (16, 38), (160, 112), 0.72);
+            s.folk = vec![passer((40, 76)), folk((262, 100), "sporty", 6)];
+        }
+        Play::Shelf | Play::Invite => {
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (212, 62));
+            s.decor(Item::Lamp, 0, (112, 62));
+            s.folk = vec![passer((40, 76)), folk((148, 86), "gentle", 3)];
+        }
+    });
+    over(&mut c, 0, 0, 640, 360, |u| {
+        bars(u, &k);
+        match p {
+            Play::Shelf => {
+                shelf(u, 196, &k);
+                stands(u, &homes::bake(home(0, 0), Season::Summer).canvas, 258, 0);
+                u.draw(&sized(Icon::Build, 2), 276, SHELF - 19);
+                u.draw(&sized(Icon::Invite, 2), 311, SHELF - 28);
+                u.draw(&sized(Icon::Invite, 2), 304, SHELF - 17);
+                stands(u, &gather::tall_fire(1), 383, 4);
+                name(u, 383, SHELF - 62, "Gather", &k);
+                mouse(u, 390, SHELF - 12);
+            }
+            Play::Build => {
+                models(u, 2, &k);
+                mouse(u, 402, 214);
+            }
+            Play::Move => {
+                tag(u, 288, 198, 40, &k);
+                mouse(u, 296, 176);
+            }
+            Play::Home => {
+                for (x, y, i, on) in [
+                    (242, 84, Icon::Bed, true),
+                    (242, 118, Icon::Hearth, false),
+                    (366, 84, Icon::Sprout, false),
+                    (366, 118, Icon::Brush, false),
+                ] {
+                    token(u, x, y, i, on, &k);
+                }
+                tag(u, 204, 70, 180, &k);
+                for i in 0..4 {
+                    let bed = sized(Icon::Bed, 1);
+                    u.draw(&bed, 270 + i * 18, 128);
+                }
+                mouse(u, 246, 86);
+            }
+            Play::Paint => {
+                // Roofs beside the roof, and doors beside the door.
+                for (row, y) in [(ROOFS.map(|r| r[1]), 58), (DOORS.map(|d| d[0]), 100)] {
+                    for (i, col) in row.into_iter().enumerate() {
+                        let lift = if y == 58 && i == 3 { 4 } else { 0 };
+                        u.draw(&pot(col).scaled(2), 304 + i as i32 * 27, y - lift);
+                    }
+                }
+                tag(u, 397, 79, 20, &k);
+                mouse(u, 399, 68);
+            }
+            Play::Invite => {
+                let sea = [Icon::Book, Icon::Treat];
+                let hills = [Icon::Flowers, Icon::Tools];
+                let a = postcard(("dreamy", 21), "Marlow", sea, true, &k);
+                let b = postcard(("sporty", 34), "Tansy", hills, false, &k);
+                u.draw(&a, 124, 106);
+                u.draw(&b, 326, 92);
+                mouse(u, 492, 126);
+            }
+            Play::Present => {
+                shelf(u, 268, &k);
+                for (i, (gift, cost)) in [
+                    (Icon::Flowers, 15),
+                    (Icon::Treat, 20),
+                    (Icon::Book, 30),
+                    (Icon::Toy, 35),
+                    (Icon::Tools, 45),
+                    (Icon::Scarf, 60),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let x = 212 + i as i32 * 43;
+                    let lift = if i == 2 { 7 } else { 0 };
+                    stands(u, &sized(gift, 2), x, lift);
+                    tag(u, x, SHELF + 11, cost, &k);
+                }
+                // Wren daydreams about what they would love.
+                u.draw(&gather::mark(Icon::Book).scaled(2), 299, 84);
+                for i in 0..5 {
+                    let h = if i < 3 { Icon::Heart } else { Icon::NoHeart };
+                    ui::icon(u, h, 296 + i * 10, 190);
+                }
+                name(u, 320, 202, "Wren", &k);
+                mouse(u, 302, SHELF - 10);
+            }
+            Play::Gather => {
+                shelf(u, 236, &k);
+                stands(u, &gather::basket().scaled(2), 238, 0);
+                u.oval_a(320, SHELF + 3, 14, 2, O, 0.3);
+                stands(u, &gather::stall(Wares::Fruit), 402, 0);
+                for (x, cost) in [(238, 60), (320, 100), (402, 200)] {
+                    tag(u, x, SHELF + 11, cost, &k);
+                }
+                mouse(u, 322, 206);
+            }
         }
     });
     c
@@ -1109,9 +924,8 @@ fn pictures() -> Vec<(String, Canvas)> {
         ("needs".to_string(), needs()),
     ];
     for (p, name) in PANELS {
-        all.push((format!("panel-{name}"), panel(p, false)));
+        all.push((format!("play-{name}"), play(p)));
     }
-    all.push(("panel-home-night".to_string(), panel(Panel::Home, true)));
     all
 }
 
@@ -1132,7 +946,7 @@ mod tests {
     #[test]
     fn every_picture_draws() {
         let all = pictures();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 14);
         for (name, c) in all {
             assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

@@ -1,5 +1,5 @@
 //! What gatherings bring out (a picnic blanket, log seats, a tall fire, market
-//! stalls, and bunting), crops in a field, and the marks over what needs help.
+//! stalls, and bunting), crops in a field, and the thoughts over people.
 
 use super::buildings::{STONE, WOOD, outline};
 use super::canvas::{Canvas, Rgb, hex};
@@ -12,6 +12,25 @@ const RED: [Rgb; 2] = [hex(0xe06a58), hex(0xb84a46)];
 const TEAL: [Rgb; 2] = [hex(0x5fb0a6), hex(0x3f8480)];
 const GOLD: [Rgb; 2] = [hex(0xf2c45a), hex(0xc99438)];
 const FLAME: [Rgb; 3] = [hex(0xe8552e), hex(0xf6a032), hex(0xffe08a)];
+
+/// A picnic basket with a cloth and a loaf in it.
+pub fn basket() -> Canvas {
+    let mut c = Canvas::new(14, 13);
+    c.rect(0, 3, 14, 10, O);
+    c.rect(1, 5, 12, 7, WOOD[0]);
+    for y in [6, 8, 10] {
+        for x in (1..13).step_by(2) {
+            c.put(x + y / 2 % 2, y, WOOD[1]);
+        }
+    }
+    c.rect(1, 4, 12, 1, WOOD[2]);
+    c.rect(2, 0, 10, 1, O);
+    c.rect(1, 1, 1, 3, O);
+    c.rect(12, 1, 1, 3, O);
+    c.rect(4, 3, 4, 2, CREAM);
+    c.rect(8, 3, 3, 2, hex(0xd9984e));
+    c
+}
 
 /// A checkered blanket with a basket, a pie, and a jug on it.
 pub fn blanket() -> Canvas {
@@ -34,20 +53,7 @@ pub fn blanket() -> Canvas {
         c.put(57, y, CREAM_SHADE);
     }
     outline(&mut c);
-    // The basket.
-    c.rect(22, 9, 14, 10, O);
-    c.rect(23, 11, 12, 7, WOOD[0]);
-    for y in [12, 14, 16] {
-        for x in (23..35).step_by(2) {
-            c.put(x + y / 2 % 2, y, WOOD[1]);
-        }
-    }
-    c.rect(23, 10, 12, 1, WOOD[2]);
-    c.rect(24, 6, 10, 1, O);
-    c.rect(23, 7, 1, 3, O);
-    c.rect(34, 7, 1, 3, O);
-    c.rect(26, 9, 4, 2, CREAM);
-    c.rect(30, 9, 3, 2, hex(0xd9984e));
+    c.draw(&basket(), 22, 6);
     // The pie.
     c.disc(17, 24, 4, O);
     c.disc(17, 24, 3, hex(0xe0a458));
@@ -273,7 +279,7 @@ pub fn crops(dry: bool) -> Canvas {
     c
 }
 
-/// The bubble over what needs help, in interface pixels. Its foot is the
+/// A thought over somebody, in interface pixels. Its foot is the
 /// middle of its bottom row.
 pub fn mark(i: Icon) -> Canvas {
     const W: i32 = 21;
@@ -322,8 +328,8 @@ mod tests {
     }
 
     #[test]
-    fn each_need_has_its_own_mark() {
-        let marks = [Icon::Cold, Icon::Dry, Icon::Leak, Icon::People, Icon::Low];
+    fn thoughts_differ() {
+        let marks = [Icon::Book, Icon::Treat, Icon::Flowers, Icon::Bed];
         for (n, &a) in marks.iter().enumerate() {
             for &b in &marks[..n] {
                 assert_ne!(mark(a).rgba(), mark(b).rgba(), "{a:?} and {b:?}");

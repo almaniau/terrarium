@@ -40,6 +40,28 @@ clear effect.
    and 20 more (`economy.ron`, `favor`), so nothing is ever decided.
 5. **Hearts lead nowhere.** They bring a note now and then, and nothing else.
 
+## Show it, never explain it (user, 2026-12-21)
+
+The first look was turned down: "it looks too "claude" i dont like how the text
+has to guide you through everything all the time". These rules replace the
+belt, menus, and panels described below wherever they differ.
+
+1. **No sentences** in anything Sprigs are spent on: no subtitles, no hints,
+   no headings. Only names, numbers, and prices.
+2. **The town shows the effect** before you pay: a well held over a field
+   turns it green, and a bigger home stands there see-through.
+3. **No panels of cards.** Things stand on one shelf at the bottom, or are
+   clicked where they are. A building is moved by picking it up.
+4. **A name appears only on what the mouse is on.** Icons alone are often
+   misread (Nielsen Norman Group), so everything has a name to find.
+5. **Villagers show wants** by thinking of them, and needs show on the house,
+   the field, or the person. No warning marks.
+6. A hint may appear only when somebody is stuck, and as a picture.
+
+Sources: Tiny Glade has no words on screen, though one reviewer took about 20
+minutes to grasp it (GameLuster); people skip tutorial text (Puzzledorf's
+developer); teach by trying, and help only when stuck (Game Developer).
+
 ## What replaces them
 
 The belt keeps its place and its fold. Its buttons become **Build** (4),

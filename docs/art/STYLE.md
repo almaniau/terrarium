@@ -563,3 +563,10 @@ places and moves them). Drawing only: the sim and the world hash are unchanged.
   it shows changes.
 - **Seeing it.** `--art-shot PATH --scene ui` writes the kit by day and by night without a
   window. With `--shot`, `--open villager|building|chronicle|mail` starts with a panel open.
+
+## Words on screen
+
+Show it, never explain it. No subtitles, hints, or instructions: only names,
+numbers, and prices, and what villagers write themselves. A name appears on
+what the mouse is on. The town previews what a choice does. The reasons are in
+`.claude/plans/sprigs-rework.plan.md`.

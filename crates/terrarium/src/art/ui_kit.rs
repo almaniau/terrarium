@@ -409,12 +409,11 @@ pub enum Icon {
     // What Sprigs decide.
     Build,
     Invite,
-    Gather,
     Hearth,
+    Bed,
+    Brush,
+    Sprout,
     // What a home or a villager is short of.
-    Cold,
-    Dry,
-    Leak,
     Low,
     // Presents.
     Flowers,
@@ -529,21 +528,18 @@ fn rows(i: Icon) -> &'static [&'static str] {
         Icon::Invite => &[
             "oooooooooooooo", "okkkkkkkkrrrko", "okuuuuukkrkrko", "okuuyuukkrrrko", "okuuuuukkkkkko", "oklggggkssskso", "okllgggkkkkkko", "okgggggkssssso", "okkkkkkkkkkkko", "oooooooooooooo",
         ],
-        Icon::Gather => &[
-            "o............o", "oooo......oooo", "orroyyoogguuoo", ".oroyyoogguuo.", "..oooyoogouo..", ".....oooooo...", "......oYo.....", ".....oYyYo....", "....oYykyYo...", "....oYkkkYo...", ".oooobbbbooo..", "obbBbBBBbBbbo.", ".oooooooooooo.",
-        ],
         Icon::Hearth => &[
             "....o....", "...oro...", "..orrro..", "..orYrro.", ".orYYYro.",
             ".orYyYro.", ".orYyyro.", "..orYro..", "...ooo...",
         ],
-        Icon::Cold => &[
-            ".....u.....", "..u..u..u..", "...u.u.u...", "....uuu....", "uuuuukuuuuu", "....uuu....", "...u.u.u...", "..u..u..u..", ".....u.....",
+        Icon::Bed => &[
+            "oo............", "obo...........", "obo.ooo.......", "oboockkooooo..", "obockkkorrrroo", "obookkkorrrrRo", "obrrrrrrrrrrRo", "obbbbbbbbbbbbo", "oBBBBBBBBBBBBo", "oBooooooooooBo", "oo..........oo",
         ],
-        Icon::Dry => &[
-            "....o....", "...ouo...", "...ouo...", "..ouuuo..", ".oukuuuo.", ".oukuuuo.", ".ouuuuuo.", "..ouuuo..", "...ooo...",
+        Icon::Brush => &[
+            ".........oo.", ".......ooybo", "......oyybo.", ".....oyybo..", "....ooybo...", "...occoo....", "..oCcCo.....", ".oruCo......", ".orrRo......", "orrRo.......", "oRRo........", ".oo.........",
         ],
-        Icon::Leak => &[
-            "....oo.....", "...orro....", "..orrooo...", ".orroo.oo..", "orrro..oRo.", "oooo....ooo", "...........", ".u..u..u...", ".u..u..u...", "...u..u....",
+        Icon::Sprout => &[
+            "..oo....oo..", ".oggo..oggo.", "oglggoogglgo", ".oggggggggo.", "..oooggooo..", "....oggo....", "...oyYYyo...", "...oYyyYo...", "....oYYo....", "....oYYo....", ".....oo.....",
         ],
         Icon::Low => &[
             "....oooo....", "..ooccccoo..", ".occcccccco.", "occcccccccCo", "oCcccccCCCCo", ".oCCCCCCCCo.", "..oooooooo..", ".u..u..u..u.", "u..u..u..u..",

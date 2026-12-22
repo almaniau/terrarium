@@ -137,7 +137,7 @@ pub fn footprint(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
 }
 
 /// Tiles across and tiles tall a building of `kind` stands on.
-pub(crate) fn size(kind: BuildingKind) -> (u32, u32) {
+pub fn size(kind: BuildingKind) -> (u32, u32) {
     match kind {
         BuildingKind::Well => (1, 1),
         _ => (2, 2),

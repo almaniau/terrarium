@@ -13,6 +13,7 @@ mod pacing;
 mod platform;
 mod render;
 mod settings;
+mod shelf;
 mod shop;
 mod story;
 mod targeting;

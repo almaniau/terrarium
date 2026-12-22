@@ -16,6 +16,7 @@ pub mod decor_sample;
 pub mod kit;
 pub mod preview;
 pub mod props;
+pub mod scenery;
 pub mod sheet;
 pub mod sprite;
 pub mod world_sample;

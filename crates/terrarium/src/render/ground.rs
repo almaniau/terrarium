@@ -6,6 +6,7 @@
 use serde::Deserialize;
 use terrarium_core::{CHUNK_SIZE, Terrain, World};
 
+use super::paint::rocky;
 use crate::art::kit::{Ground, GroundMap};
 
 pub const GROUND_RON: &str = include_str!("../../../../data/art/ground.ron");
@@ -125,7 +126,7 @@ impl GroundMap for WorldGround {
 }
 
 /// A digest of what a chunk's look depends on outside its own revision:
-/// the terrain and elevation of the tiles within [`MARGIN`] around it, and
+/// the terrain, elevation, and quarries within [`MARGIN`] tiles around it, and
 /// the worn paths, ramps, and bridges on and around it (crossings move
 /// when the land is reshaped anywhere, without touching the chunk). A crop growing inside a
 /// neighbor does not change it; the land rising at its border does.
@@ -142,6 +143,8 @@ pub fn margin_key(world: &World, paths: &[bool], cx: u32, cy: u32) -> u64 {
             if !inside {
                 mix(world.terrain_at(i) as u64);
                 mix(u64::from(world.elevation_at(i)));
+                // Quarries spill over the edge: their boulders and gravel.
+                mix(u64::from(rocky(world.resource_at(i))));
             }
             mix(u64::from(paths[i]));
             mix(u64::from(world.crossing_at(i)));

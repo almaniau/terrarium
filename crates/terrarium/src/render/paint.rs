@@ -14,6 +14,7 @@ use super::ground::{GroundRules, MARGIN, WorldGround};
 use crate::art::assets;
 use crate::art::canvas::{Canvas, hex};
 use crate::art::kit::{self, O, STAGES, Species, Stage, TREE_LOOKS, TreeArt};
+use crate::art::scenery;
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -183,6 +184,14 @@ pub fn stands(
     out
 }
 
+/// Fruit trees near town keep to small orchards, a few tiles across: about
+/// a third of the woods there.
+fn fruitful(world: &World, i: usize) -> bool {
+    let (mx, my) = world.map_xy(i);
+    let cell = hash2(mx.div_euclid(4) as u32, my.div_euclid(3) as u32);
+    (cell >> 11).is_multiple_of(3)
+}
+
 /// The tree standing on tile (`tx`, `ty`) of the world, if there is one.
 pub fn stand_at(world: &World, town: Option<u32>, tx: i32, ty: i32) -> Option<Stand> {
     let t = TILE_PX as i32;
@@ -200,16 +209,20 @@ pub fn stand_at(world: &World, town: Option<u32>, tx: i32, ty: i32) -> Option<St
         return None;
     }
     let r = world.tile_hash_at(i);
+    // Every third gap only, so the woods can breathe.
+    if sapling && !(r >> 12).is_multiple_of(3) {
+        return None;
+    }
     let near_town = town.is_some_and(|c| {
         let (cx, cy) = world.xy(c as usize);
         (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= FRUIT_RADIUS
     });
-    // Hills grow pines; lowland near town bears fruit; other lowland
-    // woods are half oak, a quarter birch, and a quarter pine, so
+    // Hills grow pines; lowland near town has small orchards; other
+    // lowland woods are half oak, a quarter birch, and a quarter pine, so
     // winter woods keep some green.
     let species = if world.level_at(i) >= 2 {
         2
-    } else if near_town {
+    } else if near_town && fruitful(world, i) {
         3
     } else {
         match (r >> 8) % 100 {
@@ -227,8 +240,9 @@ pub fn stand_at(world: &World, town: Option<u32>, tx: i32, ty: i32) -> Option<St
             tree_stage(world.wood_at(i))
         },
         foot: (
-            tx * t + t / 2 + ((r >> 20) % 5) as i32 - 2,
-            ty * t + 12 + ((r >> 24) % 3) as i32,
+            // Rows half a step apart, so woods show no grid.
+            tx * t + t / 2 + stagger(ty) + ((r >> 20) % 5) as i32 - 2,
+            ty * t + 10 + ((r >> 24) % 6) as i32,
         ),
     })
 }
@@ -396,14 +410,26 @@ impl Painter {
             }
         }
 
-        // Resources sit inside their own tile, so only the window's tiles.
-        for ty in ty0..=ty1 {
-            for tx in tx0..=tx1 {
+        // Quarries stand on their own broken ground.
+        self.gravel(&mut c, world, x0, y0);
+
+        // Big boulders lean a few texels over their tile, so the window's
+        // tiles and one around, back to front.
+        for ty in ty0 - 1..=ty1 + 1 {
+            for tx in tx0 - 1..=tx1 + 1 {
                 if !inside(tx, ty) {
                     continue;
                 }
                 let i = world.idx(tx as u32, ty as u32);
                 let (r, n) = (world.resource_at(i), world.amount_at(i));
+                if rocky(r) {
+                    if let Some(around) = boulder_at(world, i) {
+                        let (mx, my) = world.map_xy(i);
+                        let (at, h) = ((tx * t - x0, ty * t - y0), hash2(mx as u32, my as u32));
+                        boulders(&mut c, self.season, r, around, at, my, h);
+                    }
+                    continue;
+                }
                 let (mx, my) = world.map_xy(i);
                 resource(&mut c, self.season, r, n, tx * t - x0, ty * t - y0, mx, my);
             }
@@ -426,6 +452,57 @@ impl Painter {
             c.oval_a(s.foot.0 - x0 + 1, s.foot.1 - y0, rx, ry, O, 0.22);
         }
         c
+    }
+
+    /// Broken ground under the quarries: one ragged bed under neighboring
+    /// boulders, so they read as one outcrop.
+    fn gravel(&self, c: &mut Canvas, world: &World, x0: i32, y0: i32) {
+        let t = TILE_PX as i32;
+        let (ww, wh) = (world.width() as i32, world.height() as i32);
+        let (mx, my) = world.origin();
+        let (light, dark) = if self.season == Season::Winter {
+            (hex(0xc2b8ac), hex(0x978b7e))
+        } else {
+            (hex(0xb7a98c), hex(0x8f826c))
+        };
+        for ty in y0.div_euclid(t)..=(y0 + c.h - 1).div_euclid(t) {
+            for tx in x0.div_euclid(t)..=(x0 + c.w - 1).div_euclid(t) {
+                // The middles of the quarry tiles about this one, in texels.
+                let mut near = Vec::new();
+                for ny in (ty - 1).max(0)..=(ty + 1).min(wh - 1) {
+                    for nx in (tx - 1).max(0)..=(tx + 1).min(ww - 1) {
+                        if rocky(world.resource_at(world.idx(nx as u32, ny as u32))) {
+                            near.push((nx * t + 8, ny * t + 10));
+                        }
+                    }
+                }
+                if near.is_empty() {
+                    continue;
+                }
+                for (wx, wy) in (0..t * t).map(|k| (tx * t + k % t, ty * t + k / t)) {
+                    // Every boulder about adds its pull, so neighbors share
+                    // one bed and none stands on a disc of its own.
+                    let pull: i32 = near
+                        .iter()
+                        .map(|&(x, y)| {
+                            let d = (wx - x).pow(2) + (wy - y).pow(2) * 3 / 2;
+                            10_000 / (d + 20)
+                        })
+                        .sum();
+                    // Worn grass about it, then the bed itself.
+                    let worn = match pull {
+                        ..88 => continue,
+                        88..112 => 0.22,
+                        _ => 0.45,
+                    };
+                    c.blend(wx - x0, wy - y0, light, worn);
+                    let (px, py) = (wx - mx as i32 * t, wy - my as i32 * t);
+                    if pull > 130 && (hash2(px as u32, py as u32) >> 7).is_multiple_of(90) {
+                        c.blend(wx - x0, wy - y0, dark, 0.6);
+                    }
+                }
+            }
+        }
     }
 
     /// Paints chunk (`cx`, `cy`) as RGBA8, `CHUNK_PX` square: `ground` for
@@ -529,6 +606,80 @@ fn blob(c: &mut Canvas, cx: i32, cy: i32, rx: i32, ry: i32, fill: Rgb, light: Rg
     }
 }
 
+/// Every other row of a quarry or a berry patch stands half a step over,
+/// so neither shows the grid.
+fn stagger(row: i32) -> i32 {
+    if row.rem_euclid(2) == 0 { -3 } else { 4 }
+}
+
+/// Stone or ore: what quarries are made of.
+pub fn rocky(r: Resource) -> bool {
+    matches!(r, Resource::Stone | Resource::CopperOre | Resource::IronOre)
+}
+
+/// Whether a boulder stands on quarry tile `i`, and how many quarry tiles
+/// lie beside it. One stands where its tile outranks the four beside it:
+/// never two shoulder to shoulder, and every quarry has one.
+fn boulder_at(world: &World, i: usize) -> Option<usize> {
+    let rank = |j: usize| {
+        let (mx, my) = world.map_xy(j);
+        (hash2(mx as u32, my as u32), j)
+    };
+    if !rocky(world.resource_at(i)) {
+        return None;
+    }
+    let mut around = 0;
+    for j in world.neighbors4(i).filter(|&j| rocky(world.resource_at(j))) {
+        if rank(j) > rank(i) {
+            return None;
+        }
+        around += 1;
+    }
+    Some(around)
+}
+
+/// The boulder on a quarry tile whose top-left is at `at`: big in the
+/// middle of an outcrop (`around` counts its neighbors), small at its edge.
+#[allow(clippy::too_many_arguments)]
+fn boulders(
+    c: &mut Canvas,
+    season: Season,
+    r: Resource,
+    around: usize,
+    at: (i32, i32),
+    row: i32,
+    h: u32,
+) {
+    use scenery::{BIG, MIDDLING, SMALL};
+    let (big, middling) = match around {
+        3.. => (65, 100),
+        2 => (30, 100),
+        _ => (0, 70),
+    };
+    let roll = (h >> 6) as usize % 100;
+    let pick = (h >> 13) as usize;
+    let shape = if roll < big {
+        pick % BIG
+    } else if roll < middling {
+        BIG + pick % MIDDLING
+    } else {
+        BIG + MIDDLING + pick % SMALL
+    };
+    let ore = match r {
+        Resource::CopperOre => Some(hex(0xd6803e)),
+        Resource::IronOre => Some(hex(0x7a4a40)),
+        _ => None,
+    };
+    let moss = ore.is_none() && (h >> 20).is_multiple_of(4);
+    let art = scenery::boulder(shape, h & 1 == 1, season, ore, moss);
+    let foot = (
+        at.0 + 8 + stagger(row) + ((h >> 2) % 5) as i32 - 2,
+        at.1 + 13 + ((h >> 9) % 6) as i32 - 3,
+    );
+    c.oval_a(foot.0 + 1, foot.1, art.w / 2, 2, O, 0.16);
+    c.draw(&art, foot.0 - art.w / 2, foot.1 - art.h + 1);
+}
+
 /// A resource drawn inside its tile, whose top-left is at (`ox`, `oy`).
 #[allow(clippy::too_many_arguments)]
 fn resource(
@@ -545,38 +696,17 @@ fn resource(
     let h = hash2(tx as u32, ty as u32);
     let (jx, jy) = ((h % 3) as i32 - 1, ((h >> 3) % 3) as i32 - 1);
     let (x, y) = (ox + 8 + jx, oy + 9 + jy);
-    let rock = (hex(0xb4aca4), hex(0xd8d2cc));
     match r {
         Resource::None => {}
-        Resource::Stone => {
-            blob(c, x - 2, y, 3, 2, rock.0, rock.1);
-            blob(c, x + 3, y + 2, 2, 1, rock.0, rock.1);
-        }
-        Resource::CopperOre | Resource::IronOre => {
-            let fleck = if r == Resource::CopperOre {
-                hex(0xd6803e)
-            } else {
-                hex(0x7a4a40)
-            };
-            blob(c, x, y, 4, 3, rock.0, rock.1);
-            for (dx, dy) in [(-1, 0), (2, 1), (0, 2)] {
-                c.put(x + dx, y + dy, fleck);
-            }
-        }
+        // `boulders` draws these: they lean over their tile.
+        Resource::Stone | Resource::CopperOre | Resource::IronOre => {}
         Resource::Clay => blob(c, x, y + 1, 4, 2, hex(0xb06a50), hex(0xcc8a6c)),
         Resource::Berries => {
-            let (leaf, lit) = if season == Season::Winter {
-                (hex(0x3f6a55), hex(0x5a8670))
-            } else {
-                (hex(0x4f9a52), hex(0x6cb866))
-            };
-            blob(c, x, y, 5, 4, leaf, lit);
-            if amount > 0 {
-                for (dx, dy) in [(-2, -1), (2, 0), (-1, 2), (1, -2)] {
-                    c.put(x + dx, y + dy, hex(0xd8404c));
-                }
-                c.put(x - 2, y - 2, hex(0xff8a70));
-            }
+            let shape = (h >> 9) as usize % scenery::BUSH_SHAPES;
+            let art = scenery::bush(shape, h & 32 != 0, season, amount > 0);
+            let (x, foot) = (x + stagger(ty), oy + 13 + ((h >> 14) % 6) as i32 - 3);
+            c.oval_a(x + 1, foot, art.w / 2, 2, O, 0.15);
+            c.draw(&art, x - art.w / 2, foot + 1 - art.h);
         }
         // Rows of shoots on the ridges, golden once ripe.
         Resource::Crop if amount > 0 => {

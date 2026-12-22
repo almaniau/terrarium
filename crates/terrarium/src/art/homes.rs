@@ -1,8 +1,10 @@
 //! Homes that differ (Sprigs rework): a bigger house, a hearth, a garden, and
 //! roofs and doors in other colors; and how a cold or a leaking one looks.
 
+use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
 
+use super::assets;
 use super::buildings::{
     self, GLASS, GLINT, ROOF, SNOW, SNOW_SHADE, STONE, WALL, WALL_LINE, WALL_SHADE, WOOD, gable,
     outline, window,
@@ -61,8 +63,40 @@ pub struct Home {
 pub struct HomeArt {
     pub canvas: Canvas,
     pub foot: (i32, i32),
+    /// The top middle texel of its chimney.
+    pub chimney: (i32, i32),
     /// Where light comes out of the windows.
     pub lights: Vec<(i32, i32, i32)>,
+}
+
+/// A home as it stands in the town: small ones without a hearth are the
+/// hand-drawn hut, in their own colors.
+pub fn look(h: Home, season: Season) -> HomeArt {
+    if h.big || h.warmth != Warmth::Plain || h.leaks {
+        return bake(h, season);
+    }
+    let hut = assets::embedded().building(BuildingKind::Hut, season, true);
+    let mut c = hut.canvas;
+    let (roof, door) = (&ROOFS[h.roof % ROOFS.len()], DOORS[h.door % DOORS.len()]);
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let Some([r, g, b, 255]) = c.get(x, y) else {
+                continue;
+            };
+            let same = |p: &Rgb| *p == [r, g, b];
+            if let Some(i) = ROOF.iter().position(same) {
+                c.put(x, y, roof[i]);
+            } else if let Some(i) = DOORS[0].iter().position(same) {
+                c.put(x, y, door[i]);
+            }
+        }
+    }
+    HomeArt {
+        canvas: c,
+        foot: hut.foot,
+        chimney: buildings::HUT_CHIMNEY,
+        lights: Vec::new(),
+    }
 }
 
 /// The windows' panes, from day blue to `lit` and `glint`.
@@ -218,6 +252,7 @@ pub fn bake(h: Home, season: Season) -> HomeArt {
     HomeArt {
         canvas: c,
         foot: (mid, foot),
+        chimney: (cx + cw / 2, 2),
         lights,
     }
 }
@@ -352,7 +387,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod looks {
     use super::*;
     use crate::art::assets;
     use terrarium_core::camp::BuildingKind;

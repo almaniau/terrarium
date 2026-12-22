@@ -6,7 +6,7 @@
 
 use crate::build::{Estate, Garden, Lot};
 use crate::camp::{self, Building, BuildingKind};
-use crate::config::{BuildingConfig, SimConfig};
+use crate::config::{BuildingConfig, HomeConfig, SimConfig};
 use crate::overseer::Edit;
 use crate::place::{Refusal, Undone, land_allows, settle};
 use crate::sim::SimState;
@@ -27,8 +27,7 @@ pub enum Upgrade {
 }
 
 impl Upgrade {
-    pub fn price(self, cfg: &BuildingConfig) -> u32 {
-        let h = &cfg.homes;
+    pub fn price(self, h: &HomeConfig) -> u32 {
         match self {
             Upgrade::Bigger => h.bigger,
             Upgrade::Hearth => h.hearth,
@@ -119,10 +118,17 @@ impl SimState {
         self.garden_side(tile, cfg).ok_or(Refusal::Crowded)
     }
 
+    /// The west tile of the garden home `id` would get, if it can have one.
+    pub fn garden_site(&mut self, id: u32, cfg: &SimConfig) -> Option<u32> {
+        let side = self.judge_upgrade(id, Upgrade::Garden, cfg).ok()?;
+        let b = self.buildings.iter().find(|b| b.id == id)?;
+        self.plot(b.tile, side).map(|[west, _]| west)
+    }
+
     /// Improve home `id`. Takes nothing if refused.
     pub fn improve(&mut self, id: u32, what: Upgrade, cfg: &SimConfig) -> Result<(), Refusal> {
         let garden = self.judge_upgrade(id, what, cfg)?;
-        let paid = what.price(&cfg.buildings);
+        let paid = what.price(&cfg.buildings.homes);
         if !self.overseer.spend(paid) {
             return Err(Refusal::NotEnoughSprigs);
         }

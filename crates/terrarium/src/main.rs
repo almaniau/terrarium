@@ -51,6 +51,7 @@ use settings::Settings;
 use shelf::{Rack, Shelf};
 use shop::{Bubble, Counter, Panel, Shop};
 use targeting::Targeting;
+use tend::{Tend, Tokens, Yard};
 use ui::{Modal, Mouse, SPEEDS, Side, UiAction, browse, card_due};
 
 #[global_allocator]
@@ -671,6 +672,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut counter = Counter::default();
     let mut shelf = Shelf::default();
     let mut rack = Rack::default();
+    // The home that was clicked, and what stands around it.
+    let mut tend = Tend::default();
+    let mut tokens = Tokens::default();
     // The side the panel is on.
     let mut side = Side::default();
     let mut speed = 0usize;
@@ -868,7 +872,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     View {
                         speed: (!clock.paused).then_some(speed),
                         selected: selected.and_then(|id| sim.villager(id)),
+                        // A home has everything beside it, and no panel.
                         building: selected_building
+                            .filter(|&id| !tend::is_home(&sim, id))
                             .and_then(|id| sim.buildings.iter().find(|b| b.id == id)),
                         following,
                         chronicle: chronicle_open,
@@ -901,8 +907,34 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &layout,
             );
             let bubble = bubble.filter(|_| buying);
+            // Where what can be done to the clicked home is on the screen.
+            macro_rules! yard {
+                ($cam:expr) => {{
+                    let free = playing
+                        && modal.is_none()
+                        && catch_up.is_none()
+                        && !shelf.building()
+                        && shop.hand().is_none()
+                        && targeting.armed().is_none();
+                    let id = selected_building.filter(|_| free);
+                    let facts = id.and_then(|id| tend.facts(id, &mut sim, &cfg));
+                    facts.and_then(|f| {
+                        let b = sim.buildings.iter().find(|b| Some(b.id) == id)?;
+                        let foot = render::structures::foot(b.kind, b.tile, sim.world.width());
+                        let texel = $cam.scale / render::paint::TILE_PX as f32;
+                        let at = ($cam.world_to_screen(foot, screen), texel);
+                        let yard = Yard::new(&f, tend.painting(), at, screen, layout.s);
+                        Some((yard, f))
+                    })
+                }};
+            }
+            let around = yard!(camera);
+            if around.is_none() {
+                tend.put_away();
+            }
             let over_ui = |p: Vec2| {
                 layout.contains(p)
+                    || around.as_ref().is_some_and(|(y, _)| y.contains(p))
                     || panel.as_ref().is_some_and(|x| x.contains(p))
                     || bubble.as_ref().is_some_and(|x| x.f.contains(p))
             };
@@ -968,6 +1000,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         targeting.cancel();
                     } else if shelf.back() {
                         // Put back.
+                    } else if tend.back() {
+                        // The paint is put away.
                     } else if selected.is_some() || selected_building.is_some() {
                         selected = None;
                         selected_building = None;
@@ -1023,6 +1057,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if is_mouse_button_pressed(MouseButton::Right) {
                 targeting.cancel();
                 shelf.back();
+                tend.back();
                 if buying {
                     shop.back();
                 }
@@ -1049,6 +1084,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     if let Some(there) = shop.visit(&sim, &cfg) {
                         camera.center = there;
                         following = false;
+                    }
+                } else if let Some((y, _)) = &around
+                    && !layout.contains(mouse_now)
+                    && y.contains(mouse_now)
+                {
+                    if let (Some(b), Some(id)) = (y.pointed(mouse_now), selected_building) {
+                        tend.press(id, b, &mut sim, &cfg);
                     }
                 } else {
                     ui_action = layout.click(mouse_now).or(ui_action);
@@ -1357,11 +1399,16 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);
             find_sprites.draw(&marks_found, sim.world.width(), &view, screen);
+            // As it is now: a click may have changed the home.
+            let around = yard!(view);
+            let preview = around.as_ref().filter(|_| !layout.contains(mouse_now));
+            let preview = preview.and_then(|(y, f)| f.preview(y.pointed(mouse_now)?));
             let selection = Selection {
                 villager: selected,
-                building: selected_building,
+                building: selected_building.filter(|&id| !tend::is_home(&sim, id)),
                 placed: shop.picked(),
                 lifted: shelf.lifted().filter(|_| house.is_some()),
+                preview,
             };
             entities::draw(
                 &sim,
@@ -1465,6 +1512,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 };
                 if let Some(foot) = priced {
                     rack.hang_price(foot, layout.s, &cfg, night);
+                }
+                if let Some((yard, facts)) = &around {
+                    let on = if layout.contains(mouse.at) {
+                        Mouse::AWAY
+                    } else {
+                        mouse
+                    };
+                    tokens.draw(yard, facts, on, night);
                 }
                 hud.draw(&plan, (&sim, &cfg), &st, mouse, night, t);
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);

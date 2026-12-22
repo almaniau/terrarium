@@ -9,6 +9,7 @@ use terrarium_core::{SimConfig, SimState};
 
 use crate::art::acts::{self, Age};
 use crate::art::book::{HEIGHT, WIDTH};
+use crate::art::homes;
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
 use crate::render::critters::Critters;
@@ -20,6 +21,7 @@ use crate::render::lod::{self, Level, Tier};
 use crate::render::paint::{self, Stand, TILE_PX};
 use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
+use crate::tend::{Preview, home_look};
 use terrarium_core::ai::Stage;
 use terrarium_core::neighbors::personality;
 
@@ -58,6 +60,8 @@ pub struct Selection {
     pub placed: Option<u32>,
     /// The building in hand: it is not where it stood.
     pub lifted: Option<u32>,
+    /// A home as it would be, before it is paid for.
+    pub preview: Option<Preview>,
 }
 
 pub fn shirt(id: u32) -> Color {
@@ -100,6 +104,13 @@ pub fn pick_villager(sim: &SimState, world_pt: Vec2, alpha: f32, radius: f32) ->
         .filter(|&(d, _)| d <= radius * radius)
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
         .map(|(_, id)| id)
+}
+
+/// How solid a thing is that is not there yet.
+const GHOST: f32 = 0.8;
+
+fn home_there(b: &Building) -> bool {
+    b.kind == BuildingKind::Hut && b.complete()
 }
 
 /// The building on the tile under `world_pt`.
@@ -165,6 +176,8 @@ pub enum Thing {
     Tree(usize),
     /// Something the player placed: an index into this frame's pieces.
     Placed(usize),
+    /// A garden: an index into this frame's.
+    Garden(usize),
     /// A small animal: its number among this frame's.
     Critter(usize),
 }
@@ -267,6 +280,28 @@ pub fn draw(
         let d = building_drawn(i, b, &sim.world);
         if visible(vec2(d.x, d.base), min, max) {
             items.push(d);
+            if home_there(b) {
+                structures.prepare_home(home_look(sim, b.id));
+            }
+        }
+    }
+    if let Some(p) = selected.preview {
+        structures.prepare_home(p.home);
+    }
+    let dug = sim.estate.lots.iter();
+    let dug = dug.filter_map(|l| sim.garden_tiles(l.building).first().copied());
+    let gardens: Vec<(u32, f32)> = dug
+        .map(|t| (t, 1.0))
+        .chain(selected.preview.and_then(|p| p.garden).map(|t| (t, GHOST)))
+        .collect();
+    for (i, &(west, _)) in gardens.iter().enumerate() {
+        let at = crate::render::structures::garden_foot(west, w);
+        if visible(at, min, max) {
+            items.push(Drawn {
+                base: at.y,
+                x: at.x,
+                thing: Thing::Garden(i),
+            });
         }
     }
     // At full size the woods' trees are sprites, sorted with everyone else.
@@ -349,32 +384,46 @@ pub fn draw(
                 structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
             }
             Thing::Critter(i) => critters.draw_one(i, cam, screen),
+            Thing::Garden(i) => {
+                let (west, solid) = gardens[i];
+                let tint = Color::new(1.0, 1.0, 1.0, solid);
+                structures.draw_garden(west, w, tint, cam, screen);
+            }
             Thing::Placed(i) => pictures.draw(&placed[i], WHITE, cam, screen),
             Thing::Tree(i) => trees.draw(&stands[i], t as f32, cam, screen),
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
                 let (base, x) = footing(b, &sim.world);
                 let foot = vec2(x, base);
-                let top = structures.draw_building(b.kind, b.complete(), foot, cam, screen);
-                if b.kind == BuildingKind::Hut && b.complete() {
+                if home_there(b) {
+                    let now = home_look(sim, b.id);
+                    let shown = selected.preview.filter(|p| p.id == b.id);
+                    let home = shown.map_or(now, |p| p.home);
+                    // See-through while it is only a thought; paint is not.
+                    let other = (home.big, home.warmth) != (now.big, now.warmth);
+                    let solid = if other { GHOST } else { 1.0 };
+                    let tint = Color::new(1.0, 1.0, 1.0, solid);
+                    structures.draw_home(home, foot, tint, cam, screen);
                     // Each chimney puffs on its own beat.
                     let beat = f64::from(b.tile % 7) * 0.37;
-                    structures.draw_smoke(foot, t + beat, cam, screen);
-                }
-                if !b.complete() {
+                    structures.draw_smoke(home, foot, t + beat, cam, screen);
+                } else {
+                    let top = structures.draw_building(b.kind, b.complete(), foot, cam, screen);
                     // How far along the build is, over the frame.
                     let frac = b.progress as f32 / b.required.max(1) as f32;
                     let left = cam.world_to_screen(foot - vec2(0.5, 0.0), screen);
                     let y = top.unwrap_or(left.y - cam.scale) - 6.0;
-                    let wide = cam.scale;
-                    draw_rectangle(left.x, y, wide, 4.0, Color::new(0.23, 0.16, 0.21, 0.8));
-                    draw_rectangle(
-                        left.x,
-                        y,
-                        wide * frac,
-                        4.0,
-                        Color::new(0.50, 0.86, 0.40, 1.0),
-                    );
+                    if !b.complete() {
+                        let wide = cam.scale;
+                        draw_rectangle(left.x, y, wide, 4.0, Color::new(0.23, 0.16, 0.21, 0.8));
+                        draw_rectangle(
+                            left.x,
+                            y,
+                            wide * frac,
+                            4.0,
+                            Color::new(0.50, 0.86, 0.40, 1.0),
+                        );
+                    }
                 }
                 if selected.building == Some(b.id) {
                     let half = (x - (b.tile % w) as f32) * cam.scale;
@@ -500,7 +549,14 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
             }
             BuildingKind::Hut | BuildingKind::Storehouse => {
                 let (roof, wall) = if b.kind == BuildingKind::Hut {
-                    (ROOF, WALL)
+                    let dyed = usize::from(sim.estate.lot(b.id).roof);
+                    let [r, g, b] = homes::ROOFS[dyed % homes::ROOFS.len()][1];
+                    let roof = if dyed == 0 {
+                        ROOF
+                    } else {
+                        Color::from_rgba(r, g, b, 255)
+                    };
+                    (roof, WALL)
                 } else {
                     (BARN, HAY)
                 };
@@ -603,7 +659,12 @@ pub fn draw_lights(
         .filter(|b| b.complete() && b.kind == BuildingKind::Hut)
     {
         let (base, x) = footing(b, &sim.world);
-        glow(vec2(x, base - 0.6), 1.4, 0.8);
+        let (wide, bright) = if sim.estate.lot(b.id).hearth {
+            (2.4, 1.2)
+        } else {
+            (1.4, 0.8)
+        };
+        glow(vec2(x, base - 0.6), wide, bright);
     }
     if lod::tier(cam.scale) == Tier::Far {
         return;

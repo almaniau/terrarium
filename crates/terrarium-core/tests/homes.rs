@@ -69,7 +69,7 @@ fn each_improvement_costs_its_price_once_and_shows_on_the_home() {
     for what in ALL {
         let had = s.overseer.sprigs();
         s.improve(id, what, &cfg).unwrap();
-        let price = what.price(&cfg.buildings);
+        let price = what.price(&cfg.buildings.homes);
         assert!(price > 0);
         assert_eq!(s.overseer.sprigs(), had - price, "{what:?}");
         let before = s.hash();
@@ -295,7 +295,7 @@ fn undo_takes_back_every_improvement_and_pays_it_back() {
     }
     was.pop();
     for (what, (hash, sprigs)) in ALL.into_iter().zip(was).rev() {
-        let back = what.price(&cfg.buildings);
+        let back = what.price(&cfg.buildings.homes);
         assert_eq!(s.undo(&cfg), Ok(Undone::Improved { back }));
         assert_eq!((s.hash(), s.overseer.sprigs()), (hash, sprigs), "{what:?}");
     }

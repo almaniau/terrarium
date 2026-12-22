@@ -23,6 +23,7 @@ use crate::hud::{AT, Painted, Part, sheet};
 use crate::render::decor::ground_tint;
 use crate::render::structures::{self, StructureSprites};
 use crate::shop::corner;
+use crate::tend::home_look;
 use crate::ui::{Frame, Layout, Mouse, PLANK, SHELF_H, slot_area};
 
 /// How long what is known about a spot holds, in ticks.
@@ -74,7 +75,7 @@ fn ready(s: Spot, sim: &SimState, cfg: &SimConfig) -> bool {
     let paid = price(s, cfg).is_none_or(|n| n <= sim.overseer.sprigs());
     let comes = s != Spot::Invite
         || sim.player.cooldown_left(PowerKind::Traveler, sim.tick) == 0
-            && (sim.villagers.len() as u32) < cfg.neighbors.town_cap;
+            && (sim.villagers.len() as u32) < sim.town_cap(cfg);
     paid && comes
 }
 
@@ -304,7 +305,7 @@ fn trimmed(c: &Canvas) -> Canvas {
 }
 
 /// A price on a string, hung with its top middle at (x, y).
-fn hang(c: &mut Canvas, x: i32, y: i32, n: u32, short: bool, k: &Skin) {
+pub fn hang(c: &mut Canvas, x: i32, y: i32, n: u32, short: bool, k: &Skin) {
     let s = n.to_string();
     let w = tag_w(n);
     c.rect(x, y, 1, 5, O);
@@ -314,7 +315,7 @@ fn hang(c: &mut Canvas, x: i32, y: i32, n: u32, short: bool, k: &Skin) {
     kit::text(c, x - w / 2 + 18, y + 9, &s, ink);
 }
 
-fn tag_w(n: u32) -> i32 {
+pub fn tag_w(n: u32) -> i32 {
     kit::width(&n.to_string()) + 22
 }
 
@@ -419,6 +420,13 @@ fn plank(c: &mut Canvas, x: i32, y: i32, w: i32, k: &Skin) {
     }
 }
 
+/// A name on a board, its top middle at (x, y).
+pub fn plate(c: &mut Canvas, x: i32, y: i32, name: &str, k: &Skin) {
+    let w = kit::width(name) + 14;
+    kit::wood(c, x - w / 2, y, w, NAME_H, k);
+    kit::text(c, x - w / 2 + 7, y + 5, name, k.chalk);
+}
+
 /// The name of what the mouse is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Plate {
@@ -453,8 +461,7 @@ impl Part for Plate {
     fn paint(&self) -> Canvas {
         let k = kit::skin(self.night);
         let mut c = sheet(self.w(), NAME_H);
-        kit::wood(&mut c, AT, AT, self.w(), NAME_H, &k);
-        kit::text(&mut c, AT + 7, AT + 5, self.name, k.chalk);
+        plate(&mut c, AT + self.w() / 2, AT, self.name, &k);
         c
     }
 }
@@ -596,7 +603,15 @@ pub fn draw_held(
     let solid = if up > 0.0 && ok { 1.0 } else { 0.8 };
     let tint = Color::new(ink(tint.r), ink(tint.g), ink(tint.b), solid);
     houses.prepare(sim.calendar(cfg).season);
-    houses.draw_tinted(aim.kind, foot - vec2(0.0, up), tint, cam, screen);
+    let at = foot - vec2(0.0, up);
+    match aim.held {
+        Held::Moving(id) if aim.kind == BuildingKind::Hut => {
+            let home = home_look(sim, id);
+            houses.prepare_home(home);
+            houses.draw_home(home, at, tint, cam, screen);
+        }
+        _ => houses.draw_tinted(aim.kind, at, tint, cam, screen),
+    }
     cam.world_to_screen(foot, screen)
 }
 

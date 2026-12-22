@@ -360,8 +360,41 @@ impl Default for Folk {
 mod tests {
     use super::*;
     use crate::art::assets;
+    use crate::camera::Camera;
     use terrarium_core::camp::BuildingKind;
     use terrarium_core::time::Season;
+
+    #[test]
+    fn a_walking_villager_never_comes_apart() {
+        for dpi in [1.0, 1.25, 1.5, 2.0] {
+            for scale in [9.1, 20.0, 27.3, 48.0] {
+                for child in [false, true] {
+                    let unit = scale * size(child) / ART_PER_TILE;
+                    for step in 0..40 {
+                        let cam = Camera::new(vec2(10.0, 10.0), scale);
+                        let cam = cam.snapped(vec2(1280.0, 720.0), dpi);
+                        let p = vec2(10.0 + step as f32 * 0.013, 10.0 + step as f32 * 0.017);
+                        let feet = cam.on_pixel(p, vec2(1280.0, 720.0));
+                        for (lift, breath) in [(0, 0), (-1, 0), (0, 1)] {
+                            let top = lift - HEIGHT;
+                            let left = -WIDTH / 2;
+                            let head =
+                                place((left, top + breath, WIDTH, HEAD_ROWS), feet, unit, dpi);
+                            let body =
+                                place((left, top + HEAD_ROWS, WIDTH, LOWER_ROWS), feet, unit, dpi);
+                            let gap = (body.y - (head.y + head.h)) * dpi;
+                            assert!(gap < 0.01, "a gap of {gap} pixels");
+                            assert_eq!((head.x, head.w), (body.x, body.w), "one above the other");
+                            for edge in [head.x, head.y, head.y + head.h, body.y, body.y + body.h] {
+                                let e = edge * dpi;
+                                assert!((e - e.round()).abs() < 0.01, "{e} cuts through a pixel");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn villagers_stand_a_little_taller_than_a_tile_and_shorter_than_a_hut() {

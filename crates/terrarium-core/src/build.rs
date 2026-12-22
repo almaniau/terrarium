@@ -10,12 +10,23 @@ use serde::{Deserialize, Serialize};
 use crate::ai;
 use crate::camp::{self, Building, BuildingKind};
 use crate::config::SimConfig;
+use crate::homes;
 use crate::neighbors;
 use crate::overseer::{Edit, Source};
 use crate::path::{self, Reach, beside, passable};
 use crate::place::{KINDS, Refusal, Undone, land_allows};
 use crate::sim::SimState;
 use crate::terrain::Terrain;
+
+/// Which side of its home a garden lies on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Garden {
+    #[default]
+    None,
+    // A v13 save has `false` or `true` here, which read as the first two.
+    East,
+    West,
+}
 
 /// What the player made of one building.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +38,7 @@ pub struct Lot {
     /// the colors of the roof and the door (0 = as built).
     pub big: bool,
     pub hearth: bool,
-    pub garden: bool,
+    pub garden: Garden,
     pub roof: u8,
     pub door: u8,
 }
@@ -81,7 +92,18 @@ impl SimState {
         for &t in &stood {
             self.world.set_structure(t as usize, false);
         }
-        let verdict = self.judge_site(kind, tile, moving, cfg);
+        // A garden moves with its home, and needs room there too.
+        let bed = moving.map_or(Vec::new(), |id| self.garden_tiles(id));
+        for &t in &bed {
+            self.world.set_decor(t as usize, None);
+        }
+        let mut verdict = self.judge_site(kind, tile, moving, cfg);
+        if verdict.is_ok() && !bed.is_empty() && self.garden_side(tile).is_none() {
+            verdict = Err(Refusal::Crowded);
+        }
+        for &t in &bed {
+            self.world.set_decor(t as usize, Some(true));
+        }
         for &t in &stood {
             self.world.set_structure(t as usize, true);
         }
@@ -163,8 +185,9 @@ impl SimState {
         others: &[Building],
         cfg: &SimConfig,
     ) -> bool {
-        let (b, people) = (&cfg.buildings, cfg.neighbors.town_cap);
+        let (b, people) = (&cfg.buildings, self.town_cap(cfg));
         let mut bought = self.estate.bought();
+        let beds = homes::extra_beds(&self.estate, b);
         let (world, camp) = (&mut self.world, &self.camp);
         // As things are now: what is being moved still stands where it was.
         let still = moving.and_then(|id| self.buildings.iter().find(|o| o.id == id));
@@ -177,7 +200,7 @@ impl SimState {
         if let Some(old) = &old {
             stand(world, old, true);
         }
-        let before = camp::town_sites(world, camp, &self.buildings, &bought, people, b);
+        let before = camp::town_sites(world, camp, &self.buildings, &bought, (people, beds), b);
         camp::clear_sites(world, &before);
         if let Some(old) = &old {
             stand(world, old, false);
@@ -193,7 +216,7 @@ impl SimState {
         });
         let foot = camp::footprint(world, kind, tile);
         stand(world, &foot, true);
-        let after = camp::town_sites(world, camp, &with, &bought, people, b);
+        let after = camp::town_sites(world, camp, &with, &bought, (people, beds), b);
         camp::clear_sites(world, &after);
         stand(world, &foot, false);
         let count = |s: &[(BuildingKind, u32)], k| s.iter().filter(|(q, _)| *q == k).count();
@@ -272,6 +295,10 @@ impl SimState {
         let i = i.expect("the caller found it");
         let (kind, from) = (self.buildings[i].kind, self.buildings[i].tile);
         let food = self.lift_fields(kind, from);
+        let garden = self.estate.lot(id).garden != Garden::None;
+        if garden {
+            self.lift_garden(id);
+        }
         let old = camp::footprint(&self.world, kind, from);
         self.buildings[i].tile = tile;
         let new = camp::footprint(&self.world, kind, tile);
@@ -287,6 +314,9 @@ impl SimState {
         }
         if let Some(food) = food {
             self.lay_fields(tile, food, cfg);
+        }
+        if garden {
+            self.lay_garden(id);
         }
 
         let w = self.world.width();

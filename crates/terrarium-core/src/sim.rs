@@ -533,7 +533,7 @@ impl SimState {
             }
             Command::DropCache | Command::BlessHarvest => return Err(Rejection::Retired),
             Command::SendTraveler => {
-                if self.villagers.len() as u32 >= cfg.neighbors.town_cap {
+                if self.villagers.len() as u32 >= self.town_cap(cfg) {
                     return Err(Rejection::TownFull);
                 }
                 let pf = self.rt.pf.as_mut().expect("runtime initialized");

@@ -180,11 +180,12 @@ fn births(s: &mut SimState, cfg: &SimConfig) {
             Some((i, j))
         })
         .collect();
+    let cap = s.town_cap(cfg);
     for (i, j) in couples {
         let (a, b) = (&s.villagers[i], &s.villagers[j]);
         let housed = a.home.or(b.home);
         let pop = s.villagers.len() as u32;
-        if pop >= cfg.neighbors.town_cap {
+        if pop >= cap {
             break;
         }
         let fed = s.camp.food >= pop.saturating_mul(l.birth_food_per_villager);

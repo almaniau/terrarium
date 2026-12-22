@@ -11,6 +11,7 @@ pub mod config;
 pub mod explore;
 pub mod finds;
 pub mod hash;
+pub mod homes;
 pub mod life;
 pub mod neighbors;
 pub mod overseer;

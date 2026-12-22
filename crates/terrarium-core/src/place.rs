@@ -9,6 +9,7 @@
 use crate::camp::{self, BuildingKind, chebyshev};
 use crate::catalog::{Sale, Thing};
 use crate::config::SimConfig;
+use crate::homes;
 use crate::overseer::{Edit, LandBefore, Placed};
 use crate::passage::Object;
 use crate::path::{self, Reach, beside, passable};
@@ -107,6 +108,10 @@ pub enum Undone {
         kind: BuildingKind,
         back: u32,
     },
+    /// A home is as it was.
+    Improved {
+        back: u32,
+    },
     /// The land is as it was.
     Land {
         back: u32,
@@ -151,7 +156,7 @@ fn mark(world: &mut World, tiles: &[u32], flat: Option<bool>) {
 }
 
 /// Mark them for good: the ground there is drawn again.
-fn settle(world: &mut World, tiles: &[u32], flat: Option<bool>) {
+pub(crate) fn settle(world: &mut World, tiles: &[u32], flat: Option<bool>) {
     mark(world, tiles, flat);
     for &t in tiles {
         world.touch(t as usize);
@@ -391,7 +396,8 @@ impl SimState {
         if tiles.iter().all(|&t| chebyshev(w, t, fire) > reach) {
             return false;
         }
-        let people = cfg.neighbors.town_cap;
+        let beds = homes::extra_beds(&self.estate, b);
+        let people = (self.town_cap(cfg), beds);
         let (camp, buildings) = (&self.camp, &self.buildings);
         let bought = self.estate.bought();
         let sites = |w: &mut World| camp::town_sites(w, camp, buildings, &bought, people, b);
@@ -587,6 +593,7 @@ impl SimState {
                 Edit::Land { paid, was } => self.unshape(*paid, was, cfg),
                 &Edit::Built { id } => self.unbuild(id, cfg).map(Ok),
                 &Edit::Shifted { id, tile } => self.carry_back(id, tile, cfg),
+                &Edit::Improved { id, paid, was } => self.unimprove(id, paid, was, cfg).map(Ok),
             };
             match done {
                 None => {}

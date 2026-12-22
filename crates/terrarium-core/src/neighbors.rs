@@ -175,6 +175,8 @@ pub struct PersonalityDef {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct NeighborsConfig {
     pub town_cap: u32,
+    /// The most it holds however many bigger homes there are.
+    pub town_most: u32,
     pub points_per_heart: u32,
     pub max_hearts: u32,
     pub visit_points: u32,
@@ -202,6 +204,9 @@ impl NeighborsConfig {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.town_most < self.town_cap {
+            return Err("town_most must be >= town_cap".into());
+        }
         if self.town_cap == 0
             || self.points_per_heart == 0
             || self.max_hearts == 0
@@ -316,7 +321,7 @@ fn ask(s: &mut SimState, cfg: &SimConfig, day: i64) {
     {
         return;
     }
-    let room = (s.villagers.len() as u32) < n.town_cap;
+    let room = (s.villagers.len() as u32) < s.town_cap(cfg);
     let allowed = |k: RequestKind| room || k != RequestKind::Company;
     let weights = |id: u32| -> Vec<(RequestKind, u32)> {
         n.def(personality(s.seed, id))

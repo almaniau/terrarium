@@ -36,7 +36,8 @@
 //! (earning by hand) appends the day's finds, its treasure, and what is
 //! planted; older saves get their first finds when the world next moves. v13
 //! (Sprigs S1) appends the buildings the player had a hand in; nothing before
-//! it changed shape.
+//! it changed shape. v14 (Sprigs S2) says which side of a home its garden is
+//! on, in the byte that said whether there is one, and can undo improvements.
 
 use std::fs;
 use std::io::{self, Write};
@@ -64,7 +65,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 13;
+pub const FORMAT_VERSION: u32 = 14;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -369,7 +370,8 @@ fn decode_body(
             }
         }
         12 => postcard::from_bytes::<SaveV12>(body)?.into_loaded(),
-        13 => {
+        // The same shape: a garden was yes or no, and no v13 game dug one.
+        13 | 14 => {
             let s: SaveV13 = postcard::from_bytes(body)?;
             let mut loaded = s.before.into_loaded();
             loaded.sim.estate = s.estate;
@@ -388,6 +390,7 @@ fn decode_body(
     loaded.sim.settle_placed(cfg);
     let sim = &mut loaded.sim;
     sim.estate.settle(&sim.buildings);
+    sim.settle_homes(cfg);
     Ok(loaded)
 }
 

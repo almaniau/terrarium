@@ -172,6 +172,20 @@ pub struct BuildingCost {
     pub price: u32,
 }
 
+/// What can be done to a home, in Sprigs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HomeConfig {
+    pub bigger: u32,
+    /// How many a bigger home sleeps.
+    pub beds: u32,
+    pub hearth: u32,
+    pub garden: u32,
+    /// Food a garden brings in per day at 100% season.
+    pub garden_food: u8,
+    /// A roof or a door in another color.
+    pub paint: u32,
+}
+
 /// How farm fields grow (M4b).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CropConfig {
@@ -195,6 +209,7 @@ pub struct BuildingConfig {
     pub well: BuildingCost,
     /// Sprigs it costs to move a finished building.
     pub move_price: u32,
+    pub homes: HomeConfig,
     pub plan_every_ticks: u32,
     pub max_radius: u32,
     /// How far out it builds instead when the player's things are in the way.
@@ -592,6 +607,12 @@ impl SimConfig {
                 "buildings.ron",
                 "villagers_per_*, farms_per_well, and crops.max must be > 0; \
                  farm_min_fields must be <= 12",
+            ));
+        }
+        if b.homes.beds < b.hut.capacity {
+            return Err(invalid(
+                "buildings.ron",
+                "a bigger home must sleep at least as many as a hut",
             ));
         }
         self.neighbors

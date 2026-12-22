@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::homes::Upgrade;
 use crate::terrain::{Resource, Terrain};
 
 /// Income and the wallet (`data/economy.ron`).
@@ -188,6 +189,12 @@ pub enum Edit {
     Shifted {
         id: u32,
         tile: u32,
+    },
+    /// Something done to a home, or the color it had before.
+    Improved {
+        id: u32,
+        paid: u32,
+        was: Upgrade,
     },
 }
 

@@ -2,6 +2,7 @@
 //! prints the checksums its migration test pins. Run once per format bump,
 //! before changing the format.
 use terrarium_core::away::{AwayReport, Letter, LetterBody};
+use terrarium_core::camp::{BuildingKind, chebyshev};
 use terrarium_core::hash::Fnv64;
 use terrarium_core::player::Command;
 use terrarium_core::save::{self, FORMAT_VERSION};
@@ -90,6 +91,14 @@ fn main() {
     // A friendship worth saving (v8+): the player drops by the first villager.
     let first = s.villagers[0].id;
     s.visit(first, &cfg);
+    // A chosen building worth saving (v13+): a site just marked out.
+    s.overseer.grant(500, &cfg.economy);
+    let near = |&t: &u32| chebyshev(s.world.width(), t, s.camp.tile) <= 22;
+    let spots: Vec<u32> = (0..s.world.len() as u32).filter(near).collect();
+    let chosen = spots
+        .into_iter()
+        .find_map(|t| s.build(BuildingKind::Well, t, &cfg).ok());
+    println!("chosen {chosen:?}  lots {:?}", s.estate.lots);
     let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
     let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(

@@ -520,7 +520,11 @@ fn a_v12_save_keeps_everything() {
         "the gift still queued is not paid for"
     );
     let bytes = save::encode(&s, 7).unwrap();
-    assert_eq!(bytes[4..8], 13u32.to_le_bytes(), "saved in the new format");
+    assert_eq!(
+        bytes[4..8],
+        save::FORMAT_VERSION.to_le_bytes(),
+        "saved in the new format"
+    );
 }
 
 #[test]

@@ -350,3 +350,79 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::assets;
+    use terrarium_core::camp::BuildingKind;
+
+    const SEASONS: [Season; 4] = [
+        Season::Spring,
+        Season::Summer,
+        Season::Autumn,
+        Season::Winter,
+    ];
+
+    #[test]
+    fn a_plain_home_looks_as_it_always_did() {
+        for season in SEASONS {
+            let was = assets::embedded().building(BuildingKind::Hut, season, true);
+            let now = look(Home::default(), season);
+            assert_eq!(now.canvas.rgba(), was.canvas.rgba());
+            assert_eq!(now.foot, was.foot);
+        }
+    }
+
+    #[test]
+    fn every_color_and_improvement_can_be_told_apart() {
+        for season in SEASONS {
+            let mut seen: Vec<Vec<u8>> = Vec::new();
+            for big in [false, true] {
+                for warmth in [Warmth::Plain, Warmth::Hearth] {
+                    for i in 0..ROOFS.len() + DOORS.len() - 1 {
+                        let (roof, door) = (i.min(4), i.saturating_sub(4));
+                        let h = Home {
+                            big,
+                            warmth,
+                            roof,
+                            door,
+                            leaks: false,
+                        };
+                        let c = look(h, season).canvas.rgba();
+                        assert!(!seen.contains(&c), "{season:?} {h:?}");
+                        seen.push(c);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn smoke_comes_out_of_every_chimney() {
+        for season in SEASONS {
+            for big in [false, true] {
+                for warmth in [Warmth::Plain, Warmth::Hearth] {
+                    let a = look(
+                        Home {
+                            big,
+                            warmth,
+                            ..Home::default()
+                        },
+                        season,
+                    );
+                    let (x, y) = a.chimney;
+                    let at = |y| a.canvas.get(x, y).map_or(0, |p| p[3]);
+                    assert_eq!(at(y), 255, "{season:?} big {big} {warmth:?}");
+                    assert_eq!(at(y - 1), 0, "nothing above the chimney");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn there_is_paint_for_every_color_the_town_knows() {
+        assert_eq!(ROOFS.len(), usize::from(terrarium_core::homes::ROOFS));
+        assert_eq!(DOORS.len(), usize::from(terrarium_core::homes::DOORS));
+    }
+}

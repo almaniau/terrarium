@@ -17,6 +17,7 @@ mod shelf;
 mod shop;
 mod story;
 mod targeting;
+mod tend;
 mod ui;
 
 use std::path::{Path, PathBuf};

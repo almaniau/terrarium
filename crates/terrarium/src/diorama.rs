@@ -7,10 +7,41 @@ use terrarium_core::rng::SplitMix64;
 
 /// Seconds the view stays on one spot before drifting to the next.
 pub const DWELL_S: f64 = 40.0;
-/// Glide rate toward the spot, per second: slow enough to feel calm.
-pub const GLIDE_RATE: f32 = 0.25;
+/// How fast the view drifts, in tiles a second on average, and the least
+/// and most seconds it takes: calm, and never a crawl that will not end.
+const DRIFT_SPEED: f32 = 2.5;
+pub const LEAST_S: f64 = 3.0;
+pub const MOST_S: f64 = 16.0;
+
+/// One drift of the view between two points, soft at both ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Drift {
+    from: Vec2,
+    to: Vec2,
+    start: f64,
+}
+
+impl Drift {
+    pub fn new(from: Vec2, to: Vec2, start: f64) -> Self {
+        Self { from, to, start }
+    }
+
+    pub fn seconds(&self) -> f64 {
+        f64::from(self.from.distance(self.to) / DRIFT_SPEED).clamp(LEAST_S, MOST_S)
+    }
+
+    /// Where the view is at time `now`.
+    pub fn at(&self, now: f64) -> Vec2 {
+        let k = ((now - self.start) / self.seconds()).clamp(0.0, 1.0) as f32;
+        if k >= 1.0 {
+            return self.to;
+        }
+        self.from + (self.to - self.from) * (k * k * (3.0 - 2.0 * k))
+    }
+}
 
 pub struct Diorama {
+    drift: Option<Drift>,
     target: Option<Vec2>,
     chosen_at: f64,
     last: Option<usize>,
@@ -20,6 +51,7 @@ pub struct Diorama {
 impl Diorama {
     pub fn new(seed: u64) -> Self {
         Self {
+            drift: None,
             target: None,
             chosen_at: 0.0,
             last: None,
@@ -27,9 +59,29 @@ impl Diorama {
         }
     }
 
+    /// The middle of the view at `now`, on its way from `here` to the spot
+    /// to look at. `reach` keeps a point where the view can go, inside the
+    /// world's edge.
+    pub fn view(
+        &mut self,
+        now: f64,
+        spots: &[Vec2],
+        here: Vec2,
+        reach: impl Fn(Vec2) -> Vec2,
+    ) -> Vec2 {
+        let before = self.chosen_at;
+        let Some(target) = self.target(now, spots) else {
+            return here;
+        };
+        if self.drift.is_none() || self.chosen_at != before {
+            self.drift = Some(Drift::new(here, reach(target), now));
+        }
+        self.drift.map_or(here, |d| d.at(now))
+    }
+
     /// The spot to look at now. The first spot (the camp) comes first;
     /// after `DWELL_S` a different spot is picked from `spots`.
-    pub fn target(&mut self, now: f64, spots: &[Vec2]) -> Option<Vec2> {
+    fn target(&mut self, now: f64, spots: &[Vec2]) -> Option<Vec2> {
         let due = self.target.is_none() || now - self.chosen_at >= DWELL_S;
         if due && !spots.is_empty() {
             let i = match self.last {

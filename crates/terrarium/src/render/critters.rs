@@ -725,7 +725,7 @@ impl Sprites {
             s.foot.0
         };
         let corner = (at.0 - fx as f32, at.1 - s.foot.1 as f32);
-        let p = to_screen(corner, cam, screen).round();
+        let p = cam.on_pixel(vec2(corner.0, corner.1) / TILE, screen);
         let size = s.size * cam.scale / TILE;
         if p.x > screen.x || p.y > screen.y || p.x + size.x < 0.0 || p.y + size.y < 0.0 {
             return;

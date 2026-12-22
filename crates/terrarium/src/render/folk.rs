@@ -232,9 +232,18 @@ impl Folk {
         }
     }
 
-    /// Draws a villager facing `facing` with feet at screen point `feet`,
-    /// `unit` screen pixels per art pixel. Asleep, they lie on their side.
-    pub fn draw(&self, v: Variant, f: Frame, facing: Facing, feet: Vec2, unit: f32, asleep: bool) {
+    /// Draws a villager facing `facing` with feet at screen point `feet`, a
+    /// real pixel's edge. `unit` is screen units per art pixel, `dpi` real
+    /// pixels per screen unit. Asleep, they lie on their side.
+    pub fn draw(
+        &self,
+        v: Variant,
+        f: Frame,
+        facing: Facing,
+        feet: Vec2,
+        (unit, dpi): (f32, f32),
+        asleep: bool,
+    ) {
         let Some(tex) = &self.texture else {
             return;
         };
@@ -259,58 +268,40 @@ impl Folk {
         let (Some(head), Some(lower)) = (head, lower) else {
             return;
         };
-        // Top-left of the whole sprite, after the hop and sway.
-        let left = feet.x + (f.shift as f32 - WIDTH as f32 * 0.5) * unit;
-        let top = feet.y + (f.lift - HEIGHT) as f32 * unit;
-        let (rotation, pivot) = if asleep {
+        // Top-left of the whole sprite from the feet, after the hop and sway.
+        let left = f.shift - WIDTH / 2;
+        let top = f.lift - HEIGHT;
+        let lying = if asleep {
             (-FRAC_PI_2, Some(feet))
         } else {
             (0.0, None)
         };
-        let blit =
-            |slot: Slot, x: f32, y: f32, rotation: f32, pivot: Option<Vec2>, flip_x: bool| {
-                draw_texture_ex(
-                    tex,
-                    x,
-                    y,
-                    WHITE,
-                    DrawTextureParams {
-                        dest_size: Some(vec2(slot.w as f32 * unit, slot.h as f32 * unit)),
-                        source: Some(Rect::new(
-                            slot.x as f32,
-                            slot.y as f32,
-                            slot.w as f32,
-                            slot.h as f32,
-                        )),
-                        rotation,
-                        pivot,
-                        flip_x,
-                        ..Default::default()
-                    },
-                );
-            };
+        let blit = |slot: Slot, (x, y): (i32, i32), (rotation, pivot), flip_x: bool| {
+            let r = place((x, y, slot.w, slot.h), feet, unit, dpi);
+            draw_texture_ex(
+                tex,
+                r.x,
+                r.y,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(r.size()),
+                    source: Some(Rect::new(
+                        slot.x as f32,
+                        slot.y as f32,
+                        slot.w as f32,
+                        slot.h as f32,
+                    )),
+                    rotation,
+                    pivot,
+                    flip_x,
+                    ..Default::default()
+                },
+            );
+        };
         for layer in layers(view) {
             match layer {
-                Layer::Lower => {
-                    blit(
-                        lower,
-                        left,
-                        top + HEAD_ROWS as f32 * unit,
-                        rotation,
-                        pivot,
-                        flip,
-                    );
-                }
-                Layer::Head => {
-                    blit(
-                        head,
-                        left,
-                        top + pose.breath as f32 * unit,
-                        rotation,
-                        pivot,
-                        flip,
-                    );
-                }
+                Layer::Lower => blit(lower, (left, top + HEAD_ROWS), lying, flip),
+                Layer::Head => blit(head, (left, top + pose.breath), lying, flip),
                 Layer::Prop => {
                     if let Some((p, i)) = f.prop
                         && let (Some(fr), Some(slot)) = (
@@ -320,14 +311,7 @@ impl Folk {
                     {
                         let (x, y) = fr.at;
                         let x = across(x, slot.w, flip);
-                        blit(
-                            slot,
-                            left + x as f32 * unit,
-                            top + y as f32 * unit,
-                            0.0,
-                            None,
-                            flip,
-                        );
+                        blit(slot, (left + x, top + y), (0.0, None), flip);
                     }
                 }
             }
@@ -337,17 +321,24 @@ impl Folk {
         {
             // Bubbles stay upright and readable, even over someone lying
             // down; facing left, the bubble moves to that side.
-            let (x, y) = if asleep {
-                (feet.x + 2.0 * unit, feet.y - 16.0 * unit)
+            let at = if asleep {
+                (2, -16)
             } else {
-                (
-                    left + across(EMOTE_AT.0, slot.w, flip) as f32 * unit,
-                    top + EMOTE_AT.1 as f32 * unit,
-                )
+                (left + across(EMOTE_AT.0, slot.w, flip), top + EMOTE_AT.1)
             };
-            blit(slot, x, y, 0.0, None, false);
+            blit(slot, at, (0.0, None), false);
         }
     }
+}
+
+/// Where a piece of a villager goes on the screen: `x`, `y`, `w`, and `h` in
+/// art pixels from the feet. Every edge lands on a real pixel, and pieces
+/// that touch share one: where two met inside a pixel, the ground behind
+/// showed through between the head and the body.
+fn place((x, y, w, h): (i32, i32, i32, i32), feet: Vec2, unit: f32, dpi: f32) -> Rect {
+    let edge = |x: i32, y: i32| feet + (vec2(x as f32, y as f32) * unit * dpi).round() / dpi;
+    let (a, b) = (edge(x, y), edge(x + w, y + h));
+    Rect::new(a.x, a.y, b.x - a.x, b.y - a.y)
 }
 
 impl Default for Folk {

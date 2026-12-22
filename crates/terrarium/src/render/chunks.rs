@@ -222,12 +222,8 @@ impl ChunkCache {
                 };
                 // Round both edges to whole pixels so neighbors share a seam
                 // exactly and no gaps flicker during pan/zoom.
-                let a = cam
-                    .world_to_screen(vec2(cx as f32 * cs, cy as f32 * cs), screen)
-                    .round();
-                let b = cam
-                    .world_to_screen(vec2((cx + 1) as f32 * cs, (cy + 1) as f32 * cs), screen)
-                    .round();
+                let a = cam.on_pixel(vec2(cx as f32 * cs, cy as f32 * cs), screen);
+                let b = cam.on_pixel(vec2((cx + 1) as f32 * cs, (cy + 1) as f32 * cs), screen);
                 draw_texture_ex(
                     tex,
                     a.x,
@@ -329,8 +325,8 @@ impl MapView {
         if alpha <= 0.0 {
             return;
         }
-        let a = cam.world_to_screen(Vec2::ZERO, screen).round();
-        let b = cam.world_to_screen(self.size, screen).round();
+        let a = cam.on_pixel(Vec2::ZERO, screen);
+        let b = cam.on_pixel(self.size, screen);
         draw_texture_ex(
             tex,
             a.x,

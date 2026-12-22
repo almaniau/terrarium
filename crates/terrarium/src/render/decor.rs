@@ -183,8 +183,8 @@ fn on_screen(p: &Piece, foot: (i32, i32), size: Vec2, cam: &Camera, screen: Vec2
     let t = TILE_PX as f32;
     // Both corners land on whole pixels, so neighbors share an edge.
     let a = p.foot - foot / t;
-    let b = cam.world_to_screen(a + size / t, screen).round();
-    let a = cam.world_to_screen(a, screen).round();
+    let b = cam.on_pixel(a + size / t, screen);
+    let a = cam.on_pixel(a, screen);
     Rect::new(a.x, a.y, b.x - a.x, b.y - a.y)
 }
 
@@ -360,7 +360,7 @@ pub fn draw_shadow(p: &Piece, cam: &Camera, screen: Vec2) {
     let t = TILE_PX as f32;
     if p.item.joins() {
         let [x0, y0, x1, y1] = strip(p.joins);
-        let at = |x: f32, y: f32| cam.world_to_screen(p.foot + vec2(x, y) / t, screen).round();
+        let at = |x: f32, y: f32| cam.on_pixel(p.foot + vec2(x, y) / t, screen);
         let (a, b) = (at(x0, y0), at(x1, y1));
         draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, SHADOW);
         return;

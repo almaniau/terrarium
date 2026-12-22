@@ -45,7 +45,7 @@ impl Piece {
     /// Where the sprite's top-left lands for a foot at world point `at`.
     fn corner(&self, at: Vec2, cam: &Camera, screen: Vec2) -> Vec2 {
         let t = TILE_PX as f32;
-        cam.world_to_screen(at - self.foot / t, screen).round()
+        cam.on_pixel(at - self.foot / t, screen)
     }
 
     /// Draw with the foot at world point `at` (in tiles).

@@ -24,8 +24,10 @@ const FOLLOW_RATE: f32 = 6.0;
 pub struct Camera {
     /// World position (in tiles) at the screen center.
     pub center: Vec2,
-    /// Screen pixels per tile.
+    /// Screen units per tile.
     pub scale: f32,
+    /// Real pixels to a screen unit: 1.5 on a display scaled to 150%.
+    pub dpi: f32,
 }
 
 impl Camera {
@@ -33,7 +35,35 @@ impl Camera {
         Self {
             center,
             scale: scale.clamp(MIN_SCALE, MAX_SCALE),
+            dpi: 1.0,
         }
+    }
+
+    /// This view moved less than a pixel, so that the whole world lands on
+    /// the real pixels of a display with `dpi` of them to a screen unit. A
+    /// slow drift then moves everything at once, a pixel at a time.
+    pub fn snapped(&self, screen: Vec2, dpi: f32) -> Self {
+        let mut c = Self { dpi, ..*self };
+        c.center = (screen * 0.5 - c.pixel(c.origin(screen))) / c.scale;
+        c
+    }
+
+    /// Where the world's corner lands on the screen.
+    fn origin(&self, screen: Vec2) -> Vec2 {
+        screen * 0.5 - self.center * self.scale
+    }
+
+    /// The nearest real pixel edge.
+    pub fn pixel(&self, at: Vec2) -> Vec2 {
+        (at * self.dpi).round() / self.dpi
+    }
+
+    /// The real pixel world point `p` lands on. The point and the view are
+    /// rounded apart, so what stands still keeps its place among its
+    /// neighbors however the view moves.
+    pub fn on_pixel(&self, p: Vec2, screen: Vec2) -> Vec2 {
+        let (at, by) = (p * self.scale * self.dpi, self.origin(screen) * self.dpi);
+        (at.round() + by.round()) / self.dpi
     }
 
     pub fn world_to_screen(&self, p: Vec2, screen: Vec2) -> Vec2 {

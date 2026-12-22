@@ -576,13 +576,14 @@ pub fn wanted_building(
 /// ones a town of `people` wants, in about the order it gets them, each at
 /// the first site it would take. One without a site is left out. They are
 /// left standing in `world`, so the caller can look around among them, and
-/// has to clear them with `clear_sites`.
+/// has to clear them with `clear_sites`. `beds` are those that bigger homes
+/// have on top of what a hut sleeps.
 pub(crate) fn town_sites(
     world: &mut World,
     camp: &Camp,
     buildings: &[Building],
     bought: &[u32],
-    people: u32,
+    (people, beds): (u32, u32),
     cfg: &BuildingConfig,
 ) -> Vec<(BuildingKind, u32)> {
     let mut all = buildings.to_vec();
@@ -598,7 +599,7 @@ pub(crate) fn town_sites(
             wanted.push(kind);
         }
     };
-    let (mut beds, mut farms) = (0, 0);
+    let (mut beds, mut farms) = (beds, 0);
     for p in 1..=people {
         if beds < p {
             beds += cfg.hut.capacity.max(1);

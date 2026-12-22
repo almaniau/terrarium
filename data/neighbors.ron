@@ -10,6 +10,8 @@
     // Births wait and travelers are turned away once the town holds this
     // many villagers.
     town_cap: 16,
+    // Every bed a bigger home adds makes room for one more, up to this many.
+    town_most: 24,
 
     // Friendship with the player, in points. Hearts are whole
     // points_per_heart, up to max_hearts.

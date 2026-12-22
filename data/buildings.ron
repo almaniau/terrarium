@@ -11,6 +11,17 @@
     // Sprigs to move a finished building. `price` above is what one more
     // costs when the player chooses it: the Sprigs pay for the materials.
     move_price: 40,
+    // What can be done to a home, in Sprigs: beds for `beds` people, a hearth,
+    // a garden that brings in `garden_food` a day (by the season, like the
+    // fields), and a coat of paint for the roof or the door.
+    homes: (
+        bigger: 180,
+        beds: 4,
+        hearth: 90,
+        garden: 60,
+        garden_food: 6,
+        paint: 20,
+    ),
     // How often (ticks) the camp considers planning a new building.
     plan_every_ticks: 50,
     // Buildings are placed within this many tiles of the camp...

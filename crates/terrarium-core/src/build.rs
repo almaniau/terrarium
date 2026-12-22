@@ -10,12 +10,29 @@ use serde::{Deserialize, Serialize};
 use crate::ai;
 use crate::camp::{self, Building, BuildingKind};
 use crate::config::SimConfig;
+use crate::homes;
 use crate::neighbors;
 use crate::overseer::{Edit, Source};
 use crate::path::{self, Reach, beside, passable};
 use crate::place::{KINDS, Refusal, Undone, land_allows};
 use crate::sim::SimState;
 use crate::terrain::Terrain;
+
+/// Where a garden lies, seen from its home.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Garden {
+    #[default]
+    None,
+    // A v13 save has `false` or `true` here, which read as the first two.
+    /// Beside the front of the house.
+    SouthEast,
+    SouthWest,
+    /// Beside the house.
+    East,
+    West,
+    /// Across from the door.
+    South,
+}
 
 /// What the player made of one building.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +44,7 @@ pub struct Lot {
     /// the colors of the roof and the door (0 = as built).
     pub big: bool,
     pub hearth: bool,
-    pub garden: bool,
+    pub garden: Garden,
     pub roof: u8,
     pub door: u8,
 }
@@ -65,6 +82,17 @@ impl SimState {
         moving: Option<u32>,
         cfg: &SimConfig,
     ) -> Result<(), Refusal> {
+        self.judge_spot(kind, tile, moving, cfg).map(|_| ())
+    }
+
+    /// `can_build`, giving where the garden of a home being moved would go.
+    fn judge_spot(
+        &mut self,
+        kind: BuildingKind,
+        tile: u32,
+        moving: Option<u32>,
+        cfg: &SimConfig,
+    ) -> Result<Garden, Refusal> {
         if tile as usize >= self.world.len() {
             return Err(Refusal::OffTheMap);
         }
@@ -81,7 +109,21 @@ impl SimState {
         for &t in &stood {
             self.world.set_structure(t as usize, false);
         }
-        let verdict = self.judge_site(kind, tile, moving, cfg);
+        // A garden moves with its home, and needs room there too.
+        let bed = moving.map_or(Vec::new(), |id| self.garden_tiles(id));
+        for &t in &bed {
+            self.world.set_decor(t as usize, None);
+        }
+        let mut verdict = self
+            .judge_site(kind, tile, moving, cfg)
+            .map(|()| Garden::None);
+        if let (Ok(_), Some(id), false) = (&verdict, moving, bed.is_empty()) {
+            let there = self.garden_after_move(id, tile, cfg);
+            verdict = there.ok_or(Refusal::Crowded);
+        }
+        for &t in &bed {
+            self.world.set_decor(t as usize, Some(false));
+        }
         for &t in &stood {
             self.world.set_structure(t as usize, true);
         }
@@ -163,8 +205,9 @@ impl SimState {
         others: &[Building],
         cfg: &SimConfig,
     ) -> bool {
-        let (b, people) = (&cfg.buildings, cfg.neighbors.town_cap);
+        let (b, people) = (&cfg.buildings, self.town_cap(cfg));
         let mut bought = self.estate.bought();
+        let beds = homes::extra_beds(&self.estate, b);
         let (world, camp) = (&mut self.world, &self.camp);
         // As things are now: what is being moved still stands where it was.
         let still = moving.and_then(|id| self.buildings.iter().find(|o| o.id == id));
@@ -177,7 +220,7 @@ impl SimState {
         if let Some(old) = &old {
             stand(world, old, true);
         }
-        let before = camp::town_sites(world, camp, &self.buildings, &bought, people, b);
+        let before = camp::town_sites(world, camp, &self.buildings, &bought, (people, beds), b);
         camp::clear_sites(world, &before);
         if let Some(old) = &old {
             stand(world, old, false);
@@ -193,7 +236,7 @@ impl SimState {
         });
         let foot = camp::footprint(world, kind, tile);
         stand(world, &foot, true);
-        let after = camp::town_sites(world, camp, &with, &bought, people, b);
+        let after = camp::town_sites(world, camp, &with, &bought, (people, beds), b);
         camp::clear_sites(world, &after);
         stand(world, &foot, false);
         let count = |s: &[(BuildingKind, u32)], k| s.iter().filter(|(q, _)| *q == k).count();
@@ -256,22 +299,23 @@ impl SimState {
         if from == tile {
             return Ok(());
         }
-        self.can_build(kind, tile, Some(id), cfg)?;
+        let garden = self.judge_spot(kind, tile, Some(id), cfg)?;
         if !self.overseer.spend(cfg.buildings.move_price) {
             return Err(Refusal::NotEnoughSprigs);
         }
-        self.carry(id, tile, cfg);
+        self.carry(id, tile, garden, cfg);
         self.note(Edit::Shifted { id, tile: from }, cfg);
         Ok(())
     }
 
-    /// Set building `id` down on `tile`.
-    fn carry(&mut self, id: u32, tile: u32, cfg: &SimConfig) {
+    /// Set building `id` down on `tile`, and its garden where `garden` says.
+    fn carry(&mut self, id: u32, tile: u32, garden: Garden, cfg: &SimConfig) {
         self.ensure_runtime(cfg);
         let i = self.buildings.iter().position(|b| b.id == id);
         let i = i.expect("the caller found it");
         let (kind, from) = (self.buildings[i].kind, self.buildings[i].tile);
         let food = self.lift_fields(kind, from);
+        self.lift_garden(id);
         let old = camp::footprint(&self.world, kind, from);
         self.buildings[i].tile = tile;
         let new = camp::footprint(&self.world, kind, tile);
@@ -288,6 +332,7 @@ impl SimState {
         if let Some(food) = food {
             self.lay_fields(tile, food, cfg);
         }
+        self.lay_garden(id, garden);
 
         let w = self.world.width();
         for v in &mut self.villagers {
@@ -383,10 +428,11 @@ impl SimState {
         cfg: &SimConfig,
     ) -> Option<Result<Undone, Refusal>> {
         let kind = self.buildings.iter().find(|b| b.id == id)?.kind;
-        if let Err(why) = self.can_build(kind, tile, Some(id), cfg) {
-            return Some(Err(why));
-        }
-        self.carry(id, tile, cfg);
+        let garden = match self.judge_spot(kind, tile, Some(id), cfg) {
+            Ok(garden) => garden,
+            Err(why) => return Some(Err(why)),
+        };
+        self.carry(id, tile, garden, cfg);
         let back = cfg.buildings.move_price;
         self.overseer.grant(back, &cfg.economy);
         Some(Ok(Undone::Shifted { kind, back }))

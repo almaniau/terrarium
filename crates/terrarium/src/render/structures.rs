@@ -3,6 +3,8 @@
 //! standing on their footprints; the campfire burns and huts' chimneys
 //! smoke as Aseprite animations, played by `art::anim::frame_at`.
 
+use std::collections::HashMap;
+
 use macroquad::prelude::*;
 use terrarium_core::World;
 use terrarium_core::camp::{self, BuildingKind};
@@ -11,8 +13,9 @@ use terrarium_core::villager::Good;
 
 use crate::art::anim;
 use crate::art::assets::{self, Animation};
-use crate::art::buildings::{self, HUT_CHIMNEY, PILE_LEVELS};
+use crate::art::buildings::{self, PILE_LEVELS};
 use crate::art::canvas::Canvas;
+use crate::art::homes::{self, Home};
 use crate::camera::Camera;
 use crate::render::paint::TILE_PX;
 
@@ -85,8 +88,10 @@ pub struct StructureSprites {
     /// Chimney smoke, if it is drawn, and how long each frame shows.
     smoke: Vec<Piece>,
     smoke_ms: Vec<u32>,
-    /// The texel a finished hut stands on, for its chimney.
-    hut_foot: (i32, i32),
+    /// Finished homes, each look once it is seen, and from the foot of each
+    /// to the top of its chimney, in texels.
+    homes: HashMap<Home, (Piece, (i32, i32))>,
+    garden: Option<Piece>,
     /// Per good (in `GOODS` order): levels 1 to `PILE_LEVELS`.
     piles: Vec<Vec<Piece>>,
 }
@@ -111,9 +116,9 @@ impl StructureSprites {
                 (Piece::new(&a.canvas, a.foot), Piece::new(&b.canvas, b.foot))
             })
             .collect();
-        self.hut_foot = assets::embedded()
-            .building(BuildingKind::Hut, season, true)
-            .foot;
+        self.homes.clear();
+        let garden = homes::garden(season);
+        self.garden = Some(Piece::new(&garden, (garden.w / 2, garden.h - 1)));
         let bottom = |c: &Canvas| (c.w / 2, c.h - 1);
         let pieces = |a: &Animation| -> Vec<Piece> {
             a.frames.iter().map(|c| Piece::new(c, a.foot)).collect()
@@ -137,6 +142,32 @@ impl StructureSprites {
             })
             .collect();
         self.season = Some(season);
+    }
+
+    /// Bake the look of a home, once a season.
+    pub fn prepare_home(&mut self, home: Home) {
+        let Some(season) = self.season else {
+            return;
+        };
+        self.homes.entry(home).or_insert_with(|| {
+            let a = homes::look(home, season);
+            let up = (a.chimney.0 - a.foot.0, a.chimney.1 - a.foot.1);
+            (Piece::new(&a.canvas, a.foot), up)
+        });
+    }
+
+    /// A finished home standing with its foot at `at`.
+    pub fn draw_home(&self, home: Home, at: Vec2, tint: Color, cam: &Camera, screen: Vec2) {
+        if let Some((p, _)) = self.homes.get(&home) {
+            p.tinted(at, tint, cam, screen);
+        }
+    }
+
+    /// The garden on the two tiles from `west` eastward.
+    pub fn draw_garden(&self, west: u32, w: u32, tint: Color, cam: &Camera, screen: Vec2) {
+        if let Some(p) = &self.garden {
+            p.tinted(garden_foot(west, w), tint, cam, screen);
+        }
     }
 
     /// `kind` (finished, or a site with its frame up) standing with its
@@ -199,23 +230,30 @@ impl StructureSprites {
         }
     }
 
-    /// Smoke rising from the chimney of the finished hut whose foot is at
-    /// `at`, `t` seconds into its loop.
-    pub fn draw_smoke(&self, at: Vec2, t: f64, cam: &Camera, screen: Vec2) {
+    /// Smoke rising from the chimney of a home whose foot is at `at`, `t`
+    /// seconds into its loop.
+    pub fn draw_smoke(&self, home: Home, at: Vec2, t: f64, cam: &Camera, screen: Vec2) {
         let f = anim::frame_at(&self.smoke_ms, t);
-        if let Some(p) = self.smoke.get(f) {
-            p.draw(smoke_foot(at, self.hut_foot), cam, screen);
+        if let (Some(p), Some((_, up))) = (self.smoke.get(f), self.homes.get(&home)) {
+            p.draw(smoke_foot(at, *up), cam, screen);
         }
     }
 }
 
-/// Where smoke stands (its foot, in tiles) over the chimney of a hut whose
-/// foot is at `at` and whose sprite stands on texel `hut_foot`: just above
-/// the chimney's top.
-pub fn smoke_foot(at: Vec2, hut_foot: (i32, i32)) -> Vec2 {
-    let (cx, cy) = HUT_CHIMNEY;
-    let t = TILE_PX as f32;
-    at + vec2((cx - hut_foot.0) as f32, (cy - 1 - hut_foot.1) as f32) / t
+/// How far a garden's fence stands in front of its tiles, in texels: taller
+/// than a tile, it would cover the front of the house.
+pub const FENCE: i32 = 4;
+
+/// Where a garden on the two tiles from `west` eastward meets the ground.
+pub fn garden_foot(west: u32, w: u32) -> Vec2 {
+    let front = FENCE as f32 / TILE_PX as f32;
+    vec2((west % w) as f32 + 1.0, (west / w) as f32 + 1.0 + front)
+}
+
+/// Where smoke stands (its foot, in tiles) over a home whose foot is at `at`
+/// and whose chimney's top is `up` texels from there: just above it.
+pub fn smoke_foot(at: Vec2, up: (i32, i32)) -> Vec2 {
+    at + vec2(up.0 as f32, (up.1 - 1) as f32) / TILE_PX as f32
 }
 
 /// Where the food, wood, and stone piles stand (their feet, in tiles) for
@@ -317,7 +355,7 @@ mod tests {
                 assert_eq!(at(x, y + dy), 255, "{season:?}: the chimney below its top");
             }
         }
-        let f = smoke_foot(vec2(10.0, 20.0), (17, 42));
+        let f = smoke_foot(vec2(10.0, 20.0), (7, -42));
         let t = TILE_PX as f32;
         let want = vec2(10.0 + 7.0 / t, 20.0 - 43.0 / t);
         assert!((f - want).length() < 1e-5, "{f:?}, not {want:?}");

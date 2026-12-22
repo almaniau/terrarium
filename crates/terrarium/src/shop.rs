@@ -473,6 +473,7 @@ fn undo(sim: &mut SimState, cfg: &SimConfig) -> Option<String> {
         Undone::Placed { back, .. }
         | Undone::Built { back, .. }
         | Undone::Shifted { back, .. }
+        | Undone::Improved { back }
         | Undone::Land { back } => returned(back, cfg),
         Undone::Removed { cost, .. } if cost > 0 => Some(format!("-{cost} {}", cfg.economy.name)),
         Undone::Moved { .. } | Undone::Removed { .. } => None,

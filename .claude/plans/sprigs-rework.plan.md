@@ -235,3 +235,11 @@ towns with it and towns without it are simulated and compared:
 2. Needs slow the town down but never harm anyone.
 3. The town may grow from 16 to 24 villagers.
 4. Granting a wish no longer pays the price back.
+
+## S2 as built
+
+- Every bed a bigger home adds makes room for one more villager: 16 with none, 24 with four or more.
+- A garden is a fenced plot of two tiles by the front of its home. It is dug only where it blocks no way and no site the town still needs, so now and then a home has no room for one.
+- A garden brings in 6 food a day at 100% season (3 was within luck).
+- A clicked home has no panel: tokens stand beside it, and pointing at a bed names who sleeps there.
+- Save format 14: which side a garden is on, in the byte that said whether there is one.

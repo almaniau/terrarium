@@ -155,6 +155,9 @@ pub fn crop_growth(season: Season, watered: bool, c: &CropConfig) -> u8 {
 /// one step.
 pub(crate) fn new_day(s: &mut SimState, cfg: &SimConfig, season: Season) {
     grow_crops(s, cfg, season);
+    let homes = &cfg.buildings.homes;
+    let pct = cfg.buildings.crops.season_pct[season as usize];
+    s.pick_gardens(u32::from(homes.garden_food) * pct / 100);
     let target = evaluate_tier(s.villagers.len() as u32, &s.buildings, &cfg.settlement);
     if target > s.settlement.tier
         && let Some(next) = s.settlement.tier.next()

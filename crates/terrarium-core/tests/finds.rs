@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use terrarium_core::camp;
 use terrarium_core::finds::{FindKind, KINDS, Land, Worth, land_at};
 use terrarium_core::overseer::Source;
 use terrarium_core::player::{Command, PowerKind};
@@ -291,9 +292,17 @@ fn planting_needs_the_sprigs() {
     let (cfg, mut s) = today(42);
     dig_out(&mut s, &cfg);
     // Spend down to less than a planting costs.
-    let cost = cfg.powers.cost(PowerKind::Cache);
-    while s.overseer.sprigs() >= cost {
-        s.command(Command::DropCache);
+    let cost = cfg.powers.cost(PowerKind::Terraform);
+    let far = |t: &u32| {
+        let i = *t as usize;
+        s.world.is_known(i)
+            && s.world.terrain_at(i) == Terrain::Grass
+            && camp::chebyshev(s.world.width(), *t, s.camp.tile) > 15
+    };
+    let tile = (0..s.world.len() as u32).find(far).unwrap();
+    for i in 0..s.overseer.sprigs() / cost - 1 {
+        let raise = i % 2 == 0;
+        s.command(Command::Terraform { tile, raise });
         s.step(&cfg);
     }
     let had = s.overseer.sprigs();
@@ -350,7 +359,11 @@ fn a_v11_save_keeps_everything_and_gets_its_first_finds() {
     assert_eq!(s.finds.items().len(), 8);
     assert!(s.finds.treasure().is_some());
     let bytes = save::encode(&s, 7).unwrap();
-    assert_eq!(bytes[4..8], 12u32.to_le_bytes(), "saved in the new format");
+    assert_eq!(
+        bytes[4..8],
+        save::FORMAT_VERSION.to_le_bytes(),
+        "saved in the new format"
+    );
 }
 
 // ---------------------------------------------------------------- the economy

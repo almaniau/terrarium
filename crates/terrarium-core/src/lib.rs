@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod away;
+pub mod build;
 pub mod camp;
 pub mod catalog;
 pub mod chronicle;

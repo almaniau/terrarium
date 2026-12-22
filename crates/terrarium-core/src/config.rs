@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai::Action;
 pub use crate::neighbors::NeighborsConfig;
-use crate::player::{POWERS, PowerKind};
+use crate::player::{PowerKind, TOOLS};
 use crate::terrain::{Resource, Terrain};
 use crate::time::TimeConfig;
 use crate::villager::{NeedKind, Trait};
@@ -168,6 +168,8 @@ pub struct BuildingCost {
     pub work_ticks: u32,
     /// Residents (huts only; 0 elsewhere).
     pub capacity: u32,
+    /// Sprigs, when the player chooses it.
+    pub price: u32,
 }
 
 /// How farm fields grow (M4b).
@@ -191,6 +193,8 @@ pub struct BuildingConfig {
     pub farm: BuildingCost,
     pub storehouse: BuildingCost,
     pub well: BuildingCost,
+    /// Sprigs it costs to move a finished building.
+    pub move_price: u32,
     pub plan_every_ticks: u32,
     pub max_radius: u32,
     /// How far out it builds instead when the player's things are in the way.
@@ -365,20 +369,6 @@ pub struct ForestPowerConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct CacheConfig {
-    pub food: u32,
-    pub wood: u32,
-    pub stone: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct BlessConfig {
-    pub radius: u32,
-    pub duration_days: u32,
-    pub regrow_pct: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct TravelerConfig {
     pub min_dist: u32,
     pub max_dist: u32,
@@ -389,8 +379,6 @@ pub struct PowersConfig {
     pub powers: Vec<PowerDef>,
     pub terraform: TerraformConfig,
     pub forest: ForestPowerConfig,
-    pub cache: CacheConfig,
-    pub bless: BlessConfig,
     pub traveler: TravelerConfig,
 }
 
@@ -399,7 +387,7 @@ impl PowersConfig {
         self.powers
             .iter()
             .find(|d| d.kind == kind)
-            .expect("validated: every power has a definition")
+            .expect("validated: every power still in use has a definition")
     }
 
     /// Sprigs the power costs.
@@ -413,9 +401,12 @@ impl PowersConfig {
 
     fn validate(&self) -> Result<(), ConfigError> {
         let f = "powers.ron";
-        for k in POWERS {
+        for k in TOOLS {
             if self.powers.iter().filter(|d| d.kind == k).count() != 1 {
-                return Err(invalid(f, "every power needs exactly one entry"));
+                return Err(invalid(
+                    f,
+                    "every power still in use needs exactly one entry",
+                ));
             }
         }
         if self.terraform.radius == 0 || self.terraform.step == 0 || self.forest.radius == 0 {
@@ -423,9 +414,6 @@ impl PowersConfig {
                 f,
                 "terraform and forest radius and step must be > 0",
             ));
-        }
-        if self.bless.radius == 0 || self.bless.duration_days == 0 {
-            return Err(invalid(f, "bless radius and duration must be > 0"));
         }
         if self.traveler.min_dist == 0 || self.traveler.max_dist < self.traveler.min_dist {
             return Err(invalid(f, "traveler needs 0 < min_dist <= max_dist"));

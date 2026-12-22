@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::{PowersConfig, SimConfig};
+use crate::overseer::LandBefore;
 use crate::path::{Pathfinder, passable};
 use crate::rng::SplitMix64;
 use crate::terrain::{Resource, Terrain};
@@ -24,7 +25,10 @@ pub enum PowerKind {
     Traveler,
 }
 
-/// Every power, in toolbar order.
+/// The powers still in use.
+pub const TOOLS: [PowerKind; 3] = [PowerKind::Terraform, PowerKind::Forest, PowerKind::Traveler];
+
+/// Every power there ever was, in the order saves count them.
 pub const POWERS: [PowerKind; 5] = [
     PowerKind::Terraform,
     PowerKind::Forest,
@@ -60,11 +64,11 @@ pub enum Command {
     Terraform { tile: u32, raise: bool },
     /// Turn bare grass around `tile` into forest.
     PlantForest { tile: u32 },
-    /// Food, wood, and stone appear at the camp.
+    /// Retired: only old saves may still hold one.
     DropCache,
     /// A new villager arrives on the coast.
     SendTraveler,
-    /// Berries near the camp regrow faster for a while.
+    /// Retired: only old saves may still hold one.
     BlessHarvest,
 }
 
@@ -99,6 +103,8 @@ pub enum Rejection {
     TownFull,
     /// Nobody has seen that land yet.
     Unseen,
+    /// The power is gone; an old save still asked for it.
+    Retired,
 }
 
 impl Rejection {
@@ -109,6 +115,7 @@ impl Rejection {
             Rejection::OutOfBounds => "That is beyond the edge of the world",
             Rejection::NothingToChange => "Nothing there would change",
             Rejection::NoReachableCoast => "No shore the camp can reach",
+            Rejection::Retired => "Nobody does that any more",
             Rejection::Unseen => "Nobody has seen that land yet",
             Rejection::TownFull => "The town is full: every home has its neighbor",
         }
@@ -123,7 +130,7 @@ pub struct Outcome {
     pub result: Result<(), Rejection>,
 }
 
-/// A lasting power, e.g. a blessing on the harvest.
+/// A lasting power: a blessing on the harvest, in an old save. It runs out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Effect {
     pub kind: PowerKind,
@@ -240,10 +247,6 @@ impl PlayerState {
         }
     }
 
-    pub(crate) fn add_effect(&mut self, e: Effect) {
-        self.effects.push(e);
-    }
-
     /// Drop effects that ended before `tick`.
     pub(crate) fn expire(&mut self, tick: u64) {
         self.effects.retain(|e| e.until_tick >= tick);
@@ -325,17 +328,17 @@ fn reclassify(world: &mut World, idx: usize, cfg: &SimConfig) {
 }
 
 /// Raise or lower land around `center`. `protected` (sorted) tiles keep their
-/// height. Returns how many tiles changed height.
+/// height. Returns what the changed tiles were like before.
 pub(crate) fn terraform(
     world: &mut World,
     center: u32,
     raise: bool,
     protected: &[u32],
     cfg: &SimConfig,
-) -> u32 {
+) -> Vec<LandBefore> {
     let tc = &cfg.powers.terraform;
     let r2 = tc.radius * tc.radius;
-    let mut changed = 0;
+    let mut changed = Vec::new();
     for (t, d2) in brush(world, center, tc.radius) {
         if protected.binary_search(&t).is_ok() || !world.is_known(t as usize) {
             continue;
@@ -349,22 +352,23 @@ pub(crate) fn terraform(
             e.saturating_sub(delta)
         };
         if ne != e {
+            changed.push(world.land_at(i));
             world.set_elevation(i, ne);
             reclassify(world, i, cfg);
-            changed += 1;
         }
     }
     changed
 }
 
-/// Plant forest on bare grass around `center`. Returns tiles planted.
+/// Plant forest on bare grass around `center`. Returns what the planted tiles
+/// were like before.
 pub(crate) fn plant_forest(
     world: &mut World,
     center: u32,
     protected: &[u32],
     cfg: &SimConfig,
-) -> u32 {
-    let mut planted = 0;
+) -> Vec<LandBefore> {
+    let mut planted = Vec::new();
     for (t, _) in brush(world, center, cfg.powers.forest.radius) {
         let i = t as usize;
         if world.terrain_at(i) == Terrain::Grass
@@ -372,8 +376,8 @@ pub(crate) fn plant_forest(
             && protected.binary_search(&t).is_err()
             && world.is_known(i)
         {
+            planted.push(world.land_at(i));
             world.plant_forest(i, cfg.worldgen.forest_wood);
-            planted += 1;
         }
     }
     planted
@@ -469,7 +473,7 @@ mod tests {
         w.set_terrain(center as usize, classify(sea, 128, &c.worldgen));
         assert!(!w.terrain_at(center as usize).is_water());
 
-        assert!(terraform(&mut w, center, false, &[], &c) > 0);
+        assert!(!terraform(&mut w, center, false, &[], &c).is_empty());
         assert!(w.terrain_at(center as usize).is_water());
         terraform(&mut w, center, true, &[], &c);
         assert!(!w.terrain_at(center as usize).is_water());

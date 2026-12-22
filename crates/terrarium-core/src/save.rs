@@ -34,7 +34,9 @@
 //! place) and takes influence out of the player block, whose old shape is
 //! frozen in `v10`; older saves turn influence into Sprigs one for one. v12
 //! (earning by hand) appends the day's finds, its treasure, and what is
-//! planted; older saves get their first finds when the world next moves.
+//! planted; older saves get their first finds when the world next moves. v13
+//! (Sprigs S1) appends the buildings the player had a hand in; nothing before
+//! it changed shape.
 
 use std::fs;
 use std::io::{self, Write};
@@ -42,6 +44,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::build::Estate;
 use crate::config::SimConfig;
 use crate::finds::Finds;
 use crate::overseer::Overseer;
@@ -61,7 +64,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 13;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -75,6 +78,7 @@ struct SaveRef<'a> {
     next_trip: u64,
     overseer: &'a Overseer,
     finds: &'a Finds,
+    estate: &'a Estate,
 }
 
 #[derive(Deserialize)]
@@ -169,6 +173,12 @@ struct SaveV12 {
     finds: Finds,
 }
 
+#[derive(Deserialize)]
+struct SaveV13 {
+    before: SaveV12,
+    estate: Estate,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -206,6 +216,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         next_trip: sim.next_trip,
         overseer: &sim.overseer,
         finds: &sim.finds,
+        estate: &sim.estate,
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -357,19 +368,12 @@ fn decode_body(
                 saved_at_unix: s.saved_at_unix,
             }
         }
-        12 => {
-            let s: SaveV12 = postcard::from_bytes(body)?;
-            let mut sim = s.sim;
-            sim.player = s.player;
-            sim.overseer = s.overseer;
-            sim.finds = s.finds;
-            sim.world.restore_woods_cut(&s.woods_cut);
-            sim.world.restore_regions(s.origin, &s.known);
-            sim.next_trip = s.next_trip;
-            Loaded {
-                sim,
-                saved_at_unix: s.saved_at_unix,
-            }
+        12 => postcard::from_bytes::<SaveV12>(body)?.into_loaded(),
+        13 => {
+            let s: SaveV13 = postcard::from_bytes(body)?;
+            let mut loaded = s.before.into_loaded();
+            loaded.sim.estate = s.estate;
+            loaded
         }
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
         v => return Err(SaveError::Unsupported(v)),
@@ -382,7 +386,25 @@ fn decode_body(
         loaded.sim.move_into_grid(cfg)?;
     }
     loaded.sim.settle_placed(cfg);
+    let sim = &mut loaded.sim;
+    sim.estate.settle(&sim.buildings);
     Ok(loaded)
+}
+
+impl SaveV12 {
+    fn into_loaded(self) -> Loaded {
+        let mut sim = self.sim;
+        sim.player = self.player;
+        sim.overseer = self.overseer;
+        sim.finds = self.finds;
+        sim.world.restore_woods_cut(&self.woods_cut);
+        sim.world.restore_regions(self.origin, &self.known);
+        sim.next_trip = self.next_trip;
+        Loaded {
+            sim,
+            saved_at_unix: self.saved_at_unix,
+        }
+    }
 }
 
 /// v1 had terrain only. Fill resource amounts and wood from today's worldgen

@@ -45,30 +45,32 @@ fn far_grass(s: &SimState, min_dist: u32) -> u32 {
 fn commands_cost_sprigs_and_report_outcomes() {
     let (cfg, mut s) = new_sim(42);
     let before = s.overseer.sprigs();
-    let food = s.camp.food;
-    let serial = s.command(Command::DropCache);
+    let tile = far_grass(&s, 12);
+    let serial = s.command(Command::PlantForest { tile });
     s.step(&cfg);
 
     let outcomes = s.take_outcomes();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].serial, serial);
-    assert_eq!(outcomes[0].power, PowerKind::Cache);
+    assert_eq!(outcomes[0].power, PowerKind::Forest);
     assert_eq!(outcomes[0].result, Ok(()));
     assert!(s.take_outcomes().is_empty(), "outcomes are drained");
 
-    let cost = cfg.powers.cost(PowerKind::Cache);
+    let cost = cfg.powers.cost(PowerKind::Forest);
     assert_eq!(s.overseer.sprigs(), before - cost);
-    assert_eq!(s.camp.food, food + cfg.powers.cache.food);
+    assert_eq!(s.world.terrain_at(tile as usize), Terrain::Forest);
 }
 
 #[test]
 fn unaffordable_command_is_rejected_and_free() {
     let (cfg, mut s) = new_sim(42);
-    let cost = cfg.powers.cost(PowerKind::Cache);
+    let cost = cfg.powers.cost(PowerKind::Terraform);
     let affordable = s.overseer.sprigs() / cost;
-    let food = s.camp.food;
-    for _ in 0..=affordable {
-        s.command(Command::DropCache);
+    let tile = far_grass(&s, 12);
+    let height = s.world.elevation_at(tile as usize);
+    for i in 0..=affordable {
+        let raise = i % 2 == 0;
+        s.command(Command::Terraform { tile, raise });
     }
     s.step(&cfg);
     let outcomes = s.take_outcomes();
@@ -82,7 +84,8 @@ fn unaffordable_command_is_rejected_and_free() {
         outcomes[affordable as usize].result,
         Err(Rejection::NotEnoughSprigs)
     );
-    assert_eq!(s.camp.food, food + affordable * cfg.powers.cache.food);
+    let step = i64::from(s.world.elevation_at(tile as usize)) - i64::from(height);
+    assert_eq!(step != 0, affordable % 2 == 1, "the last one did nothing");
 }
 
 #[test]
@@ -125,10 +128,6 @@ fn same_commands_give_same_hash_and_different_ones_diverge() {
         run(Some(Command::SendTraveler))
     );
     assert_ne!(run(Some(Command::SendTraveler)), run(None));
-    assert_ne!(
-        run(Some(Command::DropCache)),
-        run(Some(Command::BlessHarvest))
-    );
 }
 
 // ---------------------------------------------------------------- terraform
@@ -280,69 +279,40 @@ fn traveler_arrives_on_land_reachable_from_camp() {
     assert!(pf.find(&s.world, s.camp.tile, v.tile, 200_000).is_some());
 }
 
-// ---------------------------------------------------------------- bless
+// ---------------------------------------------------------------- saves
 
-fn berries_within(s: &SimState, center: u32, r: u32, inside: bool) -> u64 {
-    let w = s.world.width();
-    (0..s.world.len() as u32)
-        .filter(|&t| s.world.resource_at(t as usize) == Resource::Berries)
-        .filter(|&t| (chebyshev(w, t, center) <= r) == inside)
-        .map(|t| u64::from(s.world.amount_at(t as usize)))
-        .sum()
-}
-
+/// The harvest was blessed in an old save: it lasts as long as it was paid
+/// for, near the camp only, and then it is over.
 #[test]
-fn bless_speeds_regrowth_near_camp_only_and_expires() {
-    let bare = || {
-        let (cfg, mut s) = new_sim(42);
+fn a_blessing_in_an_old_save_runs_out() {
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+    let mut s = save::decode_unmoved(V3_FIXTURE, &cfg).unwrap().sim;
+    let mut plain = s.clone();
+    plain.player = terrarium_core::player::PlayerState::new();
+    let grown = |s: &mut SimState| {
         s.villagers.clear();
         for i in 0..s.world.len() {
             while s.world.resource_at(i) == Resource::Berries && s.world.amount_at(i) > 0 {
                 s.world.take_resource(i);
             }
         }
-        (cfg, s)
+        steps(s, &cfg, 6_000);
+        let bush = |&i: &usize| s.world.resource_at(i) == Resource::Berries;
+        let all = (0..s.world.len()).filter(bush);
+        all.map(|i| u32::from(s.world.amount_at(i))).sum::<u32>()
     };
-    let (cfg, mut plain) = bare();
-    let (_, mut blessed) = bare();
-    blessed.overseer.grant(1_000, &cfg.economy);
-    blessed.command(Command::BlessHarvest);
-
-    let day = u64::from(cfg.time.ticks_per_day);
-    steps(&mut plain, &cfg, day);
-    steps(&mut blessed, &cfg, day);
-    assert_eq!(blessed.take_outcomes()[0].result, Ok(()));
-
-    let (c, r) = (plain.camp.tile, cfg.powers.bless.radius);
-    assert!(
-        berries_within(&blessed, c, r, true) > berries_within(&plain, c, r, true),
-        "blessing did not speed regrowth"
-    );
-    assert_eq!(
-        berries_within(&blessed, c, r, false),
-        berries_within(&plain, c, r, false),
-        "blessing leaked outside its radius"
-    );
-    assert!(!blessed.player.effects().is_empty());
-    steps(
-        &mut blessed,
-        &cfg,
-        u64::from(cfg.powers.bless.duration_days) * day,
-    );
-    assert!(
-        blessed.player.effects().is_empty(),
-        "blessing never expired"
-    );
+    assert!(grown(&mut s) > grown(&mut plain));
+    steps(&mut s, &cfg, 3 * u64::from(cfg.time.ticks_per_day));
+    assert!(s.player.effects().is_empty());
 }
-
-// ---------------------------------------------------------------- saves
 
 #[test]
 fn queued_command_survives_save_and_load() {
     let (cfg, mut a) = new_sim(42);
     a.overseer.grant(1_000, &cfg.economy);
     a.command(Command::SendTraveler);
-    a.command(Command::BlessHarvest);
+    let tile = far_grass(&a, 12);
+    a.command(Command::PlantForest { tile });
     let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg)
         .unwrap()
         .sim;
@@ -398,10 +368,9 @@ fn v3_save_keeps_player_state_exactly() {
         s.player.pending().collect::<Vec<_>>(),
         vec![Command::DropCache]
     );
-    let food = s.camp.food;
     s.step(&cfg);
     let out = s.take_outcomes();
     assert_eq!(out.len(), 1);
-    assert_eq!(out[0].result, Ok(()));
-    assert!(s.camp.food >= food + cfg.powers.cache.food - 1);
+    assert_eq!(out[0].result, Err(Rejection::Retired));
+    assert_eq!(s.overseer.sprigs(), 36, "and costs nothing");
 }

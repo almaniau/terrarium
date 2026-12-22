@@ -137,17 +137,27 @@ fn wrong_spots_are_refused_for_their_reason() {
     };
     let water = find(&s, &|s, i| s.world.terrain_at(i).is_water());
     let trees = find(&s, &|s, i| s.world.terrain_at(i) == Terrain::Forest);
-    let unseen = all.clone().find(|&t| !s.world.is_known(t as usize)).unwrap();
+    let unseen = all
+        .clone()
+        .find(|&t| !s.world.is_known(t as usize))
+        .unwrap();
     let far = s.world.len() as u32 + 5;
     let well = BuildingKind::Well;
     let fire = s.camp.tile;
+    let open = |&t: &u32| {
+        let i = t as usize;
+        matches!(s.world.terrain_at(i), Terrain::Grass | Terrain::Sand)
+            && s.world.object_at(i).is_none()
+    };
+    let beside = camp::neighbors8(&s.world, fire).into_iter().find(open);
+    let beside = beside.unwrap();
     for (tile, why) in [
         (water, Refusal::Water),
         (trees, Refusal::Wild),
         (unseen, Refusal::Unseen),
         (far, Refusal::OffTheMap),
         (fire, Refusal::Taken),
-        (fire + 1, Refusal::Taken),
+        (beside, Refusal::Taken),
     ] {
         assert_eq!(s.can_build(well, tile, None, &cfg), Err(why), "{tile}");
         assert_eq!(s.build(well, tile, &cfg), Err(why));
@@ -177,8 +187,17 @@ fn a_bought_farm_is_one_more_than_the_town_builds_by_itself() {
         s.villagers.push(v);
     }
     everyone_housed(&mut s);
-    let wanted = camp::wanted_building(&s.buildings, &s.estate.bought(), &s.villagers, &cfg.buildings);
-    assert_eq!(wanted, Some(BuildingKind::Farm), "its own farms still to come");
+    let wanted = camp::wanted_building(
+        &s.buildings,
+        &s.estate.bought(),
+        &s.villagers,
+        &cfg.buildings,
+    );
+    assert_eq!(
+        wanted,
+        Some(BuildingKind::Farm),
+        "its own farms still to come"
+    );
 }
 
 #[test]
@@ -266,7 +285,10 @@ fn moving_a_home_takes_its_people_along() {
     for seed in SEEDS {
         let (cfg, mut s, id) = standing(BuildingKind::Hut, seed);
         for _ in 0..100_000 {
-            let lived_in = s.buildings.iter().any(|b| b.id == id && !b.residents.is_empty());
+            let lived_in = s
+                .buildings
+                .iter()
+                .any(|b| b.id == id && !b.residents.is_empty());
             if lived_in && s.villagers.iter().any(|v| v.home == Some(id) && v.sleeping) {
                 break;
             }
@@ -275,7 +297,13 @@ fn moving_a_home_takes_its_people_along() {
         let from = kind_and_tile(&s, id).1;
         let to = new_spot(&mut s, id, &cfg);
         let had = s.overseer.sprigs();
-        let residents = s.buildings.iter().find(|b| b.id == id).unwrap().residents.clone();
+        let residents = s
+            .buildings
+            .iter()
+            .find(|b| b.id == id)
+            .unwrap()
+            .residents
+            .clone();
         s.move_building(id, to, &cfg).unwrap();
         assert_eq!(s.overseer.sprigs(), had - cfg.buildings.move_price);
         assert_eq!(kind_and_tile(&s, id).1, to);
@@ -284,7 +312,10 @@ fn moving_a_home_takes_its_people_along() {
         for t in camp::footprint(&s.world, BuildingKind::Hut, from) {
             if !camp::covers(&s.world, BuildingKind::Hut, to, t) {
                 assert!(s.world.object_at(t as usize).is_none());
-                assert!(s.villagers.iter().all(|v| v.tile != t), "seed {seed}: left behind");
+                assert!(
+                    s.villagers.iter().all(|v| v.tile != t),
+                    "seed {seed}: left behind"
+                );
             }
         }
         for t in camp::footprint(&s.world, BuildingKind::Hut, to) {
@@ -356,7 +387,14 @@ fn a_site_does_not_move_and_staying_put_is_free() {
 /// Everything about the land that shaping it can change.
 fn land(s: &SimState) -> Vec<(u8, Terrain, u8, u8)> {
     let w = &s.world;
-    let of = |i| (w.elevation_at(i), w.terrain_at(i), w.amount_at(i), w.wood_at(i));
+    let of = |i| {
+        (
+            w.elevation_at(i),
+            w.terrain_at(i),
+            w.amount_at(i),
+            w.wood_at(i),
+        )
+    };
     (0..w.len()).map(of).collect()
 }
 
@@ -368,7 +406,9 @@ fn far_grass(s: &SimState) -> u32 {
         .find(|&t| {
             s.world.is_known(t as usize)
                 && s.world.terrain_at(t as usize) == Terrain::Grass
-                && s.villagers.iter().all(|v| camp::chebyshev(s.world.width(), v.tile, t) > 8)
+                && s.villagers
+                    .iter()
+                    .all(|v| camp::chebyshev(s.world.width(), v.tile, t) > 8)
         })
         .unwrap()
 }
@@ -419,7 +459,10 @@ fn undoing_land_leaves_what_was_built_on_it_since() {
     let mut at = tile;
     // A stroke whose brush reaches the site but not the people on it.
     for t in camp::neighbors8(&s.world, tile) {
-        s.command(Command::Terraform { tile: t, raise: true });
+        s.command(Command::Terraform {
+            tile: t,
+            raise: true,
+        });
         s.step(&cfg);
         if s.overseer.journal.len() == 1 {
             at = t;
@@ -463,12 +506,19 @@ fn a_v12_save_keeps_everything() {
     // Printed by examples/write_fixture.rs when the fixture was made.
     assert_eq!(loaded.saved_at_unix, 1_796_130_000);
     assert_eq!(s.overseer.sprigs(), 331);
-    assert_eq!((s.tick, s.villagers.len(), s.buildings.len()), (9_500, 9, 5));
+    assert_eq!(
+        (s.tick, s.villagers.len(), s.buildings.len()),
+        (9_500, 9, 5)
+    );
     assert_eq!(s.world.hash(), 0xB06C_7335_E40D_0423);
     assert_eq!(s.finds.items().len(), 8);
     assert!(s.estate.lots.is_empty());
     s.step(&cfg);
-    assert_eq!(s.overseer.sprigs(), 331, "the gift still queued is not paid for");
+    assert_eq!(
+        s.overseer.sprigs(),
+        331,
+        "the gift still queued is not paid for"
+    );
     let bytes = save::encode(&s, 7).unwrap();
     assert_eq!(bytes[4..8], 13u32.to_le_bytes(), "saved in the new format");
 }

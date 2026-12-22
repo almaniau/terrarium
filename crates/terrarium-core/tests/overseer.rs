@@ -59,14 +59,21 @@ fn the_wallet_holds_no_more_than_the_cap() {
 #[test]
 fn powers_are_paid_in_sprigs_and_refused_without_them() {
     let (cfg, mut s) = steady(42);
-    let cost = cfg.powers.cost(PowerKind::Cache);
+    let cost = cfg.powers.cost(PowerKind::Terraform);
     let had = s.overseer.sprigs();
-    s.command(Command::DropCache);
+    let w = s.world.width();
+    let fire = s.camp.tile;
+    let away = |&t: &u32| camp::chebyshev(w, t, fire) > 15 && s.world.is_known(t as usize);
+    let grass = |t: &u32| s.world.terrain_at(*t as usize) == Terrain::Grass;
+    let tile = (0..s.world.len() as u32).find(|t| away(t) && grass(t));
+    let tile = tile.unwrap();
+    s.command(Command::Terraform { tile, raise: true });
     s.step(&cfg);
     assert_eq!(s.take_outcomes()[0].result, Ok(()));
     assert_eq!(s.overseer.sprigs(), had - cost);
-    for _ in 0..had / cost {
-        s.command(Command::DropCache);
+    for i in 0..had / cost {
+        let raise = i % 2 == 1;
+        s.command(Command::Terraform { tile, raise });
     }
     s.step(&cfg);
     let left = s.overseer.sprigs();
@@ -155,19 +162,6 @@ fn harvests_and_crafts_pay_for_what_villagers_really_brought_in() {
     );
     assert!(crafted >= e.bundle, "{crafted} wood and stone");
     assert!(finished > 0);
-}
-
-#[test]
-fn a_gift_of_supplies_is_not_village_work() {
-    let (cfg, mut s) = steady(42);
-    s.overseer.grant(1_000, &cfg.economy);
-    let before = s.earned_today(&cfg);
-    for _ in 0..10 {
-        s.command(Command::DropCache);
-    }
-    s.step(&cfg);
-    assert!(s.take_outcomes().iter().all(|o| o.result.is_ok()));
-    assert_eq!(s.earned_today(&cfg), before, "no buying Sprigs with Sprigs");
 }
 
 #[test]
@@ -284,14 +278,10 @@ fn a_v10_save_turns_its_influence_into_sprigs() {
     assert!(s.overseer.owned.is_empty() && s.overseer.placed.is_empty());
     assert!(s.overseer.journal.is_empty());
     assert_eq!(s.overseer.last_payday().total(), 0);
-    // It plays on: the queued power is paid in Sprigs, and the day pays.
+    // It plays on: the queued power is gone, and takes nothing.
     s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Ok(()));
-    assert_eq!(
-        s.overseer.sprigs(),
-        100 - cfg.powers.cost(PowerKind::Cache),
-        "no payday for the days before"
-    );
+    assert_eq!(s.take_outcomes()[0].result, Err(Rejection::Retired));
+    assert_eq!(s.overseer.sprigs(), 100, "no payday for the days before");
 }
 
 #[test]
@@ -327,14 +317,19 @@ fn the_whole_overseer_block_survives_a_save() {
             turn: 1,
         },
         Edit::Removed(bench),
-        Edit::Land(vec![LandBefore {
-            tile: 8,
-            elevation: 120,
-            terrain: Terrain::Forest,
-            resource: Resource::Berries,
-            amount: 3,
-            wood: 5,
-        }]),
+        Edit::Land {
+            paid: 10,
+            was: vec![LandBefore {
+                tile: 8,
+                elevation: 120,
+                terrain: Terrain::Forest,
+                resource: Resource::Berries,
+                amount: 3,
+                wood: 5,
+            }],
+        },
+        Edit::Built { id: 3 },
+        Edit::Shifted { id: 3, tile: 9 },
     ];
     let bytes = save::encode(&s, 7).unwrap();
     let mut t = save::decode(&bytes, &cfg).unwrap().sim;

@@ -40,7 +40,7 @@ fn time_catch_up(sim: &SimState, cfg: &SimConfig) -> (AwayPlan, f64) {
     (plan, t.elapsed().as_secs_f64())
 }
 
-/// A power every in-game hour, cycling through all five, aimed at land
+/// A power every in-game hour, cycling through those still in use, aimed at land
 /// around the camp so terraforming really reshapes walked ground.
 fn bench_command(sim: &SimState, n: u64) -> Command {
     let w = i64::from(sim.world.width());
@@ -50,12 +50,10 @@ fn bench_command(sim: &SimState, n: u64) -> Command {
     let x = (cx + (k * 7) % 41 - 20).clamp(0, w - 1);
     let y = (cy + (k * 13) % 41 - 20).clamp(0, h - 1);
     let tile = (y * w + x) as u32;
-    match n % 6 {
+    match n % 4 {
         0 => Command::Terraform { tile, raise: false },
         1 => Command::Terraform { tile, raise: true },
         2 => Command::PlantForest { tile },
-        3 => Command::DropCache,
-        4 => Command::BlessHarvest,
         _ => Command::SendTraveler,
     }
 }

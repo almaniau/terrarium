@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai::{self, Ctx, PathRequest, Seen};
 use crate::away::Mailbox;
+use crate::build::Estate;
 use crate::camp::{self, Building, Camp};
 use crate::chronicle::{Chronicle, Event};
 use crate::config::SimConfig;
@@ -14,15 +15,15 @@ use crate::explore;
 use crate::finds::{self, Finds};
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
-use crate::overseer::{Ledger, Overseer, Source};
+use crate::overseer::{Edit, Ledger, Overseer, Source};
 use crate::path::{Pathfinder, passable};
-use crate::player::{self, Command, Effect, Outcome, PlayerState, PowerKind, Rejection};
+use crate::player::{self, Command, Outcome, PlayerState, Rejection, TOOLS};
 use crate::rng::SplitMix64;
 use crate::settlement::{self, NameError, Settlement};
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season, WorldClock};
-use crate::villager::{Good, NEED_MAX, NeedKind, Villager};
+use crate::villager::{NEED_MAX, NeedKind, Villager};
 use crate::world::{World, WorldError};
 use crate::worldgen;
 use crate::{life, save};
@@ -98,6 +99,9 @@ pub struct SimState {
     /// block (v12).
     #[serde(skip)]
     pub finds: Finds,
+    /// The buildings the player had a hand in: saved as its own block (v13).
+    #[serde(skip)]
+    pub estate: Estate,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -121,10 +125,10 @@ pub(crate) struct Runtime {
     /// Ids of building sites at the start of the act phase, to notice which
     /// ones villagers finish this tick.
     sites: Vec<u32>,
-    /// Buildings already marked as structures in the world (buildings are
-    /// never removed, so a count is enough); None until the campfire is
-    /// marked too.
-    structures: Option<usize>,
+    /// Buildings already marked as structures in the world: a count is enough,
+    /// as new ones come last. None marks them all again (one was moved or
+    /// taken away), and the campfire too.
+    pub(crate) structures: Option<usize>,
 }
 
 impl Clone for Runtime {
@@ -216,6 +220,7 @@ impl SimState {
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
+            estate: Estate::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -309,6 +314,7 @@ impl SimState {
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
+            estate: Estate::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -335,6 +341,7 @@ impl SimState {
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
+            estate: Estate::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -363,6 +370,7 @@ impl SimState {
             player: PlayerState::default(),
             overseer: Overseer::default(),
             finds: Finds::default(),
+            estate: Estate::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -393,6 +401,7 @@ impl SimState {
             player: PlayerState::new(),
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
+            estate: Estate::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -461,7 +470,7 @@ impl SimState {
     /// Tiles powers must not reshape: the camp, buildings, what the player
     /// placed, and every tile a
     /// villager stands on or is stepping into. Sorted.
-    fn protected_tiles(&self, with_villagers: bool) -> Vec<u32> {
+    pub(crate) fn protected_tiles(&self, with_villagers: bool) -> Vec<u32> {
         let mut t: Vec<u32> = std::iter::once(self.camp.tile)
             .chain(
                 self.buildings
@@ -487,6 +496,9 @@ impl SimState {
 
     fn apply_command(&mut self, cmd: Command, cfg: &SimConfig) -> Result<(), Rejection> {
         let kind = cmd.power();
+        if !TOOLS.contains(&kind) {
+            return Err(Rejection::Retired);
+        }
         if cmd.tile().is_some_and(|t| t as usize >= self.world.len()) {
             return Err(Rejection::OutOfBounds);
         }
@@ -500,10 +512,12 @@ impl SimState {
         if self.overseer.sprigs() < cost {
             return Err(Rejection::NotEnoughSprigs);
         }
+        let mut was = Vec::new();
         match cmd {
             Command::Terraform { tile, raise } => {
                 let protected = self.protected_tiles(true);
-                if player::terraform(&mut self.world, tile, raise, &protected, cfg) == 0 {
+                was = player::terraform(&mut self.world, tile, raise, &protected, cfg);
+                if was.is_empty() {
                     return Err(Rejection::NothingToChange);
                 }
                 // Ledges, rivers, and the crossings over them follow the new
@@ -512,16 +526,12 @@ impl SimState {
             }
             Command::PlantForest { tile } => {
                 let protected = self.protected_tiles(false);
-                if player::plant_forest(&mut self.world, tile, &protected, cfg) == 0 {
+                was = player::plant_forest(&mut self.world, tile, &protected, cfg);
+                if was.is_empty() {
                     return Err(Rejection::NothingToChange);
                 }
             }
-            Command::DropCache => {
-                let c = &cfg.powers.cache;
-                self.camp.add(Good::Food, c.food);
-                self.camp.add(Good::Wood, c.wood);
-                self.camp.add(Good::Stone, c.stone);
-            }
+            Command::DropCache | Command::BlessHarvest => return Err(Rejection::Retired),
             Command::SendTraveler => {
                 if self.villagers.len() as u32 >= cfg.neighbors.town_cap {
                     return Err(Rejection::TownFull);
@@ -543,17 +553,6 @@ impl SimState {
                 self.overseer.tally.travelers += 1;
                 self.chronicle.push(self.tick, event);
             }
-            Command::BlessHarvest => {
-                let b = &cfg.powers.bless;
-                self.player.add_effect(Effect {
-                    kind: PowerKind::Bless,
-                    center: self.camp.tile,
-                    radius: b.radius,
-                    regrow_pct: b.regrow_pct,
-                    until_tick: self.tick
-                        + u64::from(b.duration_days) * u64::from(cfg.time.ticks_per_day),
-                });
-            }
         }
         self.overseer.spend(cost);
         self.player
@@ -564,6 +563,9 @@ impl SimState {
             let thanks = answered * cfg.economy.favor;
             self.overseer
                 .pay(Source::Favors, cost + thanks, thanks, &cfg.economy);
+        } else if !was.is_empty() {
+            // A favor is not undone: it was paid back already.
+            self.note(Edit::Land { paid: cost, was }, cfg);
         }
         Ok(())
     }
@@ -654,7 +656,7 @@ impl SimState {
             .map(|i| &self.villagers[i])
     }
 
-    fn ensure_runtime(&mut self, cfg: &SimConfig) {
+    pub(crate) fn ensure_runtime(&mut self, cfg: &SimConfig) {
         let n = self.world.len();
         if self.rt.pf.is_none() {
             self.rt.pf = Some(Pathfinder::new(
@@ -980,6 +982,7 @@ impl SimState {
         }
 
         let pf = rt.pf.as_mut().expect("runtime initialized");
+        let bought = self.estate.bought();
         if self
             .tick
             .is_multiple_of(u64::from(cfg.buildings.plan_every_ticks))
@@ -988,6 +991,7 @@ impl SimState {
                 &self.world,
                 &mut self.camp,
                 &mut self.buildings,
+                &bought,
                 &mut self.villagers,
                 &mut self.next_building_id,
                 &cfg.buildings,
@@ -1000,7 +1004,8 @@ impl SimState {
             &self.buildings,
             &mut rt.structures,
         );
-        let build_need = camp::material_need(&self.buildings, &self.villagers, &cfg.buildings);
+        let build_need =
+            camp::material_need(&self.buildings, &bought, &self.villagers, &cfg.buildings);
 
         let decide_every = u64::from(cfg.villagers.decide_every_ticks);
         let nearby_radius = cfg.villagers.nearby_radius;
@@ -1105,6 +1110,10 @@ impl SimState {
         h.bytes(&postcard::to_stdvec(&self.player).expect("player state always serializes"));
         h.bytes(&postcard::to_stdvec(&self.overseer).expect("overseer always serializes"));
         h.bytes(&postcard::to_stdvec(&self.finds).expect("finds always serialize"));
+        // A town the player never built in is the town it was before v13.
+        if !self.estate.lots.is_empty() {
+            h.bytes(&postcard::to_stdvec(&self.estate).expect("the estate always serializes"));
+        }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());
         // Saved beside the sim from v10, when the world is a grid of islands.

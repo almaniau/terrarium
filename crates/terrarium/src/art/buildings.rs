@@ -25,9 +25,9 @@ pub struct BuildingArt {
     pub foot: (i32, i32),
 }
 
-const WALL: Rgb = hex(0xf2deb6);
-const WALL_SHADE: Rgb = hex(0xd9bf92);
-const WALL_LINE: Rgb = hex(0xe0c79c);
+pub(super) const WALL: Rgb = hex(0xf2deb6);
+pub(super) const WALL_SHADE: Rgb = hex(0xd9bf92);
+pub(super) const WALL_LINE: Rgb = hex(0xe0c79c);
 pub(super) const ROOF: [Rgb; 5] = [
     hex(0xf29478),
     hex(0xd9664e),
@@ -51,14 +51,14 @@ const TRIM: Rgb = hex(0xe6d8c0);
 const SLATE: [Rgb; 3] = [hex(0x8c7480), hex(0x6c5664), hex(0x54404e)];
 const HAY: [Rgb; 2] = [hex(0xf2cf6c), hex(0xc99a3e)];
 pub(super) const WATER: [Rgb; 2] = [hex(0x4f8cc8), hex(0x73b4dc)];
-const SNOW: Rgb = hex(0xf4f8fc);
-const SNOW_SHADE: Rgb = hex(0xd4e0ee);
+pub(super) const SNOW: Rgb = hex(0xf4f8fc);
+pub(super) const SNOW_SHADE: Rgb = hex(0xd4e0ee);
 const FLAME: [Rgb; 3] = [hex(0xe8552e), hex(0xf6a032), hex(0xffe08a)];
 const BERRY: [Rgb; 3] = [hex(0xd8344e), hex(0xf2667a), hex(0x9a2440)];
 const END_GRAIN: [Rgb; 2] = [hex(0xecc994), hex(0xc99a64)];
 
 /// A plum line around every opaque shape that does not have one.
-fn outline(c: &mut Canvas) {
+pub(super) fn outline(c: &mut Canvas) {
     let solid = |c: &Canvas, x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] > 0);
     let mut edge = Vec::new();
     for y in 0..c.h {
@@ -134,7 +134,7 @@ pub(super) fn gable(
 /// Snow on a roof: a cap over its top rows down to `cap`, three deep along
 /// the slopes below that with a soft blue underside, and a few drips at
 /// the eave on row `eave`.
-fn snow_on(c: &mut Canvas, roof: &[Rgb], cap: i32, eave: i32) {
+pub(super) fn snow_on(c: &mut Canvas, roof: &[Rgb], cap: i32, eave: i32) {
     let color =
         |c: &Canvas, x: i32, y: i32| c.get(x, y).filter(|p| p[3] > 0).map(|p| [p[0], p[1], p[2]]);
     for x in 0..c.w {
@@ -163,7 +163,7 @@ fn snow_on(c: &mut Canvas, roof: &[Rgb], cap: i32, eave: i32) {
 }
 
 /// A window `w` x `h` with a cream frame, a cross, and a glint.
-fn window(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
+pub(super) fn window(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
     c.rect(x - 1, y - 1, w + 2, h + 2, O);
     c.rect(x, y, w, h, FRAME);
     c.rect(x + 1, y + 1, w - 2, h - 2, GLASS);
@@ -173,7 +173,7 @@ fn window(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
 }
 
 /// A flower box under a window, dressed for the season.
-fn flower_box(c: &mut Canvas, x: i32, y: i32, w: i32, season: Season) {
+pub(super) fn flower_box(c: &mut Canvas, x: i32, y: i32, w: i32, season: Season) {
     c.rect(x - 1, y, w + 2, 3, O);
     c.rect(x, y + 1, w, 1, WOOD[1]);
     for i in 0..w {

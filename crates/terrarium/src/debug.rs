@@ -8,10 +8,8 @@ use macroquad::prelude::*;
 use terrarium_core::SimState;
 
 use crate::camera::Camera;
-use crate::font::{Font, LINE};
 use crate::pacing::WindowState;
 use crate::render::chunks::ChunkStats;
-use crate::ui::Layout as UiLayout;
 
 static HEAP_BYTES: AtomicUsize = AtomicUsize::new(0);
 
@@ -148,17 +146,16 @@ impl DebugOverlay {
         self.tick_ms.push(ms);
     }
 
-    pub fn draw(
+    /// What it says now; nothing while it is hidden.
+    pub fn text(
         &mut self,
-        font: &Font,
-        layout: &UiLayout,
         sim: &SimState,
         chunks: ChunkStats,
         window: WindowState,
         cam: &Camera,
-    ) {
+    ) -> Option<&str> {
         if !self.visible {
-            return;
+            return None;
         }
         let now = get_time();
         if now - self.last_mem_sample > 0.5 {
@@ -202,19 +199,7 @@ impl DebugOverlay {
             self.startup_ms,
         );
 
-        let (s, top) = (layout.s, layout.bar.h);
-        let lines = self.text.lines().count() as f32;
-        let pad = 3.0 * s;
-        let (w, h) = (Font::width(&self.text, s), lines * LINE * s);
-        let x = screen_width() - w - 3.0 * pad;
-        draw_rectangle(
-            x - pad,
-            top + pad,
-            w + 2.0 * pad,
-            h + 2.0 * pad,
-            Color::new(0.0, 0.0, 0.0, 0.6),
-        );
-        font.draw(&self.text, x, top + 2.0 * pad, s, WHITE);
+        Some(&self.text)
     }
 }
 

@@ -7,7 +7,6 @@ mod clock;
 mod debug;
 mod desktop;
 mod diorama;
-mod font;
 mod hud;
 mod naming;
 mod pacing;
@@ -36,7 +35,7 @@ use clock::SimClock;
 use debug::DebugOverlay;
 use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
 use diorama::Diorama;
-use font::Font;
+use hud::{Hud, Plan, View};
 use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
 use platform::{DesktopLink, Signal};
@@ -47,10 +46,10 @@ use render::fog::FogView;
 use render::paint::{icon_rgba, sea};
 use render::{ChunkCache, MapView};
 use settings::Settings;
-use shop::{Bubble, Panel, Shop};
+use shop::{Bubble, Counter, Panel, Shop};
 use targeting::Targeting;
 use terrarium_core::player::POWERS;
-use ui::{HudState, Layout, Modal, SPEEDS, Ui, UiAction, browse, card_due};
+use ui::{Modal, Mouse, SPEEDS, Side, UiAction, browse, card_due};
 
 #[global_allocator]
 static GLOBAL: debug::CountingAlloc = debug::CountingAlloc;
@@ -118,6 +117,8 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --zoom PX       start zoomed to PX screen pixels per tile (3 to 48; default 20)
   --look X,Y      start looking X tiles east and Y tiles south of the camp
   --ledger        start with the ledger of Sprigs open
+  --open NAME     start with the villager, building, chronicle, or mail panel
+                  open; may be given more than once
   --shop          start with the shop open
   --card          show the day's card in a --shot picture too
   --atlas PATH    write every sprite on one labeled sheet to a PNG and exit;
@@ -165,6 +166,8 @@ struct Args {
     look: Option<(f32, f32)>,
     /// `--ledger`: start with the ledger open.
     ledger: bool,
+    /// `--open NAME`: panels that start open.
+    open: Vec<StartOpen>,
     /// `--shop`: start with the shop open.
     shop: bool,
     /// `--card`: a review frame shows the day's card too.
@@ -262,6 +265,12 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.zoom = Some(z.ok_or_else(|| format!("bad zoom: {v}"))?);
             }
             "--ledger" => a.ledger = true,
+            "--open" => {
+                let name = it.next().ok_or("--open needs a panel's name")?;
+                let panel = StartOpen::parse(&name);
+                a.open
+                    .push(panel.ok_or(format!("there is no {name} panel to open"))?);
+            }
             "--shop" => a.shop = true,
             "--card" => a.card = true,
             "--look" => {
@@ -427,21 +436,6 @@ fn window_conf() -> Conf {
     }
 }
 
-/// Centered message whose bottom edge sits at `bottom`.
-fn draw_notice(font: &Font, s: f32, text: &str, screen: Vec2, bottom: f32) {
-    let pad = 4.0 * s;
-    let (w, h) = (Font::width(text, s), 7.0 * s);
-    let (x, y) = ((screen.x - w) * 0.5, bottom - h - pad);
-    draw_rectangle(
-        x - pad,
-        y - pad,
-        w + 2.0 * pad,
-        h + 2.0 * pad,
-        Color::new(0.0, 0.0, 0.0, 0.6),
-    );
-    font.draw(text, x, y, s, WHITE);
-}
-
 /// What a click on the world is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Clicked {
@@ -491,6 +485,27 @@ fn clicked_on(
         .unwrap_or(Clicked::Ground)
 }
 
+/// A panel that `--open` starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartOpen {
+    Villager,
+    Building,
+    Chronicle,
+    Mail,
+}
+
+impl StartOpen {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "villager" => StartOpen::Villager,
+            "building" => StartOpen::Building,
+            "chronicle" => StartOpen::Chronicle,
+            "mail" => StartOpen::Mail,
+            _ => return None,
+        })
+    }
+}
+
 /// Panels the player has opened.
 #[derive(Clone, Copy, Debug, Default)]
 struct Panels {
@@ -524,7 +539,8 @@ fn modal_view(
         && let Some(l) = sim.mailbox.letters().nth(i)
     {
         let n = sim.mailbox.len();
-        let mut lines = vec![format!("Letter {} of {n}", i + 1)];
+        let date = story::date_label(l.tick, &sim.clock, &cfg.time);
+        let mut lines = vec![format!("{} of {n}\t{date}", i + 1)];
         lines.extend(story::letter_lines(l, &sim.clock, &cfg.time));
         return (Some(Modal::Letter), lines, None);
     }
@@ -647,19 +663,29 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut overlay = DebugOverlay::new(0.0);
     let mut last_save = Instant::now();
     let mut first_frame = true;
-    let font = Font::new();
-    let mut hud = Ui::new();
+    let mut hud = Hud::default();
+    let mut counter = Counter::default();
+    // The powers are folded away, and the side the panel is on.
+    let mut folded = false;
+    let mut side = Side::default();
     let mut speed = 0usize;
-    let mut selected: Option<u32> = None;
-    let mut selected_building: Option<u32> = None;
+    let starts = |p: StartOpen| args.open.contains(&p);
+    let first = sim.villagers.first().map(|v| v.id);
+    let mut selected: Option<u32> = first.filter(|_| starts(StartOpen::Villager));
+    let first = sim.buildings.first().map(|b| b.id);
+    let mut selected_building: Option<u32> = first.filter(|_| starts(StartOpen::Building));
     let mut following = false;
     let mut targeting = Targeting::default();
-    let mut chronicle_open = false;
+    let mut chronicle_open = starts(StartOpen::Chronicle);
     let mut chronicle_scroll = 0usize;
     let mut naming: Option<NameEntry> = None;
     let mut catch_up: Option<CatchUp> = None;
     // The open letter (index into the mailbox, oldest first).
-    let mut letter: Option<usize> = None;
+    let mut letter: Option<usize> = if starts(StartOpen::Mail) {
+        open_newest(&mut sim)
+    } else {
+        None
+    };
     let mut ledger_open = args.ledger;
     let mut shop = Shop::default();
     shop.open = args.shop;
@@ -723,7 +749,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             if c.done() {
                 let c = catch_up.take().expect("catching up");
-                if c.finish(&mut sim, &cfg) {
+                // A review frame shows what was asked for, not the news.
+                if c.finish(&mut sim, &cfg) && args.shot.is_none() {
                     letter = open_newest(&mut sim);
                 }
                 if write_save(&save_path, &sim).is_err() {
@@ -809,8 +836,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 selected_building = None;
             }
             following &= selected.is_some();
-            let inspecting = selected.is_some() || selected_building.is_some();
-            let (modal, modal_lines, _) = modal_view(
+            let (modal, modal_lines, progress) = modal_view(
                 &sim,
                 &cfg,
                 catch_up.as_ref(),
@@ -822,10 +848,38 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 card_put_off,
                 naming.is_some(),
             );
-            let layout = Layout::new(screen, s, inspecting)
-                .with_chronicle(chronicle_open)
-                .with_speed_controls(args.dev)
-                .with_modal(modal, modal_lines.len() + 2);
+            // The panel moves out of the way of who it is about.
+            let w = sim.world.width();
+            let about = selected.and_then(|id| sim.villager(id));
+            let about = about.map(|v| entities::villager_pos(v, w, alpha));
+            let site = selected_building.and_then(|id| sim.buildings.iter().find(|b| b.id == id));
+            let site = site.map(|b| vec2((b.tile % w) as f32 + 0.5, (b.tile / w) as f32 + 0.5));
+            if let Some(at) = about.or(site) {
+                side = ui::dock_side(side, camera.world_to_screen(at, screen), screen, s);
+            }
+            // All there is to show, as things stand when it is asked.
+            macro_rules! view {
+                ($modal:expr, $lines:expr, $progress:expr) => {
+                    View {
+                        speed: (!clock.paused).then_some(speed),
+                        selected: selected.and_then(|id| sim.villager(id)),
+                        building: selected_building
+                            .and_then(|id| sim.buildings.iter().find(|b| b.id == id)),
+                        following,
+                        chronicle: chronicle_open,
+                        scroll: chronicle_scroll,
+                        naming: naming.as_ref(),
+                        armed: targeting.armed(),
+                        shop: shop.open && $modal.is_none() && catch_up.is_none(),
+                        folded,
+                        dev: args.dev,
+                        modal: $modal.map(|kind| (kind, &$lines[..], $progress)),
+                        help: shop::help(&shop),
+                    }
+                };
+            }
+            let st = view!(modal, modal_lines, progress);
+            let layout = Plan::new(screen, s, side, (&sim, &cfg), &st, get_time()).layout;
 
             if !playing {
                 shop.open = false;
@@ -833,21 +887,19 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             shop.tidy(&sim);
             let buying = modal.is_none() && catch_up.is_none();
-            let panel =
-                (shop.open && buying).then(|| Panel::new(&shop, &layout, screen, &sim, &cfg));
+            let panel = (shop.open && buying).then(|| Panel::new(&shop, &layout, &sim, &cfg));
             let bubble = Bubble::over(
                 &shop,
                 (&decor_sprites, &placed),
                 (&sim, &cfg),
                 &camera,
                 &layout,
-                screen,
             );
             let bubble = bubble.filter(|_| buying);
             let over_ui = |p: Vec2| {
                 layout.contains(p)
-                    || panel.as_ref().is_some_and(|x| x.rect.contains(p))
-                    || bubble.as_ref().is_some_and(|x| x.rect.contains(p))
+                    || panel.as_ref().is_some_and(|x| x.contains(p))
+                    || bubble.as_ref().is_some_and(|x| x.f.contains(p))
             };
             let mut say: Option<String> = None;
 
@@ -998,6 +1050,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 shop.put_away();
             }
             match ui_action {
+                Some(UiAction::Fold) => folded = !folded,
+                Some(UiAction::Follow) => following = !following,
+                Some(UiAction::Rename) => {
+                    naming = selected.and_then(|id| NameEntry::for_villager(&sim, id));
+                }
                 Some(UiAction::TogglePause) => clock.paused = !clock.paused,
                 Some(UiAction::SetSpeed(i)) => {
                     speed = i;
@@ -1197,8 +1254,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 _ => None,
             };
             decor::stir(&mut placed, get_time());
-            decor_sprites.prepare(cal.season, &placed, &[]);
-            decor_sprites.prepare(cal.season, ghost.as_slice(), &[]);
+            decor_sprites.prepare(cal.season, &placed);
+            decor_sprites.prepare(cal.season, ghost.as_slice());
             decor_sprites.upload();
             let budget = if first_frame {
                 u32::MAX
@@ -1324,7 +1381,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 targeting::draw_brush(&sim, &cfg, &targeting, &camera, screen, tile, shift);
             }
 
-            let inspecting = selected.is_some() || selected_building.is_some();
             let (modal, modal_lines, progress) = modal_view(
                 &sim,
                 &cfg,
@@ -1337,65 +1393,42 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 card_put_off,
                 naming.is_some(),
             );
-            let layout = Layout::new(screen, s, inspecting)
-                .with_chronicle(chronicle_open)
-                .with_speed_controls(args.dev)
-                .with_modal(modal, modal_lines.len() + 2);
-            let st = HudState {
-                speed: (!clock.paused).then_some(speed),
-                selected: selected.and_then(|id| sim.villager(id)),
-                building: selected_building
-                    .and_then(|id| sim.buildings.iter().find(|b| b.id == id)),
-                following,
-                chronicle_scroll,
-                naming: naming.as_ref(),
-                armed: targeting.armed(),
-                shop_open: shop.open,
-                mouse,
-                modal_lines: &modal_lines,
-                progress,
-            };
+            let st = view!(modal, modal_lines, progress);
+            let plan = Plan::new(screen, s, side, (&sim, &cfg), &st, t);
+            let layout = plan.layout;
             overlay.record_frame(get_frame_time() * 1e3);
             // The desktop shows only the world.
             if playing {
-                hud.draw(&layout, &font, &sim, &cfg, &st);
-                let mut shop_top = None;
+                let night = hud::by_night(darkness);
+                let mouse = Mouse {
+                    at: mouse,
+                    down: is_mouse_button_down(MouseButton::Left),
+                };
+                hud.draw(&plan, (&sim, &cfg), &st, mouse, night, t);
                 if modal.is_none() && catch_up.is_none() {
-                    if let Some(a) = &aim {
-                        let top = ghost.map_or(Vec2::ZERO, |p| decor_sprites.top(&p));
-                        let top = view.world_to_screen(top, screen);
-                        shop::draw_tag(a, &font, (&layout, screen), top, &sim, &cfg);
-                    }
-                    if shop.hand().is_some() && layout.power_at(mouse).is_none() {
-                        shop::draw_help(&shop, &font, &layout, screen);
-                    }
-                    if let Some(b) = Bubble::over(
+                    let panel = shop.open.then(|| Panel::new(&shop, &layout, &sim, &cfg));
+                    let bubble = Bubble::over(
                         &shop,
                         (&decor_sprites, &placed),
                         (&sim, &cfg),
                         &view,
                         &layout,
-                        screen,
-                    ) {
-                        b.draw(&font);
-                    }
-                    if shop.open {
-                        let panel = Panel::new(&shop, &layout, screen, &sim, &cfg);
-                        decor_sprites.prepare(cal.season, &[], &panel.items());
-                        decor_sprites.upload();
-                        shop_top = Some(panel.rect.y - s);
-                        panel.draw(&shop, &font, &decor_sprites, &sim, &cfg, mouse);
-                    }
+                    );
+                    let held = aim.as_ref().map(|a| {
+                        let top = ghost.map_or(Vec2::ZERO, |p| decor_sprites.top(&p));
+                        (a, view.world_to_screen(top, screen))
+                    });
+                    let parts = (panel.as_ref(), bubble.as_ref(), held);
+                    counter.draw(&shop, parts, &layout, (&sim, &cfg), mouse, night, t);
                 }
-                overlay.draw(&font, &layout, &sim, chunks.stats, window, &camera);
-                if let Some((text, until)) = &notice {
-                    if t < *until {
-                        // Over the shop's panel, not on its cards.
-                        let bottom = shop_top.unwrap_or(layout.notice_bottom());
-                        draw_notice(&font, s, text, screen, bottom);
-                    } else {
-                        notice = None;
+                if let Some(text) = overlay.text(&sim, chunks.stats, window, &camera) {
+                    hud.debug(&layout, text);
+                }
+                match &notice {
+                    Some((text, until)) if t < *until => {
+                        hud.note(&layout, (text, *until), &cfg.economy.name, night, t);
                     }
+                    _ => notice = None,
                 }
             }
 
@@ -1678,6 +1711,9 @@ mod tests {
         assert_eq!(parse("--look -40,12.5").unwrap().look, Some((-40.0, 12.5)));
         assert!(parse("--look").is_err());
         assert!(parse("--ledger").unwrap().ledger && !parse("--dev").unwrap().ledger);
+        let a = parse("--open villager --open chronicle").unwrap();
+        assert_eq!(a.open, [StartOpen::Villager, StartOpen::Chronicle]);
+        assert!(parse("--open").is_err() && parse("--open sesame").is_err());
         assert!(parse("--shop").unwrap().shop && !parse("--dev").unwrap().shop);
         assert!(parse("--card").unwrap().card && !parse("--dev").unwrap().card);
         assert!(parse("--look 4").is_err());

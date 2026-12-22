@@ -2,6 +2,10 @@
 //! bubble over a placed thing. What a click or a drag does is decided here,
 //! so it is tested without a window.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use macroquad::prelude::*;
 use terrarium_core::catalog::{Sale, Thing};
 use terrarium_core::overseer::Placed;
@@ -9,39 +13,42 @@ use terrarium_core::place::{Refusal, Undone};
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
-use crate::art::decor::Item;
+use crate::art::canvas::Canvas;
+use crate::art::decor::{self, Item};
+use crate::art::ui_kit::{self as kit, Icon, LINE, Press as Look, Skin};
 use crate::camera::Camera;
-use crate::font::{ADVANCE, Font, LINE};
-use crate::render::decor::{BAD, DecorSprites, Piece};
-use crate::ui::{BUTTON_BG, BUTTON_ON, DIM, Layout, TEXT, draw_price, price_width};
+use crate::hud::{
+    self, AT, Ink, Note, POP, Painted, Part, Since, arrow, close, settle, sheet, shown,
+};
+use crate::render::decor::{DecorSprites, Piece};
+use crate::ui::{Area, BUTTON_H, Frame, Layout, Mouse, button_w};
 
-/// A card with the gap after it, in font pixels.
-const CARD: Vec2 = Vec2::new(60.0, 66.0);
-const CARD_GAP: f32 = 3.0;
-/// Above the cards (tabs and page buttons), and below them (two lines and
-/// Close).
-const HEAD: f32 = 22.0;
-const FOOT: f32 = 26.0;
-const EDGE: f32 = 5.0;
-/// Fewer cards side by side leave no room for the text under them.
-const LEAST_COLS: f32 = 5.0;
-const MOST_COLS: f32 = 6.0;
-const MOST_ROWS: f32 = 2.0;
-const BUTTON_H: f32 = 13.0;
-/// The bar that fills up as a project is paid for.
-const BAR_H: f32 = 4.0;
+/// A card in the panel, in font pixels, and the gap after it.
+const CARD: (i32, i32) = (74, 86);
+const CARD_GAP: i32 = 7;
+const LEAST_ACROSS: i32 = 4;
+const MOST_ACROSS: i32 = 8;
+/// How far the tabs stand up from the paper.
+const STRIP: i32 = 17;
+/// Above the cards, and below them.
+const HEAD: i32 = STRIP + 32;
+const FOOT: i32 = 36;
+const EDGE: i32 = 12;
+/// The page buttons, and the room between them for "2 of 3".
+const ARROW: i32 = 19;
+const COUNT_W: i32 = 46;
 /// What can be paid at once, besides all that is missing.
 const PAYS: [u32; 2] = [50, 250];
-/// Characters on a line of the tag by the thing in hand.
-const TAG_CHARS: usize = 18;
+/// How wide the bubble over a project is: room for every way to pay.
+const PAY_W: i32 = 190;
+/// How wide a line of the tag by the thing in hand can be.
+const TAG_W: i32 = 120;
 /// How long what is known about a spot holds, in ticks: somebody may walk
 /// onto it.
 const FRESH_TICKS: u64 = 20;
 
-const PANEL_BG: Color = Color::new(0.08, 0.09, 0.11, 0.9);
-const CARD_BG: Color = Color::new(0.165, 0.18, 0.212, 1.0);
-const HELP: &str = "R turns   Ctrl+Z undoes   Esc puts it away";
-const HELP_LINES: &str = "Drag to draw   Ctrl+Z undoes   Esc puts it away";
+const HELP: &str = "R turns, Ctrl+Z undoes, Esc puts it away";
+const HELP_LINES: &str = "Drag to draw, Ctrl+Z undoes, Esc puts it away";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -548,28 +555,13 @@ pub fn about(t: &Thing, sim: &SimState, cfg: &SimConfig) -> String {
     }
 }
 
-/// Cut `s` into lines of at most `most` characters, between words.
-fn wrap(s: &str, most: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for word in s.split(' ') {
-        match out.last_mut() {
-            Some(l) if l.len() + 1 + word.len() <= most => {
-                l.push(' ');
-                l.push_str(word);
-            }
-            _ => out.push(word.into()),
-        }
-    }
-    out
-}
-
 /// What the tag by the thing in hand says.
 pub fn tag(aim: &Aim, sim: &SimState, cfg: &SimConfig) -> Vec<String> {
     let Some(t) = cfg.catalog.thing(aim.hand.item) else {
         return Vec::new();
     };
     match aim.can {
-        Err(why) => wrap(why.message(), TAG_CHARS),
+        Err(why) => kit::wrap(why.message(), TAG_W),
         Ok(()) if aim.hand.moving.is_some() => vec![t.name.clone(), "Moving is free".into()],
         Ok(()) if t.sale == Sale::Project => vec![t.name.clone(), "The site is free".into()],
         Ok(()) => vec![
@@ -579,216 +571,306 @@ pub fn tag(aim: &Aim, sim: &SimState, cfg: &SimConfig) -> Vec<String> {
     }
 }
 
-/// A button's width: its label and a little room, in font pixels.
-fn wide(label: &str) -> f32 {
-    label.len() as f32 * ADVANCE + 7.0
-}
-
-fn button(font: &Font, r: Rect, label: &str, s: f32, on: bool) {
-    draw_rectangle(r.x, r.y, r.w, r.h, if on { BUTTON_ON } else { BUTTON_BG });
-    let ink = if on { BLACK } else { TEXT };
-    font.draw(label, r.x + 4.0 * s, r.y + 3.0 * s, s, ink);
-}
-
-/// A bar filled up to `share`.
-fn draw_bar(r: Rect, share: f32) {
-    draw_rectangle(r.x, r.y, r.w, r.h, BUTTON_BG);
-    draw_rectangle(r.x, r.y, (r.w * share).round(), r.h, BUTTON_ON);
-}
-
-/// Where everything in the shop's panel is.
+/// Where everything in the shop's panel is. Its tabs stand up from the
+/// paper like those of a card file.
 #[derive(Clone, Debug)]
 pub struct Panel {
-    s: f32,
-    pub rect: Rect,
-    tabs: [Rect; 4],
-    cards: Vec<(u16, Rect)>,
-    earlier: Option<Rect>,
-    later: Option<Rect>,
-    close: Rect,
+    pub f: Frame,
+    tabs: [Area; 4],
+    cards: Vec<(u16, Area)>,
+    earlier: Option<Area>,
+    later: Option<Area>,
+    close: Area,
+    /// Which page of how many.
+    page: (usize, usize),
 }
 
 impl Panel {
-    pub fn new(shop: &Shop, l: &Layout, screen: Vec2, sim: &SimState, cfg: &SimConfig) -> Panel {
-        let gap = 3.0;
-        // All in font pixels until the end.
-        let room = |s: f32, bottom: f32| vec2(screen.x, bottom - l.bar.h) / s - 2.0 * gap;
-        // As large as the rest of the interface and above the powers; in a
-        // small window over them, and then smaller.
-        let least = vec2(
-            LEAST_COLS * CARD.x - CARD_GAP + 2.0 * EDGE,
-            HEAD + CARD.y + FOOT,
-        );
-        let mut tries = (1..=l.s as u32)
-            .rev()
-            .flat_map(|s| [l.power_top(), screen.y].map(|bottom| (s as f32, bottom)));
-        let (s, bottom) = tries
-            .find(|&(s, bottom)| room(s, bottom).cmpge(least).all())
-            .unwrap_or((1.0, screen.y));
-        let room = room(s, bottom);
-        let fit = |room: f32, card: f32, most: f32| (room / card).floor().clamp(1.0, most);
-        let cols = fit(room.x - 2.0 * EDGE + CARD_GAP, CARD.x, MOST_COLS);
-        let rows = fit(room.y - HEAD - FOOT, CARD.y, MOST_ROWS);
-        let size = vec2(
-            cols * CARD.x - CARD_GAP + 2.0 * EDGE,
-            HEAD + rows * CARD.y + FOOT,
-        );
-        let at = (vec2(0.0, l.bar.h / s) + gap + (room - size) * 0.5).round();
-        let put = |x: f32, y: f32, w: f32, h: f32| {
-            Rect::new((at.x + x) * s, (at.y + y) * s, w * s, h * s)
+    pub fn new(shop: &Shop, l: &Layout, sim: &SimState, cfg: &SimConfig) -> Panel {
+        let s = l.s;
+        let room = ((l.screen.x / s) as i32, (l.screen.y / s) as i32);
+        let step = CARD.0 + CARD_GAP;
+        let across = ((room.0 - 60) / step).clamp(LEAST_ACROSS, MOST_ACROSS);
+        let (w, h) = (across * step + 2 * EDGE - CARD_GAP, HEAD + CARD.1 + FOOT);
+        let f = Frame {
+            at: vec2(((room.0 - w) / 2) as f32, (room.1 - h - 8) as f32) * s,
+            w,
+            h,
+            s,
         };
-
         let mut x = EDGE;
-        let tabs = TABS.map(|(_, label)| {
-            let r = put(x, 4.0, wide(label), BUTTON_H);
-            x += wide(label) + 4.0;
-            r
+        let tabs = TABS.map(|(tab, label)| {
+            let w = kit::width(label) + 20;
+            let up = if tab == shop.tab { 0 } else { 1 };
+            let a = (x, up, w, STRIP - up);
+            x += w + 4;
+            a
         });
         let goods = goods(shop.tab, sim, cfg);
-        let each = (cols * rows) as usize;
+        let each = across as usize;
         let last = goods.len().saturating_sub(1) / each;
         let page = shop.page.min(last);
         let shown = goods.iter().skip(page * each).take(each).enumerate();
         let cards = shown.map(|(i, &item)| {
-            let (col, row) = (i % cols as usize, i / cols as usize);
-            let x = EDGE + col as f32 * CARD.x;
-            let y = HEAD + row as f32 * CARD.y;
-            (item, put(x, y, CARD.x - CARD_GAP, CARD.y - CARD_GAP))
+            let x = EDGE + i as i32 * step;
+            (item, (x, HEAD, CARD.0, CARD.1))
         });
         let cards = cards.collect();
-        let later_x = size.x - EDGE - wide("Later");
-        let later = (page < last).then(|| put(later_x, 4.0, wide("Later"), BUTTON_H));
-        let earlier_x = later_x - 4.0 - wide("Earlier");
-        let earlier = (page > 0).then(|| put(earlier_x, 4.0, wide("Earlier"), BUTTON_H));
-        let close = wide("Close");
+        let y = h - ARROW - 8;
+        let later = w - EDGE - ARROW;
+        let earlier = later - COUNT_W - ARROW;
         Panel {
-            s,
-            rect: put(0.0, 0.0, size.x, size.y),
+            f,
             tabs,
             cards,
-            earlier,
-            later,
-            close: put(
-                size.x - EDGE - close,
-                size.y - 2.0 - BUTTON_H,
-                close,
-                BUTTON_H,
-            ),
+            earlier: (page > 0).then_some((earlier, y, ARROW, ARROW)),
+            later: (page < last).then_some((later, y, ARROW, ARROW)),
+            close: (w - 25, STRIP + 7, 19, 19),
+            page: (page, last + 1),
         }
     }
 
+    /// Is `p` on the paper or a tab, and not between the tabs?
+    pub fn contains(&self, p: Vec2) -> bool {
+        let paper = (0, STRIP, self.f.w, self.f.h - STRIP);
+        self.on(paper, p) || self.tabs.iter().any(|&a| self.on(a, p))
+    }
+
+    fn on(&self, a: Area, p: Vec2) -> bool {
+        self.f.sub(a).contains(p)
+    }
+
     pub fn press(&self, p: Vec2) -> Option<Press> {
-        if let Some(i) = self.tabs.iter().position(|r| r.contains(p)) {
+        if let Some(i) = self.tabs.iter().position(|&a| self.on(a, p)) {
             return Some(Press::Tab(TABS[i].0));
         }
-        let on = |r: &Option<Rect>| r.is_some_and(|r| r.contains(p));
-        if on(&self.earlier) {
+        let on = |a: Option<Area>| a.is_some_and(|a| self.on(a, p));
+        if on(self.earlier) {
             return Some(Press::Earlier);
         }
-        if on(&self.later) {
+        if on(self.later) {
             return Some(Press::Later);
         }
-        if self.close.contains(p) {
+        if on(Some(self.close)) {
             return Some(Press::Close);
         }
         if let Some(item) = self.over(p) {
             return Some(Press::Card(item));
         }
-        self.rect.contains(p).then_some(Press::Nothing)
+        self.contains(p).then_some(Press::Nothing)
     }
 
     /// The thing whose card is under `p`.
     fn over(&self, p: Vec2) -> Option<u16> {
-        let hit = self.cards.iter().find(|(_, r)| r.contains(p));
+        let hit = self.cards.iter().find(|&&(_, a)| self.on(a, p));
         hit.map(|&(item, _)| item)
     }
+}
 
-    /// The things on the cards.
-    pub fn items(&self) -> Vec<Item> {
-        let ids = self.cards.iter();
-        ids.filter_map(|&(id, _)| Item::of(id)).collect()
-    }
+/// How a card says what its thing costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cost {
+    Price(u32),
+    /// Paid so far, and how much of its bar that fills, in pixels.
+    Paid(u32, i32),
+    Done,
+}
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &self,
+/// One thing's card.
+#[derive(Clone, Debug, PartialEq)]
+struct Card {
+    item: Item,
+    at: Area,
+    name: String,
+    cost: Cost,
+    /// Out of reach for now.
+    dear: bool,
+    lifted: bool,
+}
+
+/// The shop's panel as it is now.
+#[derive(Clone, Debug, PartialEq)]
+struct Shelf {
+    size: (i32, i32),
+    tabs: [(Area, Look); 4],
+    open: usize,
+    cards: Vec<Card>,
+    sprigs: String,
+    /// What is pointed at, and what there is to say about it.
+    says: (String, String),
+    note: String,
+    earlier: Option<(Area, Look)>,
+    later: Option<(Area, Look)>,
+    close: (Area, Look),
+    page: String,
+    season: Season,
+    night: bool,
+}
+
+/// How far a card's bar fills when all is paid.
+const PAID_W: i32 = CARD.0 - 16;
+
+impl Shelf {
+    fn new(
+        p: &Panel,
         shop: &Shop,
-        font: &Font,
-        pictures: &DecorSprites,
-        sim: &SimState,
-        cfg: &SimConfig,
-        mouse: Vec2,
-    ) {
-        let (s, r) = (self.s, self.rect);
-        draw_rectangle(r.x, r.y, r.w, r.h, PANEL_BG);
-        for (b, (tab, label)) in self.tabs.iter().zip(TABS) {
-            button(font, *b, label, s, shop.tab == tab);
-        }
-        for (b, label) in [(self.earlier, "Earlier"), (self.later, "Later")] {
-            if let Some(b) = b {
-                button(font, b, label, s, false);
-            }
-        }
-        button(font, self.close, "Close", s, false);
-
-        let over = self.over(mouse);
-        for &(id, c) in &self.cards {
-            let (Some(t), Some(item)) = (cfg.catalog.thing(id), Item::of(id)) else {
-                continue;
-            };
-            let ring = if over == Some(id) { BUTTON_ON } else { CARD_BG };
-            draw_rectangle(c.x, c.y, c.w, c.h, ring);
-            let (x, y) = (c.x + s, c.y + s);
-            draw_rectangle(x, y, c.w - 2.0 * s, c.h - 2.0 * s, CARD_BG);
+        (sim, cfg): (&SimState, &SimConfig),
+        mouse: Mouse,
+        night: bool,
+    ) -> Shelf {
+        let look = |a: Area| (a, mouse.on(p.f.sub(a)));
+        let over = p.over(mouse.at);
+        let cards = p.cards.iter().filter_map(|&(id, at)| {
+            let (t, item) = (cfg.catalog.thing(id)?, Item::of(id)?);
             let turn = (t.sale == Sale::Project).then(|| turn_of(id, sim, cfg));
-            let dear = due(t) > sim.overseer.sprigs() || matches!(turn, Some(Turn::After(_)));
-            let tint = if dear {
-                Color::new(0.6, 0.6, 0.64, 1.0)
-            } else {
-                WHITE
-            };
-            pictures.draw_card(item, vec2(x + s, y + s), s, tint);
-            let ink = if dear { DIM } else { TEXT };
-            let y = c.y + 53.0 * s;
-            let mid = |w: f32| c.x + ((c.w - w) * 0.5).round();
-            match turn {
-                Some(Turn::Done) => {
-                    font.draw("Done", mid(Font::width("Done", s)), y, s, BUTTON_ON);
-                }
+            let cost = match turn {
+                Some(Turn::Done) => Cost::Done,
                 Some(Turn::UnderWay(_, paid)) => {
-                    let bar = Rect::new(c.x + 2.0 * s, y - 7.0 * s, c.w - 4.0 * s, BAR_H * s);
-                    draw_bar(bar, paid as f32 / t.price as f32);
-                    let x = mid(price_width(paid, s));
-                    draw_price(font, x, y, s, paid, TEXT);
+                    Cost::Paid(paid, (PAID_W as u32 * paid / t.price.max(1)) as i32)
                 }
-                _ => {
-                    let x = mid(price_width(t.price, s));
-                    draw_price(font, x, y, s, t.price, ink);
-                }
+                _ => Cost::Price(t.price),
+            };
+            Some(Card {
+                item,
+                at,
+                name: kit::fit(&t.name, CARD.0 - 6),
+                cost,
+                dear: due(t) > sim.overseer.sprigs() || matches!(turn, Some(Turn::After(_))),
+                lifted: over == Some(id),
+            })
+        });
+        let hint = match (shop.tab, p.cards.is_empty()) {
+            (Tab::Yours, true) => "What you buy once stays here for good",
+            (Tab::Town, _) => town_says(sim, cfg).0,
+            _ => PICK_HINT,
+        };
+        let says = match over.and_then(|id| cfg.catalog.thing(id)) {
+            Some(t) => (t.name.clone(), about(t, sim, cfg)),
+            None => (hint.to_string(), String::new()),
+        };
+        let hour = cfg.time.rollover_hour;
+        Shelf {
+            size: (p.f.w, p.f.h),
+            tabs: p.tabs.map(look),
+            open: TABS.iter().position(|t| t.0 == shop.tab).unwrap_or(0),
+            cards: cards.collect(),
+            sprigs: format!("{} to spend", sim.overseer.sprigs()),
+            says,
+            note: match shop.tab {
+                Tab::Always => "You pay when you put it down".into(),
+                Tab::Today => format!("Today's things change at {hour}:00 AM"),
+                Tab::Town => town_says(sim, cfg).1.into(),
+                Tab::Yours => "Taking a thing away pays it all back".into(),
+            },
+            earlier: p.earlier.map(look),
+            later: p.later.map(look),
+            close: look(p.close),
+            page: match p.page {
+                (_, 1) => String::new(),
+                (i, n) => format!("{} of {n}", i + 1),
+            },
+            season: sim.calendar(cfg).season,
+            night,
+        }
+    }
+}
+
+/// The picture of `item` on its card. Drawn once a season.
+fn picture(item: Item, season: Season) -> Rc<Canvas> {
+    type Kept = (Option<Season>, HashMap<Item, Rc<Canvas>>);
+    thread_local! {
+        static KEPT: RefCell<Kept> = RefCell::default();
+    }
+    KEPT.with_borrow_mut(|(of, all)| {
+        if *of != Some(season) {
+            all.clear();
+            *of = Some(season);
+        }
+        let new = || Rc::new(decor::card(item, season));
+        all.entry(item).or_insert_with(new).clone()
+    })
+}
+
+impl Card {
+    fn paint(&self, c: &mut Canvas, season: Season, k: &Skin) {
+        let (x, y, w, h) = self.at;
+        let (x, y) = (AT + x, AT + y - if self.lifted { 2 } else { 0 });
+        kit::paper(c, x, y, w, h, k);
+        let art = picture(self.item, season);
+        let ax = x + (w - art.w) / 2;
+        c.rect(ax - 1, y + 6, art.w + 2, art.h + 2, k.paper_edge);
+        c.draw(&art, ax, y + 7);
+        if self.dear {
+            c.rect_a(ax, y + 7, art.w, art.h, k.paper, 0.5);
+        }
+        let ink = if self.dear { k.soft } else { k.ink };
+        let mid = |w: i32| x + (CARD.0 - w) / 2;
+        kit::text(c, mid(kit::width(&self.name)), y + 59, &self.name, ink);
+        let price = |c: &mut Canvas, y: i32, n: u32| {
+            let tag = n.to_string();
+            let px = mid(kit::width(&tag) + 15);
+            kit::icon(c, Icon::Sprig, px, y - 3);
+            kit::text(c, px + 15, y, &tag, ink);
+        };
+        match self.cost {
+            Cost::Price(n) => price(c, y + 72, n),
+            Cost::Paid(n, full) => {
+                paid_bar(c, (x + 7, y + 49, PAID_W + 2), full, k);
+                price(c, y + 72, n);
+            }
+            Cost::Done => {
+                kit::text(c, mid(kit::width("Done")), y + 72, "Done", k.soft);
             }
         }
+    }
+}
 
-        let (x, y) = (r.x + 6.0 * s, r.bottom() - 24.0 * s);
-        if let Some(t) = over.and_then(|id| cfg.catalog.thing(id)) {
-            font.draw(&t.name, x, y, s, TEXT);
-            let x = x + (t.name.len() as f32 + 1.0) * ADVANCE * s;
-            font.draw(&about(t, sim, cfg), x, y, s, DIM);
-        } else {
-            let hint = match (shop.tab, self.cards.is_empty()) {
-                (Tab::Yours, true) => "What you buy once stays here for good",
-                (Tab::Town, _) => town_says(sim, cfg).0,
-                _ => PICK_HINT,
+/// A bar with `full` pixels of it filled. Always green: paying is never late.
+fn paid_bar(c: &mut Canvas, (x, y, w): (i32, i32, i32), full: i32, k: &Skin) {
+    kit::bar(c, x, y, w, 1.0, k);
+    c.rect(x + 1 + full, y + 1, (w - 2 - full).max(0), 6, k.paper_edge);
+}
+
+impl Part for Shelf {
+    fn paint(&self) -> Canvas {
+        let k = kit::skin(self.night);
+        let (w, h) = self.size;
+        let mut c = sheet(w, h);
+        for (i, &(a, look)) in self.tabs.iter().enumerate() {
+            let fill = match (i == self.open, look) {
+                (true, _) => k.paper,
+                (false, Look::Normal) => k.paper_edge,
+                (false, _) => k.paper_lit,
             };
-            font.draw(hint, x, y, s, TEXT);
+            kit::slab(&mut c, AT + a.0, AT + a.1, a.2, 30, fill);
+            kit::text(&mut c, AT + a.0 + 10, AT + a.1 + 5, TABS[i].1, k.ink);
         }
-        let hour = cfg.time.rollover_hour;
-        let note = match shop.tab {
-            Tab::Always => "You pay when you put it down".into(),
-            Tab::Today => format!("Today's things change at {hour}:00 AM"),
-            Tab::Town => town_says(sim, cfg).1.into(),
-            Tab::Yours => "Taking a thing away pays it all back".to_string(),
-        };
-        font.draw(&note, x, y + 11.0 * s, s, DIM);
+        let top = AT + STRIP;
+        kit::paper(&mut c, AT, top, w, h - STRIP, &k);
+        // The front tab opens onto the page.
+        let front = self.tabs[self.open].0;
+        c.rect(AT + front.0 + 1, top - 1, front.2 - 2, 4, k.paper);
+
+        let end = kit::title(&mut c, AT + 14, top + 9, "Shop", k.ink);
+        kit::icon(&mut c, Icon::Sprig, end + 12, top + 11);
+        kit::text(&mut c, end + 27, top + 14, &self.sprigs, k.soft);
+        close(&mut c, (AT, AT), self.close.0, &k, self.close.1);
+        for card in &self.cards {
+            card.paint(&mut c, self.season, &k);
+        }
+        let y = AT + HEAD + CARD.1 + 9;
+        let end = kit::text(&mut c, AT + 14, y, &self.says.0, k.ink);
+        kit::text(&mut c, end + 6, y, &self.says.1, k.soft);
+        kit::text(&mut c, AT + 14, y + LINE, &self.note, k.soft);
+        for (b, i) in [(self.earlier, Icon::Left), (self.later, Icon::Right)] {
+            if let Some((a, look)) = b {
+                arrow(&mut c, (AT, AT), a, i, &k, look);
+            }
+        }
+        let from = AT + w - EDGE - ARROW - COUNT_W;
+        let x = from + (COUNT_W - kit::width(&self.page)) / 2;
+        kit::text(&mut c, x, AT + h - ARROW - 2, &self.page, k.soft);
+        c
     }
 }
 
@@ -849,24 +931,23 @@ struct Button {
     press: Press,
     label: String,
     can: bool,
-    rect: Rect,
+    area: Area,
 }
 
 /// The bubble over a picked thing.
 #[derive(Clone, Debug)]
 pub struct Bubble {
-    s: f32,
+    pub f: Frame,
     talk: Talk,
-    pub rect: Rect,
     buttons: Vec<Button>,
 }
 
 /// The top-left corner of a box of this size just above the point `top` on
 /// the screen.
-fn above(top: Vec2, size: Vec2, l: &Layout, screen: Vec2) -> Vec2 {
+fn above(top: Vec2, size: Vec2, l: &Layout) -> Vec2 {
     (top - vec2(size.x * 0.5, size.y))
-        .min(screen - size)
-        .max(vec2(0.0, l.bar.h))
+        .min(l.screen - size)
+        .max(vec2(0.0, l.top))
         .round()
 }
 
@@ -878,174 +959,212 @@ impl Bubble {
         (sim, cfg): (&SimState, &SimConfig),
         cam: &Camera,
         l: &Layout,
-        screen: Vec2,
     ) -> Option<Bubble> {
         let id = shop.picked?;
         let piece = placed.iter().find(|p| p.id == id)?;
         let p = sim.overseer.placed.iter().find(|p| p.id == id)?;
-        let top = cam.world_to_screen(pictures.top(piece), screen);
-        let foot = cam.world_to_screen(piece.foot, screen);
+        let top = cam.world_to_screen(pictures.top(piece), l.screen);
+        let foot = cam.world_to_screen(piece.foot, l.screen);
         let talk = talk(p, shop.finished, sim, cfg);
-        Some(Bubble::new(talk, (top, foot), l, screen))
+        Some(Bubble::new(talk, (top, foot), l))
     }
 
     /// Above `top`, or else below `foot` (points on the screen), so it hides
     /// nothing of what it is about; but never off the screen.
-    pub fn new(talk: Talk, (top, foot): (Vec2, Vec2), l: &Layout, screen: Vec2) -> Bubble {
+    pub fn new(talk: Talk, (top, foot): (Vec2, Vec2), l: &Layout) -> Bubble {
         let s = l.s;
         // All in font pixels until the end.
         let row = |r: &Vec<(Press, String, bool)>| {
-            let all: f32 = r.iter().map(|(_, label, _)| wide(label) + 4.0).sum();
-            all - 4.0
+            let all: i32 = r.iter().map(|(_, label, _)| button_w(label) + 5).sum();
+            all - 5
         };
-        let title = (talk.title.0.len() + talk.title.1.len() + 1) as f32 * ADVANCE;
-        let next = talk.next.as_ref();
-        let next = next.map_or(0.0, |(text, _)| text.len() as f32 * ADVANCE);
-        let w = talk.rows.iter().map(row).fold(title.max(next), f32::max) + 8.0;
-        let mut y = LINE + 6.0;
-        y += if talk.bar.is_some() { BAR_H + 4.0 } else { 0.0 };
+        let title = kit::width(&talk.title.0) + 8 + kit::width(&talk.title.1);
+        let next = talk.next.as_ref().map_or(0, |(text, _)| kit::width(text));
+        // Paying changes the buttons, and must not move them.
+        let least = if talk.bar.is_some() { PAY_W } else { 0 };
+        let widest = talk.rows.iter().map(row).fold(title.max(next), i32::max);
+        let w = (widest + 20).max(least);
+        let mut y = 8 + LINE + 3;
+        y += if talk.bar.is_some() { 13 } else { 0 };
         y += match &talk.next {
-            Some((_, price)) => LINE * if price.is_some() { 2.0 } else { 1.0 } + 3.0,
-            None => 0.0,
+            Some((_, Some(_))) => 2 * LINE + 5,
+            Some((_, None)) => LINE + 3,
+            None => 0,
         };
-        let rows = talk.rows.len() as f32 * (BUTTON_H + 4.0);
-        let size = vec2(w, y + rows) * s;
-        let gap = 4.0 * s;
-        let mut at = above(top - vec2(0.0, gap), size, l, screen);
+        let h = y + talk.rows.len() as i32 * (BUTTON_H + 5) + 5;
+        let size = vec2(w as f32, h as f32) * s;
+        let gap = 6.0 * s;
+        let mut at = above(top - vec2(0.0, gap), size, l);
         let under = (foot.y + gap).round();
-        if top.y - gap - size.y < l.bar.h && under > l.bar.h && under + size.y <= screen.y {
+        if top.y - gap - size.y < l.top && under > l.top && under + size.y <= l.screen.y {
             at.y = under;
         }
         let mut buttons = Vec::new();
         for row in &talk.rows {
-            let mut x = 4.0;
+            let mut x = 10;
             for (press, label, can) in row {
-                let (p, w) = (at + vec2(x, y) * s, wide(label));
+                let w = button_w(label);
                 buttons.push(Button {
                     press: *press,
                     label: label.clone(),
                     can: *can,
-                    rect: Rect::new(p.x, p.y, w * s, BUTTON_H * s),
+                    area: (x, y, w, BUTTON_H),
                 });
-                x += w + 4.0;
+                x += w + 5;
             }
-            y += BUTTON_H + 4.0;
+            y += BUTTON_H + 5;
         }
         Bubble {
-            s,
+            f: Frame { at, w, h, s },
             talk,
-            rect: Rect::new(at.x, at.y, size.x, size.y),
             buttons,
         }
     }
 
     pub fn press(&self, p: Vec2) -> Option<Press> {
-        let hit = self.buttons.iter().find(|b| b.rect.contains(p));
-        let on = || self.rect.contains(p).then_some(Press::Nothing);
+        let hit = self.buttons.iter().find(|b| self.f.sub(b.area).contains(p));
+        let on = || self.f.contains(p).then_some(Press::Nothing);
         hit.map(|b| b.press).or_else(on)
     }
+}
 
-    pub fn draw(&self, font: &Font) {
-        let (s, r) = (self.s, self.rect);
-        draw_rectangle(r.x, r.y, r.w, r.h, PANEL_BG);
-        let (x, y) = (r.x + 4.0 * s, r.y + 4.0 * s);
-        let (title, paid) = &self.talk.title;
-        let ink = if self.talk.next.is_some() {
-            BUTTON_ON
-        } else {
-            TEXT
+/// The bubble as it is now.
+#[derive(Clone, Debug, PartialEq)]
+struct Say {
+    talk: Talk,
+    size: (i32, i32),
+    buttons: Vec<(Area, String, Look)>,
+    night: bool,
+}
+
+impl Say {
+    fn new(b: &Bubble, mouse: Mouse, night: bool) -> Say {
+        let look = |x: &Button| {
+            let look = if x.can {
+                mouse.on(b.f.sub(x.area))
+            } else {
+                Look::Off
+            };
+            (x.area, x.label.clone(), look)
         };
-        font.draw(title, x, y, s, ink);
-        let after = (title.len() as f32 + 1.0) * ADVANCE * s;
-        font.draw(paid, x + after, y, s, DIM);
-        let y = y + (LINE + 2.0) * s;
+        Say {
+            talk: b.talk.clone(),
+            size: (b.f.w, b.f.h),
+            buttons: b.buttons.iter().map(look).collect(),
+            night,
+        }
+    }
+}
+
+impl Part for Say {
+    fn paint(&self) -> Canvas {
+        let k = kit::skin(self.night);
+        let (w, h) = self.size;
+        let mut c = sheet(w, h);
+        kit::paper(&mut c, AT, AT, w, h, &k);
+        let (x, y) = (AT + 10, AT + 8);
+        let (title, paid) = &self.talk.title;
+        let end = kit::text(&mut c, x, y, title, k.ink);
+        kit::text(&mut c, end + 8, y, paid, k.soft);
+        let y = y + LINE + 3;
         if let Some(share) = self.talk.bar {
-            draw_bar(Rect::new(x, y, r.w - 8.0 * s, BAR_H * s), share);
+            let full = (share * (w - 22) as f32) as i32;
+            paid_bar(&mut c, (x, y, w - 20), full, &k);
         }
         if let Some((text, price)) = &self.talk.next {
-            font.draw(text, x, y, s, TEXT);
+            kit::text(&mut c, x, y, text, k.ink);
             if let Some(n) = price {
-                draw_price(font, x, y + LINE * s, s, *n, TEXT);
+                kit::icon(&mut c, Icon::Sprig, x, y + LINE - 2);
+                kit::text(&mut c, x + 15, y + LINE + 1, &n.to_string(), k.ink);
             }
         }
-        for b in &self.buttons {
-            if b.can {
-                button(font, b.rect, &b.label, s, false);
-            } else {
-                let q = b.rect;
-                draw_rectangle(q.x, q.y, q.w, q.h, CARD_BG);
-                font.draw(&b.label, q.x + 4.0 * s, q.y + 3.0 * s, s, DIM);
-            }
+        for (a, label, look) in &self.buttons {
+            hud::press(&mut c, (AT, AT), *a, label, &k, *look);
         }
+        c
     }
 }
 
-/// The tag over the thing in hand, whose picture has its top at `top`.
-pub fn draw_tag(
-    aim: &Aim,
-    font: &Font,
-    (l, screen): (&Layout, Vec2),
-    top: Vec2,
-    sim: &SimState,
-    cfg: &SimConfig,
-) {
-    let (s, lines) = (l.s, tag(aim, sim, cfg));
-    let chars = lines.iter().map(String::len).max().unwrap_or(0) as f32;
-    let size = vec2(chars * ADVANCE + 7.0, lines.len() as f32 * LINE + 4.0) * s;
-    let at = above(top - vec2(0.0, 2.0 * s), size, l, screen);
-    draw_rectangle(at.x, at.y, size.x, size.y, PANEL_BG);
-    for (k, line) in lines.iter().enumerate() {
-        let ink = match (aim.can, k) {
-            (Err(_), _) => BAD,
-            (Ok(()), 0) => TEXT,
-            _ => DIM,
-        };
-        let y = at.y + (3.0 + k as f32 * LINE) * s;
-        font.draw(line, at.x + 4.0 * s, y, s, ink);
+/// What the keys do while something is in hand.
+pub fn help(shop: &Shop) -> Option<&'static str> {
+    shop.hand?;
+    Some(if shop.drawing() { HELP_LINES } else { HELP })
+}
+
+/// The shop as it was last painted, and when it opened.
+#[derive(Default)]
+pub struct Counter {
+    shelf: Painted<Shelf>,
+    say: Painted<Say>,
+    tag: Painted<Note>,
+    opened: Since<bool>,
+    picked: Since<u32>,
+}
+
+impl Counter {
+    /// The panel, the bubble, and the tag over the thing in hand, whose
+    /// picture has its top at the given point.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &mut self,
+        shop: &Shop,
+        (panel, bubble, aim): (Option<&Panel>, Option<&Bubble>, Option<(&Aim, Vec2)>),
+        l: &Layout,
+        (sim, cfg): (&SimState, &SimConfig),
+        mouse: Mouse,
+        night: bool,
+        now: f64,
+    ) {
+        if let Some((aim, top)) = aim {
+            let bad = aim.can.is_err();
+            let lines = tag(aim, sim, cfg).into_iter().enumerate();
+            let lines = lines.map(|(i, t)| {
+                let ink = match (bad, i) {
+                    (true, _) => Ink::Bad,
+                    (false, 0) => Ink::Plain,
+                    _ => Ink::Soft,
+                };
+                (t, ink)
+            });
+            let n = Note::new(None, lines.collect(), night);
+            let size = vec2(n.w() as f32, n.h() as f32) * l.s;
+            let f = n.frame(above(top - vec2(0.0, 4.0 * l.s), size, l), l.s);
+            self.tag.draw(n, f, Vec2::ZERO, 1.0);
+        }
+        let age = self.picked.age(bubble.and(shop.picked), now);
+        if let Some(b) = bubble {
+            let by = vec2(0.0, settle(age, POP) * 8.0 * l.s);
+            self.say
+                .draw(Say::new(b, mouse, night), b.f, by, shown(age));
+        }
+        let age = self.opened.age(panel.map(|_| true), now);
+        if let Some(p) = panel {
+            let by = vec2(0.0, settle(age, POP) * 24.0 * l.s);
+            let shelf = Shelf::new(p, shop, (sim, cfg), mouse, night);
+            self.shelf.draw(shelf, p.f, by, shown(age));
+        }
     }
-}
-
-/// How large the help line is: as large as the rest where there is room.
-fn help_scale(text: &str, s: f32, screen: Vec2) -> f32 {
-    let w = Font::width(text, 1.0) + 8.0;
-    (screen.x / w).floor().clamp(1.0, s)
-}
-
-/// What the keys do while something is in hand, just above the power bar.
-pub fn draw_help(shop: &Shop, font: &Font, l: &Layout, screen: Vec2) {
-    let text = if shop.drawing() { HELP_LINES } else { HELP };
-    let s = help_scale(text, l.s, screen);
-    let w = Font::width(text, s);
-    let (x, y) = ((screen.x - w) * 0.5, l.hint_y());
-    draw_rectangle(
-        x - 4.0 * s,
-        y - 2.0 * s,
-        w + 8.0 * s,
-        (LINE + 2.0) * s,
-        PANEL_BG,
-    );
-    font.draw(text, x, y, s, TEXT);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Window sizes and how large the interface is: 3 at 150% display scaling.
-    const WINDOWS: [(Vec2, f32); 6] = [
-        (Vec2::new(640.0, 360.0), 2.0),
-        (Vec2::new(1280.0, 720.0), 2.0),
-        (Vec2::new(2560.0, 1440.0), 2.0),
-        (Vec2::new(640.0, 360.0), 3.0),
-        (Vec2::new(853.0, 480.0), 3.0),
-        (Vec2::new(1280.0, 720.0), 3.0),
-    ];
+    use crate::ui::Parts;
+    use crate::ui::tests::{WINDOWS, inside, parts};
 
-    const SIZES: [Vec2; 3] = [
-        Vec2::new(640.0, 360.0),
-        Vec2::new(1280.0, 720.0),
-        Vec2::new(2560.0, 1440.0),
-    ];
+    fn layout((screen, s): (Vec2, f32)) -> Layout {
+        Layout::new(screen, s, &parts())
+    }
+
+    /// With the shop open, in the belt's place.
+    fn shopping((screen, s): (Vec2, f32)) -> Layout {
+        let shop = Parts {
+            shop: true,
+            ..parts()
+        };
+        Layout::new(screen, s, &shop)
+    }
 
     fn town() -> (SimConfig, SimState) {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();
@@ -1092,40 +1211,34 @@ mod tests {
     fn the_panel_fits_a_small_window_and_every_card_can_be_reached() {
         let (cfg, mut sim) = town();
         sim.overseer.owned = cfg.catalog.things.iter().map(|t| t.id).collect();
-        let inside = |a: &Rect, b: &Rect| {
-            a.x >= b.x && a.y >= b.y && a.right() <= b.right() && a.bottom() <= b.bottom()
-        };
-        for (screen, s) in WINDOWS {
-            let l = Layout::new(screen, s, false);
-            let whole = Rect::new(0.0, l.bar.h, screen.x, screen.y - l.bar.h);
+        for window in WINDOWS {
+            let (screen, l) = (window.0, shopping(window));
+            let whole = Rect::new(0.0, l.top, screen.x, screen.y - l.top);
             for (tab, _) in TABS {
                 let mut shop = Shop::default();
                 shop.show(tab);
                 let mut seen = Vec::new();
                 for _ in 0..20 {
-                    let p = Panel::new(&shop, &l, screen, &sim, &cfg);
-                    assert!(inside(&p.rect, &whole), "{screen} {tab:?}");
-                    // Only where there is no room otherwise does it cover
-                    // the powers.
-                    let tiny = s > 2.0 && screen.x < 900.0;
-                    assert!(tiny || p.rect.bottom() <= l.power_top(), "{screen}");
-                    assert!(p.rect.w >= (48.0 * ADVANCE + 12.0) * p.s, "text {screen}");
-                    let note = p.rect.x + (6.0 + 36.0 * ADVANCE) * p.s;
-                    assert!(note <= p.close.x, "under Close {screen}");
-                    let mut parts: Vec<Rect> = p.cards.iter().map(|c| c.1).collect();
+                    let p = Panel::new(&shop, &l, &sim, &cfg);
+                    assert!(inside(&p.f.rect(), &whole), "{screen} {tab:?}");
+                    for f in l.frames() {
+                        assert!(!f.rect().overlaps(&p.f.rect()), "{screen} {f:?}");
+                    }
+                    let mut parts: Vec<Area> = p.cards.iter().map(|c| c.1).collect();
                     parts.extend(p.tabs);
                     parts.extend(p.earlier);
                     parts.extend(p.later);
                     parts.push(p.close);
+                    let parts: Vec<Rect> = parts.iter().map(|&a| p.f.sub(a)).collect();
                     for (i, a) in parts.iter().enumerate() {
-                        assert!(a.w > 0.0 && inside(a, &p.rect), "{screen} {tab:?} {i}");
+                        assert!(inside(a, &p.f.rect()), "{screen} {tab:?} {i}");
                         assert!(parts[..i].iter().all(|b| !a.overlaps(b)), "{tab:?} {i}");
                     }
                     seen.extend(p.cards.iter().map(|c| c.0));
                     let Some(later) = p.later else {
                         break;
                     };
-                    assert_eq!(p.press(later.center()), Some(Press::Later));
+                    assert_eq!(p.press(p.f.sub(later).center()), Some(Press::Later));
                     shop.press(Press::Later, &mut sim, &cfg);
                 }
                 assert_eq!(seen, goods(tab, &sim, &cfg), "{screen} {tab:?}");
@@ -1136,36 +1249,41 @@ mod tests {
     #[test]
     fn the_panel_takes_its_clicks_and_leaves_the_rest() {
         let (cfg, sim) = town();
-        let screen = SIZES[1];
-        let l = Layout::new(screen, 2.0, false);
-        let p = Panel::new(&Shop::default(), &l, screen, &sim, &cfg);
-        assert_eq!(p.press(p.tabs[1].center()), Some(Press::Tab(Tab::Today)));
-        let (item, r) = p.cards[6];
-        assert_eq!(p.press(r.center()), Some(Press::Card(item)));
-        assert_eq!(p.press(p.close.center()), Some(Press::Close));
-        let edge = p.rect.point() + 1.0;
-        assert_eq!(p.press(edge), Some(Press::Nothing), "not the world");
-        assert_eq!(p.press(p.rect.point() - 2.0), None);
+        let l = shopping(WINDOWS[1]);
+        let p = Panel::new(&Shop::default(), &l, &sim, &cfg);
+        let on = |a: Area| p.press(p.f.sub(a).center());
+        assert_eq!(on(p.tabs[1]), Some(Press::Tab(Tab::Today)));
+        let (item, a) = p.cards[4];
+        assert_eq!(on(a), Some(Press::Card(item)));
+        assert_eq!(on(p.close), Some(Press::Close));
+        let corner = p.f.sub((6, STRIP + 6, 1, 1)).point();
+        assert_eq!(p.press(corner), Some(Press::Nothing), "not the world");
+        assert_eq!(p.press(p.f.at - 2.0), None);
+        let beside_the_tabs = p.f.sub((p.f.w - 10, 4, 1, 1)).point();
+        assert_eq!(p.press(beside_the_tabs), None, "the world shows there");
     }
 
     #[test]
     fn the_help_line_fits_every_window() {
-        for (screen, s) in WINDOWS {
-            for text in [HELP, HELP_LINES] {
-                let s = help_scale(text, s, screen);
-                assert!(s >= 1.0 && Font::width(text, s) + 8.0 * s <= screen.x);
-            }
+        for text in [HELP, HELP_LINES] {
+            assert!(kit::width(text) + 20 <= crate::ui::HINT_W, "{text}");
         }
-        assert_eq!(help_scale(HELP, 3.0, vec2(1280.0, 720.0)), 3.0);
     }
 
     #[test]
     fn what_is_said_about_a_thing_fits_under_the_cards() {
         let (cfg, sim) = town();
+        let mut shop = Shop::default();
+        shop.show(Tab::Today);
+        let least = WINDOWS.map(|w| Panel::new(&shop, &shopping(w), &sim, &cfg).f.w);
+        // Left of the page buttons.
+        let room = least.into_iter().min().unwrap() - EDGE - 2 * ARROW - COUNT_W - 20;
         for t in &cfg.catalog.things {
             let s = about(t, &sim, &cfg);
             assert!(!s.is_empty());
-            assert!(t.name.len() + 1 + s.len() <= 48, "{}: {s}", t.name);
+            let w = kit::width(&t.name) + 6 + kit::width(&s);
+            assert!(w <= room, "{}: {s}: {w} in {room}", t.name);
+            assert!(kit::width(&t.name) <= CARD.0 - 6, "{} on its card", t.name);
         }
         let says = |key: &str| about(cfg.catalog.thing(id(&cfg, key)).unwrap(), &sim, &cfg);
         assert_eq!(says("bench"), "2 by 1 tiles, R turns it");
@@ -1297,17 +1415,17 @@ mod tests {
 
     #[test]
     fn a_box_over_a_thing_never_leaves_the_screen() {
-        for screen in SIZES {
-            let l = Layout::new(screen, 2.0, false);
+        for window in WINDOWS {
+            let (screen, l) = (window.0, layout(window));
             let size = vec2(200.0, 60.0);
             let mid = screen * 0.5;
-            let at = above(mid, size, &l, screen);
-            assert_eq!(at + vec2(size.x * 0.5, size.y), mid);
+            let at = above(mid, size, &l);
+            assert_eq!(at, (mid - vec2(size.x * 0.5, size.y)).round());
             for x in [-40.0, 3.0, screen.x - 3.0, screen.x + 90.0] {
                 for y in [-50.0, 10.0, screen.y + 300.0] {
-                    let at = above(vec2(x, y), size, &l, screen);
+                    let at = above(vec2(x, y), size, &l);
                     assert!(at.x >= 0.0 && at.x + size.x <= screen.x, "{at}");
-                    assert!(at.y >= l.bar.h && at.y + size.y <= screen.y, "{at}");
+                    assert!(at.y >= l.top && at.y + size.y <= screen.y, "{at}");
                 }
             }
         }
@@ -1419,16 +1537,16 @@ mod tests {
             Crowded,
             TooMany,
         ] {
-            let lines = wrap(r.message(), TAG_CHARS);
+            let lines = kit::wrap(r.message(), TAG_W);
             assert!(lines.len() <= 3, "{r:?}: {lines:?}");
-            assert!(lines.iter().all(|l| l.len() <= TAG_CHARS), "{lines:?}");
         }
-        for screen in SIZES {
-            let l = Layout::new(screen, 2.0, false);
+        for window in WINDOWS {
+            let (screen, l) = (window.0, layout(window));
             for top in [Vec2::ZERO, screen, screen * 0.5, vec2(screen.x, 0.0)] {
-                let b = Bubble::new(thing_talk("Stepping stones"), (top, top), &l, screen);
-                let (r, go, away) = (b.rect, b.buttons[0].rect, b.buttons[1].rect);
-                assert!(r.x >= 0.0 && r.y >= l.bar.h && r.right() <= screen.x);
+                let b = Bubble::new(thing_talk("Stepping stones"), (top, top), &l);
+                let [go, away] = [0, 1].map(|i| b.f.sub(b.buttons[i].area));
+                let r = b.f.rect();
+                assert!(r.x >= 0.0 && r.y >= l.top && r.right() <= screen.x);
                 assert!(r.bottom() <= screen.y, "{screen} {top}");
                 assert!(!go.overlaps(&away));
                 assert_eq!(b.press(go.center()), Some(Press::Move));
@@ -1594,7 +1712,7 @@ mod tests {
             paid: 1_234,
         }];
         for (screen, s) in WINDOWS {
-            let l = Layout::new(screen, s, false);
+            let l = layout((screen, s));
             for fresh in [false, true] {
                 for top in [
                     Vec2::ZERO,
@@ -1603,15 +1721,15 @@ mod tests {
                     vec2(screen.x + 900.0, 0.0),
                 ] {
                     let say = talk(&sim.overseer.placed[0], fresh, &sim, &cfg);
-                    let b = Bubble::new(say, (top, top), &l, screen);
-                    let r = b.rect;
+                    let b = Bubble::new(say, (top, top), &l);
+                    let r = b.f.rect();
                     assert!(r.x >= 0.0 && r.right() <= screen.x, "{screen} {s}");
-                    assert!(r.y >= l.bar.h && r.bottom() <= screen.y, "{screen} {s}");
+                    assert!(r.y >= l.top && r.bottom() <= screen.y, "{screen} {s}");
                     assert!(!b.buttons.is_empty());
                     for (i, x) in b.buttons.iter().enumerate() {
-                        let q = x.rect;
+                        let q = b.f.sub(x.area);
                         assert!(q.x > r.x && q.right() < r.right() && q.bottom() < r.bottom());
-                        assert!(b.buttons[..i].iter().all(|o| !o.rect.overlaps(&q)));
+                        assert!(b.buttons[..i].iter().all(|o| !b.f.sub(o.area).overlaps(&q)));
                         assert_eq!(b.press(q.center()), Some(x.press));
                     }
                 }
@@ -1624,21 +1742,21 @@ mod tests {
     #[test]
     fn the_bubble_does_not_hide_what_it_is_about() {
         for (screen, s) in WINDOWS {
-            let l = Layout::new(screen, s, false);
+            let l = layout((screen, s));
             let x = screen.x * 0.5;
             let talk = || thing_talk("Windmill");
             // Room above: it sits there.
             let (top, foot) = (vec2(x, screen.y * 0.6), vec2(x, screen.y * 0.7));
-            let r = Bubble::new(talk(), (top, foot), &l, screen).rect;
+            let r = Bubble::new(talk(), (top, foot), &l).f.rect();
             assert!(r.bottom() <= top.y, "{screen} {s}");
             // None: under it.
-            let (top, foot) = (vec2(x, l.bar.h + 10.0), vec2(x, l.bar.h + 60.0));
-            let r = Bubble::new(talk(), (top, foot), &l, screen).rect;
+            let (top, foot) = (vec2(x, l.top + 10.0), vec2(x, l.top + 60.0));
+            let r = Bubble::new(talk(), (top, foot), &l).f.rect();
             assert!(r.y >= foot.y && r.bottom() <= screen.y, "{screen} {s}");
             // It fills the screen: anywhere in sight.
             let (top, foot) = (vec2(x, -50.0), vec2(x, screen.y + 50.0));
-            let r = Bubble::new(talk(), (top, foot), &l, screen).rect;
-            assert!(r.y >= l.bar.h && r.bottom() <= screen.y, "{screen} {s}");
+            let r = Bubble::new(talk(), (top, foot), &l).f.rect();
+            assert!(r.y >= l.top && r.bottom() <= screen.y, "{screen} {s}");
         }
     }
 
@@ -1688,14 +1806,15 @@ mod tests {
         for key in ["fountain", "pavilion", "windmill", "clock_tower"] {
             let n = start(&mut shop, &mut sim, &cfg, key);
             for (screen, s) in WINDOWS {
-                let l = Layout::new(screen, s, false);
+                let l = layout((screen, s));
                 let at = screen * 0.5;
                 let bubble = |sim: &SimState| {
                     let p = sim.overseer.placed.last().unwrap();
-                    Bubble::new(talk(p, false, sim, &cfg), (at, at), &l, screen)
+                    Bubble::new(talk(p, false, sim, &cfg), (at, at), &l)
                 };
                 let mut sim = sim.clone();
-                let mouse = bubble(&sim).buttons[0].rect.center();
+                let b = bubble(&sim);
+                let mouse = b.f.sub(b.buttons[0].area).center();
                 while sim.under_way(&cfg).is_some() {
                     assert_eq!(
                         bubble(&sim).press(mouse),

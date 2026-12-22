@@ -16,11 +16,12 @@ use super::decor::{
 };
 use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
+use super::ui_kit::{self, Icon, text, width};
 use super::ui_sample;
-use crate::font::glyph;
-use crate::ui::sprig_cells;
 
 const SEED: u64 = 7;
+/// The sprig before an amount, with its gap.
+const SPRIG_W: i32 = 14;
 /// Screen pixels an art pixel (or a font pixel) in the scenes.
 const ZOOM: i32 = 4;
 const SHADOW: Rgb = hex(0x283e48);
@@ -39,7 +40,7 @@ pub enum Scene {
     Critters,
     /// A shore with all of them about.
     Shore,
-    /// Mockups of the new interface, a file each.
+    /// The letters, buttons, and icons of the interface, by day and by night.
     Ui,
 }
 
@@ -76,30 +77,12 @@ pub fn label(item: Item) -> (String, u32) {
     }
 }
 
-pub fn text(c: &mut Canvas, x: i32, y: i32, s: &str, col: Rgb) {
-    for (i, ch) in s.chars().enumerate() {
-        for (row, bits) in glyph(ch).into_iter().enumerate() {
-            for k in 0..5 {
-                if bits & (0x10 >> k) != 0 {
-                    c.put(x + i as i32 * 6 + k, y + row as i32, col);
-                }
-            }
-        }
-    }
-}
-
-fn width(s: &str) -> i32 {
-    s.chars().count() as i32 * 6 - 1
-}
-
 /// The sprig and an amount, as the HUD writes prices. Returns its width.
 fn price(c: &mut Canvas, x: i32, y: i32, n: u32, col: Rgb) -> i32 {
-    for (dx, dy, rgb) in sprig_cells() {
-        c.put(x + dx, y + dy, rgb);
-    }
+    ui_kit::icon(c, Icon::Sprig, x, y - 3);
     let s = n.to_string();
-    text(c, x + 10, y, &s, col);
-    10 + width(&s)
+    text(c, x + SPRIG_W, y, &s, col);
+    SPRIG_W + width(&s)
 }
 
 /// Draw `a` with its foot at (x, y).
@@ -141,7 +124,7 @@ fn sheet(season: Season) -> Canvas {
         for (k, line) in lines.iter().enumerate() {
             centered(&mut c, mid, y + 56 + k as i32 * 8, line, ink);
         }
-        let wide = 10 + width(&cost.to_string());
+        let wide = SPRIG_W + width(&cost.to_string());
         let py = y + 57 + lines.len() as i32 * 8;
         price(&mut c, mid - wide / 2, py, cost, ink);
     }
@@ -403,7 +386,7 @@ fn projects(season: Season) -> Canvas {
                 progress(&mut c, x + 2, 74, 53, (430, cost));
             }
             _ => {
-                let w = 10 + width(&cost.to_string());
+                let w = SPRIG_W + width(&cost.to_string());
                 price(&mut c, x + 28 - w / 2, 81, cost, FAINT);
             }
         }

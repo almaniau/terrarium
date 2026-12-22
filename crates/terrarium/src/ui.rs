@@ -551,24 +551,22 @@ impl Layout {
     }
 
     /// Where a note slides in and how wide it can be, in font pixels: under
-    /// the sign, or beside what is open there.
+    /// the sign, or beside it while something is open there.
     pub fn note(&self) -> (Vec2, i32) {
         let s = self.s;
+        let edge = EDGE as f32 * s;
         let open = [self.chronicle, self.dock.map(|(_, f)| f)];
-        let mut x = EDGE as f32 * s;
-        let mut end = self.screen.x - x;
-        for r in open.into_iter().flatten().map(|f| f.rect()) {
-            if r.x <= EDGE as f32 * s {
-                x = r.right() + GAP as f32 * s;
-            } else {
-                end = end.min(r.x);
-            }
-        }
-        if let Some((_, m)) = self.modal {
-            end = end.min(m.at.x);
-        }
-        let w = ((end - x) / s) as i32 - GAP;
-        (vec2(x, UNDER_SIGN as f32 * s), w.max(90))
+        let open = open.into_iter().flatten().map(|f| f.at.x);
+        let (at, end) = if self.modal.is_some() || open.clone().any(|x| x <= edge) {
+            let x = self.sign.rect().right() + GAP as f32 * s;
+            let beside = self.clock.at.y < self.sign.rect().center().y;
+            let next = if beside { self.clock } else { self.shop };
+            (vec2(x, edge), next.at.x)
+        } else {
+            let end = open.fold(self.screen.x, f32::min);
+            (vec2(edge, UNDER_SIGN as f32 * s), end)
+        };
+        (at, ((end - at.x) / s) as i32 - GAP)
     }
 
     pub fn click(&self, p: Vec2) -> Option<UiAction> {
@@ -650,7 +648,7 @@ pub mod tests {
     /// Everything that can be open together, with the longest names.
     fn every_state() -> Vec<Parts> {
         let mut all = Vec::new();
-        for (sign, dev) in [(126, false), (308, true)] {
+        for (sign, dev) in [(126, false), (240, true)] {
             let clock = 78 + if dev { SPEED_W } else { 0 };
             for dock in [
                 None,
@@ -855,14 +853,29 @@ pub mod tests {
     #[test]
     fn notes_keep_clear_of_what_is_open() {
         for (screen, s) in WINDOWS {
-            for p in every_state() {
+            let letter = Some((Modal::Letter, 420, 500));
+            let covered = every_state()
+                .into_iter()
+                .map(|p| Parts { modal: letter, ..p });
+            for p in every_state().into_iter().chain(covered) {
                 let l = Layout::new(screen, s, &p);
                 let (at, w) = l.note();
-                let note = Rect::new(at.x, at.y, w as f32 * l.s, 23.0 * l.s);
+                assert!(w >= 90, "{screen}: only {w}");
+                // As tall as the longest thing it says, wrapped to fit.
+                let long = "Ctrl+Alt+T is taken by another program; set another in settings.ron";
+                let h = crate::art::ui_kit::wrap(long, w - 20).len() as i32
+                    * crate::art::ui_kit::LINE
+                    + 12;
+                let note = Rect::new(at.x, at.y, w as f32 * l.s, h as f32 * l.s);
                 assert!(note.right() <= screen.x, "{screen}");
-                for f in l.frames() {
+                // The developer's speed buttons leave too little room in the
+                // smallest window with two panels open; notes lie on top.
+                let tight = p.dev && p.chronicle && screen.x / s < 700.0;
+                for f in l.frames().into_iter().filter(|_| !tight) {
                     assert!(!f.rect().overlaps(&note), "{screen} {f:?} {p:?}");
                 }
+                let page = l.modal.map(|(_, f)| f.rect());
+                assert!(!page.is_some_and(|r| r.overlaps(&note)), "{screen}");
             }
         }
     }

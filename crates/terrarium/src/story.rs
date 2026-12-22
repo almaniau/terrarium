@@ -72,15 +72,10 @@ fn weekday(d: &Date) -> &'static str {
     NAMES[time::days_from_civil(d.year, d.month, d.day).rem_euclid(7) as usize]
 }
 
-/// "Thu, Dec 10, 2026  3:45 PM  Winter" for the top bar.
-pub fn top_date_text(c: &Calendar) -> String {
-    format!(
-        "{}, {}  {}  {}",
-        weekday(&c.date),
-        date_text(&c.date),
-        time_label(c.minute_of_day),
-        c.season.name()
-    )
+/// "Thu, Dec 10, 2026, Winter", for pointing at the clock.
+pub fn day_text(c: &Calendar) -> String {
+    let (day, date) = (weekday(&c.date), date_text(&c.date));
+    format!("{day}, {date}, {}", c.season.name())
 }
 
 /// A dated chronicle line.
@@ -88,7 +83,7 @@ pub fn chronicle_line(e: &Entry, clock: &WorldClock, t: &TimeConfig) -> String {
     format!("{}: {}", date_label(e.tick, clock, t), event_text(&e.event))
 }
 
-/// "Fernley (Hamlet)" for the top bar.
+/// "Fernley (Hamlet)", for the day's card.
 pub fn settlement_text(s: &Settlement) -> String {
     format!("{} ({})", s.name, s.tier.name())
 }
@@ -619,10 +614,10 @@ mod tests {
     }
 
     #[test]
-    fn the_top_bar_shows_weekday_date_time_and_season() {
+    fn the_clock_tells_weekday_date_and_season() {
         let cfg = SimConfig::embedded().unwrap();
         let cal = december_clock().calendar(0, &cfg.time);
-        assert_eq!(top_date_text(&cal), "Thu, Dec 10, 2026  3:45 PM  Winter");
+        assert_eq!(day_text(&cal), "Thu, Dec 10, 2026, Winter");
     }
 
     #[test]

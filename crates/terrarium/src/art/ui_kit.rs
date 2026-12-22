@@ -597,7 +597,7 @@ mod tests {
             title(&mut big, 0, 0, s, O);
             for (c, w) in [(c, width(s)), (big, title_width(s))] {
                 let inked = |x: i32| (0..24).any(|y| c.get(x, y).is_some_and(|p| p[3] > 0));
-                let last = (0..300).filter(|&x| inked(x)).last();
+                let last = (0..300).rfind(|&x| inked(x));
                 assert_eq!(last.map_or(0, |x| x + 1), w, "{s:?}");
             }
         }

@@ -8,7 +8,7 @@ use super::canvas::{Canvas, Rgb, hex};
 use super::critters::{self, CritterArt, Pose};
 use super::kit::{self, Critter, O, Species, Stage, TileMap};
 use super::preview::Light;
-use super::{anim, decor_sample::text};
+use super::{anim, ui_kit::text};
 
 /// Screen pixels an art pixel in the shore scene and on the sheet.
 const ZOOM: i32 = 4;

@@ -191,10 +191,31 @@ pub fn title_width(s: &str) -> i32 {
     2 * width(s)
 }
 
-/// `s` in lines at most `w` wide, broken between words.
+/// `s` cut to at most `w` wide, ending in "..." when cut.
+pub fn fit(s: &str, w: i32) -> String {
+    if width(s) <= w {
+        return s.to_string();
+    }
+    let mut out = s.to_string();
+    while !out.is_empty() && width(&out) + 1 + width("...") > w {
+        out.pop();
+    }
+    format!("{}...", out.trim_end())
+}
+
+/// `s` in lines at most `w` wide, broken between words. A word wider than a
+/// line is cut into pieces.
 pub fn wrap(s: &str, w: i32) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
-    for word in s.split(' ') {
+    for word in s.split_whitespace() {
+        let mut word = word;
+        while width(word) > w {
+            let cuts = word.char_indices().map(|(i, _)| i).skip(1);
+            let most = cuts.take_while(|&i| width(&word[..i]) <= w).last();
+            let Some(i) = most else { break };
+            lines.push(word[..i].to_string());
+            word = &word[i..];
+        }
         match lines.last_mut() {
             Some(l) if width(l) + 4 + width(word) <= w => {
                 l.push(' ');
@@ -325,16 +346,17 @@ pub fn button(c: &mut Canvas, r: (i32, i32, i32, i32), k: &Skin, p: Press) -> i3
     dip
 }
 
-/// A round button 27 across, for one icon.
+/// A round button 27 across, for one icon. Pressed, its light goes.
 pub fn knob(c: &mut Canvas, x: i32, y: i32, k: &Skin, p: Press) {
     let [lit, mid, dark] = match p {
         Press::Hover => k.button.map(|b| toward(b, [255, 255, 255], 0.35)),
         _ => k.button,
     };
+    let down = p == Press::Down;
     c.disc_a(x + 14, y + 16, 13, O, 0.28);
     c.disc(x + 13, y + 13, 13, O);
-    c.disc(x + 13, y + 13, 12, dark);
-    c.disc(x + 13, y + 12, 11, lit);
+    c.disc(x + 13, y + 13, 12, if down { mid } else { dark });
+    c.disc(x + 13, y + 12, 11, if down { dark } else { lit });
     c.disc(x + 13, y + 13, 10, mid);
 }
 
@@ -525,4 +547,123 @@ pub fn icon(c: &mut Canvas, i: Icon, x: i32, y: i32) {
 pub fn icon_mid(c: &mut Canvas, i: Icon, x: i32, y: i32) {
     let (w, h) = icon_size(i);
     icon(c, i, x - w / 2, y - h / 2);
+}
+
+/// WCAG contrast between two colors.
+#[cfg(test)]
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let light = |c: Rgb| {
+        let [r, g, b] = c.map(|v| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (a, b) = (light(a) + 0.05, light(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_printable_letter_has_its_own_picture() {
+        let mut seen = Vec::new();
+        for ch in ' '..='~' {
+            let (ink, w) = glyph(ch);
+            assert_eq!(ink.is_empty(), ch == ' ', "{ch:?}");
+            assert!((1..=7).contains(&w), "{ch:?} is {w} wide");
+            assert!(ink.iter().all(|&(x, y)| x < w && y < GLYPH_H), "{ch:?}");
+            assert!(
+                !seen.contains(&(ink.clone(), w)),
+                "{ch:?} looks like another"
+            );
+            seen.push((ink, w));
+        }
+        assert_eq!(glyph('\u{e9}'), glyph('?'), "what it lacks is a '?'");
+    }
+
+    #[test]
+    fn the_width_of_a_text_is_what_it_paints() {
+        for s in ["Wren", "Longstead 0123", "jumpy fox, (7:45 AM)", "i", ""] {
+            let mut c = Canvas::new(300, 24);
+            text(&mut c, 0, 0, s, O);
+            let mut big = Canvas::new(300, 24);
+            title(&mut big, 0, 0, s, O);
+            for (c, w) in [(c, width(s)), (big, title_width(s))] {
+                let inked = |x: i32| (0..24).any(|y| c.get(x, y).is_some_and(|p| p[3] > 0));
+                let last = (0..300).filter(|&x| inked(x)).last();
+                assert_eq!(last.map_or(0, |x| x + 1), w, "{s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_is_cut_and_broken_by_what_it_measures() {
+        assert_eq!(fit("Wren", 100), "Wren");
+        let cut = fit("A very long line of words", 60);
+        assert!(cut.ends_with("...") && width(&cut) <= 60, "{cut}");
+        let lines = wrap("Isn't Fernley looking lovely this spring?", 70);
+        assert!(lines.len() > 2 && lines.iter().all(|l| width(l) <= 70));
+        assert_eq!(lines.join(" "), "Isn't Fernley looking lovely this spring?");
+        let long = wrap("Abcdefghijklmnopqrstuvwxyz", 40);
+        assert!(long.len() > 2 && long.iter().all(|l| width(l) <= 40));
+        assert_eq!(long.concat(), "Abcdefghijklmnopqrstuvwxyz");
+        assert!(wrap("", 10).is_empty());
+    }
+
+    #[test]
+    fn text_stands_out_by_day_and_by_night() {
+        for night in [false, true] {
+            let k = skin(night);
+            for (name, ink, back) in [
+                ("ink on paper", k.ink, k.paper),
+                ("quiet ink on paper", k.soft, k.paper),
+                ("chalk on wood", k.chalk, k.wood[1]),
+                ("ink on a button", k.ink, k.button[1]),
+            ] {
+                let c = contrast(ink, back);
+                assert!(c >= 4.5, "{name}, night {night}: {c:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn frames_keep_their_corners_at_any_size() {
+        let k = skin(false);
+        let small = {
+            let mut c = Canvas::new(70, 50);
+            paper(&mut c, 0, 0, 60, 40, &k);
+            c
+        };
+        let mut large = Canvas::new(330, 210);
+        paper(&mut large, 0, 0, 320, 200, &k);
+        for (x, y) in (0..8).flat_map(|y| (0..8).map(move |x| (x, y))) {
+            assert_eq!(small.get(x, y), large.get(x, y));
+            assert_eq!(small.get(59 - x, 39 - y), large.get(319 - x, 199 - y));
+        }
+    }
+
+    #[test]
+    fn each_state_of_a_button_looks_different() {
+        let k = skin(false);
+        let paint = |p: Press| {
+            let (mut c, mut d) = (Canvas::new(44, 24), Canvas::new(32, 32));
+            button(&mut c, (0, 0, 40, 20), &k, p);
+            knob(&mut d, 0, 0, &k, p);
+            (c.rgba(), d.rgba())
+        };
+        let all = [Press::Normal, Press::Hover, Press::Down].map(paint);
+        for i in 0..3 {
+            for j in 0..i {
+                assert!(all[i].0 != all[j].0 && all[i].1 != all[j].1, "{i} {j}");
+            }
+        }
+        assert!(all.iter().all(|a| a.0 != paint(Press::Off).0));
+    }
 }

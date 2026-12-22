@@ -8,6 +8,7 @@ mod debug;
 mod desktop;
 mod diorama;
 mod font;
+mod hud;
 mod naming;
 mod pacing;
 mod platform;

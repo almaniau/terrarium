@@ -668,8 +668,18 @@ mod tests {
         total
     }
 
+    /// How often a path (last step first) from `from` changes direction.
+    fn turns(from: u32, path: &[u32]) -> usize {
+        let way: Vec<i64> = std::iter::once(from)
+            .chain(path.iter().rev().copied())
+            .map(i64::from)
+            .collect();
+        let steps: Vec<i64> = way.windows(2).map(|p| p[1] - p[0]).collect();
+        steps.windows(2).filter(|p| p[0] != p[1]).count()
+    }
+
     #[test]
-    fn straight_and_diagonal_costs() {
+    fn paths_go_only_north_east_south_and_west() {
         let w = flat(32, 32);
         let mut pf = Pathfinder::new(w.len(), 0);
         let from = w.idx(0, 0) as u32;
@@ -677,8 +687,49 @@ mod tests {
         assert_eq!(p.len(), 5);
         assert_eq!(cost_of(&w, from, &p), 50);
         let d = pf.find(&w, from, w.idx(5, 5) as u32, 10_000).unwrap();
-        assert_eq!(d.len(), 5);
-        assert_eq!(cost_of(&w, from, &d), 70);
+        assert_eq!(d.len(), 10, "across and then down, never both at once");
+        assert_eq!(cost_of(&w, from, &d), 100);
+        assert_eq!(
+            step_cost(&w, w.idx(4, 4) as u32, w.idx(5, 5) as u32),
+            None,
+            "a diagonal is no step"
+        );
+    }
+
+    #[test]
+    fn open_ground_takes_one_turn_at_most_and_little_searching() {
+        let w = flat(64, 64);
+        let from = w.idx(30, 30) as u32;
+        for (x, y) in [(50, 41), (3, 60), (30, 2), (31, 29), (12, 13)] {
+            let to = w.idx(x, y) as u32;
+            let mut pf = Pathfinder::new(w.len(), 0);
+            let p = pf.find(&w, from, to, 10_000).unwrap();
+            let far = x.abs_diff(30) + y.abs_diff(30);
+            assert_eq!(p.len() as u32, far, "the shortest way to ({x}, {y})");
+            assert!(turns(from, &p) <= 1, "{} turns", turns(from, &p));
+            assert!(
+                pf.stats.nodes_expanded <= u64::from(4 * far + 8),
+                "{} tiles looked at for {far} steps",
+                pf.stats.nodes_expanded
+            );
+        }
+    }
+
+    #[test]
+    fn a_house_is_rounded_with_as_few_turns_as_it_has_corners() {
+        let mut w = flat(32, 32);
+        for (x, y) in [(12, 9), (13, 9), (12, 10), (13, 10)] {
+            w.set_structure(w.idx(x, y), true);
+        }
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let from = w.idx(5, 10) as u32;
+        let p = pf.find(&w, from, w.idx(20, 10) as u32, 10_000).unwrap();
+        assert_eq!(p.len(), 17, "one row down and back up");
+        assert!(turns(from, &p) <= 4, "{} turns", turns(from, &p));
+        // Past the house on a slant: still at most two turns.
+        let p = pf.find(&w, from, w.idx(20, 16) as u32, 10_000).unwrap();
+        assert_eq!(p.len(), 21);
+        assert!(turns(from, &p) <= 2, "{} turns", turns(from, &p));
     }
 
     #[test]
@@ -832,8 +883,8 @@ mod tests {
         let end = p[0];
         assert_eq!(chebyshev(&w, end, hut), 1);
         assert!(p.iter().all(|&t| passable(&w, t)));
-        // The shortest way there: 7 diagonal steps to (9, 9).
-        assert_eq!(p.len(), 7);
+        // The shortest way there: 14 steps to (9, 9), its nearest corner.
+        assert_eq!(p.len(), 14);
         let near = w.idx(9, 10) as u32;
         assert_eq!(pf.find_beside(&w, near, hut, 10_000), Some(Vec::new()));
     }

@@ -73,6 +73,30 @@ fn villagers_never_walk_onto_objects_cliffs_or_rivers() {
 }
 
 #[test]
+fn villagers_walk_only_north_east_south_and_west() {
+    let (cfg, mut s) = town(4, 24);
+    let mut steps = 0;
+    for _ in 0..12_000 {
+        s.step(&cfg);
+        let w = &s.world;
+        for v in &s.villagers {
+            let Some(n) = v.next else { continue };
+            let ((ax, ay), (bx, by)) = (w.xy(v.tile as usize), w.xy(n as usize));
+            assert_eq!(
+                ax.abs_diff(bx) + ay.abs_diff(by),
+                1,
+                "villager {} {:?} steps ({ax}, {ay}) -> ({bx}, {by}), tick {}",
+                v.id,
+                v.task.action,
+                s.tick
+            );
+            steps += 1;
+        }
+    }
+    assert!(steps > 10_000, "they do walk: {steps}");
+}
+
+#[test]
 fn villagers_work_beside_what_they_gather_build_or_sleep_in() {
     let (cfg, mut s) = town(5, 20);
     let mut checked = [0u32; 3];

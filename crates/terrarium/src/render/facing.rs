@@ -236,20 +236,24 @@ mod tests {
         let mut seen = Vec::new();
         let mut frame = 0usize;
         while v.next.is_some() || !v.path.is_empty() {
+            // One sim tick, then the frames drawn on the way from where they
+            // were to where they are.
+            v.prev_fp = v.fp(w);
             if v.next.is_none() {
                 v.next = v.path.pop();
-            }
-            for _ in 0..PER_TICK {
-                let t = frame as f64 / FPS;
-                seen.push(f.face(v.id, want(v, w, None), t));
-                frame += 1;
             }
             v.progress += STEP / 4;
             if v.progress >= STEP {
                 v.tile = v.next.take().unwrap();
                 v.progress = 0;
             }
+            for _ in 0..PER_TICK {
+                let t = frame as f64 / FPS;
+                seen.push(f.face(v.id, want(v, w, None), t));
+                frame += 1;
+            }
         }
+        v.prev_fp = v.fp(w);
         seen
     }
 
@@ -274,44 +278,33 @@ mod tests {
     }
 
     #[test]
-    fn a_diagonal_walk_never_flickers() {
-        let diagonal = [(1, 1); 25];
-        let stairs: Vec<(i32, i32)> = (0..25).flat_map(|_| [(1, 0), (0, 1)]).collect();
-        let other_way: Vec<(i32, i32)> = (0..25).flat_map(|_| [(0, -1), (-1, 0)]).collect();
-        for dirs in [&diagonal[..], &stairs[..], &other_way[..]] {
-            let (mut v, w) = one();
-            let mut f = Facings::default();
-            let seen = walk(&mut v, w, dirs, &mut f);
-            assert!(seen.len() >= 600, "{} frames", seen.len());
-            let body = &seen[..600];
-            assert!(
-                changes(body) <= 1,
-                "{} turns over 600 frames of {:?}...",
-                changes(body),
-                &dirs[..4]
-            );
-        }
+    fn they_turn_at_the_corner_not_before_and_not_after() {
+        // Around a house: along its wall, up its side, and on.
+        let legs = [((1, 0), 8), ((0, -1), 3), ((1, 0), 5), ((0, 1), 2)];
+        let faces = [Facing::Right, Facing::Back, Facing::Right, Facing::Front];
+        let dirs: Vec<(i32, i32)> = legs.iter().flat_map(|&(d, n)| vec![d; n]).collect();
+        let (mut v, w) = one();
+        let seen = walk(&mut v, w, &dirs, &mut Facings::default());
+        let expect: Vec<Facing> = legs
+            .iter()
+            .zip(faces)
+            .flat_map(|(&(_, n), f)| vec![f; n * 4 * PER_TICK])
+            .collect();
+        let wrong = seen.iter().zip(&expect).position(|(a, b)| a != b);
+        assert_eq!(wrong, None, "the first frame that faces another way");
+        assert_eq!(seen.len(), expect.len());
     }
 
     #[test]
-    fn a_real_turn_is_taken_soon() {
+    fn a_moment_between_two_walks_does_not_turn_them_to_the_viewer() {
         let (mut v, w) = one();
         let mut f = Facings::default();
-        let mut dirs = vec![(1, 0); 8];
-        dirs.extend([(0, 1); 8]);
-        let seen = walk(&mut v, w, &dirs, &mut f);
-        let first = seen
-            .iter()
-            .position(|&x| x == Facing::Front)
-            .expect("turned");
-        // The corner tile starts 8 tiles in; the turn may come up to a tile
-        // early or a little late, never a whole second late.
-        let corner = 8 * 4 * PER_TICK;
-        assert!(
-            first + 4 * PER_TICK >= corner && first <= corner + 60,
-            "turned at frame {first}, corner at {corner}"
-        );
-        assert_eq!(changes(&seen), 1, "one turn, no wobble");
+        walk(&mut v, w, &[(1, 0); 4], &mut f);
+        v.task.stage = Stage::Idle;
+        for i in 0..PER_TICK {
+            let at = 100.0 + i as f64 / FPS;
+            assert_eq!(f.face(v.id, want(&v, w, None), at), Facing::Right);
+        }
     }
 
     #[test]

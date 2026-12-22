@@ -1,0 +1,492 @@
+//! Choosing what the town builds next and where, moving what stands, and
+//! undoing changes to the land.
+
+use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::path::beside;
+use terrarium_core::place::{Refusal, Undone};
+use terrarium_core::player::{Command, PowerKind, Rejection};
+use terrarium_core::{SimConfig, SimState, Terrain, save};
+
+const V12_FIXTURE: &[u8] = include_bytes!("fixtures/v12_seed42.sav");
+const SEEDS: [u64; 3] = [42, 7, 5];
+const KINDS: [BuildingKind; 4] = [
+    BuildingKind::Hut,
+    BuildingKind::Farm,
+    BuildingKind::Well,
+    BuildingKind::Storehouse,
+];
+
+fn rich(seed: u64) -> (SimConfig, SimState) {
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+    let mut s = SimState::new(seed, &cfg).unwrap();
+    s.step(&cfg);
+    s.overseer.grant(50_000, &cfg.economy);
+    (cfg, s)
+}
+
+/// Tiles around the camp, nearest first.
+fn near_camp(s: &SimState, radius: u32) -> Vec<u32> {
+    let w = &s.world;
+    let mut out = Vec::new();
+    for r in 0..=radius {
+        camp::ring(w.width(), w.height(), s.camp.tile, r, |t| {
+            out.push(t);
+            false
+        });
+    }
+    out
+}
+
+fn site(s: &mut SimState, kind: BuildingKind, cfg: &SimConfig) -> u32 {
+    near_camp(s, 22)
+        .into_iter()
+        .find(|&t| s.can_build(kind, t, None, cfg).is_ok())
+        .expect("there is room somewhere")
+}
+
+fn steps(s: &mut SimState, cfg: &SimConfig, n: u32) {
+    for _ in 0..n {
+        s.step(cfg);
+    }
+}
+
+/// Run until building `id` stands.
+fn raise(s: &mut SimState, id: u32, cfg: &SimConfig) {
+    for _ in 0..400_000 {
+        if s.buildings.iter().any(|b| b.id == id && b.complete()) {
+            return;
+        }
+        s.step(cfg);
+    }
+    panic!("building {id} was never finished");
+}
+
+fn kind_and_tile(s: &SimState, id: u32) -> (BuildingKind, u32) {
+    let b = s.buildings.iter().find(|b| b.id == id).unwrap();
+    (b.kind, b.tile)
+}
+
+fn fields(s: &SimState, farm: u32) -> Vec<u32> {
+    let mut f = camp::around(&s.world, BuildingKind::Farm, farm);
+    f.retain(|&t| s.world.terrain_at(t as usize) == Terrain::Farmland);
+    f
+}
+
+fn food_on(s: &SimState, tiles: &[u32]) -> u32 {
+    let on = |&t: &u32| u32::from(s.world.amount_at(t as usize));
+    tiles.iter().map(on).sum()
+}
+
+// ---------------------------------------------------------------- choosing
+
+#[test]
+fn a_chosen_building_costs_sprigs_and_no_materials_and_gets_built() {
+    for kind in KINDS {
+        let (cfg, mut s) = rich(42);
+        let tile = site(&mut s, kind, &cfg);
+        let had = (s.overseer.sprigs(), s.camp.wood, s.camp.stone);
+        let id = s.build(kind, tile, &cfg).unwrap();
+        let price = kind.cost(&cfg.buildings).price;
+        assert!(price > 0);
+        assert_eq!(s.overseer.sprigs(), had.0 - price);
+        assert_eq!((s.camp.wood, s.camp.stone), (had.1, had.2));
+        raise(&mut s, id, &cfg);
+        assert_eq!(kind_and_tile(&s, id), (kind, tile));
+        if kind == BuildingKind::Farm {
+            assert!(fields(&s, tile).len() as u32 >= cfg.buildings.farm_min_fields);
+        }
+    }
+}
+
+#[test]
+fn building_without_enough_sprigs_takes_nothing() {
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+    let mut s = SimState::new(42, &cfg).unwrap();
+    s.step(&cfg);
+    let tile = site(&mut s, BuildingKind::Storehouse, &cfg);
+    let (had, before) = (s.overseer.sprigs(), s.hash());
+    assert!(had < BuildingKind::Storehouse.cost(&cfg.buildings).price);
+    assert_eq!(
+        s.build(BuildingKind::Storehouse, tile, &cfg),
+        Err(Refusal::NotEnoughSprigs)
+    );
+    assert_eq!(s.hash(), before);
+}
+
+#[test]
+fn asking_whether_it_fits_changes_nothing() {
+    let (cfg, mut s) = rich(7);
+    let before = s.hash();
+    for t in near_camp(&s, 16) {
+        for kind in KINDS {
+            let _ = s.can_build(kind, t, None, &cfg);
+        }
+    }
+    assert_eq!(s.hash(), before);
+}
+
+#[test]
+fn wrong_spots_are_refused_for_their_reason() {
+    let (cfg, mut s) = rich(42);
+    let all = 0..s.world.len() as u32;
+    let find = |s: &SimState, f: &dyn Fn(&SimState, usize) -> bool| {
+        near_camp(s, 60)
+            .into_iter()
+            .find(|&t| s.world.is_known(t as usize) && f(s, t as usize))
+            .unwrap()
+    };
+    let water = find(&s, &|s, i| s.world.terrain_at(i).is_water());
+    let trees = find(&s, &|s, i| s.world.terrain_at(i) == Terrain::Forest);
+    let unseen = all.clone().find(|&t| !s.world.is_known(t as usize)).unwrap();
+    let far = s.world.len() as u32 + 5;
+    let well = BuildingKind::Well;
+    let fire = s.camp.tile;
+    for (tile, why) in [
+        (water, Refusal::Water),
+        (trees, Refusal::Wild),
+        (unseen, Refusal::Unseen),
+        (far, Refusal::OffTheMap),
+        (fire, Refusal::Taken),
+        (fire + 1, Refusal::Taken),
+    ] {
+        assert_eq!(s.can_build(well, tile, None, &cfg), Err(why), "{tile}");
+        assert_eq!(s.build(well, tile, &cfg), Err(why));
+    }
+    let away = near_camp(&s, 40).into_iter().rev();
+    let reasons: Vec<_> = away
+        .take(300)
+        .map(|t| s.can_build(well, t, None, &cfg))
+        .collect();
+    assert!(reasons.contains(&Err(Refusal::TooFar)));
+    assert!(!reasons.contains(&Ok(())));
+}
+
+#[test]
+fn a_bought_farm_is_one_more_than_the_town_builds_by_itself() {
+    let (cfg, mut s) = rich(42);
+    let people = 2 * cfg.buildings.villagers_per_farm;
+    let everyone_housed = |s: &mut SimState| {
+        for v in &mut s.villagers {
+            v.home = Some(0);
+        }
+    };
+    let tile = site(&mut s, BuildingKind::Farm, &cfg);
+    s.build(BuildingKind::Farm, tile, &cfg).unwrap();
+    while (s.villagers.len() as u32) < people {
+        let v = s.villagers[0].clone();
+        s.villagers.push(v);
+    }
+    everyone_housed(&mut s);
+    let wanted = camp::wanted_building(&s.buildings, &s.estate.bought(), &s.villagers, &cfg.buildings);
+    assert_eq!(wanted, Some(BuildingKind::Farm), "its own farms still to come");
+}
+
+#[test]
+fn nobody_is_walled_in_by_what_is_chosen() {
+    for seed in SEEDS {
+        let (cfg, mut s) = rich(seed);
+        for (i, t) in near_camp(&s, 14).into_iter().enumerate() {
+            let _ = s.build(KINDS[i % 4], t, &cfg);
+        }
+        assert!(s.buildings.len() > 4, "seed {seed}");
+        s.step(&cfg);
+        let from = camp::neighbors8(&s.world, s.camp.tile);
+        let mut open: Vec<u32> = from
+            .into_iter()
+            .filter(|&t| terrarium_core::path::passable(&s.world, t))
+            .collect();
+        let mut seen: std::collections::HashSet<u32> = open.iter().copied().collect();
+        while let Some(t) = open.pop() {
+            for n in camp::neighbors8(&s.world, t) {
+                if terrarium_core::path::passable(&s.world, n)
+                    && s.world.step_ok(t as usize, n as usize)
+                    && seen.insert(n)
+                {
+                    open.push(n);
+                }
+            }
+        }
+        for b in &s.buildings {
+            let mut sides = camp::neighbors8(&s.world, b.tile).into_iter();
+            assert!(
+                sides.any(|n| seen.contains(&n) && beside(&s.world, n, b.tile)),
+                "seed {seed}: no way to the {:?} at {}",
+                b.kind,
+                b.tile
+            );
+        }
+    }
+}
+
+#[test]
+fn undo_takes_back_a_site_until_it_stands() {
+    let (cfg, mut s) = rich(42);
+    let tile = site(&mut s, BuildingKind::Well, &cfg);
+    let (had, before) = (s.overseer.sprigs(), s.buildings.len());
+    let id = s.build(BuildingKind::Well, tile, &cfg).unwrap();
+    let price = had - s.overseer.sprigs();
+    let undone = Undone::Built {
+        kind: BuildingKind::Well,
+        back: price,
+    };
+    assert_eq!(s.undo(&cfg), Ok(undone));
+    assert_eq!((s.overseer.sprigs(), s.buildings.len()), (had, before));
+    assert!(s.world.object_at(tile as usize).is_none());
+    assert_eq!(s.can_build(BuildingKind::Well, tile, None, &cfg), Ok(()));
+
+    let again = s.build(BuildingKind::Well, tile, &cfg).unwrap();
+    assert!(again >= id);
+    raise(&mut s, again, &cfg);
+    assert_eq!(s.undo(&cfg), Err(Refusal::NothingToUndo));
+    assert_eq!(kind_and_tile(&s, again).1, tile);
+}
+
+// ---------------------------------------------------------------- moving
+
+/// A town with a finished building of `kind`, and its id.
+fn standing(kind: BuildingKind, seed: u64) -> (SimConfig, SimState, u32) {
+    let (cfg, mut s) = rich(seed);
+    let tile = site(&mut s, kind, &cfg);
+    let id = s.build(kind, tile, &cfg).unwrap();
+    raise(&mut s, id, &cfg);
+    (cfg, s, id)
+}
+
+fn new_spot(s: &mut SimState, id: u32, cfg: &SimConfig) -> u32 {
+    let (kind, tile) = kind_and_tile(s, id);
+    near_camp(s, 22)
+        .into_iter()
+        .rev()
+        .find(|&t| t != tile && s.can_build(kind, t, Some(id), cfg).is_ok())
+        .expect("somewhere else fits")
+}
+
+#[test]
+fn moving_a_home_takes_its_people_along() {
+    for seed in SEEDS {
+        let (cfg, mut s, id) = standing(BuildingKind::Hut, seed);
+        for _ in 0..100_000 {
+            let lived_in = s.buildings.iter().any(|b| b.id == id && !b.residents.is_empty());
+            if lived_in && s.villagers.iter().any(|v| v.home == Some(id) && v.sleeping) {
+                break;
+            }
+            s.step(&cfg);
+        }
+        let from = kind_and_tile(&s, id).1;
+        let to = new_spot(&mut s, id, &cfg);
+        let had = s.overseer.sprigs();
+        let residents = s.buildings.iter().find(|b| b.id == id).unwrap().residents.clone();
+        s.move_building(id, to, &cfg).unwrap();
+        assert_eq!(s.overseer.sprigs(), had - cfg.buildings.move_price);
+        assert_eq!(kind_and_tile(&s, id).1, to);
+        let b = s.buildings.iter().find(|b| b.id == id).unwrap();
+        assert_eq!(b.residents, residents);
+        for t in camp::footprint(&s.world, BuildingKind::Hut, from) {
+            if !camp::covers(&s.world, BuildingKind::Hut, to, t) {
+                assert!(s.world.object_at(t as usize).is_none());
+                assert!(s.villagers.iter().all(|v| v.tile != t), "seed {seed}: left behind");
+            }
+        }
+        for t in camp::footprint(&s.world, BuildingKind::Hut, to) {
+            assert!(s.world.object_at(t as usize).is_some());
+        }
+        let people = s.villagers.len();
+        steps(&mut s, &cfg, 3 * cfg.time.ticks_per_day);
+        assert!(s.villagers.len() >= people, "seed {seed}: nobody is lost");
+        s.validate().unwrap();
+    }
+}
+
+#[test]
+fn moving_a_farm_takes_its_fields_and_food_along() {
+    let (cfg, mut s, id) = standing(BuildingKind::Farm, 42);
+    let from = kind_and_tile(&s, id).1;
+    let old = fields(&s, from);
+    for &t in &old {
+        s.world.grow_crop(t as usize, 3, cfg.buildings.crops.max);
+    }
+    let food = food_on(&s, &old);
+    let to = new_spot(&mut s, id, &cfg);
+    s.move_building(id, to, &cfg).unwrap();
+    let new = fields(&s, to);
+    assert!(new.len() as u32 >= cfg.buildings.farm_min_fields);
+    assert_eq!(food_on(&s, &new), food);
+    let left = old.iter().filter(|t| !new.contains(t));
+    for &t in left {
+        assert_eq!(s.world.terrain_at(t as usize), Terrain::Grass);
+        assert_eq!(s.world.amount_at(t as usize), 0);
+    }
+    assert!(s.world.availability_consistent());
+    steps(&mut s, &cfg, cfg.time.ticks_per_day);
+}
+
+#[test]
+fn undo_moves_it_back_and_pays_back() {
+    for kind in KINDS {
+        let (cfg, mut s, id) = standing(kind, 42);
+        let from = kind_and_tile(&s, id).1;
+        let had = s.overseer.sprigs();
+        let to = new_spot(&mut s, id, &cfg);
+        s.move_building(id, to, &cfg).unwrap();
+        let undone = Undone::Shifted {
+            kind,
+            back: cfg.buildings.move_price,
+        };
+        assert_eq!(s.undo(&cfg), Ok(undone));
+        assert_eq!(kind_and_tile(&s, id).1, from);
+        assert_eq!(s.overseer.sprigs(), had);
+    }
+}
+
+#[test]
+fn a_site_does_not_move_and_staying_put_is_free() {
+    let (cfg, mut s) = rich(42);
+    let tile = site(&mut s, BuildingKind::Well, &cfg);
+    let id = s.build(BuildingKind::Well, tile, &cfg).unwrap();
+    let to = site(&mut s, BuildingKind::Well, &cfg);
+    assert_eq!(s.move_building(id, to, &cfg), Err(Refusal::NotFinished));
+    raise(&mut s, id, &cfg);
+    let had = s.overseer.sprigs();
+    assert_eq!(s.move_building(id, tile, &cfg), Ok(()));
+    assert_eq!(s.overseer.sprigs(), had);
+}
+
+// ---------------------------------------------------------------- the land
+
+/// Everything about the land that shaping it can change.
+fn land(s: &SimState) -> Vec<(u8, Terrain, u8, u8)> {
+    let w = &s.world;
+    let of = |i| (w.elevation_at(i), w.terrain_at(i), w.amount_at(i), w.wood_at(i));
+    (0..w.len()).map(of).collect()
+}
+
+/// Open ground away from the town and its people.
+fn far_grass(s: &SimState) -> u32 {
+    near_camp(s, 50)
+        .into_iter()
+        .rev()
+        .find(|&t| {
+            s.world.is_known(t as usize)
+                && s.world.terrain_at(t as usize) == Terrain::Grass
+                && s.villagers.iter().all(|v| camp::chebyshev(s.world.width(), v.tile, t) > 8)
+        })
+        .unwrap()
+}
+
+#[test]
+fn undo_brings_back_the_land_and_the_sprigs() {
+    let (cfg, mut s) = rich(42);
+    let tile = far_grass(&s);
+    for cmd in [
+        Command::Terraform { tile, raise: true },
+        Command::Terraform { tile, raise: false },
+        Command::PlantForest { tile },
+    ] {
+        let (before, had) = (land(&s), s.overseer.sprigs());
+        s.command(cmd);
+        s.step(&cfg);
+        assert_ne!(land(&s), before, "{cmd:?}");
+        let back = cfg.powers.cost(cmd.power());
+        assert_eq!(s.undo(&cfg), Ok(Undone::Land { back }));
+        assert_eq!(land(&s), before, "{cmd:?}");
+        assert_eq!(s.overseer.sprigs(), had);
+        assert!(s.world.availability_consistent());
+    }
+}
+
+#[test]
+fn several_strokes_come_back_one_by_one() {
+    let (cfg, mut s) = rich(42);
+    let tile = far_grass(&s);
+    let mut seen = vec![land(&s)];
+    for _ in 0..6 {
+        s.command(Command::Terraform { tile, raise: false });
+        s.step(&cfg);
+        seen.push(land(&s));
+    }
+    while seen.len() > 1 {
+        assert_eq!(Some(&land(&s)), seen.last());
+        seen.pop();
+        s.undo(&cfg).unwrap();
+        assert_eq!(Some(&land(&s)), seen.last());
+    }
+}
+
+#[test]
+fn undoing_land_leaves_what_was_built_on_it_since() {
+    let (cfg, mut s) = rich(42);
+    let tile = site(&mut s, BuildingKind::Well, &cfg);
+    let mut at = tile;
+    // A stroke whose brush reaches the site but not the people on it.
+    for t in camp::neighbors8(&s.world, tile) {
+        s.command(Command::Terraform { tile: t, raise: true });
+        s.step(&cfg);
+        if s.overseer.journal.len() == 1 {
+            at = t;
+            break;
+        }
+    }
+    assert_ne!(at, tile);
+    let Ok(id) = s.build(BuildingKind::Well, tile, &cfg) else {
+        return;
+    };
+    raise(&mut s, id, &cfg);
+    let height = s.world.elevation_at(tile as usize);
+    let _ = s.undo(&cfg);
+    assert_eq!(s.world.elevation_at(tile as usize), height);
+    assert!(s.world.object_at(tile as usize).is_some());
+}
+
+// ---------------------------------------------------------------- old powers
+
+#[test]
+fn gifts_and_blessings_are_gone_and_take_nothing() {
+    let (cfg, mut s) = rich(42);
+    let had = (s.overseer.sprigs(), s.camp.food, s.camp.wood);
+    s.command(Command::DropCache);
+    s.command(Command::BlessHarvest);
+    s.step(&cfg);
+    let said: Vec<_> = s.take_outcomes().iter().map(|o| o.result).collect();
+    assert_eq!(said, [Err(Rejection::Retired); 2]);
+    assert_eq!((s.overseer.sprigs(), s.camp.food, s.camp.wood), had);
+    assert!(s.player.effects().is_empty());
+    assert!(PowerKind::Terraform.targeted());
+}
+
+// ---------------------------------------------------------------- saves
+
+#[test]
+fn a_v12_save_keeps_everything() {
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+    let loaded = save::decode(V12_FIXTURE, &cfg).expect("v12 fixture must load");
+    let mut s = loaded.sim;
+    // Printed by examples/write_fixture.rs when the fixture was made.
+    assert_eq!(loaded.saved_at_unix, 1_796_130_000);
+    assert_eq!(s.overseer.sprigs(), 331);
+    assert_eq!((s.tick, s.villagers.len(), s.buildings.len()), (9_500, 9, 5));
+    assert_eq!(s.world.hash(), 0xB06C_7335_E40D_0423);
+    assert_eq!(s.finds.items().len(), 8);
+    assert!(s.estate.lots.is_empty());
+    s.step(&cfg);
+    assert_eq!(s.overseer.sprigs(), 331, "the gift still queued is not paid for");
+    let bytes = save::encode(&s, 7).unwrap();
+    assert_eq!(bytes[4..8], 13u32.to_le_bytes(), "saved in the new format");
+}
+
+#[test]
+fn what_was_chosen_and_moved_survives_a_save_and_goes_on_the_same() {
+    let (cfg, mut s, id) = standing(BuildingKind::Farm, 42);
+    let to = new_spot(&mut s, id, &cfg);
+    s.move_building(id, to, &cfg).unwrap();
+    let tile = site(&mut s, BuildingKind::Well, &cfg);
+    s.build(BuildingKind::Well, tile, &cfg).unwrap();
+    s.step(&cfg);
+    let bytes = save::encode(&s, 1).unwrap();
+    let mut t = save::decode(&bytes, &cfg).unwrap().sim;
+    assert_eq!(t.hash(), s.hash());
+    assert_eq!(t.estate, s.estate);
+    steps(&mut s, &cfg, 5_000);
+    steps(&mut t, &cfg, 5_000);
+    assert_eq!(t.hash(), s.hash());
+    assert_eq!(t.undo(&cfg), s.undo(&cfg));
+}

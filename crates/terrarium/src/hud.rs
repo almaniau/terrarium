@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 
 use macroquad::prelude::*;
 use terrarium_core::camp::Building;
-use terrarium_core::player::{POWERS, PowerKind};
 use terrarium_core::villager::{NEED_MAX, NEEDS, NeedKind, Villager};
 use terrarium_core::{SimConfig, SimState};
 
@@ -20,9 +19,9 @@ use crate::art::ui_kit::{self as ui, Icon, LINE, Press, Skin};
 use crate::naming::NameEntry;
 use crate::story;
 use crate::ui::{
-    Area, CHRONICLE_HEAD, CHRONICLE_LINE, DOCK_W, Dock as Docked, Frame, HINT_W, KNOB, Layout,
-    Modal, Mouse, POWER_KEYS, Parts, SIGN_H, SPEED_W, Side, chronicle_window, close_area,
-    dock_room, hint_text, modal_room, power_area, power_label, speed_areas, villager_areas,
+    Area, CHRONICLE_HEAD, CHRONICLE_LINE, DOCK_W, Dock as Docked, Frame, KNOB, Layout, Modal,
+    Mouse, Parts, SIGN_H, SPEED_W, Side, chronicle_window, close_area, dock_room, modal_room,
+    speed_areas, villager_areas,
 };
 
 /// Clear pixels around every part, for its shadow and what sticks out.
@@ -359,122 +358,6 @@ impl Part for Round {
             }
             let tx = x - (wide + ui::width(&n) - 1) / 2;
             ui::text(&mut c, tx, y - 3, &n, hex(0xffffff));
-        }
-        c
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Power {
-    /// Its price, or how long until it is ready.
-    tag: String,
-    press: Press,
-}
-
-/// The powers.
-#[derive(Clone, Debug, PartialEq)]
-struct Belt {
-    powers: [Power; 5],
-    night: bool,
-}
-
-fn power_icon(kind: PowerKind) -> Icon {
-    match kind {
-        PowerKind::Terraform => Icon::Land,
-        PowerKind::Forest => Icon::Forest,
-        PowerKind::Cache => Icon::Gift,
-        PowerKind::Bless => Icon::Bless,
-        PowerKind::Traveler => Icon::Travel,
-    }
-}
-
-impl Belt {
-    fn new(
-        (sim, cfg): (&SimState, &SimConfig),
-        armed: Option<PowerKind>,
-        mouse: [Press; 5],
-        night: bool,
-    ) -> Self {
-        let hour = u64::from(cfg.time.ticks_per_day / 24).max(1);
-        let powers = std::array::from_fn(|i| {
-            let kind = POWERS[i];
-            let cost = cfg.powers.cost(kind);
-            let wait = sim.player.cooldown_left(kind, sim.tick);
-            let press = if armed == Some(kind) {
-                Press::Down
-            } else if wait > 0 || sim.overseer.sprigs() < cost {
-                Press::Off
-            } else {
-                mouse[i]
-            };
-            let tag = if wait > 0 {
-                format!("{}h", wait.div_ceil(hour))
-            } else {
-                cost.to_string()
-            };
-            Power { tag, press }
-        });
-        Belt { powers, night }
-    }
-}
-
-impl Part for Belt {
-    fn paint(&self) -> Canvas {
-        let k = ui::skin(self.night);
-        let (w, h) = (HINT_W, 52);
-        let mut c = sheet(w, h);
-        ui::wood(&mut c, AT, AT, w, h, &k);
-        for (i, p) in self.powers.iter().enumerate() {
-            let (ax, ay, bw, bh) = power_area(i);
-            let (x, y) = (AT + ax, AT + ay);
-            let dip = ui::button(&mut c, (x, y, bw, bh), &k, p.press) / 2;
-            let off = p.press == Press::Off;
-            let ink = if off { hex(0x3a2224) } else { k.ink };
-            let icon = power_icon(POWERS[i]);
-            let (iw, ih) = ui::icon_size(icon);
-            let fade = if off { 0.45 } else { 0.0 };
-            let at = (x + 20 - iw / 2, y + 12 - ih / 2 + dip);
-            ui::icon_faded(&mut c, icon, at.0, at.1, k.wood[1], fade);
-            let tx = x + bw - 4 - ui::width(&p.tag);
-            ui::text(&mut c, tx, y + 9 + dip, &p.tag, ink);
-            let name = power_label(POWERS[i]);
-            let nx = x + (bw - ui::width(name)) / 2;
-            ui::text(&mut c, nx, y + 25 + dip, name, ink);
-            // The key that picks it.
-            c.rect(x + 2, y - 3, 9, 11, O);
-            c.rect(x + 3, y - 2, 7, 9, k.paper);
-            ui::text(&mut c, x + 5, y - 1, POWER_KEYS[i], k.ink);
-        }
-        c
-    }
-}
-
-/// Folds the belt away.
-#[derive(Clone, Debug, PartialEq)]
-struct Tab {
-    folded: bool,
-    press: Press,
-    night: bool,
-}
-
-impl Part for Tab {
-    fn paint(&self) -> Canvas {
-        let k = ui::skin(self.night);
-        let mut c = sheet(28, 18);
-        ui::wood(&mut c, AT, AT, 28, 18, &k);
-        let ink = match self.press {
-            Press::Normal => k.chalk,
-            _ => k.button[0],
-        };
-        let mut icon = Canvas::new(7, 5);
-        ui::icon_faded(&mut icon, Icon::Fold, 0, 0, ink, 1.0);
-        for y in 0..5 {
-            for x in 0..7 {
-                if icon.get(x, y).is_some_and(|p| p[3] > 0) {
-                    let y = if self.folded { 4 - y } else { y };
-                    c.put(AT + 11 + x, AT + 4 + y, ink);
-                }
-            }
         }
         c
     }
@@ -1100,11 +983,6 @@ impl Note {
         Note::new(icon, lines.map(|l| (l, Ink::Plain)).collect(), night)
     }
 
-    /// A line of help over the belt.
-    fn hint(text: &str, night: bool) -> Self {
-        Note::wrapped(None, text, HINT_W, night)
-    }
-
     pub fn w(&self) -> i32 {
         let widest = self.lines.iter().map(|(l, _)| ui::width(l)).max();
         widest.unwrap_or(0) + 20 + if self.icon.is_some() { 15 } else { 0 }
@@ -1186,15 +1064,12 @@ pub struct View<'a> {
     /// Newest chronicle entries skipped (scrolled past).
     pub scroll: usize,
     pub naming: Option<&'a NameEntry>,
-    pub armed: Option<PowerKind>,
     pub shop: bool,
-    /// The belt is folded away.
-    pub folded: bool,
+    /// How many things stand on the shelf.
+    pub shelf: usize,
     pub dev: bool,
     /// The centered panel, its lines, and the progress of catching up.
     pub modal: Option<(Modal, &'a [String], Option<f32>)>,
-    /// What the keys do now.
-    pub help: Option<&'static str>,
 }
 
 /// Where everything is this frame, and what the larger panels say.
@@ -1228,7 +1103,7 @@ impl Plan {
             dock: card.as_ref().map(|c| (c.kind(), c.height(), side)),
             chronicle: v.chronicle,
             modal: page.as_ref().map(|p| (p.kind, p.w, p.h)),
-            folded: v.folded,
+            shelf: v.shelf,
             shop: v.shop,
             dev: v.dev,
         };
@@ -1238,16 +1113,6 @@ impl Plan {
             page,
         }
     }
-}
-
-/// How to use a power, while it is pointed at or aimed.
-fn power_help(kind: PowerKind, armed: bool, cfg: &SimConfig) -> String {
-    let stop = if armed {
-        ". Right-click or Esc to stop"
-    } else {
-        ""
-    };
-    format!("{}{stop}", hint_text(kind, cfg))
 }
 
 /// What pointing at `p` tells, and the part it is about.
@@ -1285,13 +1150,10 @@ pub struct Hud {
     sign: Painted<Sign>,
     clock: Painted<Clock>,
     knobs: [Painted<Round>; 3],
-    belt: Painted<Belt>,
-    tab: Painted<Tab>,
     dock: Painted<Dock>,
     journal: Painted<Journal>,
     leaf: Painted<Leaf>,
     name: Painted<NameBox>,
-    hint: Painted<Note>,
     tip: Painted<Note>,
     note: Painted<Note>,
     debug: Painted<Note>,
@@ -1356,37 +1218,6 @@ impl Hud {
             };
             let by = if mail { vec2(shaken, 0.0) } else { still };
             self.knobs[i].draw(round, f, by, 1.0);
-        }
-
-        if let Some(f) = l.tab {
-            let on = !l.belt.is_some_and(|b| b.contains(mouse.at));
-            let tab = Tab {
-                folded: v.folded,
-                press: if on {
-                    mouse.on(f.rect())
-                } else {
-                    Press::Normal
-                },
-                night,
-            };
-            self.tab.draw(tab, f, still, 1.0);
-        }
-        if let Some(f) = l.belt {
-            let on = std::array::from_fn(|i| pressed(mouse, &f, power_area(i)));
-            let belt = Belt::new((sim, cfg), v.armed, on, night);
-            self.belt.draw(belt, f, still, 1.0);
-        }
-        let pointed = l.power_at(mouse.at);
-        let help = match pointed.or(v.armed) {
-            Some(kind) => Some(power_help(kind, v.armed == Some(kind), cfg)),
-            None => v.help.map(String::from),
-        };
-        if let Some(help) = help {
-            let n = Note::hint(&help, night);
-            let size = vec2(n.w() as f32, n.h() as f32) * s;
-            let at = vec2((l.screen.x - size.x) * 0.5, l.hint_bottom() - size.y);
-            let f = n.frame(at.round(), s);
-            self.hint.draw(n, f, still, 1.0);
         }
 
         let id = v.selected.map(|w| w.id).or(v.building.map(|b| b.id));
@@ -1601,16 +1432,21 @@ mod tests {
 
     #[test]
     fn the_same_thing_is_painted_once() {
-        let mut p: Painted<Tab> = Painted::default();
-        let tab = Tab {
-            folded: false,
+        let mut p: Painted<Round> = Painted::default();
+        let round = Round {
+            icon: Icon::Shop,
+            badge: 0,
             press: Press::Normal,
             night: false,
         };
-        let first = p.repaint(tab.clone());
+        let first = p.repaint(round.clone());
         assert!(first.is_some_and(|c| c.rgba().iter().any(|&b| b > 0)));
-        assert!(p.repaint(tab.clone()).is_none(), "nothing changed");
-        assert!(p.repaint(Tab { night: true, ..tab }).is_some());
+        assert!(p.repaint(round.clone()).is_none(), "nothing changed");
+        let night = Round {
+            night: true,
+            ..round
+        };
+        assert!(p.repaint(night).is_some());
     }
 
     #[test]
@@ -1631,8 +1467,7 @@ mod tests {
                         for (i, a) in all.iter().enumerate() {
                             assert!(inside(&a.rect(), &whole), "{screen} {a:?}");
                             for b in &all[..i] {
-                                let tab = Some(*a) == p.layout.tab;
-                                let apart = tab || !a.rect().overlaps(&b.rect());
+                                let apart = !a.rect().overlaps(&b.rect());
                                 assert!(apart, "{screen} {a:?} over {b:?}");
                             }
                         }
@@ -1724,38 +1559,6 @@ mod tests {
         let card = page(5);
         assert_eq!(card.title, ["Good morning!"]);
         assert_eq!(card.under, "Sat, Mar 21, 2026");
-    }
-
-    #[test]
-    fn hints_take_two_lines_at_most() {
-        let (cfg, _) = town();
-        for kind in POWERS {
-            for armed in [false, true] {
-                let n = Note::hint(&power_help(kind, armed, &cfg), false);
-                assert!(n.lines.len() <= 2, "{kind:?}: {:?}", n.lines);
-                assert!(n.w() <= crate::ui::HINT_W && n.h() <= crate::ui::HINT_H);
-            }
-        }
-    }
-
-    #[test]
-    fn a_power_shows_its_price_or_how_long_it_rests() {
-        let (cfg, mut sim) = town();
-        let belt = |sim: &SimState, armed| Belt::new((sim, &cfg), armed, [Press::Normal; 5], false);
-        let price = cfg.powers.cost(POWERS[0]).to_string();
-        assert_eq!(belt(&sim, None).powers[0].tag, price);
-        assert_eq!(belt(&sim, Some(POWERS[1])).powers[1].press, Press::Down);
-        sim.command(terrarium_core::player::Command::BlessHarvest);
-        sim.step(&cfg);
-        let resting = belt(&sim, None).powers[3].clone();
-        assert!(resting.tag.ends_with('h'), "{}", resting.tag);
-        assert_eq!(resting.press, Press::Off);
-        for tag in ["500", "23h"] {
-            assert!(ui::width(tag) <= 17, "beside its picture");
-        }
-        for kind in POWERS {
-            assert!(ui::width(power_label(kind)) <= crate::ui::POWER.0 - 6);
-        }
     }
 
     #[test]

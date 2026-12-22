@@ -1,0 +1,1027 @@
+//! The look of the Sprigs rework (S0), drawn without a window for approval
+//! before any of it goes into the game: homes, gatherings, needs, and the
+//! panels that Sprigs are spent on.
+
+use std::path::Path;
+
+use macroquad::prelude::vec2;
+use terrarium_core::camp::BuildingKind;
+use terrarium_core::time::Season;
+use terrarium_core::{SimConfig, SimState};
+
+use super::acts::Emote;
+use super::book::{self, Pose, View, WIDTH};
+use super::buildings;
+use super::canvas::{Canvas, Rgb, hex};
+use super::decor::{self, Dress, Item};
+use super::gather::{self, Wares};
+use super::homes::{self, DOORS, Home, ROOFS, Warmth};
+use super::kit::{self, O, TILE, TileMap};
+use super::preview::{self, Light};
+use super::props;
+use super::ui_kit::{self as ui, Icon, Press, Skin};
+use crate::hud::AT;
+use crate::shelf::{self, Shelf, Spot};
+use crate::shop::{self, Tab};
+use crate::ui::{Layout, Mouse, Parts};
+
+const SEED: u64 = 11;
+/// Screen pixels an art pixel, and an interface pixel.
+const ZOOM: i32 = 4;
+const SCALE: i32 = 2;
+const SHADOW: Rgb = hex(0x283e48);
+const WARM: Rgb = [255, 190, 100];
+
+/// Somebody in a scene: where their feet are, who, and how they stand.
+#[derive(Clone, Copy)]
+struct Folk {
+    at: (i32, i32),
+    who: (&'static str, u32),
+    view: View,
+    leg: usize,
+    seated: bool,
+    emote: Option<Emote>,
+}
+
+fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
+    Folk {
+        at,
+        who: (who, id),
+        view: View::Front,
+        leg: 0,
+        seated: false,
+        emote: None,
+    }
+}
+
+/// A piece of town: the ground, what stands on it, and who is about.
+struct Stage {
+    ground: Canvas,
+    /// Depth, picture, and its top left.
+    things: Vec<(i32, Canvas, (i32, i32))>,
+    lights: Vec<(i32, i32, i32)>,
+    folk: Vec<Folk>,
+    season: Season,
+}
+
+impl Stage {
+    fn new(rows: &[&str], season: Season) -> Stage {
+        let flat = "0".repeat(rows[0].len());
+        let levels = vec![flat.as_str(); rows.len()];
+        let map = TileMap::parse(rows, &levels).expect("the maps below are checked by a test");
+        Stage {
+            ground: kit::bake_ground(&map, season, SEED),
+            things: Vec::new(),
+            lights: Vec::new(),
+            folk: Vec::new(),
+            season,
+        }
+    }
+
+    /// Something flat on the ground, by its top left.
+    fn lay(&mut self, a: &Canvas, x: i32, y: i32) {
+        self.ground.draw(a, x, y);
+    }
+
+    /// Something standing with its `foot` at (x, y).
+    fn stand(&mut self, a: Canvas, foot: (i32, i32), (x, y): (i32, i32)) {
+        let half = (a.w / 2 - 2).min(26);
+        self.ground.oval_a(x + 2, y - 2, half, 3, SHADOW, 0.22);
+        self.things.push((y, a, (x - foot.0, y - foot.1)));
+    }
+
+    fn mid(&mut self, a: Canvas, at: (i32, i32)) {
+        let foot = (a.w / 2, a.h - 1);
+        self.stand(a, foot, at);
+    }
+
+    fn home(&mut self, h: Home, at: (i32, i32)) {
+        let a = homes::bake(h, self.season);
+        for (x, y, r) in a.lights {
+            let bright = if h.warmth == Warmth::Hearth { r + 6 } else { r };
+            if h.warmth != Warmth::Cold {
+                let (x, y) = (at.0 - a.foot.0 + x, at.1 - a.foot.1 + y);
+                self.lights.push((x, y, bright));
+            }
+        }
+        self.stand(a.canvas, a.foot, at);
+    }
+
+    fn built(&mut self, kind: BuildingKind, at: (i32, i32)) {
+        let a = buildings::bake(kind, self.season, true);
+        self.stand(a.canvas, a.foot, at);
+    }
+
+    fn decor(&mut self, item: Item, turn: u8, at: (i32, i32)) {
+        let d = Dress {
+            turn,
+            ..Dress::new(self.season)
+        };
+        let a = decor::bake(item, d);
+        for (x, y, r) in &a.lights {
+            self.lights
+                .push((at.0 - a.foot.0 + x, at.1 - a.foot.1 + y, *r));
+        }
+        self.stand(a.canvas, a.foot, at);
+    }
+
+    fn render(mut self, light: Light) -> Canvas {
+        let mut c = self.ground.scaled(ZOOM);
+        self.things.sort_by_key(|t| t.0);
+        self.folk.sort_by_key(|f| f.at.1);
+        let mut waiting = self.folk.iter().peekable();
+        for (depth, a, (x, y)) in &self.things {
+            while let Some(f) = waiting.next_if(|f| f.at.1 <= *depth) {
+                person(&mut c, f);
+            }
+            c.draw(&a.scaled(ZOOM), x * ZOOM, y * ZOOM);
+        }
+        waiting.for_each(|f| person(&mut c, f));
+        match light {
+            Light::Day => {}
+            Light::Gold => {
+                c.multiply(hex(0xffe2c4));
+                c.add([80, 30, 20], 0.10);
+            }
+            Light::Night => {
+                c.multiply(hex(0x5f70b4));
+                c.add([24, 30, 62], 0.12);
+                for &(x, y, r) in &self.lights {
+                    c.glow(x * ZOOM, y * ZOOM, r * ZOOM, WARM, 0.30);
+                    c.glow(x * ZOOM, y * ZOOM, r * ZOOM / 2, WARM, 0.35);
+                }
+            }
+        }
+        c
+    }
+}
+
+fn person(c: &mut Canvas, f: &Folk) {
+    let book = book::embedded_book();
+    let look = book.dressed(book.variant(f.who.0, f.who.1));
+    let mut v = Canvas::new(WIDTH, book::HEIGHT);
+    let pose = Pose {
+        leg: f.leg,
+        seated: f.seated,
+        view: f.view,
+        ..Pose::default()
+    };
+    look.draw(&mut v, 0, 0, pose);
+    let (x, y) = (f.at.0 * ZOOM, f.at.1 * ZOOM);
+    c.oval_a(x, y, 24, 6, SHADOW, 0.3);
+    let v = v.scaled(ZOOM + 1);
+    // Somebody sitting is on the ground, not on their feet.
+    let down = if f.seated {
+        book::LEG_ROWS * (ZOOM + 1)
+    } else {
+        0
+    };
+    let (left, top) = (x - v.w / 2, y - v.h + down);
+    c.draw(&v, left, top);
+    if let Some(e) = f.emote {
+        let art = props::embedded();
+        let mut b = Canvas::new(16, 16);
+        art.emote(e).draw(&mut b, 0, 0, &|ch| art.color(ch));
+        let z = ZOOM + 1;
+        let at = (left + props::EMOTE_AT.0 * z, top + props::EMOTE_AT.1 * z);
+        c.draw(&b.scaled(z), at.0, at.1);
+    }
+}
+
+/// Interface art over a scene, its top left at screen pixel (x, y).
+fn over(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, paint: impl FnOnce(&mut Canvas)) {
+    let mut p = Canvas::new(w, h);
+    paint(&mut p);
+    c.draw(&p.scaled(SCALE), x, y);
+}
+
+/// Every home and what can be done to it.
+fn home_sheet(season: Season) -> Canvas {
+    let mut s = Stage::new(&["........................"; 14], season);
+    let plain = Home::default();
+    let big = Home { big: true, ..plain };
+    let hearth = Home {
+        warmth: Warmth::Hearth,
+        ..plain
+    };
+    let row = 62;
+    s.home(plain, (42, row));
+    s.home(big, (128, row));
+    s.home(hearth, (228, row));
+    s.home(plain, (308, row));
+    s.mid(homes::garden(season), (350, row + 9));
+    for i in 0..5 {
+        let h = Home {
+            roof: i,
+            door: i,
+            big: i == 2,
+            ..plain
+        };
+        s.home(h, (36 + i as i32 * 78, 172));
+    }
+    s.render(Light::Day)
+}
+
+const LAWN: [&str; 12] = [
+    "....................",
+    "..,,................",
+    "..,,,...........,,..",
+    ".................,..",
+    "....................",
+    "....................",
+    "....................",
+    ".,..................",
+    ".,,.............,,..",
+    "................,,,.",
+    "....................",
+    "....................",
+];
+
+fn picnic() -> Canvas {
+    let mut s = Stage::new(&LAWN, Season::Summer);
+    s.decor(Item::Oak, 0, (52, 70));
+    s.decor(Item::Birch, 0, (286, 60));
+    s.decor(Item::FlowerBed, 1, (250, 60));
+    s.decor(Item::FlowerBed, 0, (232, 60));
+    s.home(
+        Home {
+            roof: 1,
+            ..Home::default()
+        },
+        (170, 56),
+    );
+    s.lay(&gather::blanket(), 96, 92);
+    s.lay(&gather::blanket(), 180, 102);
+    let sit = |at, who, id, view, emote| Folk {
+        seated: true,
+        view,
+        emote,
+        ..folk(at, who, id)
+    };
+    s.folk = vec![
+        sit((100, 110), "cheery", 1, View::Front, Some(Emote::Heart)),
+        sit((150, 108), "gentle", 3, View::Front, None),
+        sit((114, 128), "bookish", 5, View::Back, None),
+        sit((138, 129), "gruff", 2, View::Back, None),
+        sit((186, 120), "dreamy", 4, View::Front, Some(Emote::Note)),
+        sit((233, 120), "sporty", 6, View::Front, None),
+        sit((210, 140), "cheery", 8, View::Back, None),
+        folk((60, 116), "gentle", 9),
+    ];
+    s.render(Light::Day)
+}
+
+fn campfire() -> Canvas {
+    let mut s = Stage::new(&LAWN, Season::Autumn);
+    s.home(
+        Home {
+            roof: 2,
+            ..Home::default()
+        },
+        (52, 60),
+    );
+    s.home(
+        Home {
+            roof: 4,
+            door: 3,
+            big: true,
+            ..Home::default()
+        },
+        (270, 64),
+    );
+    s.decor(Item::Pine, 0, (110, 50));
+    s.decor(Item::PaperLanterns, 0, (214, 58));
+    s.decor(Item::Lamp, 0, (18, 90));
+    s.lights.push((160, 100, 74));
+    let fire = gather::tall_fire(1);
+    s.stand(fire, (16, 38), (160, 116));
+    for (x, y, w) in [
+        (97, 112, 50),
+        (225, 112, 50),
+        (122, 146, 34),
+        (198, 146, 34),
+    ] {
+        s.mid(gather::log_seat(w), (x, y));
+    }
+    let sit = |at, who, id, view, emote| Folk {
+        seated: true,
+        view,
+        emote,
+        ..folk(at, who, id)
+    };
+    s.folk = vec![
+        sit((89, 113), "bookish", 5, View::Front, None),
+        sit((105, 113), "dreamy", 4, View::Front, Some(Emote::Note)),
+        sit((217, 113), "gentle", 3, View::Front, Some(Emote::Heart)),
+        sit((233, 113), "gruff", 2, View::Front, None),
+        sit((122, 147), "cheery", 1, View::Back, None),
+        sit((198, 147), "sporty", 6, View::Back, None),
+        folk((134, 88), "cheery", 8),
+        folk((188, 90), "gentle", 9),
+        Folk {
+            view: View::Side,
+            leg: 1,
+            ..folk((44, 132), "sporty", 12)
+        },
+    ];
+    s.render(Light::Night)
+}
+
+fn market() -> Canvas {
+    let mut rows = LAWN;
+    rows[7] = ".==================.";
+    rows[8] = ".==================.";
+    let mut s = Stage::new(&rows, Season::Spring);
+    s.home(
+        Home {
+            roof: 3,
+            door: 4,
+            ..Home::default()
+        },
+        (34, 60),
+    );
+    s.decor(Item::BlossomTree, 0, (296, 62));
+    for x in [112, 214] {
+        let flags = gather::bunting(104);
+        s.things.push((58, flags, (x - 52, 25)));
+    }
+    for (x, w) in [
+        (88, Wares::Fruit),
+        (162, Wares::Flowers),
+        (236, Wares::Crafts),
+    ] {
+        s.mid(gather::stall(w), (x, 106));
+    }
+    let walk = |at, who, id, leg| Folk {
+        view: View::Side,
+        leg,
+        ..folk(at, who, id)
+    };
+    let shop = |at, who, id, emote| Folk {
+        view: View::Back,
+        emote,
+        ..folk(at, who, id)
+    };
+    s.folk = vec![
+        folk((88, 95), "cheery", 1),
+        folk((162, 95), "gentle", 3),
+        folk((236, 95), "gruff", 2),
+        shop((78, 124), "bookish", 5, None),
+        shop((172, 124), "dreamy", 4, None),
+        shop((228, 125), "sporty", 6, None),
+        shop((246, 127), "cheery", 8, None),
+        walk((36, 136), "gentle", 9, 1),
+        walk((126, 142), "sporty", 12, 2),
+        walk((290, 136), "bookish", 14, 1),
+    ];
+    s.render(Light::Day)
+}
+
+/// One need, and below it how the town looks once it is met.
+fn need(c: &mut Canvas, col: i32, shows: [Stage; 2]) {
+    for (i, s) in shows.into_iter().enumerate() {
+        let pic = s.render(Light::Day);
+        let (x, y) = (16 + col * (pic.w + 16), 16 + i as i32 * (pic.h + 16));
+        c.rect(x - 4, y - 4, pic.w + 8, pic.h + 8, O);
+        c.draw(&pic, x, y);
+    }
+}
+
+fn needs() -> Canvas {
+    const PLOT: [&str; 6] = ["......."; 6];
+    let (w, h) = (7 * TILE * ZOOM, 6 * TILE * ZOOM);
+    let mut c = Canvas::filled(16 + 5 * (w + 16), 16 + 2 * (h + 16), hex(0x6f8f80));
+    let house = |h: Home, season| {
+        let mut s = Stage::new(&PLOT, season);
+        s.home(h, (56, 72));
+        s
+    };
+    let warm = |warmth| Home {
+        warmth,
+        ..Home::default()
+    };
+    let cold = house(warm(Warmth::Cold), Season::Winter);
+    need(
+        &mut c,
+        0,
+        [cold, house(warm(Warmth::Hearth), Season::Winter)],
+    );
+    let field = |dry: bool| {
+        let mut s = Stage::new(&PLOT, Season::Summer);
+        for y in 3..5 {
+            for x in 1..6 {
+                s.lay(&gather::crops(dry), x * TILE, y * TILE);
+            }
+        }
+        if !dry {
+            s.built(BuildingKind::Well, (56, 44));
+        }
+        s
+    };
+    need(&mut c, 1, [field(true), field(false)]);
+    let leak = Home {
+        leaks: true,
+        ..Home::default()
+    };
+    let leaky = house(leak, Season::Autumn);
+    need(&mut c, 2, [leaky, house(Home::default(), Season::Autumn)]);
+    // Too few beds: somebody sleeps outside, by the wall.
+    let crowd = |big: bool| {
+        let mut s = Stage::new(&PLOT, Season::Spring);
+        s.home(
+            Home {
+                big,
+                ..Home::default()
+            },
+            (52, 68),
+        );
+        let e = if big { Emote::Heart } else { Emote::Sleep };
+        s.folk = vec![Folk {
+            seated: !big,
+            emote: Some(e),
+            ..folk((if big { 94 } else { 86 }, 78), "dreamy", 4)
+        }];
+        s
+    };
+    need(&mut c, 3, [crowd(false), crowd(true)]);
+    let mood = |up: bool| {
+        let mut s = Stage::new(&PLOT, Season::Summer);
+        s.decor(Item::Oak, 0, (24, 46));
+        let e = |a| if up { Some(a) } else { None };
+        s.folk = vec![
+            Folk {
+                emote: e(Emote::Note),
+                ..folk((40, 74), "bookish", 5)
+            },
+            Folk {
+                emote: e(Emote::Heart),
+                ..folk((76, 78), "gruff", 2)
+            },
+        ];
+        if !up {
+            // A little cloud of their own.
+            for (x, y) in [(40, 74), (76, 78)] {
+                let mut cloud = Canvas::new(12, 9);
+                ui::icon(&mut cloud, Icon::Low, 0, 0);
+                s.things.push((90, cloud, (x - 6, y - 36)));
+            }
+        }
+        s
+    };
+    need(&mut c, 4, [mood(false), mood(true)]);
+    c
+}
+
+// Spending Sprigs, without a menu: things stand on a shelf, and everything
+// else happens in the town. Names and numbers only; nothing explains itself
+// in words.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Play {
+    Shelf,
+    Build,
+    Move,
+    Home,
+    Paint,
+    Invite,
+    Present,
+    Gather,
+}
+
+const PANELS: [(Play, &str); 8] = [
+    (Play::Shelf, "1-shelf"),
+    (Play::Build, "2-build"),
+    (Play::Move, "3-move"),
+    (Play::Home, "4-home"),
+    (Play::Paint, "5-paint"),
+    (Play::Invite, "6-invite"),
+    (Play::Present, "7-present"),
+    (Play::Gather, "8-gather"),
+];
+
+/// Where the shelf's boards begin, in interface pixels.
+const SHELF: i32 = 316;
+
+/// The town's sign and the round buttons.
+fn bars(c: &mut Canvas, k: &Skin) {
+    ui::wood(c, 8, 8, 126, 44, k);
+    ui::title(c, 18, 14, "Longstead", k.chalk);
+    ui::icon(c, Icon::Sprig, 17, 34);
+    let x = ui::text(c, 32, 37, "345", k.chalk);
+    ui::icon(c, Icon::People, x + 12, 34);
+    ui::text(c, x + 27, 37, "13", k.chalk);
+    let mut x = c.w - 35;
+    for i in [Icon::Ledger, Icon::Mail, Icon::Shop] {
+        ui::knob(c, x, 8, k, Press::Normal);
+        ui::icon_mid(c, i, x + 13, 20);
+        x -= 33;
+    }
+}
+
+/// A wooden shelf on two brackets, `w` wide and centered.
+fn shelf(c: &mut Canvas, w: i32, k: &Skin) {
+    let x = (c.w - w) / 2;
+    let [lit, mid, dark] = k.wood;
+    c.rect_a(x + 3, SHELF + 14, w - 2, 5, O, 0.25);
+    for bx in [x + 14, x + w - 22] {
+        c.rect(bx, SHELF + 12, 8, 16, O);
+        c.rect(bx + 1, SHELF + 12, 6, 15, dark);
+        c.rect(bx + 1, SHELF + 12, 2, 15, mid);
+    }
+    c.rect(x, SHELF, w, 15, O);
+    c.rect(x + 1, SHELF + 1, w - 2, 5, lit);
+    c.rect(x + 1, SHELF + 6, w - 2, 8, mid);
+    c.rect(x + 1, SHELF + 12, w - 2, 2, dark);
+    for i in 0..w / 23 {
+        let gx = x + 6 + i * 23;
+        c.rect(gx, SHELF + 8 + i % 2 * 2, 9 + i % 3 * 3, 1, dark);
+        c.rect(gx + 4, SHELF + 3, 8, 1, k.button[0]);
+    }
+}
+
+/// A price on a string, hung with its top middle at (x, y).
+fn tag(c: &mut Canvas, x: i32, y: i32, n: u32, k: &Skin) {
+    let s = n.to_string();
+    let w = ui::width(&s) + 22;
+    c.rect(x, y, 1, 5, O);
+    ui::slab(c, x - w / 2, y + 4, w, 17, k.paper);
+    ui::icon(c, Icon::Sprig, x - w / 2 + 3, y + 6);
+    ui::text(c, x - w / 2 + 18, y + 9, &s, k.ink);
+}
+
+/// The one name on screen: of what the mouse is on.
+fn name(c: &mut Canvas, mid: i32, y: i32, s: &str, k: &Skin) {
+    let w = ui::width(s) + 14;
+    ui::wood(c, mid - w / 2, y, w, 17, k);
+    ui::text(c, mid - w / 2 + 7, y + 5, s, k.chalk);
+}
+
+/// The mouse, its tip at (x, y).
+fn mouse(c: &mut Canvas, x: i32, y: i32) {
+    for (dy, half) in (0..11).zip([1, 2, 3, 4, 5, 6, 7, 8, 5, 3, 2]) {
+        c.rect(x - 1, y - 1 + dy, half + 2, 2, O);
+    }
+    for (dy, half) in (0..10).zip([1, 2, 3, 4, 5, 6, 7, 4, 2, 1]) {
+        c.rect(x, y + dy, half, 1, [255, 255, 255]);
+    }
+}
+
+/// `a` standing on the shelf at `x`, lifted a little when pointed at.
+fn stands(c: &mut Canvas, a: &Canvas, x: i32, lift: i32) {
+    c.oval_a(x, SHELF + 3, a.w / 2 - 3, 2, O, 0.25);
+    c.draw(a, x - a.w / 2, SHELF + 4 - lift - a.h);
+}
+
+fn sized(i: Icon, z: i32) -> Canvas {
+    let (w, h) = ui::icon_size(i);
+    let mut c = Canvas::new(w, h);
+    ui::icon(&mut c, i, 0, 0);
+    c.scaled(z)
+}
+
+/// A round token with a picture, its middle at (x, y).
+fn token(c: &mut Canvas, x: i32, y: i32, i: Icon, on: bool, k: &Skin) {
+    let p = if on { Press::Hover } else { Press::Normal };
+    ui::knob(c, x - 13, y - 13, k, p);
+    ui::icon_mid(c, i, x, y - 1);
+}
+
+/// See-through, for what is not there yet.
+fn ghost(s: &mut Stage, a: &Canvas, foot: (i32, i32), at: (i32, i32), solid: f32) {
+    let (x0, y0) = (at.0 - foot.0, at.1 - foot.1);
+    let back = s.ground.crop(x0, y0, a.w, a.h);
+    let mut g = Canvas::new(a.w, a.h);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            if a.get(x, y).is_some_and(|p| p[3] > 0) {
+                g.put(x, y, back.rgb(x, y));
+                g.blend(x, y, a.rgb(x, y), solid);
+            }
+        }
+    }
+    s.things.push((at.1, g, (x0, y0)));
+}
+
+/// Light on the tiles where something would go.
+fn spot(s: &mut Stage, (x, y): (i32, i32), (w, h): (i32, i32)) {
+    for ty in 0..h {
+        for tx in 0..w {
+            let (px, py) = ((x + tx) * TILE, (y + ty) * TILE);
+            s.ground.rect_a(px, py, TILE, TILE, hex(0xfaffd8), 0.42);
+            s.ground
+                .rect_a(px + 1, py + 1, TILE - 2, TILE - 2, hex(0xb8ec8c), 0.35);
+        }
+    }
+}
+
+/// A pot of paint.
+fn pot(col: Rgb) -> Canvas {
+    let mut c = Canvas::new(12, 12);
+    c.rect(1, 1, 10, 10, O);
+    c.rect(2, 4, 8, 6, hex(0xc4cdd8));
+    c.rect(8, 4, 2, 6, hex(0x8e9aac));
+    c.rect(2, 2, 8, 3, col);
+    c.rect(4, 5, 2, 3, col);
+    c
+}
+
+/// A postcard from somebody who would like to move in: where they are now,
+/// what they love beside them, and the fare as the stamp.
+fn postcard(who: (&str, u32), called: &str, loves: [Icon; 2], sea: bool, k: &Skin) -> Canvas {
+    let (w, h) = (188, 138);
+    let mut c = Canvas::new(w + 3, h + 3);
+    c.rect_a(3, 3, w, h, O, 0.3);
+    c.rect(0, 0, w, h, O);
+    c.rect(1, 1, w - 2, h - 2, k.paper_lit);
+    // The view, inside a white border that is wider below.
+    let (vw, vh) = (w - 14, h - 34);
+    let mut v = Canvas::filled(vw, vh, hex(0xa9d8ea));
+    v.rect(0, 0, vw, 26, hex(0x93cbe6));
+    for (x, y) in [(18, 16), (92, 10)] {
+        v.disc(x, y, 5, hex(0xf4fafc));
+        v.disc(x + 8, y - 2, 7, hex(0xf4fafc));
+        v.disc(x + 17, y, 5, hex(0xf4fafc));
+        v.rect(x - 4, y + 2, 26, 4, hex(0xf4fafc));
+    }
+    if sea {
+        v.rect(0, 46, vw, 30, hex(0x4f9fc8));
+        for i in 0..13 {
+            let (x, y) = (i * 37 % vw, 50 + i * 11 % 22);
+            v.rect(x, y, 9, 1, hex(0xa6dcec));
+        }
+        v.rect(0, 74, vw, 2, hex(0xe8f6f4));
+        v.rect(0, 76, vw, vh - 76, hex(0xecd6a4));
+    } else {
+        for (x, r, col) in [(20, 46, 0x86a8b8), (76, 56, 0x7397a4), (150, 50, 0x86a8b8)] {
+            v.disc(x, 92, r, hex(col));
+        }
+        v.rect(0, 68, vw, vh - 68, hex(0x8cc26a));
+        for (x, y) in [(8, 72), (26, 78), (156, 74)] {
+            let a = decor::bake(Item::Pine, Dress::new(Season::Summer));
+            v.draw(&a.canvas, x - a.foot.0, y - a.foot.1);
+        }
+    }
+    let book = book::embedded_book();
+    let look = book.dressed(book.variant(who.0, who.1));
+    let mut p = Canvas::new(WIDTH, book::HEIGHT);
+    look.draw(&mut p, 0, 0, Pose::default());
+    v.oval_a(62, 97, 24, 4, O, 0.25);
+    v.draw(&p.scaled(4), 62 - WIDTH * 2, 98 - book::HEIGHT * 4);
+    for (i, love) in loves.into_iter().enumerate() {
+        let a = sized(love, 2);
+        let x = 102 + i as i32 * 30;
+        v.oval_a(x + a.w / 2, 96, a.w / 2, 2, O, 0.25);
+        v.draw(&a, x, 97 - a.h);
+    }
+    c.draw(&v, 7, 7);
+    // The stamp is the price.
+    let (sx, sy) = (w - 42, 12);
+    c.rect(sx, sy, 31, 34, hex(0xfffaeb));
+    for d in (0..34).step_by(4) {
+        for (x, y) in [(sx + d.min(30), sy), (sx + d.min(30), sy + 33)] {
+            c.rect(x, y, 2, 1, hex(0x93cbe6));
+        }
+        c.rect(sx, sy + d, 1, 2, hex(0x93cbe6));
+        c.rect(sx + 30, sy + d, 1, 2, hex(0x93cbe6));
+    }
+    c.rect(sx + 3, sy + 3, 25, 28, hex(0xe9c46a));
+    ui::icon(&mut c, Icon::Sprig, sx + 9, sy + 6);
+    ui::text(&mut c, sx + 9, sy + 20, "80", k.ink);
+    ui::title(&mut c, 12, h - 23, called, k.ink);
+    c
+}
+
+/// The town where it all happens.
+fn town(set: impl FnOnce(&mut Stage)) -> Canvas {
+    const ROWS: [&str; 12] = [
+        "....................",
+        "..,,................",
+        "..,,,...........,,..",
+        ".................,..",
+        "...===============..",
+        "....=...........=...",
+        "....=...........=...",
+        ".,..=...........=...",
+        ".,,.=============...",
+        "................,,,.",
+        "....................",
+        "....................",
+    ];
+    let mut s = Stage::new(&ROWS, Season::Summer);
+    s.decor(Item::Oak, 0, (24, 60));
+    s.decor(Item::Birch, 0, (262, 58));
+    set(&mut s);
+    s.render(Light::Day).crop(0, 0, 1280, 720)
+}
+
+fn home(roof: usize, door: usize) -> Home {
+    Home {
+        roof,
+        door,
+        ..Home::default()
+    }
+}
+
+/// A villager on their way along the path.
+fn passer(at: (i32, i32)) -> Folk {
+    Folk {
+        view: View::Side,
+        leg: 1,
+        ..folk(at, "cheery", 1)
+    }
+}
+
+/// What can be built, as models; the one in hand is gone from the shelf.
+fn models(u: &mut Canvas, held: usize, k: &Skin) {
+    let built = |kind| buildings::bake(kind, Season::Summer, true).canvas;
+    let things = [
+        (homes::bake(home(0, 0), Season::Summer).canvas, 120),
+        (built(BuildingKind::Farm), 150),
+        (built(BuildingKind::Well), 100),
+        (built(BuildingKind::Storehouse), 200),
+    ];
+    shelf(u, 272, k);
+    for (i, (a, cost)) in things.iter().enumerate() {
+        let x = 220 + i as i32 * 67;
+        if i == held {
+            u.oval_a(x, SHELF + 3, a.w / 2 - 3, 2, O, 0.3);
+        } else {
+            stands(u, a, x, 0);
+        }
+        tag(u, x, SHELF + 11, *cost, k);
+    }
+}
+
+/// The town while `p` happens in it.
+fn scene(p: Play) -> Canvas {
+    town(|s| match p {
+        Play::Build => {
+            // A well in hand: what it would water is already green.
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (212, 62));
+            for y in 5..7 {
+                for x in 5..11 {
+                    s.lay(&gather::crops(x < 8), x * TILE, y * TILE);
+                    if x >= 8 {
+                        let (px, py) = (x * TILE, y * TILE);
+                        s.ground.rect_a(px, py, TILE, TILE, hex(0xa8e4ff), 0.22);
+                    }
+                }
+            }
+            spot(s, (12, 6), (1, 1));
+            let a = buildings::bake(BuildingKind::Well, Season::Summer, true);
+            ghost(s, &a.canvas, a.foot, (200, 111), 0.72);
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Move => {
+            // Picked up: it hangs in the air over where it would land.
+            s.home(home(1, 2), (212, 62));
+            spot(s, (4, 2), (2, 2));
+            spot(s, (8, 5), (2, 2));
+            s.ground.oval_a(145, 108, 16, 4, SHADOW, 0.35);
+            let a = homes::bake(home(0, 0), Season::Summer);
+            let at = (144 - a.foot.0, 98 - a.foot.1);
+            s.things.push((112, a.canvas, at));
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Home => {
+            s.home(home(1, 2), (240, 62));
+            let big = Home {
+                big: true,
+                ..home(0, 0)
+            };
+            let a = homes::bake(big, Season::Summer);
+            ghost(s, &a.canvas, a.foot, (152, 62), 0.82);
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Paint => {
+            s.home(home(1, 2), (240, 62));
+            s.home(home(3, 0), (128, 62));
+            s.folk = vec![passer((40, 76))];
+        }
+        Play::Present => {
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (240, 62));
+            s.folk = vec![folk((160, 90), "gentle", 3), passer((40, 76))];
+        }
+        Play::Gather => {
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (212, 62));
+            for (x, y) in [(118, 98), (202, 98)] {
+                ghost(s, &gather::log_seat(34), (17, 8), (x, y), 0.6);
+            }
+            ghost(s, &gather::tall_fire(1), (16, 38), (160, 112), 0.72);
+            s.folk = vec![passer((40, 76)), folk((262, 100), "sporty", 6)];
+        }
+        Play::Shelf | Play::Invite => {
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (212, 62));
+            s.decor(Item::Lamp, 0, (112, 62));
+            s.folk = vec![passer((40, 76)), folk((148, 86), "gentle", 3)];
+        }
+    })
+}
+
+fn play(p: Play) -> Canvas {
+    let k = ui::skin(false);
+    let mut c = scene(p);
+    over(&mut c, 0, 0, 640, 360, |u| {
+        bars(u, &k);
+        match p {
+            Play::Shelf => {
+                shelf(u, 196, &k);
+                stands(u, &homes::bake(home(0, 0), Season::Summer).canvas, 258, 0);
+                u.draw(&sized(Icon::Build, 2), 276, SHELF - 19);
+                u.draw(&sized(Icon::Invite, 2), 311, SHELF - 28);
+                u.draw(&sized(Icon::Invite, 2), 304, SHELF - 17);
+                stands(u, &gather::tall_fire(1), 383, 4);
+                name(u, 383, SHELF - 62, "Gather", &k);
+                mouse(u, 390, SHELF - 12);
+            }
+            Play::Build => {
+                models(u, 2, &k);
+                mouse(u, 402, 214);
+            }
+            Play::Move => {
+                tag(u, 288, 198, 40, &k);
+                mouse(u, 296, 176);
+            }
+            Play::Home => {
+                for (x, y, i, on) in [
+                    (242, 84, Icon::Bed, true),
+                    (242, 118, Icon::Hearth, false),
+                    (366, 84, Icon::Sprout, false),
+                    (366, 118, Icon::Brush, false),
+                ] {
+                    token(u, x, y, i, on, &k);
+                }
+                tag(u, 204, 70, 180, &k);
+                for i in 0..4 {
+                    let bed = sized(Icon::Bed, 1);
+                    u.draw(&bed, 270 + i * 18, 128);
+                }
+                mouse(u, 246, 86);
+            }
+            Play::Paint => {
+                // Roofs beside the roof, and doors beside the door.
+                for (row, y) in [(ROOFS.map(|r| r[1]), 58), (DOORS.map(|d| d[0]), 100)] {
+                    for (i, col) in row.into_iter().enumerate() {
+                        let lift = if y == 58 && i == 3 { 4 } else { 0 };
+                        u.draw(&pot(col).scaled(2), 304 + i as i32 * 27, y - lift);
+                    }
+                }
+                tag(u, 397, 79, 20, &k);
+                mouse(u, 399, 68);
+            }
+            Play::Invite => {
+                let sea = [Icon::Book, Icon::Treat];
+                let hills = [Icon::Flowers, Icon::Tools];
+                let a = postcard(("dreamy", 21), "Marlow", sea, true, &k);
+                let b = postcard(("sporty", 34), "Tansy", hills, false, &k);
+                u.draw(&a, 124, 106);
+                u.draw(&b, 326, 92);
+                mouse(u, 492, 126);
+            }
+            Play::Present => {
+                shelf(u, 268, &k);
+                for (i, (gift, cost)) in [
+                    (Icon::Flowers, 15),
+                    (Icon::Treat, 20),
+                    (Icon::Book, 30),
+                    (Icon::Toy, 35),
+                    (Icon::Tools, 45),
+                    (Icon::Scarf, 60),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let x = 212 + i as i32 * 43;
+                    let lift = if i == 2 { 7 } else { 0 };
+                    stands(u, &sized(gift, 2), x, lift);
+                    tag(u, x, SHELF + 11, cost, &k);
+                }
+                // Wren daydreams about what they would love.
+                u.draw(&gather::mark(Icon::Book).scaled(2), 299, 84);
+                for i in 0..5 {
+                    let h = if i < 3 { Icon::Heart } else { Icon::NoHeart };
+                    ui::icon(u, h, 296 + i * 10, 190);
+                }
+                name(u, 320, 202, "Wren", &k);
+                mouse(u, 302, SHELF - 10);
+            }
+            Play::Gather => {
+                shelf(u, 236, &k);
+                stands(u, &gather::basket().scaled(2), 238, 0);
+                u.oval_a(320, SHELF + 3, 14, 2, O, 0.3);
+                stands(u, &gather::stall(Wares::Fruit), 402, 0);
+                for (x, cost) in [(238, 60), (320, 100), (402, 200)] {
+                    tag(u, x, SHELF + 11, cost, &k);
+                }
+                mouse(u, 322, 206);
+            }
+        }
+    });
+    c
+}
+
+/// The shelf and the shop's tools as the game paints them, with the mouse on
+/// `at` (in interface pixels).
+fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &SimState, &SimConfig)) -> Canvas {
+    let cfg = SimConfig::embedded().expect("the data is good");
+    let mut sim = SimState::new(42, &cfg).expect("a town");
+    let had = sim.overseer.sprigs();
+    sim.overseer.grant(345 - had, &cfg.economy);
+    let mut shelf = Shelf::default();
+    show(&mut shelf, &sim, &cfg);
+    let s = SCALE as f32;
+    let land = matches!(p, Play::Gather);
+    let parts = Parts {
+        sign: 126,
+        clock: 78,
+        shelf: shelf.spots().len(),
+        shop: land,
+        ..Parts::default()
+    };
+    let l = Layout::new(vec2(1280.0, 720.0), s, &parts);
+    let on = Mouse {
+        at: vec2(at.0 as f32, at.1 as f32) * s,
+        down: false,
+    };
+    let mut c = scene(if land { Play::Shelf } else { p });
+    let k = ui::skin(false);
+    over(&mut c, 0, 0, 640, 360, |u| {
+        bars(u, &k);
+        let all = if land {
+            vec![shop::panel_picture(Tab::Land, on, &l, (&sim, &cfg))]
+        } else {
+            shelf::picture(&shelf, &l, (&sim, &cfg), on)
+        };
+        for (a, f) in all {
+            let at = (f.at / s).round();
+            u.draw(&a, at.x as i32 - AT, at.y as i32 - AT);
+        }
+        mouse(u, at.0, at.1);
+    });
+    c
+}
+
+fn reals() -> Vec<(String, Canvas)> {
+    let well = Spot::Kind(BuildingKind::Well);
+    let front = |_: &mut Shelf, _: &SimState, _: &SimConfig| {};
+    let stock = |h: &mut Shelf, sim: &SimState, cfg: &SimConfig| {
+        h.press(Spot::Build, sim, cfg);
+    };
+    let held = move |h: &mut Shelf, sim: &SimState, cfg: &SimConfig| {
+        stock(h, sim, cfg);
+        h.press(well, sim, cfg);
+    };
+    vec![
+        ("real-1-shelf".into(), real(Play::Shelf, (284, 312), front)),
+        ("real-2-invite".into(), real(Play::Shelf, (356, 312), front)),
+        ("real-3-stock".into(), real(Play::Shelf, (290, 312), stock)),
+        ("real-4-well".into(), real(Play::Build, (402, 214), held)),
+        ("real-5-land".into(), real(Play::Gather, (300, 270), front)),
+    ]
+}
+
+/// Every picture, by name.
+fn pictures() -> Vec<(String, Canvas)> {
+    let mut all = vec![
+        ("homes".to_string(), home_sheet(Season::Summer)),
+        ("homes-winter".to_string(), home_sheet(Season::Winter)),
+        ("picnic".to_string(), picnic()),
+        ("campfire".to_string(), campfire()),
+        ("market".to_string(), market()),
+        ("needs".to_string(), needs()),
+    ];
+    for (p, name) in PANELS {
+        all.push((format!("play-{name}"), play(p)));
+    }
+    all.extend(reals());
+    all
+}
+
+/// Writes every picture beside `path`: `<path>-<name>.png`.
+pub fn shots(path: &Path) -> Result<(), String> {
+    let stem = path.with_extension("");
+    let stem = stem.to_str().ok_or("the path must be valid UTF-8")?;
+    for (name, c) in pictures() {
+        preview::save_png(Path::new(&format!("{stem}-{name}.png")), &c)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_picture_draws() {
+        let all = pictures();
+        assert_eq!(all.len(), 19);
+        for (name, c) in all {
+            assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
+            assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");
+        }
+    }
+}

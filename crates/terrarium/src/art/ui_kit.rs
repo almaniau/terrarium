@@ -389,13 +389,9 @@ pub enum Icon {
     Ledger,
     Land,
     Forest,
-    Gift,
-    Bless,
-    Travel,
     Close,
     Left,
     Right,
-    Fold,
     Heart,
     NoHeart,
     Food,
@@ -406,6 +402,22 @@ pub enum Icon {
     Moon,
     Pause,
     Play,
+    // What Sprigs decide.
+    Build,
+    Invite,
+    Hearth,
+    Bed,
+    Brush,
+    Sprout,
+    // What a home or a villager is short of.
+    Low,
+    // Presents.
+    Flowers,
+    Book,
+    Treat,
+    Tools,
+    Toy,
+    Scarf,
 }
 
 #[rustfmt::skip]
@@ -448,30 +460,11 @@ fn rows(i: Icon) -> &'static [&'static str] {
             ".ooGGGGGGoo.", "...oobboo...", "....obBo....", "....obBo....",
             "...oooooo...",
         ],
-        Icon::Gift => &[
-            "...oo...oo...", "..orro.orro..", "..orrrorrro..", "...oorrroo...",
-            "ooooooooooooo", "okkkkrrrkkkko", "osssskrRsssso", "ooooooooooooo",
-            ".okkkrrrkkko.", ".okkkrrrkkko.", ".okkkrrrkkko.", ".osssRRRssso.",
-            ".ooooooooooo.",
-        ],
-        Icon::Bless => &[
-            "......o......", ".oo..oyo..oo.", ".oyo.oyo.oyo.", "..ooooooooo..",
-            "...oykyyyo...", ".ooykyyyyyoo.", "oyoyyyyyyYoyo", ".ooyyyyyYYoo.",
-            "...oyyyYYo...", "..ooooooooo..", ".oyo.oyo.oyo.", ".oo..oyo..oo.",
-            "......o......",
-        ],
-        Icon::Travel => &[
-            ".....ooo.....", ".....obo.....", "..oooooooooo.", "..obbbbbbbbbo",
-            "..obkkkkkkbbo", "..oBBBBBBBBBo", "..oooooooooo.", ".oooooooooo..",
-            "obbbbbbbbbo..", "obbkkkkkkbo..", "oBBBBBBBBBo..", ".oooooooooo..",
-            ".....obo.....", "....ooooo....",
-        ],
         Icon::Close => &[
             "oo...oo", "ooo.ooo", ".ooooo.", "..ooo..", ".ooooo.", "ooo.ooo", "oo...oo",
         ],
         Icon::Left => &["...oo", "..ooo", ".ooo.", "ooo..", ".ooo.", "..ooo", "...oo"],
         Icon::Right => &["oo...", "ooo..", ".ooo.", "..ooo", ".ooo.", "ooo..", "oo..."],
-        Icon::Fold => &["oo...oo", "ooo.ooo", ".ooooo.", "..ooo..", "...o..."],
         Icon::Heart => &[
             ".ooo.ooo.", "orrrorrro", "orkrrrrRo", "orrrrrrRo", ".orrrrRo.",
             "..orrRo..", "...oRo...", "....o....",
@@ -506,6 +499,46 @@ fn rows(i: Icon) -> &'static [&'static str] {
         ],
         Icon::Pause => &["oo.oo", "oo.oo", "oo.oo", "oo.oo", "oo.oo", "oo.oo", "oo.oo"],
         Icon::Play => &["oo...", "ooo..", "oooo.", "ooooo", "oooo.", "ooo..", "oo..."],
+        Icon::Build => &[
+            "ooooooooo...", "occccccccoo.", "occcccccccco", "oCCCCCCooCCo", "ooooobbo.oo.", "....obBo....", "....obBo....", "....obBo....", "....obBo....", "....obBo....", "....oBBo....", ".....oo.....",
+        ],
+        Icon::Invite => &[
+            "oooooooooooooo", "okkkkkkkkrrrko", "okuuuuukkrkrko", "okuuyuukkrrrko", "okuuuuukkkkkko", "oklggggkssskso", "okllgggkkkkkko", "okgggggkssssso", "okkkkkkkkkkkko", "oooooooooooooo",
+        ],
+        Icon::Hearth => &[
+            "....o....", "...oro...", "..orrro..", "..orYrro.", ".orYYYro.",
+            ".orYyYro.", ".orYyyro.", "..orYro..", "...ooo...",
+        ],
+        Icon::Bed => &[
+            "oo............", "obo...........", "obo.ooo.......", "oboockkooooo..", "obockkkorrrroo", "obookkkorrrrRo", "obrrrrrrrrrrRo", "obbbbbbbbbbbbo", "oBBBBBBBBBBBBo", "oBooooooooooBo", "oo..........oo",
+        ],
+        Icon::Brush => &[
+            ".........oo.", ".......ooybo", "......oyybo.", ".....oyybo..", "....ooybo...", "...occoo....", "..oCcCo.....", ".oruCo......", ".orrRo......", "orrRo.......", "oRRo........", ".oo.........",
+        ],
+        Icon::Sprout => &[
+            "..oo....oo..", ".oggo..oggo.", "oglggoogglgo", ".oggggggggo.", "..oooggooo..", "....oggo....", "...oyYYyo...", "...oYyyYo...", "....oYYo....", "....oYYo....", ".....oo.....",
+        ],
+        Icon::Low => &[
+            "....oooo....", "..ooccccoo..", ".occcccccco.", "occcccccccCo", "oCcccccCCCCo", ".oCCCCCCCCo.", "..oooooooo..", ".u..u..u..u.", "u..u..u..u..",
+        ],
+        Icon::Flowers => &[
+            "...ooo.ooo..", "..oryrorkro.", "..orrrorrro.", ".ooooroooo..", "orkro.g.oyyo", "orrroogooyyo", ".ooo.og.ooo.", "...ogogog...", "....osso....", "....osso....", "....oooo....",
+        ],
+        Icon::Book => &[
+            ".oooooooooo.", "ouuuuuuuuuko", "ouyyyyyyuuko", "ouuuuuuuuuko", "ouuyyyyuuuko", "ouuuuuuuuuko", "ouuuuuuuuuko", "okkkkkkkkkko", ".oooooooooo.",
+        ],
+        Icon::Treat => &[
+            "......oo....", ".....orro...", ".....oRo....", "..oooooooo..", ".okkkkkkkko.", "okkskkkskkko", "oYyyyyyyyyYo", "orrrrrrrrrro", "oYyyyyyyyyYo", ".oooooooooo.",
+        ],
+        Icon::Tools => &[
+            "..........oo", "...oo....oco", "..oCo...oco.", "..oCco.oco..", "oo.occoco...", "oCocccco....", ".oCCccco....", "..ooocCco...", ".....occCo..", "......occCo.", ".......oCCo.", "........oo..",
+        ],
+        Icon::Toy => &[
+            "......oo....", ".....orro...", "....orryyo..", "...orryyyyo.", "..ouuuGGGGo.", "...ouuGGGo..", "....ouGGo...", ".....oGo....", "......o.....", ".....b......", "....rb......", "...b.r......",
+        ],
+        Icon::Scarf => &[
+            ".oooooooooo.", "orrkkrrkkrro", "orrkkrrkkrro", ".ooooorrooo.", ".....orro...", ".....okko...", ".....okko...", ".....orro...", ".....orro...", ".....oroo...", "......o.....",
+        ],
     }
 }
 
@@ -532,6 +565,8 @@ pub fn icon_faded(c: &mut Canvas, i: Icon, x: i32, y: i32, back: Rgb, fade: f32)
                 'Y' => hex(0xe8a53e),
                 'p' => hex(0xf6cfa8),
                 'u' => hex(0x5f9fd0),
+                'c' => hex(0xc4cdd8),
+                'C' => hex(0x8e9aac),
                 _ => continue,
             };
             c.put(x + dx as i32, y + dy as i32, toward(col, back, fade));

@@ -1,20 +1,15 @@
 // The player's powers (M3). Costs are in Sprigs (economy.ron).
 (
-    // Every power needs exactly one entry. cooldown_ticks counts slow ticks
+    // Every power still in use needs exactly one entry. cooldown_ticks counts slow ticks
     // (12000 = one day).
     powers: [
         (kind: Terraform, cost: 10, cooldown_ticks: 0),
         (kind: Forest, cost: 15, cooldown_ticks: 0),
-        (kind: Cache, cost: 20, cooldown_ticks: 0),
-        (kind: Bless, cost: 30, cooldown_ticks: 24000),
         (kind: Traveler, cost: 50, cooldown_ticks: 12000),
     ],
     // Elevation change at the brush center; falls off to 1 at the edge.
     terraform: (radius: 3, step: 24),
     forest: (radius: 3),
-    cache: (food: 20, wood: 20, stone: 10),
-    // Berries within `radius` tiles of the camp regrow at regrow_pct %.
-    bless: (radius: 24, duration_days: 2, regrow_pct: 300),
     // Travelers arrive on a coastal tile this far (tiles) from the camp.
     traveler: (min_dist: 12, max_dist: 60),
 )

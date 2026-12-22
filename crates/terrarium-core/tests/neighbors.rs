@@ -5,11 +5,13 @@
 use std::collections::BTreeSet;
 
 use terrarium_core::away::LetterBody;
+use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::chronicle::Event;
 use terrarium_core::neighbors::{
     self, PERSONALITIES, Personality, Request, RequestKind, chatter, hearts, personality,
 };
 use terrarium_core::overseer::Source;
+use terrarium_core::place::Refusal;
 use terrarium_core::player::{Command, PowerKind, Rejection};
 use terrarium_core::save;
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
@@ -345,13 +347,9 @@ fn requests_lapse_after_their_days() {
 fn powers_answer_the_requests_they_fit() {
     use RequestKind::*;
     for (kind, yes, no) in [
-        (Trees, &[PowerKind::Forest][..], PowerKind::Cache),
-        (
-            Food,
-            &[PowerKind::Cache, PowerKind::Bless][..],
-            PowerKind::Forest,
-        ),
-        (Land, &[PowerKind::Terraform][..], PowerKind::Bless),
+        (Trees, &[PowerKind::Forest][..], PowerKind::Terraform),
+        (Food, &[][..], PowerKind::Forest),
+        (Land, &[PowerKind::Terraform][..], PowerKind::Forest),
         (Company, &[PowerKind::Traveler][..], PowerKind::Terraform),
     ] {
         for &p in yes {
@@ -367,7 +365,7 @@ fn answering_a_request_brings_thanks_and_friendship() {
     let (mut s, r) = with_request(23, &cfg);
     rich(&mut s, &cfg);
     let before = s.neighbors.friendship(r.villager).points;
-    assert_eq!(use_power(&mut s, &cfg, Command::DropCache), Ok(()));
+    choose(&mut s, &cfg, BuildingKind::Farm);
     assert_eq!(s.neighbors.request_of(r.villager), None);
     assert_eq!(
         s.neighbors.friendship(r.villager).points,
@@ -381,6 +379,31 @@ fn answering_a_request_brings_thanks_and_friendship() {
         e.event,
         Event::Helped { id, kind: RequestKind::Food, .. } if id == r.villager
     )));
+}
+
+/// Have a `kind` built at the first spot that takes it.
+fn choose(s: &mut SimState, cfg: &SimConfig, kind: BuildingKind) {
+    let (w, h, fire) = (s.world.width(), s.world.height(), s.camp.tile);
+    let mut near = Vec::new();
+    for r in 1..=cfg.buildings.crowded_radius {
+        camp::ring(w, h, fire, r, |t| {
+            near.push(t);
+            false
+        });
+    }
+    let mut near = near.into_iter();
+    let tile = near.find(|&t| s.can_build(kind, t, None, cfg).is_ok());
+    s.build(kind, tile.unwrap(), cfg).unwrap();
+}
+
+/// What choosing a `kind` leaves the player with, and today's favors.
+fn chosen(s: &mut SimState, cfg: &SimConfig, kind: BuildingKind) -> (i64, u32) {
+    let had = i64::from(s.overseer.sprigs());
+    choose(s, cfg, kind);
+    (
+        i64::from(s.overseer.sprigs()) - had,
+        s.earned_today(cfg).amount(Source::Favors),
+    )
 }
 
 /// The Sprigs `cmd` leaves the player with, over what they had, and what
@@ -397,23 +420,22 @@ fn gain(s: &mut SimState, cfg: &SimConfig, cmd: Command) -> (i64, u32) {
 #[test]
 fn a_favor_pays_back_the_power_and_twenty_more() {
     use RequestKind::*;
-    for (kind, cmd) in [
-        (Food, Command::DropCache),
-        (Food, Command::BlessHarvest),
-        (Company, Command::SendTraveler),
-    ] {
-        let cfg = asking_only(kind);
+    for kind in [BuildingKind::Farm, BuildingKind::Well] {
+        let cfg = asking_only(Food);
         let (mut s, _) = with_request(23, &cfg);
         s.overseer.grant(500, &cfg.economy);
-        let people = s.villagers.len();
-        assert_eq!(gain(&mut s, &cfg, cmd), (20, 20), "{kind:?} by {cmd:?}");
-        assert!(s.villagers.len() == people || kind == Company);
+        assert_eq!(chosen(&mut s, &cfg, kind), (20, 20), "{kind:?}");
+        // Paid back already, so there is nothing to undo.
+        assert_eq!(s.undo(&cfg), Err(Refusal::NothingToUndo));
         // Nobody asked this time, so it costs what it costs.
-        if cmd == Command::DropCache {
-            let cost = i64::from(cfg.powers.cost(cmd.power()));
-            assert_eq!(gain(&mut s, &cfg, cmd), (-cost, 20));
-        }
+        let price = i64::from(kind.cost(&cfg.buildings).price);
+        assert_eq!(chosen(&mut s, &cfg, kind), (-price, 20));
+        assert!(s.undo(&cfg).is_ok());
     }
+    let cfg = asking_only(Company);
+    let (mut s, _) = with_request(23, &cfg);
+    s.overseer.grant(500, &cfg.economy);
+    assert_eq!(gain(&mut s, &cfg, Command::SendTraveler), (20, 20));
     for (kind, seed) in [(Trees, 29), (Land, 29)] {
         let cfg = asking_only(kind);
         let (mut s, r) = with_request(seed, &cfg);
@@ -423,18 +445,20 @@ fn a_favor_pays_back_the_power_and_twenty_more() {
             Trees => Command::PlantForest { tile },
             _ => Command::Terraform { tile, raise: true },
         };
+        let had = s.overseer.journal.len();
         assert_eq!(gain(&mut s, &cfg, cmd), (20, 20), "{kind:?}");
+        assert_eq!(s.overseer.journal.len(), had, "a favor is not undone");
     }
 }
 
 #[test]
-fn one_power_that_answers_two_is_paid_back_once() {
+fn one_farm_that_answers_two_is_paid_back_once() {
     let cfg = asking_only(RequestKind::Food);
     let (mut s, _) = with_request(23, &cfg);
     next_day(&mut s, &cfg);
     assert_eq!(s.neighbors.requests().len(), 2);
     s.overseer.grant(500, &cfg.economy);
-    assert_eq!(gain(&mut s, &cfg, Command::DropCache), (40, 40));
+    assert_eq!(chosen(&mut s, &cfg, BuildingKind::Farm), (40, 40));
 }
 
 #[test]

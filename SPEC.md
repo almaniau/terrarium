@@ -35,7 +35,7 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 1. World is procedurally generated from a seed: terrain (water, sand, grass, forest, hills, mountains), rivers, resource deposits.
 2. A small band of villagers spawns. They run on their own needs-based AI.
 3. The world lives on the desktop. A slow camera drifts between the camp, buildings, and villagers. Signs in the world say when something is waiting: a mailbox flag for unread letters, a twinkle for the daily gift.
-4. When the player wants to, a hotkey brings the world forward. They read letters, claim the gift, inspect villagers, and step in with powers paid in Sprigs, which the village earns by living. Esc sends it back to the desktop.
+4. When the player wants to, a hotkey brings the world forward. They read letters, claim the gift, inspect villagers, and shape the town with Sprigs, which the village earns by living. Esc sends it back to the desktop.
 5. The world keeps evolving in real time. Glancing at the desktop shows small changes; coming back after a break shows visible ones.
 
 ## 5. Systems
@@ -58,7 +58,7 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Individual agents with name, age, traits (2 to 3 from a pool), needs (food, rest, shelter, social), and a current job.
 - Utility-based AI: score candidate actions each decision tick, pick the best. Decisions run at a lower frequency than movement (staggered across agents to spread CPU load).
 - Life cycle: birth, aging, relationships, and (since M7) retirement in place of death: elders leave town with a farewell letter. Family lineage tracked.
-- Neighbors (M7): each villager has one of six original personalities (Cheery, Bookish, Gruff, Dreamy, Sporty, Gentle), fixed by the seed and their id. Friendship with the player is counted in hearts (100 points each, up to 5): opening a villager's panel is a visit worth 10 points once per game day, and granting a wish is worth 60. Each villager has a line of chatter for the day. On lived days a neighbor may wish for something (at most 2 open, each for 3 game days): trees near home (Plant forest), a fuller larder (Drop cache or Bless harvest), the ground reshaped (Terraform), or a new face (Send traveler, only while there is room). Targeted powers must land within 8 tiles of the wisher's home. A granted wish brings a thank-you letter; friends with 2 or more hearts sometimes write notes. Tunable in `data/neighbors.ron`.
+- Neighbors (M7): each villager has one of six original personalities (Cheery, Bookish, Gruff, Dreamy, Sporty, Gentle), fixed by the seed and their id. Friendship with the player is counted in hearts (100 points each, up to 5): opening a villager's panel is a visit worth 10 points once per game day, and granting a wish is worth 60. Each villager has a line of chatter for the day. On lived days a neighbor may wish for something (at most 2 open, each for 3 game days): trees near home (Plant trees), a fuller larder (a farm or a well the player chose), the ground reshaped (Raise or Lower land), or a new face (Invite, only while there is room). Trees and land must be within 8 tiles of the wisher's home. A granted wish brings a thank-you letter; friends with 2 or more hearts sometimes write notes. Tunable in `data/neighbors.ron`.
 - Pathfinding: A* on the tile grid with a path cache and a per-tick budget. Nobody stays sealed in by the woods: when a trip to the camp, a home, or a building site fails and only trees stand in it, the villager clears the fewest and goes, and the way stays open (a saved cut).
 
 ### 5.4 Settlements and progression
@@ -74,23 +74,22 @@ The player earns by hand too (save v12, `data/finds.ron`), paid at once:
 - Daily finds: 8 small things turn up when the day turns, 5 within 32 tiles of the camp, 1 on the nearest shore within 64, and 2 anywhere on known land. Shells, sea glass, buttons, clovers, pinecones, feathers, pebbles, and the like pay 5, 12, or 40. A click picks one up. Each day's 8 replace the last.
 - Today's favorite: one common inland kind pays double, and at least 2 of the 8 are that kind. The daily card names it.
 - The day's treasure: one mound within 48 tiles; five digs pay 2, 3, 5, 8, and 12. In the hole it leaves, 20 Sprigs can be planted; 3 days later they give back 40, and wait as long as it takes. An empty hole closes when the day turns.
-- Favors: answering a request pays back what the power cost, and 20 more for each villager it answers.
+- Favors: answering a request pays back what it cost, and 20 more for each villager it answers.
 
 Doing everything but favors earned 235 and 244 a day over 60 days in two worlds, the village included. Things lie in plain sight on known land, never two on a tile, and move if they get covered. On the desktop they show without their glint and cannot be clicked. Spend Sprigs on:
-- Terraform: raise or lower land, plant forest, create a spring or pond.
-- Weather: call rain, end a drought, calm a storm.
-- Gifts: drop a resource cache, inspire an invention, bless a harvest.
-- Events: send a wandering traveler (new villager), reveal a resource deposit.
+- Buildings (save v13, `data/buildings.ron`): a home (120), a farm (150), a well (100), or a storehouse (200), where the player says. The Sprigs pay for the materials and the villagers build it next, on top of what the town plans by itself. Moving a finished building costs 40, and its people, fields, and food go along. Sites follow the town's own rules.
+- Land (10) and trees (15), from the shop's Land tab.
+- Invite (50): a newcomer lands on the shore.
 - Light touch: name villagers and settlements, mark favorites to follow.
 - Decorating (the shop, `data/catalog.ron`), below.
 
-The shop (B, or its button) is a plain panel with no shopkeeper: 11 things always for sale, 3 specials a day out of 8, and 1 thing for the season. Whatever was bought once stays for sale under Yours. Pick a thing, see it under the mouse with its price and what would be left, and click to put it down; only then is it paid. Dragging lays paths, fences, and hedges in a line. R turns, Ctrl+Z undoes the last 100 placements, moves, and removals, and Esc or a right click puts the thing away. A click on a placed thing offers Move (free) and Take away (all of its price back). The daily card names the specials.
+The shop (B, or its button) is a plain panel with no shopkeeper: 11 things always for sale, 3 specials a day out of 8, and 1 thing for the season. Whatever was bought once stays for sale under Yours. Pick a thing, see it under the mouse with its price, and click to put it down; only then is it paid. Dragging lays paths, fences, and hedges in a line. R turns, Ctrl+Z undoes the last 100 placements, moves, removals, changes to the land, and buildings not finished yet, and Esc or a right click puts the thing away. A click on a placed thing offers Move (free) and Take away (all of its price back). The daily card names the specials.
 
-Things go on known, level, open ground. A spot is refused, with the reason, on water, rock, ramps, fields, buildings, trees, or the treasure; where it would cut anybody off from the fire, a home, or a field; and where the town's next buildings would lose their site. At most 120 things in any 32 by 32 tiles and 1,000 in all. Villagers walk on paths and around the rest, and nothing is built, farmed, or grown over a placed thing. On the desktop everything shows and lamps glow at night, but nothing can be clicked.
+Things go on known, level, open ground. A spot is refused, and the thing in hand turns red, on water, rock, ramps, fields, buildings, trees, or the treasure; where it would cut anybody off from the fire, a home, or a field; and where the town's next buildings would lose their site. At most 120 things in any 32 by 32 tiles and 1,000 in all. Villagers walk on paths and around the rest, and nothing is built, farmed, or grown over a placed thing. On the desktop everything shows and lamps glow at night, but nothing can be clicked.
 
 Town projects stand on the shop's Town page: a fountain (500), a pavilion (1,200), a windmill (2,500), and a clock tower (5,000). The town builds them in that order, one at a time. Marking out the site is free, under the same rules as any other thing. From then on the player pays towards it whenever they like, 50, 250, or all that is missing, with no deadline and no interest. The site shows three stages, at a third and two thirds of the price, before the finished building. Moving is free, and taking one away pays back all that went in, finished or not; undo never takes away what was paid into. Finished, the sails turn, the fountain runs (it stands frozen in winter), and the clock shows the time of day. A project is a placed thing not fully paid yet, so saves did not change.
 
-No direct control of villagers. Powers nudge; villagers decide.
+No direct control of villagers. The player shapes the town; villagers decide what they do in it.
 
 ### 5.6 Events
 - Random and seasonal events: festivals, births, droughts, wildfires, discoveries, migrations, disease (non-graphic).
@@ -106,8 +105,8 @@ No direct control of villagers. Powers nudge; villagers decide.
 - Switching: the hotkey or a left click on the tray icon brings the game forward full screen (a frameless window covering the primary monitor and one row past it, so the wallpaper itself seems to come forward and the graphics driver keeps drawing it through the desktop after it goes back; the taskbar hides while it has focus); the hotkey or Esc with nothing left to close sends it back. Started with `--window` (or `start_in: Window`), it plays in a normal window. The tray menu has Play, Pause or Resume drawing, and Quit. If the hotkey is taken by another program, a notice says so.
 - Mouse lock: the game never frees a mouse it did not grab, so games in front of the wallpaper keep their mouse lock (a one-line change to miniquad, kept in `vendor/miniquad`).
 - Camera: mouse drag or WASD to pan, scroll to zoom, double-click to center. The desktop has its own drifting camera, so playing resumes the player's view. Neither view ever shows past the edge of the world: panning stops where the view's edge meets the world's, and zooming out stops once the world fills the screen one way (on a large screen that is before the far map fades in).
-- Click a villager or building to inspect (small side panel). For a villager it shows personality and hearts, today's chatter, and any wish with the power that grants it (M7). Villagers with a wish show a speech bubble, and the daily card points to one of them. In a small window the panel leaves out the rows that do not fit.
-- Bottom bar: powers and their prices. Top bar: Sprigs, population, era, date, season, mail.
+- Click a villager or building to inspect (small side panel). For a villager it shows personality and hearts, today's chatter, and any wish (M7). Villagers with a wish show a speech bubble, and the daily card points to one of them. In a small window the panel leaves out the rows that do not fit.
+- Bottom: a shelf without a word of help. Build (4) puts the four buildings on it, each with its price on a string; Invite (5) stands beside it. A building in hand hangs see-through over its site, red where it does not fit, and a well lights up the fields it would water. With the buildings out, a click on one in town picks it up. Names show only under the mouse. Top bar: Sprigs, population, era, date, season, mail.
 - Speed controls: pause, 1x, 2x, 4x, for developers only (`--dev`).
 - Overlays toggle: resources, happiness, territory.
 - Cozy, readable art style. Soft palette. Day/night tint.

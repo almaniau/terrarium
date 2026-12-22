@@ -453,7 +453,7 @@ Land nobody has seen lies under a bank of fog (`render/fog.rs`).
 The currency's mark is a drawn sprig, one of the interface's icons, so it stands
 level with the text beside it: light leaves lit from the top left, a darker shaded
 side, and a brown stem. It stands before every amount on the HUD (the wallet
-and the powers' prices); sentences spell the name out.
+and every price); sentences spell the name out.
 
 ## Things to find (daily finds)
 
@@ -542,7 +542,7 @@ places and moves them). Drawing only: the sim and the world hash are unchanged.
 
 ![Every letter, button state, and icon](ui-kit.png)
 
-- **Two materials.** Things that stay (the sign, the clock, the belt of powers) are
+- **Two materials.** Things that stay (the sign, the clock, the shelf) are
   wood. Things that open (panels, letters, the shop, notes) are paper. Both have the
   dark outline of the world's art, one light edge on top, and one dark edge below.
 - **One pixel size.** Everything is drawn in font pixels and scaled by a whole number, so
@@ -554,12 +554,19 @@ places and moves them). Drawing only: the sim and the world hash are unchanged.
   faded when they cannot be used. Text keeps a contrast of at least 4.5 to 1.
 - **Lamplight.** Paper and wood darken as night falls, and never glare.
 - **Room for the world.** The middle stays open. A villager's or building's panel moves to
-  the other side when it would cover what it is about. The arrow over the belt folds
-  the powers away.
+  the other side when it would cover what it is about. What Sprigs buy stands on
+  one small shelf at the bottom.
 - **Motion.** Panels settle in, notes slide in and fade, and the mail wiggles once for a
   new letter. All of it comes to rest in well under a second.
 - **Where it lives.** `ui.rs` says where things are and what a click means, `hud.rs` paints
-  the bars and panels, and `shop.rs` paints the shop. A part is repainted only when what
+  the bars and panels, `shelf.rs` the shelf, and `shop.rs` the shop. A part is repainted only when what
   it shows changes.
 - **Seeing it.** `--art-shot PATH --scene ui` writes the kit by day and by night without a
   window. With `--shot`, `--open villager|building|chronicle|mail` starts with a panel open.
+
+## Words on screen
+
+Show it, never explain it. No subtitles, hints, or instructions: only names,
+numbers, and prices, and what villagers write themselves. A name appears on
+what the mouse is on. The town previews what a choice does. The reasons are in
+`.claude/plans/sprigs-rework.plan.md`.

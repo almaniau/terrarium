@@ -175,7 +175,20 @@ pub enum Edit {
         turn: u8,
     },
     Removed(Placed),
-    Land(Vec<LandBefore>),
+    /// What the land was like, and what changing it cost.
+    Land {
+        paid: u32,
+        was: Vec<LandBefore>,
+    },
+    /// A building the player chose.
+    Built {
+        id: u32,
+    },
+    /// A building, and where it stood before.
+    Shifted {
+        id: u32,
+        tile: u32,
+    },
 }
 
 /// How charming the town is (filled in from O4).

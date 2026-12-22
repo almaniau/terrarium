@@ -45,6 +45,13 @@ impl Canvas {
         self.get(x, y).map_or([0, 0, 0], |p| [p[0], p[1], p[2]])
     }
 
+    /// Sets one pixel, clear ones too; points outside are ignored.
+    pub fn set(&mut self, x: i32, y: i32, p: [u8; 4]) {
+        if let Some(i) = self.index(x, y) {
+            self.px[i] = p;
+        }
+    }
+
     /// Sets one opaque pixel; points outside are ignored.
     pub fn put(&mut self, x: i32, y: i32, c: Rgb) {
         if let Some(i) = self.index(x, y) {
@@ -128,6 +135,18 @@ impl Canvas {
     /// Draws `src` with its top-left at (x, y), skipping transparent texels.
     pub fn draw(&mut self, src: &Canvas, x: i32, y: i32) {
         self.draw_region(src, 0, 0, src.w, src.h, x, y);
+    }
+
+    /// Draws `src` with its top left at (x, y), see-through by `a`.
+    pub fn draw_a(&mut self, src: &Canvas, x: i32, y: i32, a: f32) {
+        for dy in 0..src.h {
+            for dx in 0..src.w {
+                if let Some(p) = src.get(dx, dy).filter(|p| p[3] > 0) {
+                    let solid = a * f32::from(p[3]) / 255.0;
+                    self.blend(x + dx, y + dy, [p[0], p[1], p[2]], solid);
+                }
+            }
+        }
     }
 
     /// Draws the `w`x`h` region of `src` at (sx, sy) to (dx, dy).

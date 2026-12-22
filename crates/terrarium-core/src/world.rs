@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::hash::Fnv64;
+use crate::overseer::LandBefore;
 use crate::passage::{self, Object, Passage};
 use crate::terrain::{Resource, Terrain};
 
@@ -494,6 +495,31 @@ impl World {
         counts == self.avail
     }
 
+    /// Everything about a tile that shaping land or planting can change.
+    pub(crate) fn land_at(&self, idx: usize) -> LandBefore {
+        LandBefore {
+            tile: idx as u32,
+            elevation: self.elevation[idx],
+            terrain: self.terrain[idx],
+            resource: self.resource[idx],
+            amount: self.amount[idx],
+            wood: self.wood[idx],
+        }
+    }
+
+    /// Put a tile back as it was.
+    pub(crate) fn restore_land(&mut self, was: &LandBefore) {
+        let idx = was.tile as usize;
+        self.set_elevation(idx, was.elevation);
+        self.edit(idx, |w| {
+            w.terrain[idx] = was.terrain;
+            w.resource[idx] = was.resource;
+            w.amount[idx] = was.amount;
+            w.wood[idx] = was.wood;
+        });
+        self.touch(idx);
+    }
+
     /// Turn a tile into forest with `wood` chops available.
     pub fn plant_forest(&mut self, idx: usize, wood: u8) {
         self.edit(idx, |w| w.wood[idx] = wood);
@@ -659,6 +685,10 @@ impl World {
             Resource::Berries => Some(Object::Bush),
             _ => None,
         }
+    }
+
+    pub(crate) fn structure_at(&self, idx: usize) -> bool {
+        self.structure[idx]
     }
 
     /// Mark a tile as built on (or cleared).

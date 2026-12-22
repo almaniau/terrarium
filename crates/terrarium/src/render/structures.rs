@@ -5,7 +5,7 @@
 
 use macroquad::prelude::*;
 use terrarium_core::World;
-use terrarium_core::camp::BuildingKind;
+use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::time::Season;
 use terrarium_core::villager::Good;
 
@@ -16,7 +16,7 @@ use crate::art::canvas::Canvas;
 use crate::camera::Camera;
 use crate::render::paint::TILE_PX;
 
-const KINDS: [BuildingKind; 4] = [
+pub const KINDS: [BuildingKind; 4] = [
     BuildingKind::Hut,
     BuildingKind::Farm,
     BuildingKind::Storehouse,
@@ -50,18 +50,29 @@ impl Piece {
 
     /// Draw with the foot at world point `at` (in tiles).
     fn draw(&self, at: Vec2, cam: &Camera, screen: Vec2) {
+        self.tinted(at, WHITE, cam, screen);
+    }
+
+    fn tinted(&self, at: Vec2, tint: Color, cam: &Camera, screen: Vec2) {
         let a = self.corner(at, cam, screen);
         draw_texture_ex(
             &self.tex,
             a.x,
             a.y,
-            WHITE,
+            tint,
             DrawTextureParams {
                 dest_size: Some(self.size * cam.scale / TILE_PX as f32),
                 ..Default::default()
             },
         );
     }
+}
+
+/// Where a building on `tile` meets the ground: the middle of its
+/// footprint's south edge.
+pub fn foot(kind: BuildingKind, tile: u32, w: u32) -> Vec2 {
+    let wide = camp::size(kind).0 as f32;
+    vec2((tile % w) as f32 + wide / 2.0, (tile / w) as f32 + 1.0)
 }
 
 #[derive(Default)]
@@ -144,6 +155,21 @@ impl StructureSprites {
         let p = if built { done } else { site };
         p.draw(at, cam, screen);
         Some(p.corner(at, cam, screen).y)
+    }
+
+    /// A finished `kind` that is not there yet: in hand, over `at`.
+    pub fn draw_tinted(
+        &self,
+        kind: BuildingKind,
+        at: Vec2,
+        tint: Color,
+        cam: &Camera,
+        screen: Vec2,
+    ) {
+        let k = KINDS.iter().position(|&x| x == kind);
+        if let Some((done, _)) = k.and_then(|k| self.buildings.get(k)) {
+            done.tinted(at, tint, cam, screen);
+        }
     }
 
     /// The camp whose fire is on the tile centered at `center`: food,

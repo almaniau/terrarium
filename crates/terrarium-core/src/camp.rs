@@ -59,7 +59,7 @@ impl Camp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuildingKind {
     Hut,
     // M4b. Appended so older saves decode.
@@ -100,6 +100,19 @@ pub struct Building {
 }
 
 impl Building {
+    /// Ground marked out, with nothing done yet.
+    pub(crate) fn site(kind: BuildingKind, tile: u32) -> Self {
+        Self {
+            id: 0,
+            kind,
+            tile,
+            progress: 0,
+            required: 0,
+            capacity: 0,
+            residents: Vec::new(),
+        }
+    }
+
     pub fn complete(&self) -> bool {
         self.progress >= self.required
     }
@@ -124,7 +137,7 @@ pub fn footprint(world: &World, kind: BuildingKind, tile: u32) -> Vec<u32> {
 }
 
 /// Tiles across and tiles tall a building of `kind` stands on.
-fn size(kind: BuildingKind) -> (u32, u32) {
+pub fn size(kind: BuildingKind) -> (u32, u32) {
     match kind {
         BuildingKind::Well => (1, 1),
         _ => (2, 2),
@@ -158,6 +171,23 @@ pub fn covers(world: &World, kind: BuildingKind, tile: u32, t: u32) -> bool {
     (x..x + wide).contains(&tx) && ty <= y && y - ty < tall
 }
 
+/// The fewest steps between two buildings: `gap` of their footprints, without
+/// listing the tiles, as a site is looked for among very many.
+fn apart(w: u32, a: (BuildingKind, u32), b: (BuildingKind, u32)) -> u32 {
+    let sides = |(kind, tile): (BuildingKind, u32)| {
+        let (wide, tall) = size(kind);
+        let (x, y) = (tile % w, tile / w);
+        let east = (x + wide - 1).min(w - 1);
+        ((x, east), (y.saturating_sub(tall - 1), y))
+    };
+    let ((ax, ay), (bx, by)) = (sides(a), sides(b));
+    let between = |a: (u32, u32), b: (u32, u32)| {
+        let after = |a: (u32, u32), b: (u32, u32)| b.0.saturating_sub(a.1);
+        after(a, b).max(after(b, a))
+    };
+    between(ax, bx).max(between(ay, by))
+}
+
 /// The fewest steps between any tile of one footprint and any of another.
 pub(crate) fn gap(w: u32, a: &[u32], b: &[u32]) -> u32 {
     a.iter()
@@ -166,7 +196,7 @@ pub(crate) fn gap(w: u32, a: &[u32], b: &[u32]) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-pub(crate) fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
+pub fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
 }
 
@@ -282,7 +312,7 @@ fn buildable(world: &World, t: u32) -> bool {
 /// buildable, and on one level, a tile clear of water and bridges all
 /// round (or its sprite hangs out over the river), with an open tile on
 /// that level beside its own tile to work from.
-fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
+pub(crate) fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
     let foot = footprint(world, kind, tile);
     let (wide, tall) = size(kind);
     let level = world.level_at(tile as usize);
@@ -366,7 +396,7 @@ fn site_reach(world: &World, cfg: &BuildingConfig) -> u32 {
 }
 
 /// How far from the camp ways are followed when planning.
-const AROUND_TOWN: u32 = 32;
+pub(crate) const AROUND_TOWN: u32 = 32;
 
 /// The most land a house may close off.
 const YARD: usize = 24;
@@ -374,7 +404,7 @@ const YARD: usize = 24;
 /// A house on `foot` would keep people from a building they could walk to,
 /// or close off more land than a yard. `before` is what can be walked to from
 /// the camp's `doorstep`.
-fn walls_in(
+pub(crate) fn walls_in(
     world: &World,
     camp: &Camp,
     buildings: &[Building],
@@ -395,6 +425,54 @@ fn walls_in(
             .any(|b| usable(before, b) && !usable(&after, b))
 }
 
+/// Tiles `kind` keeps clear around it.
+fn spacing(kind: BuildingKind, cfg: &BuildingConfig) -> u32 {
+    cfg.min_spacing + u32::from(kind == BuildingKind::Farm)
+}
+
+/// A `kind` on `tile` would keep its distance from the fire and `buildings`.
+pub(crate) fn spaced(
+    world: &World,
+    camp: &Camp,
+    buildings: &[Building],
+    kind: BuildingKind,
+    tile: u32,
+    cfg: &BuildingConfig,
+) -> bool {
+    let w = world.width();
+    let spacing = spacing(kind, cfg);
+    // The fire is one tile, like a well.
+    apart(w, (kind, tile), (BuildingKind::Well, camp.tile)) >= spacing
+        && buildings.iter().all(|b| {
+            // Keep other buildings off a farm's fields.
+            let need = if b.kind == BuildingKind::Farm {
+                cfg.min_spacing + 1
+            } else {
+                spacing
+            };
+            apart(w, (kind, tile), (b.kind, b.tile)) >= need
+        })
+}
+
+/// A farm on `tile` would have ground enough to till; other kinds need none.
+pub(crate) fn room_for_fields(
+    world: &World,
+    camp: &Camp,
+    buildings: &[Building],
+    kind: BuildingKind,
+    tile: u32,
+    cfg: &BuildingConfig,
+) -> bool {
+    let occupied =
+        |t: u32| t == camp.tile || buildings.iter().any(|b| covers(world, b.kind, b.tile, t));
+    kind != BuildingKind::Farm
+        || around(world, kind, tile)
+            .into_iter()
+            .filter(|&n| fieldable(world, n) && !occupied(n))
+            .count() as u32
+            >= cfg.farm_min_fields
+}
+
 /// The first tile, at least `start` from the camp, where `kind` fits among
 /// `buildings` and that can be `reached`; and how far out it is.
 fn first_site(
@@ -407,40 +485,18 @@ fn first_site(
     mut reached: impl FnMut(u32) -> bool,
 ) -> Option<(u32, u32)> {
     let w = world.width();
-    let farm = kind == BuildingKind::Farm;
-    let spacing = cfg.min_spacing + u32::from(farm);
-    let occupied =
-        |t: u32| t == camp.tile || buildings.iter().any(|b| covers(world, b.kind, b.tile, t));
-    let others: Vec<(BuildingKind, Vec<u32>)> = buildings
-        .iter()
-        .map(|b| (b.kind, footprint(world, b.kind, b.tile)))
-        .collect();
+    let spacing = spacing(kind, cfg);
     let around_town = Some((camp.tile, AROUND_TOWN));
     let mut walked = None;
     for r in spacing.max(1).max(start)..=site_reach(world, cfg) {
         let mut candidates = Vec::new();
         ring(w, world.height(), camp.tile, r, |t| {
-            if !fits(world, kind, t) {
-                return false;
-            }
-            let foot = footprint(world, kind, t);
-            let spaced = gap(w, &foot, &[camp.tile]) >= spacing
-                && others.iter().all(|(k, other)| {
-                    // Keep other buildings off a farm's fields.
-                    let need = if *k == BuildingKind::Farm {
-                        cfg.min_spacing + 1
-                    } else {
-                        spacing
-                    };
-                    gap(w, &foot, other) >= need
-                });
-            let room = !farm
-                || around(world, kind, t)
-                    .into_iter()
-                    .filter(|&n| fieldable(world, n) && !occupied(n))
-                    .count() as u32
-                    >= cfg.farm_min_fields;
-            if spaced && room {
+            // The cheapest question first.
+            if buildable(world, t)
+                && spaced(world, camp, buildings, kind, t, cfg)
+                && fits(world, kind, t)
+                && room_for_fields(world, camp, buildings, kind, t, cfg)
+            {
                 candidates.push(t);
             }
             false
@@ -490,9 +546,11 @@ fn way_in(world: &World, from: u32, kind: BuildingKind, tile: u32, pf: &mut Path
 
 /// What the camp wants to build next, ignoring sites in progress: a hut
 /// while anyone is homeless, then farms, storehouses, and wells as the
-/// population grows.
+/// population grows. Farms, storehouses, and wells the player `bought` come
+/// on top of its own.
 pub fn wanted_building(
     buildings: &[Building],
+    bought: &[u32],
     villagers: &[Villager],
     cfg: &BuildingConfig,
 ) -> Option<BuildingKind> {
@@ -500,7 +558,8 @@ pub fn wanted_building(
         return Some(BuildingKind::Hut);
     }
     let pop = villagers.len() as u32;
-    let n = |k: BuildingKind| buildings.iter().filter(|b| b.kind == k).count() as u32;
+    let own = |b: &&Building| !bought.contains(&b.id);
+    let n = |k: BuildingKind| buildings.iter().filter(own).filter(|b| b.kind == k).count() as u32;
     let farms = n(BuildingKind::Farm);
     if farms < pop / cfg.villagers_per_farm {
         Some(BuildingKind::Farm)
@@ -522,10 +581,12 @@ pub(crate) fn town_sites(
     world: &mut World,
     camp: &Camp,
     buildings: &[Building],
+    bought: &[u32],
     people: u32,
     cfg: &BuildingConfig,
 ) -> Vec<(BuildingKind, u32)> {
     let mut all = buildings.to_vec();
+    all.retain(|b| b.kind == BuildingKind::Hut || !bought.contains(&b.id));
     // Those that stand already come off the list.
     let mut spare = |kind| {
         let i = all.iter().position(|b: &Building| b.kind == kind);
@@ -582,15 +643,7 @@ pub(crate) fn town_sites(
             open = Reach::new(world, doorstep(world, camp), around, &[]);
         }
         sites.push((kind, tile));
-        standing.push(Building {
-            id: 0,
-            kind,
-            tile,
-            progress: 0,
-            required: 0,
-            capacity: 0,
-            residents: Vec::new(),
-        });
+        standing.push(Building::site(kind, tile));
     }
     sites
 }
@@ -607,13 +660,14 @@ pub(crate) fn clear_sites(world: &mut World, sites: &[(BuildingKind, u32)]) {
 /// of the wanted building while no site is underway.
 pub fn material_need(
     buildings: &[Building],
+    bought: &[u32],
     villagers: &[Villager],
     cfg: &BuildingConfig,
 ) -> (u32, u32) {
     if buildings.iter().any(|b| !b.complete()) {
         return (0, 0);
     }
-    wanted_building(buildings, villagers, cfg).map_or((0, 0), |k| {
+    wanted_building(buildings, bought, villagers, cfg).map_or((0, 0), |k| {
         let c = k.cost(cfg);
         (c.wood, c.stone)
     })
@@ -637,10 +691,12 @@ pub fn drop_point(w: u32, fire: u32, buildings: &[Building], from: u32) -> u32 {
 
 /// Periodic camp logic: house the homeless, and plan the wanted building
 /// when no site is in progress and the camp has the materials.
+#[allow(clippy::too_many_arguments)]
 pub fn plan_step(
     world: &World,
     camp: &mut Camp,
     buildings: &mut Vec<Building>,
+    bought: &[u32],
     villagers: &mut [Villager],
     next_building_id: &mut u32,
     cfg: &BuildingConfig,
@@ -661,7 +717,7 @@ pub fn plan_step(
     if buildings.iter().any(|b| !b.complete()) {
         return;
     }
-    let Some(kind) = wanted_building(buildings, villagers, cfg) else {
+    let Some(kind) = wanted_building(buildings, bought, villagers, cfg) else {
         return;
     };
     let cost = kind.cost(cfg);
@@ -673,12 +729,9 @@ pub fn plan_step(
         camp.stone -= cost.stone;
         buildings.push(Building {
             id: *next_building_id,
-            kind,
-            tile,
-            progress: 0,
             required: cost.work_ticks,
             capacity: cost.capacity,
-            residents: Vec::new(),
+            ..Building::site(kind, tile)
         });
         *next_building_id += 1;
     }
@@ -688,6 +741,18 @@ pub fn plan_step(
 mod tests {
     use super::*;
     use crate::world::tests::flat;
+
+    #[test]
+    fn buildings_are_as_far_apart_as_their_nearest_tiles() {
+        let world = flat(32, 32);
+        let kinds = [BuildingKind::Hut, BuildingKind::Well];
+        for (a, b) in kinds.into_iter().flat_map(|a| kinds.map(|b| (a, b))) {
+            for (p, q) in (0..1024).flat_map(|p| (0..1024).step_by(5).map(move |q| (p, q))) {
+                let tiles = gap(32, &footprint(&world, a, p), &footprint(&world, b, q));
+                assert_eq!(apart(32, (a, p), (b, q)), tiles, "{a:?} {p}, {b:?} {q}");
+            }
+        }
+    }
 
     #[test]
     fn ring_visits_perimeter_once() {

@@ -192,6 +192,22 @@ fn grow_crops(s: &mut SimState, cfg: &SimConfig, season: Season) {
     }
 }
 
+impl SimState {
+    /// Till the open ground around a farm. Returns the new fields.
+    pub(crate) fn till(&mut self, kind: BuildingKind, tile: u32) -> Vec<u32> {
+        let mut fields = camp::around(&self.world, kind, tile);
+        fields.retain(|&t| {
+            let on = |b: &camp::Building| camp::covers(&self.world, b.kind, b.tile, t);
+            let occupied = t == self.camp.tile || self.buildings.iter().any(on);
+            !occupied && camp::fieldable(&self.world, t)
+        });
+        for &t in &fields {
+            self.world.sow(t as usize);
+        }
+        fields
+    }
+}
+
 /// A building was just finished: farms till their fields, and the chronicle
 /// records it.
 pub(crate) fn on_built(s: &mut SimState, id: u32) {
@@ -200,15 +216,7 @@ pub(crate) fn on_built(s: &mut SimState, id: u32) {
     };
     let (kind, tile) = (b.kind, b.tile);
     if kind == BuildingKind::Farm {
-        for t in camp::around(&s.world, kind, tile) {
-            let occupied = t == s.camp.tile
-                || s.buildings
-                    .iter()
-                    .any(|b| camp::covers(&s.world, b.kind, b.tile, t));
-            if !occupied && camp::fieldable(&s.world, t) {
-                s.world.sow(t as usize);
-            }
-        }
+        s.till(kind, tile);
     }
     s.overseer.tally.built += 1;
     s.chronicle.push(s.tick, Event::Built { kind });

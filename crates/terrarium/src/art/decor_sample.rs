@@ -16,6 +16,7 @@ use super::decor::{
 };
 use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
+use super::sprigs_sample;
 use super::ui_kit::{self, Icon, text, width};
 use super::ui_sample;
 
@@ -42,6 +43,8 @@ pub enum Scene {
     Shore,
     /// The letters, buttons, and icons of the interface, by day and by night.
     Ui,
+    /// The Sprigs rework: homes, gatherings, needs, and panels.
+    Sprigs,
 }
 
 impl Scene {
@@ -53,6 +56,7 @@ impl Scene {
             "critters" => Scene::Critters,
             "shore" => Scene::Shore,
             "ui" => Scene::Ui,
+            "sprigs" => Scene::Sprigs,
             _ => return None,
         })
     }
@@ -438,13 +442,16 @@ pub fn render(scene: Scene, season: Season, light: Light, t: f32) -> Canvas {
         Scene::Projects => projects(season).scaled(ZOOM),
         Scene::Critters => critter_sample::sheet(season),
         Scene::Shore => critter_sample::shore(season, light, t),
-        Scene::Ui => unreachable!("`shot` writes these"),
+        Scene::Ui | Scene::Sprigs => unreachable!("`shot` writes these"),
     }
 }
 
 pub fn shot(path: &Path, scene: Scene, season: Season, light: Light, t: f32) -> Result<(), String> {
     if scene == Scene::Ui {
         return ui_sample::shots(path);
+    }
+    if scene == Scene::Sprigs {
+        return sprigs_sample::shots(path);
     }
     preview::save_png(path, &render(scene, season, light, t))
 }

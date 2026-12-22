@@ -235,7 +235,7 @@ fn tiers_rise_one_step_a_day() {
 fn the_planner_wants_huts_first_then_farms_storehouses_and_wells() {
     let (cfg, mut s) = quiet_sim(42);
     let b = &cfg.buildings;
-    let want = |s: &SimState| camp::wanted_building(&s.buildings, &s.villagers, b);
+    let want = |s: &SimState| camp::wanted_building(&s.buildings, &[], &s.villagers, b);
     assert_eq!(want(&s), Some(BuildingKind::Hut), "homeless villagers");
 
     house_everyone(&mut s);
@@ -282,7 +282,7 @@ fn villagers_gather_for_the_wanted_building() {
     house_everyone(&mut s);
     let farm = &cfg.buildings.farm;
     assert_eq!(
-        camp::material_need(&s.buildings, &s.villagers, &cfg.buildings),
+        camp::material_need(&s.buildings, &[], &s.villagers, &cfg.buildings),
         (farm.wood, farm.stone)
     );
     // A site in progress: nothing more to gather for.
@@ -291,7 +291,7 @@ fn villagers_gather_for_the_wanted_building() {
         ..done(0, BuildingKind::Farm, 0)
     });
     assert_eq!(
-        camp::material_need(&s.buildings, &s.villagers, &cfg.buildings),
+        camp::material_need(&s.buildings, &[], &s.villagers, &cfg.buildings),
         (0, 0)
     );
 }

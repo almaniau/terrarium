@@ -9,11 +9,12 @@
 use crate::camp::{self, BuildingKind, chebyshev};
 use crate::catalog::{Sale, Thing};
 use crate::config::SimConfig;
-use crate::overseer::{Edit, Placed};
+use crate::overseer::{Edit, LandBefore, Placed};
 use crate::passage::Object;
 use crate::path::{self, Reach, beside, passable};
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
+use crate::villager::Villager;
 use crate::world::World;
 
 /// Why a thing cannot go somewhere, or an edit cannot be undone.
@@ -41,6 +42,10 @@ pub enum Refusal {
     Crowded,
     TooMany,
     NothingToUndo,
+    /// Farther out than the town builds.
+    TooFar,
+    /// A building still going up.
+    NotFinished,
 }
 
 impl Refusal {
@@ -63,6 +68,8 @@ impl Refusal {
             Refusal::Crowded => "There is no room for more around here",
             Refusal::TooMany => "The world is full of things already",
             Refusal::NothingToUndo => "There is nothing to undo",
+            Refusal::TooFar => "That is too far from the town",
+            Refusal::NotFinished => "It is still being built",
         }
     }
 }
@@ -90,10 +97,24 @@ pub enum Undone {
         item: u16,
         cost: u32,
     },
+    /// A chosen building will not be built after all.
+    Built {
+        kind: BuildingKind,
+        back: u32,
+    },
+    /// A building is back where it stood.
+    Shifted {
+        kind: BuildingKind,
+        back: u32,
+    },
+    /// The land is as it was.
+    Land {
+        back: u32,
+    },
 }
 
 /// What the town builds.
-const KINDS: [BuildingKind; 4] = [
+pub(crate) const KINDS: [BuildingKind; 4] = [
     BuildingKind::Hut,
     BuildingKind::Farm,
     BuildingKind::Storehouse,
@@ -138,7 +159,7 @@ fn settle(world: &mut World, tiles: &[u32], flat: Option<bool>) {
 }
 
 /// What the land has to say against a thing on `t`.
-fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
+pub(crate) fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
     let i = t as usize;
     let land = world.terrain_at(i);
     if !world.is_known(i) {
@@ -372,7 +393,8 @@ impl SimState {
         }
         let people = cfg.neighbors.town_cap;
         let (camp, buildings) = (&self.camp, &self.buildings);
-        let sites = |w: &mut World| camp::town_sites(w, camp, buildings, people, b);
+        let bought = self.estate.bought();
+        let sites = |w: &mut World| camp::town_sites(w, camp, buildings, &bought, people, b);
         let before = sites(&mut self.world);
 
         mark(&mut self.world, tiles, Some(flat));
@@ -400,7 +422,7 @@ impl SimState {
         KINDS.iter().any(|&k| count(&after, k) < count(&before, k))
     }
 
-    fn note(&mut self, edit: Edit, cfg: &SimConfig) {
+    pub(crate) fn note(&mut self, edit: Edit, cfg: &SimConfig) {
         let j = &mut self.overseer.journal;
         j.push(edit);
         let over = j.len().saturating_sub(cfg.catalog.undo as usize);
@@ -562,8 +584,9 @@ impl SimState {
                     .catalog
                     .thing(p.item)
                     .map(|thing| self.put_back(p, thing.flat, cfg)),
-                // Shaping land cannot be undone yet, so none is ever noted.
-                Edit::Land(_) => None,
+                Edit::Land { paid, was } => self.unshape(*paid, was, cfg),
+                &Edit::Built { id } => self.unbuild(id, cfg).map(Ok),
+                &Edit::Shifted { id, tile } => self.carry_back(id, tile, cfg),
             };
             match done {
                 None => {}
@@ -577,6 +600,38 @@ impl SimState {
             }
         }
         Err(Refusal::NothingToUndo)
+    }
+
+    /// Put the land back as it was, except under what has been built, laid
+    /// out, or planted there since.
+    fn unshape(
+        &mut self,
+        paid: u32,
+        was: &[LandBefore],
+        cfg: &SimConfig,
+    ) -> Option<Result<Undone, Refusal>> {
+        let taken = self.protected_tiles(false);
+        let free = |l: &&LandBefore| {
+            let i = l.tile as usize;
+            taken.binary_search(&l.tile).is_err()
+                && self.world.terrain_at(i) != Terrain::Farmland
+                && !self.finds.dug_at(l.tile)
+        };
+        let back: Vec<&LandBefore> = was.iter().filter(free).collect();
+        let here = |t: u32| back.iter().any(|l| l.tile == t);
+        let on = |v: &Villager| here(v.tile) || v.next.is_some_and(here);
+        if self.villagers.iter().any(on) {
+            return Some(Err(Refusal::Somebody));
+        }
+        if back.is_empty() {
+            return None;
+        }
+        for l in back {
+            self.world.restore_land(l);
+        }
+        self.world.refresh_passage();
+        self.overseer.grant(paid, &cfg.economy);
+        Some(Ok(Undone::Land { back: paid }))
     }
 
     fn put_back(&mut self, p: &Placed, flat: bool, cfg: &SimConfig) -> Result<Undone, Refusal> {

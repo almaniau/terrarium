@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::away::{Letter, LetterBody};
+use crate::camp::BuildingKind;
 use crate::chronicle::Event;
 use crate::config::SimConfig;
 use crate::player::PowerKind;
@@ -77,7 +78,8 @@ impl RequestKind {
     pub fn answered_by(self, power: PowerKind) -> bool {
         match self {
             RequestKind::Trees => power == PowerKind::Forest,
-            RequestKind::Food => matches!(power, PowerKind::Cache | PowerKind::Bless),
+            // Answered by a farm or a well: see `on_chosen`.
+            RequestKind::Food => false,
             RequestKind::Land => power == PowerKind::Terraform,
             RequestKind::Company => power == PowerKind::Traveler,
         }
@@ -402,9 +404,20 @@ pub(crate) fn on_power(
 ) -> u32 {
     let n = &cfg.neighbors;
     let w = s.world.width();
-    let fits = |r: &Request| {
-        r.kind.answered_by(power) && at.is_none_or(|t| chebyshev(w, t, r.tile) <= n.request_radius)
-    };
+    let near = |r: &Request| at.is_none_or(|t| chebyshev(w, t, r.tile) <= n.request_radius);
+    answer(s, |r| r.kind.answered_by(power) && near(r), cfg)
+}
+
+/// The player chose a building: a farm or a well answers whoever worries
+/// about food. Returns how many villagers it helped.
+pub(crate) fn on_chosen(s: &mut SimState, kind: BuildingKind, cfg: &SimConfig) -> u32 {
+    let feeds = matches!(kind, BuildingKind::Farm | BuildingKind::Well);
+    answer(s, |r| feeds && r.kind == RequestKind::Food, cfg)
+}
+
+/// Answer every open request that `fits`. Returns how many villagers it helped.
+fn answer(s: &mut SimState, fits: impl Fn(&Request) -> bool, cfg: &SimConfig) -> u32 {
+    let n = &cfg.neighbors;
     let answered: Vec<Request> = s
         .neighbors
         .requests

@@ -76,3 +76,32 @@ Commits:
   per villager per frame.
 - No coverage tool is set up for this workspace. Each new behavior above
   has its own test.
+
+## Follow-up: walking in 4 directions (branch `four-way-walk`)
+
+The user's report after trying V2: "I dont think it makes sense for the
+villagers to move diagonally if we have 4 direction sprites, it causes weird
+desyncs like when a villagers tries to round the corner of a house they turn
+very early". Two causes: paths took diagonal steps, and facing looked 4 tiles
+ahead to hide the zigzag. RED: `b388aec`.
+
+| # | What is guaranteed | Test | RED | GREEN |
+|---|---|---|---|---|
+| 21 | Paths go only north, east, south, and west | `path::paths_go_only_north_east_south_and_west` | 5 steps, not 10 | pass |
+| 22 | Open ground takes one turn at most, with little searching | `path::open_ground_takes_one_turn_at_most_and_little_searching` | fail | pass |
+| 23 | A house is rounded with no needless turns | `path::a_house_is_rounded_with_as_few_turns_as_it_has_corners` | fail | pass |
+| 24 | Nobody steps diagonally in 12,000 ticks of town life | `tests/passage.rs::villagers_walk_only_north_east_south_and_west` | fail at tick 1 | pass |
+| 25 | An older save loads unchanged, and its diagonal steps are walked as straight ones | `tests/save.rs::a_saved_path_with_diagonal_steps_is_walked_in_straight_ones` | fail | pass |
+| 26 | They turn on the very frame they reach the corner | `facing::they_turn_at_the_corner_not_before_and_not_after` | 17 frames early | pass |
+
+- `a_diagonal_walk_never_flickers` and `a_real_turn_is_taken_soon` are gone:
+  they pinned the look-ahead this replaces.
+- Test 25 was changed after RED: at first loading rewrote the path, which
+  broke the rule that loading a save changes nothing (6 tests). Now the walk
+  handles it.
+- 835 tests passed, 0 failed; clippy and fmt clean.
+- The sim changes on purpose: bench hash `0x76833DE8A11214BB` to
+  `0x3B2BF9CE4CC07774`, and the pinned seed 42 hash to `0x1A1CCA5A7CFEC59B`.
+- Bench, 500 villagers, before and after: mean tick 757 us and 850 us
+  (target 2000), 19.6 and 23.7 million path tiles, 34 and 32 huts, the same
+  average needs, and nobody starving.

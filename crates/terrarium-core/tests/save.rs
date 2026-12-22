@@ -171,42 +171,52 @@ fn both_files_bad_is_unrecoverable_and_nothing_is_deleted() {
 }
 
 /// Saves from before villagers walked in 4 directions hold paths with
-/// diagonal steps. Each becomes two straight ones over open ground.
+/// diagonal steps. They load as they are, and each is walked as two
+/// straight steps over open ground.
 #[test]
 fn a_saved_path_with_diagonal_steps_is_walked_in_straight_ones() {
+    use terrarium_core::ai::{Action, Leg, Stage};
     use terrarium_core::path::passable;
     let cfg = SimConfig::embedded().unwrap();
     let mut s = SimState::new(42, &cfg).unwrap();
     let (n, w) = (s.world.len() as u32, s.world.width());
-    let open = |s: &SimState, t: u32| passable(&s.world, t) && s.world.is_known(t as usize);
     // Level open ground, 4 tiles each way.
     let at = (0..n - 5 * w)
         .find(|&t| {
             t % w < w - 5
-                && (0..4).all(|y| {
-                    (0..4).all(|x| {
-                        let i = t + y * w + x;
-                        open(&s, i) && s.world.level_at(i as usize) == s.world.level_at(t as usize)
-                    })
+                && (0..16).all(|k| {
+                    let i = t + k / 4 * w + k % 4;
+                    passable(&s.world, i)
+                        && s.world.is_known(i as usize)
+                        && s.world.level_at(i as usize) == s.world.level_at(t as usize)
                 })
         })
         .expect("a clearing");
+    let end = at + 3 * w + 3;
     let v = &mut s.villagers[0];
+    let id = v.id;
     (v.tile, v.next, v.progress) = (at, None, 0);
+    (v.task.action, v.task.stage) = (Action::Wander, Stage::Walk(Leg::Target));
+    v.task.score = 1_000_000; // nothing better to do on the way
     // Last step first: three diagonal steps to the south-east.
-    v.path = vec![at + 3 * w + 3, at + 2 * w + 2, at + w + 1];
+    v.path = vec![end, at + 2 * w + 2, at + w + 1];
     let bytes = save::encode(&s, 0).unwrap();
-    let back = save::decode(&bytes, &cfg).unwrap().sim;
-    let v = &back.villagers[0];
-    assert_eq!(v.path[0], at + 3 * w + 3, "still going there");
-    assert_eq!(v.path.len(), 6);
-    let mut here = at;
-    for &t in v.path.iter().rev() {
-        assert!(
-            t.abs_diff(here) == 1 || t.abs_diff(here) == w,
-            "a diagonal step is left"
-        );
-        assert!(passable(&back.world, t));
-        here = t;
+    let mut back = save::decode(&bytes, &cfg).unwrap().sim;
+    assert_eq!(back.hash(), s.hash(), "loading changes nothing");
+    let mut steps = 0;
+    for _ in 0..200 {
+        let before = back.villager(id).unwrap().tile;
+        back.step(&cfg);
+        let here = back.villager(id).unwrap().tile;
+        if here != before {
+            let d = here.abs_diff(before);
+            assert!(d == 1 || d == w, "a diagonal step");
+            steps += 1;
+        }
+        if here == end {
+            break;
+        }
     }
+    assert_eq!(back.villager(id).unwrap().tile, end, "they got there");
+    assert_eq!(steps, 6);
 }

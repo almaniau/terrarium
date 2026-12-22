@@ -11,6 +11,10 @@
 //! - Searches for a goal on another walk component than the start fail at
 //!   once: components are labeled per `passage_rev`, and a search across
 //!   them could only fail, so this changes speed, never a result.
+//!
+//! Villagers walk only north, east, south, and west, the ways they are
+//! drawn. Each turn costs a little (`TURN`), so of many equally short ways
+//! the search takes long straight runs, not a staircase.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
@@ -42,28 +46,18 @@ pub fn passable(world: &World, idx: u32) -> bool {
 }
 
 /// Cost of stepping from `from` into the adjacent `to`, or None if the step
-/// is not allowed: `to` must be open, the land must allow it (ramps,
-/// bridges, level diagonals), and a diagonal step never cuts the corner of
-/// anything that blocks.
+/// is not allowed: `to` must be open and straight north, east, south, or
+/// west, and the land must allow it (ramps and bridges).
 pub fn step_cost(world: &World, from: u32, to: u32) -> Option<u32> {
     if !passable(world, to) || !world.step_ok(from as usize, to as usize) {
         return None;
     }
     let ti = to as usize;
-    let c = if world.bridge_at(ti) {
-        tile_cost(Terrain::Grass)?
+    if world.bridge_at(ti) {
+        tile_cost(Terrain::Grass)
     } else {
-        tile_cost(world.terrain_at(ti))?
-    };
-    let w = world.width();
-    let diagonal = from % w != to % w && from / w != to / w;
-    if diagonal {
-        let (side_a, side_b) = ((from / w) * w + to % w, (to / w) * w + from % w);
-        if !passable(world, side_a) || !passable(world, side_b) {
-            return None;
-        }
+        tile_cost(world.terrain_at(ti))
     }
-    Some(if diagonal { c * 14 / 10 } else { c })
 }
 
 /// `tile` is a place to stand and work at `object`: one of the 8 around
@@ -75,11 +69,37 @@ pub fn beside(world: &World, tile: u32, object: u32) -> bool {
         && world.level_at(tile as usize) == world.level_at(object as usize)
 }
 
-/// Admissible octile heuristic for minimum tile cost 10.
-fn heuristic(w: u32, a: u32, b: u32) -> u32 {
-    let dx = (a % w).abs_diff(b % w);
-    let dy = (a / w).abs_diff(b / w);
-    10 * dx.max(dy) + 4 * dx.min(dy)
+/// Search costs per unit of `step_cost`, so a turn can cost less than one.
+const SCALE: u32 = 10;
+/// What a turn costs in a search: a tenth of a step over grass.
+const TURN: u32 = SCALE;
+
+/// The way a step goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    Across,
+    Along,
+}
+
+/// The axis of the straight step from `a` to `b` on a map `w` wide.
+fn axis(w: u32, a: u32, b: u32) -> Axis {
+    if a / w == b / w {
+        Axis::Across
+    } else {
+        Axis::Along
+    }
+}
+
+/// The least a way can still cost with `dx` tiles to go across and `dy`
+/// along, over grass and headed along `now`: the steps, and a turn when one
+/// straight run cannot get there.
+fn at_least(dx: u32, dy: u32, now: Option<Axis>) -> u32 {
+    let turn = match now {
+        Some(Axis::Across) => dy > 0,
+        Some(Axis::Along) => dx > 0,
+        None => dx > 0 && dy > 0,
+    };
+    10 * SCALE * (dx + dy) + if turn { TURN } else { 0 }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -96,6 +116,8 @@ pub struct Pathfinder {
     stamp: Vec<u32>,
     closed: Vec<u32>,
     current: u32,
+    /// (cost through a tile at the least, the part of it still to go, the
+    /// tile): of equal ways, the one nearest its goal goes first.
     heap: BinaryHeap<Reverse<(u32, u32, u32)>>,
     cache: HashMap<(u32, u32), Vec<u32>>,
     cache_order: VecDeque<(u32, u32)>,
@@ -123,7 +145,9 @@ enum Goal {
 const BESIDE_KEY: u32 = 1 << 31;
 /// The label of a tile nobody can stand on.
 const NO_LABEL: u32 = u32::MAX;
-/// Fixed neighbor order: N, E, S, W, NE, SE, SW, NW.
+/// Fixed neighbor order: N, E, S, W, NE, SE, SW, NW. The first
+/// `STRAIGHT` are the steps a villager can take.
+const STRAIGHT: usize = 4;
 const DIRS: [(i32, i32); 8] = [
     (0, -1),
     (1, 0),
@@ -145,24 +169,29 @@ fn known_step(world: &World, from: u32, to: u32) -> Option<u32> {
     }
 }
 
-/// The in-bounds neighbors of `node` in `DIRS` order.
+/// The in-bounds neighbors of `node`, all 8 around it, in `DIRS` order.
 fn around(world: &World, node: u32) -> impl Iterator<Item = u32> + use<> {
+    toward(world, node, DIRS.len())
+}
+
+/// The in-bounds tiles one step from `node`: north, east, south, and west.
+fn steps(world: &World, node: u32) -> impl Iterator<Item = u32> + use<> {
+    toward(world, node, STRAIGHT)
+}
+
+/// The in-bounds neighbors of `node` in the first `n` of `DIRS`.
+fn toward(world: &World, node: u32, n: usize) -> impl Iterator<Item = u32> + use<> {
     let (w, h) = (world.width() as i32, world.height() as i32);
     let (x, y) = ((node % w as u32) as i32, (node / w as u32) as i32);
-    DIRS.into_iter().filter_map(move |(dx, dy)| {
+    DIRS.into_iter().take(n).filter_map(move |(dx, dy)| {
         let (nx, ny) = (x + dx, y + dy);
         (nx >= 0 && ny >= 0 && nx < w && ny < h).then_some((ny * w + nx) as u32)
     })
 }
 
-/// The next open, known tiles from `t`. Only straight steps: a diagonal one
-/// needs both its corners open, so it never leads anywhere two straight ones
-/// do not.
+/// The next open, known tiles from `t`.
 fn straight(world: &World, t: u32) -> impl Iterator<Item = u32> + '_ {
-    let w = world.width();
-    around(world, t)
-        .filter(move |n| n % w == t % w || n / w == t / w)
-        .filter(move |&n| known_step(world, t, n).is_some())
+    steps(world, t).filter(move |&n| known_step(world, t, n).is_some())
 }
 
 /// The known tiles that can be walked to from somewhere.
@@ -327,17 +356,19 @@ impl Pathfinder {
     /// with unknown ground next to it, by walking cost). An edge with more
     /// land beyond it is worth `detour` more walking than one with only sea.
     pub fn find_edge(&mut self, world: &World, from: u32, detour: u32) -> Option<Vec<u32>> {
+        let w = world.width();
+        let detour = detour.saturating_mul(SCALE);
         let cur = self.fresh();
         self.heap.clear();
         self.g[from as usize] = 0;
         self.stamp[from as usize] = cur;
         self.heap.push(Reverse((0, 0, from)));
         let mut sea: Option<(u32, u32)> = None;
-        while let Some(Reverse((_, g, node))) = self.heap.pop() {
+        while let Some(Reverse((g, _, node))) = self.heap.pop() {
             if self.closed[node as usize] == cur || g > self.g[node as usize] {
                 continue;
             }
-            if sea.is_some_and(|(s, _)| g > s + detour) {
+            if sea.is_some_and(|(s, _)| g > s.saturating_add(detour)) {
                 break;
             }
             self.closed[node as usize] = cur;
@@ -351,16 +382,19 @@ impl Pathfinder {
                 }
                 sea = sea.or(Some((g, node)));
             }
-            for nb in around(world, node) {
+            let now = self.heading(w, from, node);
+            for nb in steps(world, node) {
                 let Some(c) = known_step(world, node, nb) else {
                     continue;
                 };
-                let (ng, i) = (g + c, nb as usize);
+                let turn = now.is_some_and(|a| a != axis(w, node, nb));
+                let ng = g + c * SCALE + if turn { TURN } else { 0 };
+                let i = nb as usize;
                 if self.stamp[i] != cur || ng < self.g[i] {
                     self.stamp[i] = cur;
                     self.g[i] = ng;
                     self.parent[i] = node;
-                    self.heap.push(Reverse((ng, ng, nb)));
+                    self.heap.push(Reverse((ng, 0, nb)));
                 }
             }
         }
@@ -407,10 +441,10 @@ impl Pathfinder {
         // Starting off the open ground (where a tree grew or a house went
         // up), the first step is onto an open neighbor: any of theirs is
         // home.
-        let mut homes = [NO_LABEL; 9];
+        let mut homes = [NO_LABEL; 1 + STRAIGHT];
         homes[0] = self.home(from);
         if homes[0] == NO_LABEL {
-            for (k, n) in around(world, from).enumerate() {
+            for (k, n) in steps(world, from).enumerate() {
                 if known_step(world, from, n).is_some() {
                     homes[k + 1] = self.home(n);
                 }
@@ -441,7 +475,7 @@ impl Pathfinder {
             self.label[s as usize] = next;
             stack.push(s);
             while let Some(node) = stack.pop() {
-                for nb in around(world, node) {
+                for nb in steps(world, node) {
                     if self.label[nb as usize] == NO_LABEL && known_step(world, node, nb).is_some()
                     {
                         self.label[nb as usize] = next;
@@ -496,7 +530,7 @@ impl Pathfinder {
             self.label[t as usize] = new;
         }
         for &t in tiles.iter().filter(|&&t| passable(world, t)) {
-            for n in around(world, t) {
+            for n in steps(world, t) {
                 if known_step(world, t, n).is_some() {
                     let (a, b) = (self.home(t), self.home(n));
                     if b != NO_LABEL {
@@ -562,15 +596,13 @@ impl Pathfinder {
                     t = self.parent[t as usize];
                 }
             }
-            for n in around(world, i) {
+            for n in steps(world, i) {
                 if !world.is_known(n as usize) {
                     continue;
                 }
-                let straight = world.xy(i as usize).0 == world.xy(n as usize).0
-                    || world.xy(i as usize).1 == world.xy(n as usize).1;
                 let trees = if step_cost(world, i, n).is_some() {
                     0
-                } else if straight && tree(n) && world.step_ok(i as usize, n as usize) {
+                } else if tree(n) && world.step_ok(i as usize, n as usize) {
                     1
                 } else {
                     continue;
@@ -594,11 +626,15 @@ impl Pathfinder {
 
     fn search(&mut self, world: &World, from: u32, goal: Goal, max_nodes: u32) -> Option<Vec<u32>> {
         let w = world.width();
-        // Admissible: a tile beside the object is at most one diagonal step
-        // (14) nearer than the object itself.
-        let h = |n: u32| match goal {
-            Goal::At(to) => heuristic(w, n, to),
-            Goal::Beside(o) => heuristic(w, n, o).saturating_sub(14),
+        // A tile beside the object is one nearer than it each way at most.
+        let (goal_tile, near) = match goal {
+            Goal::At(to) => (to, 0),
+            Goal::Beside(o) => (o, 1),
+        };
+        let h = |n: u32, now: Option<Axis>| {
+            let dx = (n % w).abs_diff(goal_tile % w).saturating_sub(near);
+            let dy = (n / w).abs_diff(goal_tile / w).saturating_sub(near);
+            at_least(dx, dy, now)
         };
         let done = |n: u32| match goal {
             Goal::At(to) => n == to,
@@ -608,10 +644,12 @@ impl Pathfinder {
         self.heap.clear();
         self.g[from as usize] = 0;
         self.stamp[from as usize] = cur;
-        self.heap.push(Reverse((h(from), 0, from)));
+        let start = h(from, None);
+        self.heap.push(Reverse((start, start, from)));
         let mut expanded = 0u32;
 
-        while let Some(Reverse((_, g, node))) = self.heap.pop() {
+        while let Some(Reverse((f, left, node))) = self.heap.pop() {
+            let g = f - left;
             if self.closed[node as usize] == cur || g > self.g[node as usize] {
                 continue;
             }
@@ -624,22 +662,30 @@ impl Pathfinder {
             if expanded > max_nodes {
                 return None;
             }
-            for nb in around(world, node) {
-                // Also refuses corner cutting past anything that blocks.
+            let now = self.heading(w, from, node);
+            for nb in steps(world, node) {
                 let Some(c) = known_step(world, node, nb) else {
                     continue;
                 };
-                let ng = g + c;
+                let next = axis(w, node, nb);
+                let turn = now.is_some_and(|a| a != next);
+                let ng = g + c * SCALE + if turn { TURN } else { 0 };
                 let i = nb as usize;
                 if self.stamp[i] != cur || ng < self.g[i] {
                     self.stamp[i] = cur;
                     self.g[i] = ng;
                     self.parent[i] = node;
-                    self.heap.push(Reverse((ng + h(nb), ng, nb)));
+                    let left = h(nb, Some(next));
+                    self.heap.push(Reverse((ng + left, left, nb)));
                 }
             }
         }
         None
+    }
+
+    /// The axis the search came to `node` along; none where it began.
+    fn heading(&self, w: u32, from: u32, node: u32) -> Option<Axis> {
+        (node != from).then(|| axis(w, self.parent[node as usize], node))
     }
 
     fn reconstruct(&self, from: u32, to: u32) -> Vec<u32> {

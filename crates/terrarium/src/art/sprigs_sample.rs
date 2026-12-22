@@ -4,8 +4,10 @@
 
 use std::path::Path;
 
+use macroquad::prelude::vec2;
 use terrarium_core::camp::BuildingKind;
 use terrarium_core::time::Season;
+use terrarium_core::{SimConfig, SimState};
 
 use super::acts::Emote;
 use super::book::{self, Pose, View, WIDTH};
@@ -18,6 +20,10 @@ use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
 use super::props;
 use super::ui_kit::{self as ui, Icon, Press, Skin};
+use crate::hud::AT;
+use crate::shelf::{self, Shelf, Spot};
+use crate::shop::{self, Tab};
+use crate::ui::{Layout, Mouse, Parts};
 
 const SEED: u64 = 11;
 /// Screen pixels an art pixel, and an interface pixel.
@@ -746,9 +752,9 @@ fn models(u: &mut Canvas, held: usize, k: &Skin) {
     }
 }
 
-fn play(p: Play) -> Canvas {
-    let k = ui::skin(false);
-    let mut c = town(|s| match p {
+/// The town while `p` happens in it.
+fn scene(p: Play) -> Canvas {
+    town(|s| match p {
         Play::Build => {
             // A well in hand: what it would water is already green.
             s.home(home(0, 0), (84, 62));
@@ -813,7 +819,12 @@ fn play(p: Play) -> Canvas {
             s.decor(Item::Lamp, 0, (112, 62));
             s.folk = vec![passer((40, 76)), folk((148, 86), "gentle", 3)];
         }
-    });
+    })
+}
+
+fn play(p: Play) -> Canvas {
+    let k = ui::skin(false);
+    let mut c = scene(p);
     over(&mut c, 0, 0, 640, 360, |u| {
         bars(u, &k);
         match p {
@@ -913,6 +924,66 @@ fn play(p: Play) -> Canvas {
     c
 }
 
+/// The shelf and the shop's tools as the game paints them, with the mouse on
+/// `at` (in interface pixels).
+fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &SimState, &SimConfig)) -> Canvas {
+    let cfg = SimConfig::embedded().expect("the data is good");
+    let mut sim = SimState::new(42, &cfg).expect("a town");
+    let had = sim.overseer.sprigs();
+    sim.overseer.grant(345 - had, &cfg.economy);
+    let mut shelf = Shelf::default();
+    show(&mut shelf, &sim, &cfg);
+    let s = SCALE as f32;
+    let land = matches!(p, Play::Gather);
+    let parts = Parts {
+        sign: 126,
+        clock: 78,
+        shelf: shelf.spots().len(),
+        shop: land,
+        ..Parts::default()
+    };
+    let l = Layout::new(vec2(1280.0, 720.0), s, &parts);
+    let on = Mouse {
+        at: vec2(at.0 as f32, at.1 as f32) * s,
+        down: false,
+    };
+    let mut c = scene(if land { Play::Shelf } else { p });
+    let k = ui::skin(false);
+    over(&mut c, 0, 0, 640, 360, |u| {
+        bars(u, &k);
+        let all = if land {
+            vec![shop::panel_picture(Tab::Land, on, &l, (&sim, &cfg))]
+        } else {
+            shelf::picture(&shelf, &l, (&sim, &cfg), on)
+        };
+        for (a, f) in all {
+            let at = (f.at / s).round();
+            u.draw(&a, at.x as i32 - AT, at.y as i32 - AT);
+        }
+        mouse(u, at.0, at.1);
+    });
+    c
+}
+
+fn reals() -> Vec<(String, Canvas)> {
+    let well = Spot::Kind(BuildingKind::Well);
+    let front = |_: &mut Shelf, _: &SimState, _: &SimConfig| {};
+    let stock = |h: &mut Shelf, sim: &SimState, cfg: &SimConfig| {
+        h.press(Spot::Build, sim, cfg);
+    };
+    let held = move |h: &mut Shelf, sim: &SimState, cfg: &SimConfig| {
+        stock(h, sim, cfg);
+        h.press(well, sim, cfg);
+    };
+    vec![
+        ("real-1-shelf".into(), real(Play::Shelf, (284, 312), front)),
+        ("real-2-invite".into(), real(Play::Shelf, (356, 312), front)),
+        ("real-3-stock".into(), real(Play::Shelf, (290, 312), stock)),
+        ("real-4-well".into(), real(Play::Build, (402, 214), held)),
+        ("real-5-land".into(), real(Play::Gather, (300, 270), front)),
+    ]
+}
+
 /// Every picture, by name.
 fn pictures() -> Vec<(String, Canvas)> {
     let mut all = vec![
@@ -926,6 +997,7 @@ fn pictures() -> Vec<(String, Canvas)> {
     for (p, name) in PANELS {
         all.push((format!("play-{name}"), play(p)));
     }
+    all.extend(reals());
     all
 }
 
@@ -946,7 +1018,7 @@ mod tests {
     #[test]
     fn every_picture_draws() {
         let all = pictures();
-        assert_eq!(all.len(), 14);
+        assert_eq!(all.len(), 19);
         for (name, c) in all {
             assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

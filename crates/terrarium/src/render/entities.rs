@@ -56,6 +56,8 @@ pub struct Selection {
     pub villager: Option<u32>,
     pub building: Option<u32>,
     pub placed: Option<u32>,
+    /// The building in hand: it is not where it stood.
+    pub lifted: Option<u32>,
 }
 
 pub fn shirt(id: u32) -> Color {
@@ -199,14 +201,8 @@ pub fn building_drawn(i: usize, b: &Building, world: &terrarium_core::World) -> 
 /// Where a building meets the ground: its footprint's south edge, and the
 /// middle of the footprint across.
 fn footing(b: &Building, world: &terrarium_core::World) -> (f32, f32) {
-    let w = world.width();
-    let (x, y) = ((b.tile % w) as f32, (b.tile / w) as f32);
-    let wide = if b.kind == BuildingKind::Well {
-        1.0
-    } else {
-        2.0
-    };
-    (y + 1.0, x + wide / 2.0)
+    let at = crate::render::structures::foot(b.kind, b.tile, world.width());
+    (at.y, at.x)
 }
 
 /// A sleeper beside their own hut is inside it, out of sight (`w` is the
@@ -265,7 +261,9 @@ pub fn draw(
         });
     }
     structures.prepare(season);
-    for (i, b) in sim.buildings.iter().enumerate() {
+    let there = |b: &&Building| Some(b.id) != selected.lifted;
+    let there = sim.buildings.iter().enumerate().filter(|(_, b)| there(b));
+    for (i, b) in there {
         let d = building_drawn(i, b, &sim.world);
         if visible(vec2(d.x, d.base), min, max) {
             items.push(d);

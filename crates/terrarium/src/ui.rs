@@ -4,16 +4,11 @@
 //! painter, and are tested without a window. `hud` paints it.
 
 use macroquad::prelude::*;
-use terrarium_core::SimConfig;
-use terrarium_core::player::{POWERS, PowerKind};
 
 use crate::art::ui_kit::Press;
 
 /// Speed multipliers for the 1, 2, 3 keys and the speed buttons.
 pub const SPEEDS: [u32; 3] = [1, 2, 4];
-/// Keys for the powers, in `POWERS` order.
-pub const POWER_KEYS: [&str; 5] = ["4", "5", "6", "7", "8"];
-
 /// The fewest font pixels a screen has across and down: with fewer, the
 /// interface is drawn smaller.
 const LEAST: (i32, i32) = (480, 270);
@@ -31,48 +26,22 @@ const CHRONICLE_W: i32 = 300;
 /// The chronicle's heading, and from one of its lines to the next.
 pub const CHRONICLE_HEAD: i32 = 36;
 pub const CHRONICLE_LINE: i32 = 12;
-/// One power on the belt.
-pub const POWER: (i32, i32) = (48, 40);
-const BELT_W: i32 = 5 * POWER.0 + 4 * 4 + 16;
-const BELT_H: i32 = 52;
-const TAB: (i32, i32) = (28, 18);
-/// How much of the folded belt's tab shows.
-const FOLDED: i32 = 14;
-/// The most a line of hints above the belt takes: two lines, and room.
-pub const HINT_W: i32 = BELT_W;
-pub const HINT_H: i32 = 34;
+/// Room for one thing on the shelf, and the shelf with all of it.
+pub const SPOT_W: i32 = 67;
+pub const SHELF_H: i32 = 78;
+/// From the top of the shelf's room down to its board.
+pub const PLANK: i32 = 44;
+/// The shelf at its longest.
+const SHELF_W: i32 = shelf_w(4);
 
-/// Short label for a power button.
-pub fn power_label(kind: PowerKind) -> &'static str {
-    match kind {
-        PowerKind::Terraform => "Land",
-        PowerKind::Forest => "Forest",
-        PowerKind::Cache => "Gift",
-        PowerKind::Bless => "Bless",
-        PowerKind::Traveler => "Travel",
-    }
+/// How long the shelf is with `n` things on it.
+pub const fn shelf_w(n: usize) -> i32 {
+    n as i32 * SPOT_W + 4
 }
 
-/// How to use a power, shown while it is hovered or armed.
-pub fn power_hint(kind: PowerKind) -> &'static str {
-    match kind {
-        PowerKind::Terraform => "click raises land, Shift+click lowers it",
-        PowerKind::Forest => "click to plant trees on bare grass",
-        PowerKind::Cache => "food, wood, and stone appear at the camp",
-        PowerKind::Bless => "berries near the camp regrow faster",
-        PowerKind::Traveler => "a newcomer arrives on the coast",
-    }
-}
-
-/// A power's name, how to use it, and its price.
-pub fn hint_text(kind: PowerKind, cfg: &SimConfig) -> String {
-    format!(
-        "{}: {} ({} {})",
-        kind.name(),
-        power_hint(kind),
-        cfg.powers.cost(kind),
-        cfg.economy.name
-    )
+/// Where thing `i` stands.
+pub fn slot_area(i: usize) -> Area {
+    (2 + i as i32 * SPOT_W, 0, SPOT_W, SHELF_H)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,9 +53,8 @@ pub enum UiAction {
     Follow,
     /// Rename the villager shown.
     Rename,
-    Power(PowerKind),
-    /// Fold the powers away, or back out.
-    Fold,
+    /// Something on the shelf, counted from the left.
+    Slot(usize),
     /// Open or close the mailbox.
     Mail,
     /// Open or close the ledger.
@@ -281,18 +249,18 @@ fn grid(screen: Vec2, want: f32) -> (f32, i32, i32) {
     (s, w, h)
 }
 
-/// Whether the panels at the sides pass the belt in the middle.
-fn clear_of_belt(w: i32) -> bool {
-    w >= 2 * (EDGE + DOCK_W) + BELT_W
+/// Whether the panels at the sides pass the shelf in the middle.
+fn clear_of_shelf(w: i32) -> bool {
+    w >= 2 * (EDGE + DOCK_W) + SHELF_W
 }
 
 /// How tall a panel at the side can be without being drawn smaller.
 pub fn dock_room(screen: Vec2, want: f32) -> i32 {
     let (_, w, h) = grid(screen, want);
-    if clear_of_belt(w) {
+    if clear_of_shelf(w) {
         h - EDGE - UNDER_SIGN
     } else {
-        h - BELT_H - 10 - (UNDER_SIGN + 12)
+        h - SHELF_H - 10 - (UNDER_SIGN + 12)
     }
 }
 
@@ -346,9 +314,9 @@ pub struct Parts {
     pub dock: Option<(Dock, i32, Side)>,
     pub chronicle: bool,
     pub modal: Option<(Modal, i32, i32)>,
-    /// The belt is folded away.
-    pub folded: bool,
-    /// The shop is open, in the belt's place.
+    /// How many things stand on the shelf.
+    pub shelf: usize,
+    /// The shop is open, in the shelf's place.
     pub shop: bool,
     /// The clock has pause and speed buttons.
     pub dev: bool,
@@ -363,9 +331,8 @@ pub struct Layout {
     pub shop: Frame,
     pub mail: Frame,
     pub ledger: Frame,
-    pub belt: Option<Frame>,
-    /// Folds the belt away and back.
-    pub tab: Option<Frame>,
+    /// What Sprigs buy.
+    pub shelf: Option<Frame>,
     pub dock: Option<(Dock, Frame)>,
     pub chronicle: Option<Frame>,
     pub modal: Option<(Modal, Frame)>,
@@ -386,10 +353,6 @@ pub fn speed_areas(clock_w: i32) -> [Area; 4] {
 
 /// How much wider the clock is with them.
 pub const SPEED_W: i32 = 76;
-
-pub fn power_area(i: usize) -> Area {
-    (8 + i as i32 * (POWER.0 + 4), 6, POWER.0, POWER.1)
-}
 
 /// The close button of a panel `w` wide.
 pub fn close_area(w: i32) -> Area {
@@ -423,18 +386,14 @@ impl Layout {
             (frame(w - EDGE - p.clock, 41, p.clock, CLOCK_H), 72)
         };
 
-        let x = (w - BELT_W) / 2;
-        let y = h - BELT_H - 6;
-        let shown = !p.shop && !p.folded;
-        let tab_y = if p.folded { h - FOLDED } else { y - 10 };
-        let tab_h = if p.folded { FOLDED } else { TAB.1 };
-        let tab = frame((w - TAB.0) / 2, tab_y, TAB.0, tab_h);
+        let long = shelf_w(p.shelf);
+        let y = h - SHELF_H - 2;
 
         let top_at = |side: Side| match side {
             Side::Left => UNDER_SIGN,
             Side::Right => right_top,
         };
-        let bottom = if clear_of_belt(w) { h - EDGE } else { y - 4 };
+        let bottom = if clear_of_shelf(w) { h - EDGE } else { y - 4 };
         let dock = p.dock.map(|(what, tall, side)| {
             let room = (bottom - UNDER_SIGN.max(right_top)) as f32 * s;
             let k = fitting(s, DOCK_W, tall, vec2(screen.x, room));
@@ -465,7 +424,7 @@ impl Layout {
                 Side::Right => w - EDGE - cw,
             };
             let top = top_at(side);
-            frame(x, top, cw, y - 10 - HINT_H - 6 - top)
+            frame(x, top, cw, y - 26 - top)
         });
         let modal = p.modal.map(|(kind, mw, mh)| {
             let room = vec2(
@@ -493,8 +452,7 @@ impl Layout {
             shop,
             mail,
             ledger,
-            belt: shown.then(|| frame(x, y, BELT_W, BELT_H)),
-            tab: (!p.shop).then_some(tab),
+            shelf: (!p.shop && p.shelf > 0).then(|| frame((w - long) / 2, y, long, SHELF_H)),
             dock,
             chronicle,
             modal,
@@ -518,8 +476,7 @@ impl Layout {
     /// Every part that is always there, or open now.
     pub fn frames(&self) -> Vec<Frame> {
         let mut all = vec![self.sign, self.clock, self.shop, self.mail, self.ledger];
-        all.extend(self.belt);
-        all.extend(self.tab);
+        all.extend(self.shelf);
         all.extend(self.dock.map(|(_, f)| f));
         all.extend(self.chronicle);
         all
@@ -530,24 +487,11 @@ impl Layout {
         self.modal.is_some() || self.frames().iter().any(|f| f.contains(p))
     }
 
-    /// Where `power` is on the belt.
-    pub fn power(&self, i: usize) -> Option<Rect> {
-        self.belt.map(|b| b.sub(power_area(i)))
-    }
-
-    /// The power whose button is under `p`.
-    pub fn power_at(&self, p: Vec2) -> Option<PowerKind> {
-        if self.modal.is_some() {
-            return None;
-        }
-        let hit = |&i: &usize| self.power(i).is_some_and(|r| r.contains(p));
-        (0..POWERS.len()).find(hit).map(|i| POWERS[i])
-    }
-
-    /// The bottom of the hint above the belt.
-    pub fn hint_bottom(&self) -> f32 {
-        let tab = self.tab.map_or(self.screen.y, |t| t.at.y);
-        tab - 2.0 * self.s
+    /// Where thing `i` stands on the shelf.
+    pub fn slot(&self, i: usize) -> Option<Rect> {
+        self.shelf
+            .filter(|f| shelf_w(i + 1) <= f.w)
+            .map(|f| f.sub(slot_area(i)))
     }
 
     /// Where a note slides in and how wide it can be, in font pixels: under
@@ -594,8 +538,9 @@ impl Layout {
                 });
             }
         }
-        if let Some(k) = self.power_at(p) {
-            return Some(UiAction::Power(k));
+        let on = |&i: &usize| self.slot(i).is_some_and(|r| r.contains(p));
+        if let Some(i) = (0..4).find(on) {
+            return Some(UiAction::Slot(i));
         }
         if let Some((what, f)) = self.dock {
             if f.sub(close_area(f.w)).contains(p) {
@@ -608,11 +553,6 @@ impl Layout {
             if what == Dock::Villager && rename.contains(p) {
                 return Some(UiAction::Rename);
             }
-        }
-        // The belt lies over the lower half of its tab.
-        let on_belt = self.belt.is_some_and(|b| b.contains(p));
-        if !on_belt && self.tab.is_some_and(|t| t.contains(p)) {
-            return Some(UiAction::Fold);
         }
         self.contains(p).then_some(UiAction::Nothing)
     }
@@ -656,11 +596,11 @@ pub mod tests {
                 Some((Dock::Villager, 180, Side::Left)),
                 Some((Dock::Building, 80, Side::Right)),
             ] {
-                for (chronicle, folded, shop) in [
-                    (false, false, false),
-                    (true, false, false),
-                    (true, true, false),
-                    (false, false, true),
+                for (chronicle, shelf, shop) in [
+                    (false, 2, false),
+                    (true, 2, false),
+                    (true, 4, false),
+                    (false, 4, true),
                 ] {
                     all.push(Parts {
                         sign,
@@ -668,7 +608,7 @@ pub mod tests {
                         dock,
                         chronicle,
                         modal: None,
-                        folded,
+                        shelf,
                         shop,
                         dev,
                     });
@@ -689,9 +629,7 @@ pub mod tests {
                     assert!(a.w > 0 && a.h > 0, "{screen} {p:?}");
                     assert!(inside(&a.rect(), &whole), "{screen} {a:?} {p:?}");
                     for b in &all[..i] {
-                        // The tab is tucked behind the belt on purpose.
-                        let tucked = Some(*b) == l.belt && Some(*a) == l.tab;
-                        let apart = tucked || !a.rect().overlaps(&b.rect());
+                        let apart = !a.rect().overlaps(&b.rect());
                         assert!(apart, "{screen} {a:?} over {b:?} {p:?}");
                     }
                 }
@@ -723,17 +661,13 @@ pub mod tests {
                 ] {
                     assert_eq!(l.click(f.rect().center()), Some(a), "{screen}");
                 }
-                for (i, kind) in POWERS.into_iter().enumerate() {
-                    let r = l.power(i);
-                    assert_eq!(r.is_some(), !p.folded && !p.shop);
+                for i in 0..4 {
+                    let r = l.slot(i);
+                    assert_eq!(r.is_some(), i < p.shelf && !p.shop);
                     if let Some(r) = r {
-                        assert_eq!(l.click(r.center()), Some(UiAction::Power(kind)));
-                        assert!(inside(&r, &l.belt.unwrap().rect()));
+                        assert_eq!(l.click(r.center()), Some(UiAction::Slot(i)));
+                        assert!(inside(&r, &l.shelf.unwrap().rect()));
                     }
-                }
-                if let Some(t) = l.tab {
-                    let top = vec2(t.rect().center().x, t.at.y + 2.0 * t.s);
-                    assert_eq!(l.click(top), Some(UiAction::Fold), "{screen}");
                 }
                 if let Some((what, f)) = l.dock {
                     let close = f.sub(close_area(f.w)).center();
@@ -777,17 +711,6 @@ pub mod tests {
     #[test]
     fn speeds_are_one_two_and_four_times() {
         assert_eq!(SPEEDS, [1, 2, 4]);
-    }
-
-    #[test]
-    fn power_hints_name_their_price() {
-        let cfg = SimConfig::embedded().unwrap();
-        for kind in POWERS {
-            let text = hint_text(kind, &cfg);
-            assert!(text.starts_with(kind.name()), "{text}");
-            let price = format!("({} Sprigs)", cfg.powers.cost(kind));
-            assert!(text.ends_with(&price), "{text}");
-        }
     }
 
     #[test]

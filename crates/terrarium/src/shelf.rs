@@ -1,3 +1,605 @@
+//! The shelf at the bottom of the screen: what the town can get for Sprigs,
+//! standing there to be picked up. Nothing on it explains itself in words:
+//! a name shows over what the mouse is on, and the town shows the rest.
+//! What a click does is decided here, so it is tested without a window.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use macroquad::prelude::*;
+use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::place::Refusal;
+use terrarium_core::player::{Command, PowerKind};
+use terrarium_core::time::Season;
+use terrarium_core::{SimConfig, SimState, Terrain};
+
+use crate::art::assets;
+use crate::art::canvas::Canvas;
+use crate::art::kit::O;
+use crate::art::ui_kit::{self as kit, Icon, Skin};
+use crate::camera::Camera;
+use crate::hud::{AT, Painted, Part, sheet};
+use crate::render::decor::ground_tint;
+use crate::render::structures::{self, StructureSprites};
+use crate::shop::corner;
+use crate::ui::{Frame, Layout, Mouse, PLANK, SHELF_H, slot_area};
+
+/// How long what is known about a spot holds, in ticks.
+const FRESH_TICKS: u64 = 20;
+/// How high a house hangs over the ground it would go on, in tiles.
+const LIFT: f32 = 0.45;
+const NAME_H: i32 = 17;
+const WATER: Color = Color::new(0.45, 0.80, 0.98, 0.40);
+
+/// Something standing on the shelf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Spot {
+    Build,
+    Invite,
+    Kind(BuildingKind),
+}
+
+const FRONT: [Spot; 2] = [Spot::Build, Spot::Invite];
+#[cfg(test)]
+const BUILDINGS: [BuildingKind; 4] = structures::KINDS;
+const STOCK: [Spot; 4] = [
+    Spot::Kind(BuildingKind::Hut),
+    Spot::Kind(BuildingKind::Farm),
+    Spot::Kind(BuildingKind::Well),
+    Spot::Kind(BuildingKind::Storehouse),
+];
+
+fn spot_name(s: Spot) -> &'static str {
+    match s {
+        Spot::Build => "Build",
+        Spot::Invite => "Invite",
+        Spot::Kind(BuildingKind::Hut) => "Home",
+        Spot::Kind(BuildingKind::Farm) => "Farm",
+        Spot::Kind(BuildingKind::Well) => "Well",
+        Spot::Kind(BuildingKind::Storehouse) => "Storehouse",
+    }
+}
+
+fn price(s: Spot, cfg: &SimConfig) -> Option<u32> {
+    match s {
+        Spot::Build => None,
+        Spot::Invite => Some(cfg.powers.cost(PowerKind::Traveler)),
+        Spot::Kind(k) => Some(k.cost(&cfg.buildings).price),
+    }
+}
+
+/// Whether it can be taken now: there are Sprigs for it, and room.
+fn ready(s: Spot, sim: &SimState, cfg: &SimConfig) -> bool {
+    let paid = price(s, cfg).is_none_or(|n| n <= sim.overseer.sprigs());
+    let comes = s != Spot::Invite
+        || sim.player.cooldown_left(PowerKind::Traveler, sim.tick) == 0
+            && (sim.villagers.len() as u32) < cfg.neighbors.town_cap;
+    paid && comes
+}
+
+/// What is in hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    New(BuildingKind),
+    /// A building of the town, lifted off its ground.
+    Moving(u32),
+}
+
+/// The building in hand over the map: where it would go, and whether it can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Aim {
+    pub held: Held,
+    pub kind: BuildingKind,
+    pub tile: u32,
+    pub can: Result<(), Refusal>,
+}
+
+#[derive(Debug, Default)]
+pub struct Shelf {
+    /// The buildings are out.
+    stock: bool,
+    held: Option<Held>,
+    /// What is known about the spot under the mouse, and since when.
+    known: Option<(Aim, u64)>,
+}
+
+impl Shelf {
+    pub fn spots(&self) -> &'static [Spot] {
+        if self.stock { &STOCK } else { &FRONT }
+    }
+
+    pub fn held(&self) -> Option<Held> {
+        self.held
+    }
+
+    /// The buildings are out, and those of the town can be picked up.
+    pub fn building(&self) -> bool {
+        self.stock
+    }
+
+    /// The building that hangs in the air and not where it stood.
+    pub fn lifted(&self) -> Option<u32> {
+        match self.held {
+            Some(Held::Moving(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn put_away(&mut self) {
+        *self = Shelf::default();
+    }
+
+    /// Esc or a right click. False if there was nothing to put back.
+    pub fn back(&mut self) -> bool {
+        self.known = None;
+        self.held.take().is_some() || std::mem::take(&mut self.stock)
+    }
+
+    /// A click on something that stands on the shelf.
+    pub fn press(&mut self, spot: Spot, sim: &SimState, cfg: &SimConfig) -> Option<Command> {
+        if !ready(spot, sim, cfg) {
+            return None;
+        }
+        self.known = None;
+        match spot {
+            Spot::Build => self.stock = true,
+            Spot::Invite => return Some(Command::SendTraveler),
+            // A second click puts it back.
+            Spot::Kind(k) => {
+                let new = Some(Held::New(k));
+                self.held = if self.held == new { None } else { new };
+            }
+        }
+        None
+    }
+
+    /// Pick up a building that stands, if the Sprigs to move it are there.
+    pub fn lift(&mut self, id: u32, sim: &SimState, cfg: &SimConfig) -> bool {
+        let stands = sim.buildings.iter().any(|b| b.id == id && b.complete());
+        let can = self.stock && stands && cfg.buildings.move_price <= sim.overseer.sprigs();
+        if can {
+            self.known = None;
+            self.held = Some(Held::Moving(id));
+        }
+        can
+    }
+
+    fn under(&self, at: Vec2, sim: &SimState) -> Option<(Held, BuildingKind, u32)> {
+        let held = self.held?;
+        let kind = match held {
+            Held::New(k) => k,
+            Held::Moving(id) => sim.buildings.iter().find(|b| b.id == id)?.kind,
+        };
+        let (wide, tall) = camp::size(kind);
+        let map = (sim.world.width(), sim.world.height());
+        // A building's own tile is the south-west one.
+        let tile = corner(at, (wide, tall), map)? + (tall - 1) * map.0;
+        Some((held, kind, tile))
+    }
+
+    /// Where the building in hand would go with the mouse at `at` (in tiles).
+    pub fn aim(&mut self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) -> Option<Aim> {
+        let (held, kind, tile) = self.under(at, sim)?;
+        if let Some((aim, since)) = self.known
+            && (aim.held, aim.tile) == (held, tile)
+            && sim.tick.abs_diff(since) < FRESH_TICKS
+        {
+            return Some(aim);
+        }
+        let can = sim.can_build(kind, tile, self.lifted(), cfg);
+        let aim = Aim {
+            held,
+            kind,
+            tile,
+            can,
+        };
+        self.known = Some((aim, sim.tick));
+        Some(aim)
+    }
+
+    /// A click on the map with a building in hand: down it goes, or it stays
+    /// in hand where it does not fit.
+    pub fn put(&mut self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) {
+        let Some((held, kind, tile)) = self.under(at, sim) else {
+            return;
+        };
+        self.known = None;
+        let done = match held {
+            Held::New(_) => sim.build(kind, tile, cfg).is_ok(),
+            Held::Moving(id) => sim.move_building(id, tile, cfg).is_ok(),
+        };
+        if done {
+            self.held = None;
+        }
+    }
+
+    /// Forget a lifted building that is gone.
+    pub fn tidy(&mut self, sim: &SimState) {
+        let gone = |id| !sim.buildings.iter().any(|b| b.id == id);
+        if self.lifted().is_some_and(gone) {
+            self.held = None;
+        }
+    }
+}
+
+/// The fields a well on `tile` would water, and no well does yet.
+fn waters(tile: u32, sim: &SimState, cfg: &SimConfig) -> Vec<u32> {
+    let w = sim.world.width();
+    let near = |t: u32, farm: u32| camp::chebyshev(w, t, farm) <= cfg.buildings.crops.well_radius;
+    let of = |k| {
+        let all = sim.buildings.iter();
+        all.filter(move |b| b.kind == k && b.complete())
+    };
+    let dry = |farm: u32| !of(BuildingKind::Well).any(|b| near(b.tile, farm));
+    let farms = of(BuildingKind::Farm).map(|b| b.tile);
+    let mut out: Vec<u32> = farms
+        .filter(|&f| near(tile, f) && dry(f))
+        .flat_map(|f| camp::around(&sim.world, BuildingKind::Farm, f))
+        .filter(|&t| sim.world.terrain_at(t as usize) == Terrain::Farmland)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+// ---------------------------------------------------------------- pictures
+
+/// A building or a tool as it stands on the shelf. Drawn once a season.
+fn model(s: Spot, season: Season) -> Rc<Canvas> {
+    type Kept = (Option<Season>, HashMap<Spot, Rc<Canvas>>);
+    thread_local! {
+        static KEPT: RefCell<Kept> = RefCell::default();
+    }
+    KEPT.with_borrow_mut(|(of, all)| {
+        if *of != Some(season) {
+            all.clear();
+            *of = Some(season);
+        }
+        let new = || Rc::new(paint_model(s, season));
+        all.entry(s).or_insert_with(new).clone()
+    })
+}
+
+fn paint_model(s: Spot, season: Season) -> Canvas {
+    let house = |k| trimmed(&assets::embedded().building(k, season, true).canvas);
+    let big = |i: Icon| {
+        let (w, h) = kit::icon_size(i);
+        let mut c = Canvas::new(w, h);
+        kit::icon(&mut c, i, 0, 0);
+        c.scaled(2)
+    };
+    match s {
+        Spot::Kind(k) => house(k),
+        Spot::Build => {
+            let (home, hammer) = (house(BuildingKind::Hut), big(Icon::Build));
+            let mut c = Canvas::new(home.w + hammer.w - 4, home.h);
+            c.draw(&home, 0, 0);
+            c.draw(&hammer, home.w - 4, home.h - hammer.h);
+            // Two pictures side by side can be wider than a spot.
+            trimmed(&c)
+        }
+        Spot::Invite => {
+            let card = big(Icon::Invite);
+            let mut c = Canvas::new(card.w + 7, card.h + 10);
+            c.draw(&card, 7, 0);
+            c.draw(&card, 0, 10);
+            c
+        }
+    }
+}
+
+/// `c` without the clear rows and columns around it.
+fn trimmed(c: &Canvas) -> Canvas {
+    let inked = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] > 127);
+    let column = |x: &i32| (0..c.h).any(|y| inked(*x, y));
+    let row = |y: &i32| (0..c.w).any(|x| inked(x, *y));
+    let (Some(x0), Some(x1)) = ((0..c.w).find(column), (0..c.w).rfind(column)) else {
+        return c.clone();
+    };
+    let (Some(y0), Some(y1)) = ((0..c.h).find(row), (0..c.h).rfind(row)) else {
+        return c.clone();
+    };
+    c.crop(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+}
+
+/// A price on a string, hung with its top middle at (x, y).
+fn hang(c: &mut Canvas, x: i32, y: i32, n: u32, short: bool, k: &Skin) {
+    let s = n.to_string();
+    let w = tag_w(n);
+    c.rect(x, y, 1, 5, O);
+    kit::slab(c, x - w / 2, y + 4, w, 17, k.paper);
+    kit::icon(c, Icon::Sprig, x - w / 2 + 3, y + 6);
+    let ink = if short { k.soft } else { k.ink };
+    kit::text(c, x - w / 2 + 18, y + 9, &s, ink);
+}
+
+fn tag_w(n: u32) -> i32 {
+    kit::width(&n.to_string()) + 22
+}
+
+/// The shelf as it is now.
+#[derive(Clone, Debug, PartialEq)]
+struct Board {
+    things: Vec<Thing>,
+    season: Season,
+    night: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Thing {
+    spot: Spot,
+    price: Option<u32>,
+    ready: bool,
+    pointed: bool,
+    /// In hand, and so not on the shelf.
+    away: bool,
+}
+
+impl Board {
+    fn new(
+        shelf: &Shelf,
+        f: &Frame,
+        (sim, cfg): (&SimState, &SimConfig),
+        mouse: Mouse,
+        night: bool,
+    ) -> Board {
+        let things = shelf.spots().iter().enumerate().map(|(i, &spot)| {
+            let pointed = f.sub(slot_area(i)).contains(mouse.at);
+            Thing {
+                spot,
+                // In front, a price shows once it is asked for.
+                price: price(spot, cfg).filter(|_| shelf.stock || pointed),
+                ready: ready(spot, sim, cfg),
+                pointed,
+                away: matches!((shelf.held, spot), (Some(Held::New(h)), Spot::Kind(k)) if h == k),
+            }
+        });
+        Board {
+            things: things.collect(),
+            season: sim.calendar(cfg).season,
+            night,
+        }
+    }
+}
+
+impl Part for Board {
+    fn paint(&self) -> Canvas {
+        let k = kit::skin(self.night);
+        let w = crate::ui::shelf_w(self.things.len());
+        let mut c = sheet(w, SHELF_H);
+        plank(&mut c, AT, AT + PLANK, w, &k);
+        for (i, t) in self.things.iter().enumerate() {
+            let (x, _, wide, _) = slot_area(i);
+            let mid = AT + x + wide / 2;
+            let a = model(t.spot, self.season);
+            let half = a.w / 2 - 3;
+            c.oval_a(
+                mid,
+                AT + PLANK + 3,
+                half,
+                2,
+                O,
+                if t.away { 0.3 } else { 0.25 },
+            );
+            if !t.away {
+                let up = if t.pointed && t.ready { 3 } else { 0 };
+                let (ax, ay) = (mid - a.w / 2, AT + PLANK + 4 - up - a.h);
+                if t.ready {
+                    c.draw(&a, ax, ay);
+                } else {
+                    c.draw_a(&a, ax, ay, 0.45);
+                }
+            }
+            if let Some(n) = t.price {
+                hang(&mut c, mid, AT + PLANK + 11, n, !t.ready, &k);
+            }
+        }
+        c
+    }
+}
+
+/// The board itself, on its two legs.
+fn plank(c: &mut Canvas, x: i32, y: i32, w: i32, k: &Skin) {
+    let [lit, mid, dark] = k.wood;
+    c.rect_a(x + 3, y + 14, w - 2, 5, O, 0.25);
+    for bx in [x + 14, x + w - 22] {
+        c.rect(bx, y + 12, 8, 16, O);
+        c.rect(bx + 1, y + 12, 6, 15, dark);
+        c.rect(bx + 1, y + 12, 2, 15, mid);
+    }
+    c.rect(x, y, w, 15, O);
+    c.rect(x + 1, y + 1, w - 2, 5, lit);
+    c.rect(x + 1, y + 6, w - 2, 8, mid);
+    c.rect(x + 1, y + 12, w - 2, 2, dark);
+    for i in 0..w / 23 {
+        let gx = x + 6 + i * 23;
+        c.rect(gx, y + 8 + i % 2 * 2, 9 + i % 3 * 3, 1, dark);
+        c.rect(gx + 4, y + 3, 8, 1, k.button[0]);
+    }
+}
+
+/// The name of what the mouse is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plate {
+    name: &'static str,
+    night: bool,
+}
+
+impl Plate {
+    fn new(name: &'static str, night: bool) -> Plate {
+        Plate { name, night }
+    }
+
+    fn w(&self) -> i32 {
+        kit::width(self.name) + 14
+    }
+
+    /// Over spot `i` of the shelf.
+    fn over(&self, l: &Layout, i: usize) -> Option<Frame> {
+        let r = l.slot(i)?;
+        let size = vec2(self.w() as f32, NAME_H as f32) * l.s;
+        let at = vec2(r.center().x - size.x * 0.5, r.y - size.y - 4.0 * l.s);
+        Some(Frame {
+            at: at.round(),
+            w: self.w(),
+            h: NAME_H,
+            s: l.s,
+        })
+    }
+}
+
+impl Part for Plate {
+    fn paint(&self) -> Canvas {
+        let k = kit::skin(self.night);
+        let mut c = sheet(self.w(), NAME_H);
+        kit::wood(&mut c, AT, AT, self.w(), NAME_H, &k);
+        kit::text(&mut c, AT + 7, AT + 5, self.name, k.chalk);
+        c
+    }
+}
+
+/// What moving a house costs, hung under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Tag {
+    n: u32,
+    night: bool,
+}
+
+const TAG_H: i32 = 21;
+
+impl Part for Tag {
+    fn paint(&self) -> Canvas {
+        let k = kit::skin(self.night);
+        let w = tag_w(self.n);
+        let mut c = sheet(w, TAG_H);
+        hang(&mut c, AT + w / 2, AT, self.n, false, &k);
+        c
+    }
+}
+
+/// The shelf and the name over it, and where they go, for a picture.
+pub fn picture(
+    shelf: &Shelf,
+    l: &Layout,
+    all: (&SimState, &SimConfig),
+    mouse: Mouse,
+) -> Vec<(Canvas, Frame)> {
+    let Some(f) = l.shelf else {
+        return Vec::new();
+    };
+    let board = Board::new(shelf, &f, all, mouse, false);
+    let pointed = board.things.iter().position(|t| t.pointed);
+    let mut out = vec![(board.paint(), f)];
+    if let Some(i) = pointed {
+        let plate = Plate::new(spot_name(shelf.spots()[i]), false);
+        out.extend(plate.over(l, i).map(|f| (plate.paint(), f)));
+    }
+    out
+}
+
+/// The shelf as it was last painted.
+#[derive(Default)]
+pub struct Rack {
+    board: Painted<Board>,
+    plate: Painted<Plate>,
+    tag: Painted<Tag>,
+}
+
+impl Rack {
+    pub fn draw(
+        &mut self,
+        shelf: &Shelf,
+        l: &Layout,
+        (sim, cfg): (&SimState, &SimConfig),
+        mouse: Mouse,
+        night: bool,
+    ) {
+        let Some(f) = l.shelf else {
+            return;
+        };
+        let board = Board::new(shelf, &f, (sim, cfg), mouse, night);
+        let pointed = board.things.iter().position(|t| t.pointed);
+        self.board.draw(board, f, Vec2::ZERO, 1.0);
+        if let Some(i) = pointed {
+            let plate = Plate::new(spot_name(shelf.spots()[i]), night);
+            if let Some(f) = plate.over(l, i) {
+                self.plate.draw(plate, f, Vec2::ZERO, 1.0);
+            }
+        }
+    }
+
+    /// The price of moving the house whose foot is at `foot` (on the screen).
+    pub fn hang_price(&mut self, foot: Vec2, s: f32, cfg: &SimConfig, night: bool) {
+        let n = cfg.buildings.move_price;
+        let w = tag_w(n);
+        let at = foot - vec2(w as f32 * 0.5 * s, 0.0);
+        let f = Frame {
+            at: at.round(),
+            w,
+            h: TAG_H,
+            s,
+        };
+        self.tag.draw(Tag { n, night }, f, Vec2::ZERO, 1.0);
+    }
+}
+
+/// Light up the tiles a building of `kind` covers on `tile`.
+fn ground(kind: BuildingKind, tile: u32, w: u32, tint: Color, cam: &Camera, screen: Vec2) {
+    let (wide, tall) = camp::size(kind);
+    let nw = vec2((tile % w) as f32, (tile / w + 1) as f32 - tall as f32);
+    let a = cam.world_to_screen(nw, screen);
+    let size = vec2(wide as f32, tall as f32) * cam.scale;
+    draw_rectangle(a.x, a.y, size.x, size.y, tint);
+}
+
+/// The building in hand over the ground it would go on, and what it would
+/// do there. Returns its foot on the screen.
+pub fn draw_held(
+    aim: &Aim,
+    houses: &mut StructureSprites,
+    (sim, cfg): (&SimState, &SimConfig),
+    cam: &Camera,
+    screen: Vec2,
+) -> Vec2 {
+    let w = sim.world.width();
+    let ok = aim.can.is_ok();
+    if let Held::Moving(id) = aim.held
+        && let Some(b) = sim.buildings.iter().find(|b| b.id == id)
+    {
+        let faint = Color::new(1.0, 1.0, 1.0, 0.25);
+        ground(b.kind, b.tile, w, faint, cam, screen);
+    }
+    if ok && aim.kind == BuildingKind::Well {
+        for t in waters(aim.tile, sim, cfg) {
+            let nw = vec2((t % w) as f32, (t / w) as f32);
+            let a = cam.world_to_screen(nw, screen);
+            draw_rectangle(a.x, a.y, cam.scale, cam.scale, WATER);
+        }
+    }
+    let tint = ground_tint(ok);
+    ground(
+        aim.kind,
+        aim.tile,
+        w,
+        Color { a: 0.45, ..tint },
+        cam,
+        screen,
+    );
+    let foot = structures::foot(aim.kind, aim.tile, w);
+    let up = if aim.held == Held::New(aim.kind) {
+        0.0
+    } else {
+        LIFT
+    };
+    let ink = |c: f32| if ok { 0.85 + 0.15 * c } else { 0.6 + 0.4 * c };
+    let solid = if up > 0.0 && ok { 1.0 } else { 0.8 };
+    let tint = Color::new(ink(tint.r), ink(tint.g), ink(tint.b), solid);
+    houses.prepare(sim.calendar(cfg).season);
+    houses.draw_tinted(aim.kind, foot - vec2(0.0, up), tint, cam, screen);
+    cam.world_to_screen(foot, screen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

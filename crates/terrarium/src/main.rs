@@ -47,9 +47,9 @@ use render::fog::FogView;
 use render::paint::{icon_rgba, sea};
 use render::{ChunkCache, MapView};
 use settings::Settings;
+use shelf::{Rack, Shelf};
 use shop::{Bubble, Counter, Panel, Shop};
 use targeting::Targeting;
-use terrarium_core::player::POWERS;
 use ui::{Modal, Mouse, SPEEDS, Side, UiAction, browse, card_due};
 
 #[global_allocator]
@@ -138,9 +138,11 @@ shop:     pick a thing, then click where it goes (drag for paths, fences,
           and hedges); R turns it, Ctrl+Z undoes, right-click or Esc puts it
           away; click a placed thing to move it or take it away. Town
           projects take a free site: pay towards them as you like
-powers:   4 shape land, 5 plant forest, 6 gift supplies, 7 bless harvest,
-          8 send traveler; aimed powers: click to use (Shift+click lowers
-          land), right-click or Esc to stop";
+shelf:    4 build: take a building and click where it goes, or click one of
+          the town's to pick it up; 5 invite somebody; right-click or Esc
+          puts things back
+land:     the shop's Land tab raises and lowers land and plants trees; Ctrl+Z
+          undoes that and everything above";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -666,8 +668,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut first_frame = true;
     let mut hud = Hud::default();
     let mut counter = Counter::default();
-    // The powers are folded away, and the side the panel is on.
-    let mut folded = false;
+    let mut shelf = Shelf::default();
+    let mut rack = Rack::default();
+    // The side the panel is on.
     let mut side = Side::default();
     let mut speed = 0usize;
     let starts = |p: StartOpen| args.open.contains(&p);
@@ -870,12 +873,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         chronicle: chronicle_open,
                         scroll: chronicle_scroll,
                         naming: naming.as_ref(),
-                        armed: targeting.armed(),
                         shop: shop.open && $modal.is_none() && catch_up.is_none(),
-                        folded,
+                        shelf: shelf.spots().len(),
                         dev: args.dev,
                         modal: $modal.map(|kind| (kind, &$lines[..], $progress)),
-                        help: shop::help(&shop),
                     }
                 };
             }
@@ -885,8 +886,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if !playing {
                 shop.open = false;
                 shop.put_away();
+                shelf.put_away();
             }
             shop.tidy(&sim);
+            shelf.tidy(&sim);
             let buying = modal.is_none() && catch_up.is_none();
             let panel = (shop.open && buying).then(|| Panel::new(&shop, &layout, &sim, &cfg));
             let bubble = Bubble::over(
@@ -950,7 +953,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 }
                 let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
                 if buying && playing && ctrl && is_key_pressed(KeyCode::Z) {
-                    say = Some(shop.undo(&mut sim, &cfg));
+                    say = shop.undo(&mut sim, &cfg);
                 }
                 if is_key_pressed(KeyCode::Escape) {
                     if matches!(
@@ -962,6 +965,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         // Put away, or closed.
                     } else if targeting.armed().is_some() {
                         targeting.cancel();
+                    } else if shelf.back() {
+                        // Put back.
                     } else if selected.is_some() || selected_building.is_some() {
                         selected = None;
                         selected_building = None;
@@ -989,16 +994,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         }
                     }
                 }
-                let power_keys = [
-                    KeyCode::Key4,
-                    KeyCode::Key5,
-                    KeyCode::Key6,
-                    KeyCode::Key7,
-                    KeyCode::Key8,
-                ];
-                for (key, kind) in power_keys.into_iter().zip(POWERS) {
-                    if modal.is_none() && is_key_pressed(key) {
-                        ui_action = Some(UiAction::Power(kind));
+                for (key, spot) in [
+                    (KeyCode::Key4, shelf::Spot::Build),
+                    (KeyCode::Key5, shelf::Spot::Invite),
+                ] {
+                    if buying && playing && is_key_pressed(key) {
+                        targeting.cancel();
+                        shop.open = false;
+                        shop.put_away();
+                        shelf.put_away();
+                        if let Some(cmd) = shelf.press(spot, &sim, &cfg) {
+                            sim.command(cmd);
+                        }
                     }
                 }
                 if modal.is_none() && is_key_pressed(KeyCode::N) {
@@ -1014,6 +1021,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             if is_mouse_button_pressed(MouseButton::Right) {
                 targeting.cancel();
+                shelf.back();
                 if buying {
                     shop.back();
                 }
@@ -1033,6 +1041,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 let pressed = panel.as_ref().and_then(|x| x.press(mouse_now));
                 let pressed = pressed.or(bubble.as_ref().and_then(|x| x.press(mouse_now)));
                 if let Some(p) = pressed {
+                    if let shop::Press::Tool(tool) = p {
+                        targeting.select(tool);
+                    }
                     say = shop.press(p, &mut sim, &cfg).or(say);
                     if let Some(there) = shop.visit(&sim, &cfg) {
                         camera.center = there;
@@ -1045,13 +1056,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             // One thing at a time: the rest closes the shop.
             if matches!(
                 ui_action,
-                Some(UiAction::Power(_) | UiAction::Mail | UiAction::Wallet)
+                Some(UiAction::Slot(_) | UiAction::Mail | UiAction::Wallet)
             ) {
                 shop.open = false;
                 shop.put_away();
             }
             match ui_action {
-                Some(UiAction::Fold) => folded = !folded,
                 Some(UiAction::Follow) => following = !following,
                 Some(UiAction::Rename) => {
                     naming = selected.and_then(|id| NameEntry::for_villager(&sim, id));
@@ -1067,8 +1077,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     selected_building = None;
                     following = false;
                 }
-                Some(UiAction::Power(kind)) => {
-                    if let Some(cmd) = targeting.select(kind) {
+                Some(UiAction::Slot(i)) => {
+                    targeting.cancel();
+                    shop.put_away();
+                    let spot = shelf.spots().get(i).copied();
+                    if let Some(cmd) = spot.and_then(|s| shelf.press(s, &sim, &cfg)) {
                         sim.command(cmd);
                         if clock.paused {
                             notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
@@ -1124,6 +1137,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     if catch_up.is_none() {
                         shop.toggle();
                         targeting.cancel();
+                        shelf.put_away();
                         (letter, ledger_open, hole_asking) = (None, false, false);
                         (selected, selected_building, following) = (None, None, false);
                     }
@@ -1135,7 +1149,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let under = camera.screen_to_world(mouse_now, screen);
             let on_find = finds::pick(&sim, &cfg, under, finds::reach(camera.scale)).is_some();
             controller.no_double_click =
-                targeting.armed().is_some() || shop.hand().is_some() || on_find;
+                targeting.armed().is_some() || shop.hand().is_some() || shelf.building() || on_find;
             controller.drawing = shop.drawing();
             controller.typing = naming.is_some();
             let clicked =
@@ -1144,10 +1158,19 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let under = camera.screen_to_world(mouse_now, screen);
             let begun = is_mouse_button_pressed(MouseButton::Left) && !over_ui(mouse_now);
             let down = is_mouse_button_down(MouseButton::Left) && buying;
-            say = shop
-                .mouse(under, begun && buying, down, &mut sim, &cfg)
-                .or(say);
+            shop.mouse(under, begun && buying, down, &mut sim, &cfg);
             let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
+            let clicked = clicked.filter(|&click| {
+                let at = camera.screen_to_world(click, screen);
+                let house = entities::pick_building(&sim, at);
+                if playing && buying && shelf.held().is_some() {
+                    shelf.put(at, &mut sim, &cfg);
+                    return false;
+                }
+                // While building, a click on a house picks it up.
+                let free = playing && buying && shop.hand().is_none();
+                !(free && house.is_some_and(|id| shelf.lift(id, &sim, &cfg)))
+            });
             if let Some(click) = clicked {
                 let world_pt = camera.screen_to_world(click, screen);
                 let aiming = targeting.armed().is_some();
@@ -1176,7 +1199,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                             }
                         }
                     }
-                    Clicked::Put => say = shop.put(world_pt, &mut sim, &cfg).or(say),
+                    Clicked::Put => shop.put(world_pt, &mut sim, &cfg),
                     Clicked::Placed(id) => {
                         shop.pick(id);
                         (selected, selected_building) = (None, None);
@@ -1241,6 +1264,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             // What was placed, with the thing in hand where it would go.
             let aim = (playing && buying && !over_ui(mouse_now))
                 .then(|| shop.aim(camera.screen_to_world(mouse_now, screen), &mut sim, &cfg))
+                .flatten();
+            let house = (playing && buying && !over_ui(mouse_now))
+                .then(|| shelf.aim(camera.screen_to_world(mouse_now, screen), &mut sim, &cfg))
                 .flatten();
             let fits = aim.filter(|a| a.can.is_ok());
             let fits = fits.map(|a| (a.hand.item, a.tile, a.hand.turn));
@@ -1326,6 +1352,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 villager: selected,
                 building: selected_building,
                 placed: shop.picked(),
+                lifted: shelf.lifted().filter(|_| house.is_some()),
             };
             entities::draw(
                 &sim,
@@ -1372,6 +1399,28 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if let (Some(p), Some(a)) = (&ghost, aim) {
                 decor_sprites.draw_ghost(p, a.can.is_ok(), &view, screen);
             }
+            // The house in hand, or one that could be picked up: moving it
+            // has its price on it.
+            let priced = if let Some(a) = &house {
+                let all = (&sim, &cfg);
+                let foot = shelf::draw_held(a, &mut structure_sprites, all, &view, screen);
+                matches!(a.held, shelf::Held::Moving(_)).then_some(foot)
+            } else if playing
+                && shelf.building()
+                && shelf.held().is_none()
+                && shop.hand().is_none()
+                && !over_ui(mouse_now)
+            {
+                let at = camera.screen_to_world(mouse_now, screen);
+                let id = entities::pick_building(&sim, at);
+                let b = sim.buildings.iter().find(|b| Some(b.id) == id);
+                b.filter(|b| b.complete()).map(|b| {
+                    let foot = render::structures::foot(b.kind, b.tile, sim.world.width());
+                    view.world_to_screen(foot, screen)
+                })
+            } else {
+                None
+            };
 
             let mouse = Vec2::from(mouse_position());
             if playing
@@ -1405,7 +1454,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     at: mouse,
                     down: is_mouse_button_down(MouseButton::Left),
                 };
+                if let Some(foot) = priced {
+                    rack.hang_price(foot, layout.s, &cfg, night);
+                }
                 hud.draw(&plan, (&sim, &cfg), &st, mouse, night, t);
+                rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {
                     let panel = shop.open.then(|| Panel::new(&shop, &layout, &sim, &cfg));
                     let bubble = Bubble::over(

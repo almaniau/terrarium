@@ -410,6 +410,11 @@ pub fn pick(sim: &SimState, cfg: &SimConfig, at: Vec2) -> Option<u32> {
     })
 }
 
+/// The color of ground where something can go, or cannot.
+pub fn ground_tint(ok: bool) -> Color {
+    if ok { GOOD } else { BAD }
+}
+
 /// The tiles under `p`, tinted to show whether it can go there.
 fn draw_ground(p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
     let (wide, deep) = p.item.size(p.turn);

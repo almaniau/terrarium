@@ -190,6 +190,17 @@ towns with it and towns without it are simulated and compared:
 - **No windows on the user's screen.** Pictures come from the windowless
   picture mode. A live trial is asked for first.
 
+## Changed while building S1
+
+- The new fields are one block of their own (`estate`) after the v12 save. No
+  older block changed its shape, so `save/v12.rs` was not needed.
+- An untouched town keeps its old hash. The bench hash changed only because
+  land edits are now in the undo list, which is part of the hash: with that
+  one note switched off the old hash comes back.
+- A wish for food is granted by a farm or a well the player chose.
+- Invite does what Send traveler did until S3 brings the postcards.
+- Gather is not on the shelf until S4, as it would do nothing.
+
 ## Files to change
 
 | File | Steps |

@@ -59,7 +59,7 @@ impl Camp {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuildingKind {
     Hut,
     // M4b. Appended so older saves decode.
@@ -169,6 +169,23 @@ pub fn covers(world: &World, kind: BuildingKind, tile: u32, t: u32) -> bool {
     let (x, y, tx, ty) = (tile % w, tile / w, t % w, t / w);
     let (wide, tall) = size(kind);
     (x..x + wide).contains(&tx) && ty <= y && y - ty < tall
+}
+
+/// The fewest steps between two buildings: `gap` of their footprints, without
+/// listing the tiles, as a site is looked for among very many.
+fn apart(w: u32, a: (BuildingKind, u32), b: (BuildingKind, u32)) -> u32 {
+    let sides = |(kind, tile): (BuildingKind, u32)| {
+        let (wide, tall) = size(kind);
+        let (x, y) = (tile % w, tile / w);
+        let east = (x + wide - 1).min(w - 1);
+        ((x, east), (y.saturating_sub(tall - 1), y))
+    };
+    let ((ax, ay), (bx, by)) = (sides(a), sides(b));
+    let between = |a: (u32, u32), b: (u32, u32)| {
+        let after = |a: (u32, u32), b: (u32, u32)| b.0.saturating_sub(a.1);
+        after(a, b).max(after(b, a))
+    };
+    between(ax, bx).max(between(ay, by))
 }
 
 /// The fewest steps between any tile of one footprint and any of another.
@@ -423,9 +440,9 @@ pub(crate) fn spaced(
     cfg: &BuildingConfig,
 ) -> bool {
     let w = world.width();
-    let foot = footprint(world, kind, tile);
     let spacing = spacing(kind, cfg);
-    gap(w, &foot, &[camp.tile]) >= spacing
+    // The fire is one tile, like a well.
+    apart(w, (kind, tile), (BuildingKind::Well, camp.tile)) >= spacing
         && buildings.iter().all(|b| {
             // Keep other buildings off a farm's fields.
             let need = if b.kind == BuildingKind::Farm {
@@ -433,7 +450,7 @@ pub(crate) fn spaced(
             } else {
                 spacing
             };
-            gap(w, &foot, &footprint(world, b.kind, b.tile)) >= need
+            apart(w, (kind, tile), (b.kind, b.tile)) >= need
         })
 }
 
@@ -474,12 +491,12 @@ fn first_site(
     for r in spacing.max(1).max(start)..=site_reach(world, cfg) {
         let mut candidates = Vec::new();
         ring(w, world.height(), camp.tile, r, |t| {
-            if !fits(world, kind, t) {
-                return false;
-            }
-            let spaced = spaced(world, camp, buildings, kind, t, cfg);
-            let room = room_for_fields(world, camp, buildings, kind, t, cfg);
-            if spaced && room {
+            // The cheapest question first.
+            if buildable(world, t)
+                && spaced(world, camp, buildings, kind, t, cfg)
+                && fits(world, kind, t)
+                && room_for_fields(world, camp, buildings, kind, t, cfg)
+            {
                 candidates.push(t);
             }
             false
@@ -724,6 +741,18 @@ pub fn plan_step(
 mod tests {
     use super::*;
     use crate::world::tests::flat;
+
+    #[test]
+    fn buildings_are_as_far_apart_as_their_nearest_tiles() {
+        let world = flat(32, 32);
+        let kinds = [BuildingKind::Hut, BuildingKind::Well];
+        for (a, b) in kinds.into_iter().flat_map(|a| kinds.map(|b| (a, b))) {
+            for (p, q) in (0..1024).flat_map(|p| (0..1024).step_by(5).map(move |q| (p, q))) {
+                let tiles = gap(32, &footprint(&world, a, p), &footprint(&world, b, q));
+                assert_eq!(apart(32, (a, p), (b, q)), tiles, "{a:?} {p}, {b:?} {q}");
+            }
+        }
+    }
 
     #[test]
     fn ring_visits_perimeter_once() {

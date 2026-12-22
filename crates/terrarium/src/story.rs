@@ -358,17 +358,7 @@ pub fn request_text(kind: RequestKind) -> &'static str {
     }
 }
 
-/// Which power answers a request, and where.
-pub fn request_hint(kind: RequestKind) -> &'static str {
-    match kind {
-        RequestKind::Trees => "Plant forest near their home",
-        RequestKind::Food => "Drop cache or Bless harvest",
-        RequestKind::Land => "Terraform near their home",
-        RequestKind::Company => "Send traveler",
-    }
-}
-
-/// What a villager says today, in quotes, and any open wish with its hint.
+/// What a villager says today, in quotes, and any open wish.
 pub fn neighbor_lines(sim: &SimState, v: &Villager, cfg: &SimConfig) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(said) = terrarium_core::neighbors::chatter(sim, v.id, cfg) {
@@ -376,7 +366,6 @@ pub fn neighbor_lines(sim: &SimState, v: &Villager, cfg: &SimConfig) -> Vec<Stri
     }
     if let Some(r) = sim.neighbors.request_of(v.id) {
         lines.push(format!("Wishes for {}", request_text(r.kind)));
-        lines.push(format!("({})", request_hint(r.kind)));
     }
     lines
 }
@@ -1027,19 +1016,10 @@ mod tests {
     }
 
     #[test]
-    fn every_wish_has_words_and_a_hint() {
+    fn every_wish_has_words() {
         for k in REQUEST_KINDS {
             assert!(!request_text(k).is_empty(), "{k:?}");
-            assert!(!request_hint(k).is_empty(), "{k:?}");
         }
-        assert_eq!(
-            request_hint(RequestKind::Food),
-            "Drop cache or Bless harvest"
-        );
-        assert_eq!(
-            request_hint(RequestKind::Trees),
-            "Plant forest near their home"
-        );
     }
 
     #[test]
@@ -1055,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_shows_an_open_wish_and_how_to_grant_it() {
+    fn the_panel_shows_an_open_wish_without_telling_you_what_to_do() {
         let (cfg, sim) = wishing(RequestKind::Food);
         let r = sim.neighbors.requests()[0].clone();
         let v = sim.villager(r.villager).unwrap().clone();
@@ -1064,10 +1044,7 @@ mod tests {
             lines.contains(&format!("Wishes for {}", request_text(RequestKind::Food))),
             "{lines:?}"
         );
-        assert!(
-            lines.contains(&format!("({})", request_hint(RequestKind::Food))),
-            "{lines:?}"
-        );
+        assert!(lines.iter().all(|l| !l.starts_with('(')), "{lines:?}");
     }
 
     fn letter(body: LetterBody) -> Letter {

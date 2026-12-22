@@ -7,10 +7,41 @@ use terrarium_core::rng::SplitMix64;
 
 /// Seconds the view stays on one spot before drifting to the next.
 pub const DWELL_S: f64 = 40.0;
-/// Glide rate toward the spot, per second: slow enough to feel calm.
-pub const GLIDE_RATE: f32 = 0.25;
+/// How fast the view drifts, in tiles a second on average, and the least
+/// and most seconds it takes: calm, and never a crawl that will not end.
+const DRIFT_SPEED: f32 = 2.5;
+pub const LEAST_S: f64 = 3.0;
+pub const MOST_S: f64 = 16.0;
+
+/// One drift of the view between two points, soft at both ends.
+#[derive(Clone, Copy, Debug)]
+pub struct Drift {
+    from: Vec2,
+    to: Vec2,
+    start: f64,
+}
+
+impl Drift {
+    pub fn new(from: Vec2, to: Vec2, start: f64) -> Self {
+        Self { from, to, start }
+    }
+
+    pub fn seconds(&self) -> f64 {
+        f64::from(self.from.distance(self.to) / DRIFT_SPEED).clamp(LEAST_S, MOST_S)
+    }
+
+    /// Where the view is at time `now`.
+    pub fn at(&self, now: f64) -> Vec2 {
+        let k = ((now - self.start) / self.seconds()).clamp(0.0, 1.0) as f32;
+        if k >= 1.0 {
+            return self.to;
+        }
+        self.from + (self.to - self.from) * (k * k * (3.0 - 2.0 * k))
+    }
+}
 
 pub struct Diorama {
+    drift: Option<Drift>,
     target: Option<Vec2>,
     chosen_at: f64,
     last: Option<usize>,
@@ -20,6 +51,7 @@ pub struct Diorama {
 impl Diorama {
     pub fn new(seed: u64) -> Self {
         Self {
+            drift: None,
             target: None,
             chosen_at: 0.0,
             last: None,
@@ -27,9 +59,29 @@ impl Diorama {
         }
     }
 
+    /// The middle of the view at `now`, on its way from `here` to the spot
+    /// to look at. `reach` keeps a point where the view can go, inside the
+    /// world's edge.
+    pub fn view(
+        &mut self,
+        now: f64,
+        spots: &[Vec2],
+        here: Vec2,
+        reach: impl Fn(Vec2) -> Vec2,
+    ) -> Vec2 {
+        let before = self.chosen_at;
+        let Some(target) = self.target(now, spots) else {
+            return here;
+        };
+        if self.drift.is_none() || self.chosen_at != before {
+            self.drift = Some(Drift::new(here, reach(target), now));
+        }
+        self.drift.map_or(here, |d| d.at(now))
+    }
+
     /// The spot to look at now. The first spot (the camp) comes first;
     /// after `DWELL_S` a different spot is picked from `spots`.
-    pub fn target(&mut self, now: f64, spots: &[Vec2]) -> Option<Vec2> {
+    fn target(&mut self, now: f64, spots: &[Vec2]) -> Option<Vec2> {
         let due = self.target.is_none() || now - self.chosen_at >= DWELL_S;
         if due && !spots.is_empty() {
             let i = match self.last {
@@ -133,6 +185,54 @@ mod tests {
         for i in 0..5 {
             assert_eq!(d.target(i as f64 * DWELL_S, &s), Some(s[0]));
         }
+    }
+
+    #[test]
+    fn a_drift_starts_and_ends_softly_and_then_holds_still() {
+        let (from, to) = (vec2(10.0, 10.0), vec2(40.0, 26.0));
+        let d = Drift::new(from, to, 100.0);
+        assert_eq!(d.at(99.0), from);
+        assert_eq!(d.at(100.0), from);
+        let end = 100.0 + d.seconds();
+        assert_eq!(d.at(end), to, "it arrives");
+        assert_eq!(d.at(end + 500.0), to, "and stays");
+        let speed = |t: f64| (d.at(t + 0.05) - d.at(t)).length() / 0.05;
+        let middle = speed(100.0 + d.seconds() * 0.5);
+        assert!(speed(100.0) < middle * 0.1, "no jerk at the start");
+        assert!(speed(end - 0.05) < middle * 0.1, "or at the end");
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let gone = (d.at(100.0 + d.seconds() * f64::from(i) / 100.0) - from).length();
+            assert!(gone >= last, "always onward");
+            last = gone;
+        }
+    }
+
+    #[test]
+    fn a_drift_is_calm_and_leaves_time_to_look() {
+        for far in [0.0, 0.5, 5.0, 30.0, 120.0, 300.0] {
+            let d = Drift::new(Vec2::ZERO, vec2(far, 0.0), 0.0);
+            assert!((LEAST_S..=MOST_S).contains(&d.seconds()), "{far} tiles");
+        }
+        const { assert!(MOST_S <= DWELL_S * 0.5) }
+        let near = Drift::new(Vec2::ZERO, vec2(5.0, 0.0), 0.0);
+        let far = Drift::new(Vec2::ZERO, vec2(30.0, 0.0), 0.0);
+        assert!(near.seconds() < far.seconds());
+    }
+
+    #[test]
+    fn the_view_goes_from_where_it_is_to_each_spot() {
+        let s = spots();
+        let mut d = Diorama::new(1);
+        let here = vec2(7.0, 7.0);
+        // The world's edge keeps the view a little inside the spot.
+        let reach = |p: Vec2| p.max(vec2(2.0, 4.0));
+        assert_eq!(d.view(0.0, &s, here, reach), here, "from where it is");
+        assert_eq!(d.view(MOST_S, &s, here, reach), reach(s[0]));
+        let left = d.view(DWELL_S, &s, reach(s[0]), reach);
+        assert_eq!(left, reach(s[0]), "no jump when it sets off again");
+        assert_ne!(d.view(DWELL_S + MOST_S, &s, left, reach), reach(s[0]));
+        assert_eq!(Diorama::new(1).view(0.0, &[], here, reach), here);
     }
 
     #[test]

@@ -129,17 +129,17 @@ impl Sprite {
     /// Sprite whose grid's top-left is at world point `top_left`.
     fn at(top_left: Vec2, cam: &Camera, screen: Vec2) -> Self {
         Self {
-            origin: cam.world_to_screen(top_left, screen),
+            origin: cam.on_pixel(top_left, screen),
             unit: cam.scale / UNITS,
         }
     }
 
     /// A sprite shrunk to `k` of a tile, centered and standing on the same
-    /// ground line as a full-size one.
-    fn scaled(top_left: Vec2, k: f32, cam: &Camera, screen: Vec2) -> Self {
-        let inset = vec2((1.0 - k) * 0.5, 1.0 - k);
+    /// ground line as a full-size one. `foot` is the middle of that line on
+    /// the screen, so what a villager carries moves with them.
+    fn scaled(foot: Vec2, k: f32, cam: &Camera) -> Self {
         Self {
-            origin: cam.world_to_screen(top_left + inset, screen),
+            origin: foot - vec2(k * 0.5, k) * cam.scale,
             unit: cam.scale * k / UNITS,
         }
     }
@@ -391,7 +391,7 @@ pub fn draw(
                 match variants[i] {
                     Some((var, who, age, facing)) => {
                         let unit = cam.scale * k / ART_PER_TILE;
-                        let feet = cam.world_to_screen(p + vec2(0.0, FEET), screen);
+                        let feet = cam.on_pixel(p + vec2(0.0, FEET), screen);
                         let working = matches!(v.task.stage, Stage::Work);
                         let act = acts::act(v.task.action, working, v.is_moving(), v.sleeping);
                         let mut frame = acts::frame(act, who, v.id, age, t);
@@ -412,13 +412,14 @@ pub fn draw(
                             0.0,
                             Color { a: sh.alpha, ..ink },
                         );
-                        let sprite = Sprite::scaled(p - 0.5, k, cam, screen);
+                        let sprite =
+                            Sprite::scaled(feet + vec2(0.0, 0.5 - FEET) * cam.scale, k, cam);
                         let behind = facing.view() == crate::art::book::View::Back;
                         if behind {
                             // Seen from behind, the load is hidden by the body.
                             draw_carried(v, &sprite, facing.mirrored());
                         }
-                        folk.draw(var, frame, facing, feet, unit, v.sleeping);
+                        folk.draw(var, frame, facing, feet, (unit, cam.dpi), v.sleeping);
                         if !behind {
                             draw_carried(v, &sprite, facing.mirrored());
                         }
@@ -457,9 +458,7 @@ pub fn draw(
     let texel = cam.scale / TILE_PX as f32;
     for s in &stands {
         if let Some(((x, y), c)) = crate::render::clutter::leaf(s, season, t as f32) {
-            let p = cam
-                .world_to_screen(vec2(x, y) / TILE_PX as f32, screen)
-                .round();
+            let p = cam.on_pixel(vec2(x, y) / TILE_PX as f32, screen);
             draw_rectangle(
                 p.x,
                 p.y,
@@ -489,7 +488,7 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
 
     let g = (cam.scale * 1.5).max(6.0).round();
     for b in &sim.buildings {
-        let c = cam.world_to_screen(tile_center(b.tile, w), screen).round();
+        let c = cam.on_pixel(tile_center(b.tile, w), screen);
         let fade = if b.complete() { 1.0 } else { 0.5 };
         let with = |c: Color| Color::new(c.r, c.g, c.b, fade);
         match b.kind {

@@ -24,8 +24,10 @@ const FOLLOW_RATE: f32 = 6.0;
 pub struct Camera {
     /// World position (in tiles) at the screen center.
     pub center: Vec2,
-    /// Screen pixels per tile.
+    /// Screen units per tile.
     pub scale: f32,
+    /// Real pixels to a screen unit: 1.5 on a display scaled to 150%.
+    pub dpi: f32,
 }
 
 impl Camera {
@@ -33,7 +35,35 @@ impl Camera {
         Self {
             center,
             scale: scale.clamp(MIN_SCALE, MAX_SCALE),
+            dpi: 1.0,
         }
+    }
+
+    /// This view moved less than a pixel, so that the whole world lands on
+    /// the real pixels of a display with `dpi` of them to a screen unit. A
+    /// slow drift then moves everything at once, a pixel at a time.
+    pub fn snapped(&self, screen: Vec2, dpi: f32) -> Self {
+        let mut c = Self { dpi, ..*self };
+        c.center = (screen * 0.5 - c.pixel(c.origin(screen))) / c.scale;
+        c
+    }
+
+    /// Where the world's corner lands on the screen.
+    fn origin(&self, screen: Vec2) -> Vec2 {
+        screen * 0.5 - self.center * self.scale
+    }
+
+    /// The nearest real pixel edge.
+    pub fn pixel(&self, at: Vec2) -> Vec2 {
+        (at * self.dpi).round() / self.dpi
+    }
+
+    /// The real pixel world point `p` lands on. The point and the view are
+    /// rounded apart, so what stands still keeps its place among its
+    /// neighbors however the view moves.
+    pub fn on_pixel(&self, p: Vec2, screen: Vec2) -> Vec2 {
+        let (at, by) = (p * self.scale * self.dpi, self.origin(screen) * self.dpi);
+        (at.round() + by.round()) / self.dpi
     }
 
     pub fn world_to_screen(&self, p: Vec2, screen: Vec2) -> Vec2 {
@@ -335,6 +365,70 @@ mod tests {
         let p = vec2(37.5, 91.25);
         let back = c.screen_to_world(c.world_to_screen(p, SCREEN), SCREEN);
         assert!((back - p).length() < 1e-4);
+    }
+
+    /// Real screen pixels: whole numbers are pixel edges.
+    fn px(v: Vec2, dpi: f32) -> Vec2 {
+        v * dpi
+    }
+
+    fn whole(v: Vec2) -> bool {
+        (v - v.round()).abs().max_element() < 0.01
+    }
+
+    /// Views a slow drift passes through, at every display scaling.
+    fn drifting() -> impl Iterator<Item = (Camera, f32)> {
+        [1.0, 1.25, 1.5, 2.0].into_iter().flat_map(|dpi| {
+            [6.3, 20.0, 33.7].into_iter().flat_map(move |scale| {
+                (0..200).map(move |i| {
+                    let at = vec2(100.0, 90.0) + vec2(0.0137, 0.0071) * i as f32;
+                    (Camera::new(at, scale).snapped(SCREEN, dpi), dpi)
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn what_stands_still_never_shifts_against_its_neighbors() {
+        // Every quarter texel for a few tiles: ground, trees, and houses.
+        let spots: Vec<Vec2> = (0..256)
+            .map(|i| vec2(97.0 + i as f32 / 64.0, 88.0 + i as f32 / 48.0))
+            .collect();
+        let mut first: Option<(f32, f32, Vec<Vec2>)> = None;
+        for (cam, dpi) in drifting() {
+            let a = px(cam.on_pixel(spots[0], SCREEN), dpi);
+            let gaps: Vec<Vec2> = spots
+                .iter()
+                .map(|p| (px(cam.on_pixel(*p, SCREEN), dpi) - a).round())
+                .collect();
+            match &first {
+                Some((s, d, want)) if (*s, *d) == (cam.scale, dpi) => assert_eq!(&gaps, want),
+                _ => first = Some((cam.scale, dpi, gaps)),
+            }
+        }
+    }
+
+    #[test]
+    fn things_land_on_real_pixels_close_to_where_they_belong() {
+        for (cam, dpi) in drifting() {
+            for p in [vec2(97.03, 88.4), vec2(101.5, 91.0), vec2(104.77, 95.2)] {
+                let at = cam.on_pixel(p, SCREEN);
+                assert!(whole(px(at, dpi)), "{at} at {dpi}");
+                let off = px(at - cam.world_to_screen(p, SCREEN), dpi);
+                assert!(off.abs().max_element() <= 0.51, "{off} pixels away");
+            }
+            assert!(whole(px(cam.pixel(vec2(3.3, -7.9)), dpi)));
+        }
+    }
+
+    #[test]
+    fn a_snapped_view_moves_by_whole_pixels() {
+        for (cam, dpi) in drifting() {
+            assert!(whole(px(cam.world_to_screen(Vec2::ZERO, SCREEN), dpi)));
+        }
+        let c = Camera::new(vec2(41.237, 17.911), 20.0);
+        let moved = (c.snapped(SCREEN, 1.5).center - c.center) * c.scale * 1.5;
+        assert!(moved.abs().max_element() <= 0.51, "less than a pixel");
     }
 
     #[test]

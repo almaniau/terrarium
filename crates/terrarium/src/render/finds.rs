@@ -516,8 +516,8 @@ impl FindSprites {
             let Some(&(_, left, size)) = self.at.iter().find(|(l, _, _)| *l == m.look) else {
                 continue;
             };
-            let mid = cam.world_to_screen(center(m.tile, w), screen);
-            let a = (mid - size * texel * 0.5).round();
+            let half = cam.pixel(size * texel * 0.5);
+            let a = cam.on_pixel(center(m.tile, w), screen) - half;
             if a.x > screen.x || a.y > screen.y || a.x < -64.0 * texel || a.y < -64.0 * texel {
                 continue;
             }
@@ -550,7 +550,7 @@ pub fn draw_glints(marks: &[Mark], w: u32, cam: &Camera, screen: Vec2, t: f64, s
         } else {
             (cam.scale * 0.25).max(GLINT_PX * s)
         };
-        let p = (p + vec2(off, -off)).round();
+        let p = cam.pixel(p + vec2(off, -off));
         let shine = glint(m.tile, t);
         let r = (GLINT_PX * s * (0.6 + 0.4 * shine)).round();
         let dark = Color::from_rgba(O[0], O[1], O[2], (130.0 * shine) as u8);

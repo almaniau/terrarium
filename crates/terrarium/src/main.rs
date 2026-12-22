@@ -1248,15 +1248,23 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         .take(DIORAMA_VILLAGERS)
                         .map(|v| entities::villager_pos(v, w, alpha)),
                 );
-                if let Some(target) = diorama.target(get_time(), &spots) {
-                    desk_camera.glide(target, get_frame_time(), diorama::GLIDE_RATE);
-                    desk_camera.clamp_to(world_size, screen);
-                }
+                desk_camera.clamp_to(world_size, screen);
+                let reach = |center: Vec2| {
+                    let mut c = Camera {
+                        center,
+                        ..desk_camera
+                    };
+                    c.clamp_to(world_size, screen);
+                    c.center
+                };
+                desk_camera.center = diorama.view(get_time(), &spots, desk_camera.center, reach);
             }
             // The screen can change size (going to play, a new monitor).
             camera.clamp_to(world_size, screen);
             desk_camera.clamp_to(world_size, screen);
             let view = if playing { camera } else { desk_camera };
+            // Everything drawn shares the display's own pixels.
+            let view = view.snapped(screen, screen_dpi_scale());
             let cal = sim.calendar(&cfg);
             // Beyond the world lies the same open sea as in it.
             let deep = sea(cal.season);
@@ -1428,7 +1436,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 && let Some(tile) =
                     targeting::tile_at(camera.screen_to_world(mouse, screen), ww, wh)
             {
-                targeting::draw_brush(&sim, &cfg, &targeting, &camera, screen, tile, shift);
+                targeting::draw_brush(&sim, &cfg, &targeting, &view, screen, tile, shift);
             }
 
             let (modal, modal_lines, progress) = modal_view(

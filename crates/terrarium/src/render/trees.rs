@@ -88,12 +88,12 @@ impl TreeSprites {
             (s.foot.0 - foot.0) as f32 / tile,
             (s.foot.1 - foot.1) as f32 / tile,
         );
-        let a = cam.world_to_screen(top_left, screen).round();
+        let a = cam.on_pixel(top_left, screen);
         let texel = cam.scale / tile;
         for (row, dx) in [(0.0, 0.0), (self.row, lean(s, t) as f32 * texel)] {
             draw_texture_ex(
                 atlas,
-                (a.x + dx).round(),
+                a.x + cam.pixel(vec2(dx, 0.0)).x,
                 a.y,
                 WHITE,
                 DrawTextureParams {

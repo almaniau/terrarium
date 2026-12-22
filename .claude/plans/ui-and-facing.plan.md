@@ -38,8 +38,9 @@ kept the current font; this one replaces it.
 
 - **4 ways.** The side view is drawn once, facing right, and mirrored for left, the same
   as the critters. The light-from-top-left rule bends for mirrored side views.
-- **Which way they face.** Walking: the way they move. A walk that goes diagonally
-  keeps its current facing until the other direction clearly wins, so nobody flickers.
+- **Which way they face.** Walking: the way they move. Villagers walk only in the 4 ways
+  they are drawn (changed 2026-12-21, after the first try kept diagonal walks and turned
+  early at corners), in long straight runs, and turn at the corner.
   Working: toward the job. Talking: toward each other. Idle: front. Asleep: as today.
 - **Nothing saved.** Facing is worked out each frame. The bench hash and the save (v12)
   stay the same.

@@ -661,6 +661,18 @@ fn deposit(v: &mut Villager, camp: &mut Camp, tally: &mut DayTally) {
     }
 }
 
+/// The tile to go by from `a` to `b` when they touch only at a corner: an
+/// open one of the two beside both. None for a straight step.
+fn corner(world: &World, a: u32, b: u32) -> Option<u32> {
+    let w = world.width();
+    if a % w == b % w || a / w == b / w {
+        return None;
+    }
+    let sides = [a / w * w + b % w, b / w * w + a % w];
+    let open = sides.into_iter().find(|&c| passable(world, c));
+    Some(open.unwrap_or(sides[0]))
+}
+
 /// Per-tick movement plus the current task's stage logic.
 pub fn act(v: &mut Villager, ctx: &mut Ctx) {
     let cfg = ctx.cfg;
@@ -668,6 +680,15 @@ pub fn act(v: &mut Villager, ctx: &mut Ctx) {
     if v.next.is_none()
         && let Some(n) = v.path.pop()
     {
+        // A diagonal step, from a save made before villagers walked in 4
+        // directions: go by its corner first.
+        let n = match corner(ctx.world, v.tile, n) {
+            Some(c) => {
+                v.path.push(n);
+                c
+            }
+            None => n,
+        };
         if passable(ctx.world, n) {
             v.next = Some(n);
         } else {

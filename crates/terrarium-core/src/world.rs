@@ -715,9 +715,8 @@ impl World {
     }
 
     /// The land itself allows a step from `a` to its neighbor `b`: no
-    /// water, no river without a bridge, no ledge without a ramp, and
-    /// diagonal steps only across level ground. Things standing on tiles
-    /// are not counted.
+    /// water, no river without a bridge, no ledge without a ramp, and never
+    /// a diagonal. Things standing on tiles are not counted.
     pub fn step_ok(&self, a: usize, b: usize) -> bool {
         let open = |i: usize| {
             let t = self.terrain[i];
@@ -728,12 +727,7 @@ impl World {
         }
         let ((ax, ay), (bx, by)) = (self.xy(a), self.xy(b));
         let (la, lb) = (self.level_at(a), self.level_at(b));
-        if ax != bx && ay != by {
-            let (s1, s2) = (self.idx(bx, ay), self.idx(ax, by));
-            la == lb && [s1, s2].iter().all(|&s| open(s) && self.level_at(s) == la)
-        } else {
-            la == lb || self.ramp_between(a, b)
-        }
+        (ax == bx || ay == by) && (la == lb || self.ramp_between(a, b))
     }
 
     /// Rebuild levels, ramps, bridges, and the cuts through the woods if the

@@ -42,17 +42,18 @@ impl Facing {
 pub enum Want {
     /// Nothing new: keep facing as before.
     Keep,
+    /// The way they walk, by this offset: shown at once, so they turn at
+    /// the corner.
+    Walk(i32, i32),
     Face(Facing),
     /// Toward this offset, in fixed-point tiles (east and south positive).
     Toward(i32, i32),
 }
 
-/// Tiles of the path ahead that set the walking direction, so a staircase
-/// of straight steps reads as one diagonal.
-const AHEAD: usize = 4;
 /// To turn from one axis to the other, the new axis must lead by this much.
 const LEAD: i32 = 2;
-/// Seconds a new facing must be wanted before it is drawn.
+/// Seconds a new facing must be wanted before it is drawn, unless they walk:
+/// a moment between two walks does not turn them to the viewer.
 const HOLD: f64 = 0.2;
 
 fn fp_of(tile: u32, w: u32) -> (i32, i32) {
@@ -60,24 +61,24 @@ fn fp_of(tile: u32, w: u32) -> (i32, i32) {
     ((tile % w) as i32 * s, (tile / w) as i32 * s)
 }
 
-/// What `v` would face: along the path ahead when walking, toward the job
-/// when working, toward their partner (`(id, fixed-point position)`) when
-/// talking, and at the viewer when idle or asleep.
+/// What `v` would face: the way they are drawn moving when walking, toward
+/// the job when working, toward their partner (`(id, fixed-point position)`)
+/// when talking, and at the viewer when idle or asleep.
 pub fn want(v: &Villager, w: u32, partner: Option<(u32, (i32, i32))>) -> Want {
     if v.sleeping {
         return Want::Face(Facing::Front);
     }
     let here = v.fp(w);
     let toward = |at: (i32, i32)| Want::Toward(at.0 - here.0, at.1 - here.1);
-    if v.is_moving() {
-        // The next tile first, then the path from its end.
-        let ahead = v
-            .next
-            .into_iter()
-            .chain(v.path.iter().rev().copied())
-            .take(AHEAD)
-            .last();
-        return ahead.map_or(Want::Keep, |t| toward(fp_of(t, w)));
+    // They are drawn on the way from where the last tick found them, so the
+    // step under their feet counts, not the one the sim takes next.
+    let moved = (here.0 - v.prev_fp.0, here.1 - v.prev_fp.1);
+    if moved != (0, 0) {
+        return Want::Walk(moved.0, moved.1);
+    }
+    if let Some(n) = v.next.or(v.path.last().copied()) {
+        let to = fp_of(n, w);
+        return Want::Walk(to.0 - here.0, to.1 - here.1);
     }
     match v.task.stage {
         Stage::Idle => Want::Face(Facing::Front),
@@ -144,7 +145,9 @@ impl Facings {
         let Some(h) = self.held.get_mut(&id) else {
             let f = match want {
                 Want::Face(f) => f,
-                Want::Toward(dx, dy) => resolve(dx, dy, None).unwrap_or_default(),
+                Want::Walk(dx, dy) | Want::Toward(dx, dy) => {
+                    resolve(dx, dy, None).unwrap_or_default()
+                }
                 Want::Keep => Facing::Front,
             };
             self.held.insert(
@@ -159,7 +162,9 @@ impl Facings {
         };
         let wanted = match want {
             Want::Face(f) => f,
-            Want::Toward(dx, dy) => resolve(dx, dy, Some(h.now)).unwrap_or(h.now),
+            Want::Walk(dx, dy) | Want::Toward(dx, dy) => {
+                resolve(dx, dy, Some(h.now)).unwrap_or(h.now)
+            }
             Want::Keep => h.now,
         };
         if wanted == h.now {
@@ -170,7 +175,7 @@ impl Facings {
             h.next = wanted;
             h.since = t;
         }
-        if t - h.since >= HOLD {
+        if matches!(want, Want::Walk(..)) || t - h.since >= HOLD {
             h.now = wanted;
         }
         h.now
@@ -213,6 +218,7 @@ mod tests {
         v.task.stage = Stage::Walk(Leg::Target);
         v.task.target = None;
         v.task.partner = None;
+        v.prev_fp = v.fp(w);
         (v, w)
     }
 
@@ -236,25 +242,25 @@ mod tests {
         let mut seen = Vec::new();
         let mut frame = 0usize;
         while v.next.is_some() || !v.path.is_empty() {
+            // One sim tick, then the frames drawn on the way from where they
+            // were to where they are.
+            v.prev_fp = v.fp(w);
             if v.next.is_none() {
                 v.next = v.path.pop();
-            }
-            for _ in 0..PER_TICK {
-                let t = frame as f64 / FPS;
-                seen.push(f.face(v.id, want(v, w, None), t));
-                frame += 1;
             }
             v.progress += STEP / 4;
             if v.progress >= STEP {
                 v.tile = v.next.take().unwrap();
                 v.progress = 0;
             }
+            for _ in 0..PER_TICK {
+                let t = frame as f64 / FPS;
+                seen.push(f.face(v.id, want(v, w, None), t));
+                frame += 1;
+            }
         }
+        v.prev_fp = v.fp(w);
         seen
-    }
-
-    fn changes(seen: &[Facing]) -> usize {
-        seen.windows(2).filter(|p| p[0] != p[1]).count()
     }
 
     #[test]
@@ -274,44 +280,33 @@ mod tests {
     }
 
     #[test]
-    fn a_diagonal_walk_never_flickers() {
-        let diagonal = [(1, 1); 25];
-        let stairs: Vec<(i32, i32)> = (0..25).flat_map(|_| [(1, 0), (0, 1)]).collect();
-        let other_way: Vec<(i32, i32)> = (0..25).flat_map(|_| [(0, -1), (-1, 0)]).collect();
-        for dirs in [&diagonal[..], &stairs[..], &other_way[..]] {
-            let (mut v, w) = one();
-            let mut f = Facings::default();
-            let seen = walk(&mut v, w, dirs, &mut f);
-            assert!(seen.len() >= 600, "{} frames", seen.len());
-            let body = &seen[..600];
-            assert!(
-                changes(body) <= 1,
-                "{} turns over 600 frames of {:?}...",
-                changes(body),
-                &dirs[..4]
-            );
-        }
+    fn they_turn_at_the_corner_not_before_and_not_after() {
+        // Around a house: along its wall, up its side, and on.
+        let legs = [((1, 0), 8), ((0, -1), 3), ((1, 0), 5), ((0, 1), 2)];
+        let faces = [Facing::Right, Facing::Back, Facing::Right, Facing::Front];
+        let dirs: Vec<(i32, i32)> = legs.iter().flat_map(|&(d, n)| vec![d; n]).collect();
+        let (mut v, w) = one();
+        let seen = walk(&mut v, w, &dirs, &mut Facings::default());
+        let expect: Vec<Facing> = legs
+            .iter()
+            .zip(faces)
+            .flat_map(|(&(_, n), f)| vec![f; n * 4 * PER_TICK])
+            .collect();
+        let wrong = seen.iter().zip(&expect).position(|(a, b)| a != b);
+        assert_eq!(wrong, None, "the first frame that faces another way");
+        assert_eq!(seen.len(), expect.len());
     }
 
     #[test]
-    fn a_real_turn_is_taken_soon() {
+    fn a_moment_between_two_walks_does_not_turn_them_to_the_viewer() {
         let (mut v, w) = one();
         let mut f = Facings::default();
-        let mut dirs = vec![(1, 0); 8];
-        dirs.extend([(0, 1); 8]);
-        let seen = walk(&mut v, w, &dirs, &mut f);
-        let first = seen
-            .iter()
-            .position(|&x| x == Facing::Front)
-            .expect("turned");
-        // The corner tile starts 8 tiles in; the turn may come up to a tile
-        // early or a little late, never a whole second late.
-        let corner = 8 * 4 * PER_TICK;
-        assert!(
-            first + 4 * PER_TICK >= corner && first <= corner + 60,
-            "turned at frame {first}, corner at {corner}"
-        );
-        assert_eq!(changes(&seen), 1, "one turn, no wobble");
+        walk(&mut v, w, &[(1, 0); 4], &mut f);
+        v.task.stage = Stage::Idle;
+        for i in 0..PER_TICK {
+            let at = 100.0 + i as f64 / FPS;
+            assert_eq!(f.face(v.id, want(&v, w, None), at), Facing::Right);
+        }
     }
 
     #[test]
@@ -342,6 +337,7 @@ mod tests {
         let mut b = a.clone();
         b.id = a.id + 1;
         b.tile = step_to(a.tile, (2, 0), w);
+        b.prev_fp = b.fp(w);
         for v in [&mut a, &mut b] {
             v.task.action = Action::Socialize;
             v.task.stage = Stage::Work;
@@ -358,6 +354,7 @@ mod tests {
         assert_eq!((fa, fb), (Facing::Right, Facing::Left));
         // On one spot they still turn to each other.
         b.tile = a.tile;
+        b.prev_fp = b.fp(w);
         let mut f = Facings::default();
         for i in 0..60 {
             let t = i as f64 / FPS;

@@ -240,9 +240,14 @@ impl StructureSprites {
     }
 }
 
+/// How far a garden's fence stands in front of its tiles, in texels: taller
+/// than a tile, it would cover the front of the house.
+pub const FENCE: i32 = 4;
+
 /// Where a garden on the two tiles from `west` eastward meets the ground.
 pub fn garden_foot(west: u32, w: u32) -> Vec2 {
-    vec2((west % w) as f32 + 1.0, (west / w) as f32 + 1.0)
+    let front = FENCE as f32 / TILE_PX as f32;
+    vec2((west % w) as f32 + 1.0, (west / w) as f32 + 1.0 + front)
 }
 
 /// Where smoke stands (its foot, in tiles) over a home whose foot is at `at`

@@ -304,6 +304,16 @@ impl Yard {
         }
     }
 
+    /// Where `what` is on the screen.
+    pub fn spot(&self, what: Button) -> Option<Rect> {
+        let i = self.items.iter().find(|i| i.button == what)?;
+        Some(self.f.sub(i.area))
+    }
+
+    pub fn bed(&self, i: usize) -> Rect {
+        self.f.sub(self.beds[i].0)
+    }
+
     fn item(&self, p: Vec2) -> Option<&Item> {
         self.items.iter().find(|i| self.f.sub(i.area).contains(p))
     }
@@ -441,7 +451,7 @@ fn token(i: Icon, on: bool, k: &Skin) -> Canvas {
 }
 
 /// A pot of paint.
-fn pot(col: Rgb) -> Canvas {
+pub fn pot(col: Rgb) -> Canvas {
     let mut c = Canvas::new(12, 12);
     c.rect(1, 1, 10, 10, O);
     c.rect(2, 4, 8, 6, hex(0xc4cdd8));
@@ -493,18 +503,9 @@ mod tests {
     }
 
     impl Yard {
-        fn spot(&self, what: Button) -> Option<Rect> {
-            let i = self.items.iter().find(|i| i.button == what)?;
-            Some(self.f.sub(i.area))
-        }
-
         fn price(&self, what: Button) -> Option<(u32, bool)> {
             let i = self.items.iter().find(|i| i.button == what)?;
             Some((i.price?, i.can))
-        }
-
-        fn bed(&self, i: usize) -> Rect {
-            self.f.sub(self.beds[i].0)
         }
 
         fn sleeper(&self, p: Vec2) -> Option<&str> {

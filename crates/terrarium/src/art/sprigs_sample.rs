@@ -6,6 +6,7 @@ use std::path::Path;
 
 use macroquad::prelude::vec2;
 use terrarium_core::camp::BuildingKind;
+use terrarium_core::homes::Upgrade;
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
@@ -15,14 +16,16 @@ use super::buildings;
 use super::canvas::{Canvas, Rgb, hex};
 use super::decor::{self, Dress, Item};
 use super::gather::{self, Wares};
-use super::homes::{self, DOORS, Home, ROOFS, Warmth};
+use super::homes::{self, DOORS, Home, HomeArt, ROOFS, Warmth};
 use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
 use super::props;
 use super::ui_kit::{self as ui, Icon, Press, Skin};
 use crate::hud::AT;
+use crate::render::structures::FENCE;
 use crate::shelf::{self, Shelf, Spot};
 use crate::shop::{self, Tab};
+use crate::tend::{self, Button, Tend, Yard, home_look, pot};
 use crate::ui::{Layout, Mouse, Parts};
 
 const SEED: u64 = 11;
@@ -96,7 +99,15 @@ impl Stage {
     }
 
     fn home(&mut self, h: Home, at: (i32, i32)) {
-        let a = homes::bake(h, self.season);
+        self.house(h, homes::bake(h, self.season), at);
+    }
+
+    /// A home as the game draws it.
+    fn dwelling(&mut self, h: Home, at: (i32, i32)) {
+        self.house(h, homes::look(h, self.season), at);
+    }
+
+    fn house(&mut self, h: Home, a: HomeArt, at: (i32, i32)) {
         for (x, y, r) in a.lights {
             let bright = if h.warmth == Warmth::Hearth { r + 6 } else { r };
             if h.warmth != Warmth::Cold {
@@ -614,17 +625,6 @@ fn spot(s: &mut Stage, (x, y): (i32, i32), (w, h): (i32, i32)) {
     }
 }
 
-/// A pot of paint.
-fn pot(col: Rgb) -> Canvas {
-    let mut c = Canvas::new(12, 12);
-    c.rect(1, 1, 10, 10, O);
-    c.rect(2, 4, 8, 6, hex(0xc4cdd8));
-    c.rect(8, 4, 2, 6, hex(0x8e9aac));
-    c.rect(2, 2, 8, 3, col);
-    c.rect(4, 5, 2, 3, col);
-    c
-}
-
 /// A postcard from somebody who would like to move in: where they are now,
 /// what they love beside them, and the fare as the stamp.
 fn postcard(who: (&str, u32), called: &str, loves: [Icon; 2], sea: bool, k: &Skin) -> Canvas {
@@ -707,7 +707,11 @@ fn town(set: impl FnOnce(&mut Stage)) -> Canvas {
         "....................",
         "....................",
     ];
-    let mut s = Stage::new(&ROWS, Season::Summer);
+    town_on(&ROWS, set)
+}
+
+fn town_on(rows: &[&str], set: impl FnOnce(&mut Stage)) -> Canvas {
+    let mut s = Stage::new(rows, Season::Summer);
     s.decor(Item::Oak, 0, (24, 60));
     s.decor(Item::Birch, 0, (262, 58));
     set(&mut s);
@@ -965,8 +969,158 @@ fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &SimState, &SimConfig
     c
 }
 
+/// A town with a finished home there is room for a garden by, and its id.
+fn homestead() -> (SimConfig, SimState, u32) {
+    let cfg = SimConfig::embedded().expect("the data is good");
+    let cfg = cfg.with_fast_clock();
+    let mut sim = SimState::new(42, &cfg).expect("a town");
+    for _ in 0..100_000 {
+        sim.step(&cfg);
+        let ids: Vec<u32> = sim.buildings.iter().map(|b| b.id).collect();
+        let fits = |id: &u32| sim.garden_site(*id, &cfg).is_some();
+        if let Some(id) = ids.into_iter().find(fits) {
+            for _ in 0..3_000 {
+                sim.step(&cfg);
+            }
+            return (cfg, sim, id);
+        }
+    }
+    unreachable!("towns build homes");
+}
+
+/// A home that was clicked, as the game shows it: what it `has` already,
+/// and the mouse on `on`, or on its first bed.
+fn tended(has: &[Upgrade], paint: bool, on: Option<Button>) -> Canvas {
+    const ROWS: [&str; 12] = [
+        "....................",
+        "..,,................",
+        "..,,,...........,,..",
+        ".................,..",
+        "....................",
+        "....................",
+        "...===============..",
+        ".,..=...........=...",
+        ".,,.=............=..",
+        "....=...........,,,.",
+        "....................",
+        "....................",
+    ];
+    let (cfg, mut sim, id) = homestead();
+    sim.overseer.grant(5_000, &cfg.economy);
+    for &what in has {
+        sim.improve(id, what, &cfg).expect("there is room");
+    }
+    let mut t = Tend::default();
+    if paint {
+        t.press(id, Button::Brush, &mut sim, &cfg);
+    }
+    let foot = (152, 72);
+    let s = SCALE as f32;
+    let screen = vec2(1280.0, 720.0);
+    let facts = t.facts(id, &mut sim, &cfg).expect("it is a home");
+    let at = vec2(foot.0 as f32, foot.1 as f32) * ZOOM as f32;
+    let yard = Yard::new(&facts, t.painting(), (at, ZOOM as f32), screen, s);
+    let mouse_at = on
+        .and_then(|b| yard.spot(b))
+        .unwrap_or_else(|| yard.bed(0))
+        .center();
+    let shown = on.and_then(|b| facts.preview(b));
+    let w = sim.world.width();
+    let tile = sim.buildings.iter().find(|b| b.id == id).map(|b| b.tile);
+    let tile = tile.expect("it is a home");
+    let mut c = town_on(&ROWS, |s| {
+        s.dwelling(home(1, 2), (268, 72));
+        let now = home_look(&sim, id);
+        match shown {
+            Some(p) if (p.home.big, p.home.warmth) != (now.big, now.warmth) => {
+                let a = homes::look(p.home, Season::Summer);
+                ghost(s, &a.canvas, a.foot, foot, 0.8);
+            }
+            _ => s.dwelling(shown.map_or(now, |p| p.home), foot),
+        }
+        let dug = sim.garden_tiles(id).first().map(|&t| (t, 1.0));
+        let new = shown.and_then(|p| p.garden).map(|t| (t, 0.8));
+        for (west, solid) in dug.into_iter().chain(new) {
+            let by = |t: u32| ((t % w) as i32, (t / w) as i32);
+            let ((gx, gy), (hx, hy)) = (by(west), by(tile));
+            let front = foot.1 + FENCE;
+            let at = (foot.0 + (gx - hx) * TILE, front + (gy - hy) * TILE);
+            let a = homes::garden(Season::Summer);
+            ghost(s, &a, (a.w / 2, a.h - 1), at, solid);
+        }
+        s.folk = vec![passer((40, 106)), folk((228, 104), "gentle", 3)];
+    });
+    let k = ui::skin(false);
+    over(&mut c, 0, 0, 640, 360, |u| {
+        bars(u, &k);
+        let on = Mouse {
+            at: mouse_at,
+            down: false,
+        };
+        let (a, f) = tend::picture(&yard, &facts, on);
+        let at = (f.at / s).round();
+        u.draw(&a, at.x as i32 - AT, at.y as i32 - AT);
+        mouse(u, (mouse_at.x / s) as i32 + 2, (mouse_at.y / s) as i32 + 2);
+    });
+    c
+}
+
+/// A full town: no two houses alike.
+fn street(season: Season, light: Light) -> Canvas {
+    const ROWS: [&str; 13] = [
+        "........................",
+        "........................",
+        "........................",
+        "........................",
+        "========================",
+        "...........==...........",
+        "...........==...........",
+        "...........==...........",
+        "...........==...........",
+        "...........==...........",
+        "========================",
+        "........................",
+        "........................",
+    ];
+    let mut s = Stage::new(&ROWS, season);
+    let warm = |h: Home| Home {
+        warmth: Warmth::Hearth,
+        ..h
+    };
+    let big = |h: Home| Home { big: true, ..h };
+    s.dwelling(home(0, 0), (30, 62));
+    s.dwelling(big(home(1, 1)), (94, 62));
+    s.dwelling(warm(home(4, 3)), (226, 62));
+    s.dwelling(big(warm(home(3, 4))), (318, 62));
+    s.dwelling(big(home(2, 2)), (64, 158));
+    s.dwelling(home(4, 1), (144, 158));
+    s.dwelling(warm(home(1, 0)), (232, 158));
+    s.dwelling(home(0, 3), (330, 158));
+    for x in [146, 270] {
+        s.mid(homes::garden(season), (x, 80 - 16));
+    }
+    s.mid(homes::garden(season), (282, 160));
+    let who = ["cheery", "gentle", "sporty", "dreamy"];
+    for i in 0..24 {
+        let row = [80, 84, 108, 132, 176, 182][i as usize % 6];
+        let x = if (100..140).contains(&row) {
+            178 + i % 7 * 5
+        } else {
+            18 + i * 97 % 350
+        };
+        s.folk.push(Folk {
+            view: if i % 3 == 0 { View::Front } else { View::Side },
+            leg: i as usize % 2,
+            ..folk((x, row), who[i as usize % 4], i as u32)
+        });
+    }
+    s.render(light).crop(0, 0, 1536, 832)
+}
+
 fn reals() -> Vec<(String, Canvas)> {
     let well = Spot::Kind(BuildingKind::Well);
+    let (bigger, garden) = (Upgrade::Bigger, Upgrade::Garden);
+    let does = |what| Some(Button::Do(what));
     let front = |_: &mut Shelf, _: &SimState, _: &SimConfig| {};
     let stock = |h: &mut Shelf, sim: &SimState, cfg: &SimConfig| {
         h.press(Spot::Build, sim, cfg);
@@ -981,6 +1135,25 @@ fn reals() -> Vec<(String, Canvas)> {
         ("real-3-stock".into(), real(Play::Shelf, (290, 312), stock)),
         ("real-4-well".into(), real(Play::Build, (402, 214), held)),
         ("real-5-land".into(), real(Play::Gather, (300, 270), front)),
+        ("real-6-bigger".into(), tended(&[], false, does(bigger))),
+        (
+            "real-7-garden".into(),
+            tended(&[bigger], false, does(garden)),
+        ),
+        (
+            "real-8-hearth".into(),
+            tended(&[bigger, garden], false, does(Upgrade::Hearth)),
+        ),
+        (
+            "real-9-paint".into(),
+            tended(&[garden], true, does(Upgrade::Roof(3))),
+        ),
+        (
+            "real-10-beds".into(),
+            tended(&[garden, Upgrade::Roof(3), Upgrade::Door(2)], false, None),
+        ),
+        ("real-11-town".into(), street(Season::Summer, Light::Day)),
+        ("real-12-night".into(), street(Season::Winter, Light::Night)),
     ]
 }
 
@@ -1018,7 +1191,7 @@ mod tests {
     #[test]
     fn every_picture_draws() {
         let all = pictures();
-        assert_eq!(all.len(), 19);
+        assert_eq!(all.len(), 26);
         for (name, c) in all {
             assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

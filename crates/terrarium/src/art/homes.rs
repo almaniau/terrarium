@@ -95,7 +95,7 @@ pub fn look(h: Home, season: Season) -> HomeArt {
         canvas: c,
         foot: hut.foot,
         chimney: buildings::HUT_CHIMNEY,
-        lights: Vec::new(),
+        lights: vec![(8, 32, 16), (25, 32, 16)],
     }
 }
 

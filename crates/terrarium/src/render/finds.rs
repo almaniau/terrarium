@@ -173,7 +173,8 @@ pub fn act(sim: &mut SimState, cfg: &SimConfig, target: Target) -> Option<String
 pub fn hole_lines(cfg: &SimConfig) -> Vec<String> {
     let (p, name) = (cfg.finds.planting, &cfg.economy.name);
     vec![
-        "An empty hole, just right for planting".into(),
+        "An empty hole".into(),
+        "Just right for planting.".into(),
         format!("Plant {} {name} here?", p.cost),
         format!("In {} days they give back {}.", p.days, p.gives),
         "They wait for you, however long you take.".into(),

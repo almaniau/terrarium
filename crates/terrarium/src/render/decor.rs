@@ -167,8 +167,6 @@ enum Key {
     Placed(Item, u8, u8, u8, u8),
     /// What the clock tower shows.
     Face((u8, u8)),
-    /// As its card in the shop shows it.
-    Card(Item),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -209,8 +207,8 @@ impl Default for DecorSprites {
 }
 
 impl DecorSprites {
-    /// Put every picture `pieces` and the `cards` need on the sheet.
-    pub fn prepare(&mut self, season: Season, pieces: &[Piece], cards: &[Item]) {
+    /// Put every picture `pieces` need on the sheet.
+    pub fn prepare(&mut self, season: Season, pieces: &[Piece]) {
         if self.season != Some(season) {
             self.sheet = Sheet::new(SHEET_SIZE, SHEET_SIZE);
             self.extra.clear();
@@ -252,14 +250,6 @@ impl DecorSprites {
                     lights: a.lights,
                 };
                 self.extra.insert(p.key(), extra);
-            }
-        }
-        for &item in cards {
-            let key = Key::Card(item);
-            if self.sheet.get(&key).is_none() {
-                let c = decor::card(item, season);
-                self.sheet
-                    .insert_with(key, c.w, c.h, |s, x, y| s.draw(&c, x, y));
             }
         }
     }
@@ -330,14 +320,6 @@ impl DecorSprites {
         let ink = |c: f32| 0.7 + 0.3 * c;
         let tint = Color::new(ink(tint.r), ink(tint.g), ink(tint.b), 0.8);
         self.draw(p, tint, cam, screen);
-    }
-
-    /// The item's picture on its card, its top-left corner at `at`.
-    pub fn draw_card(&self, item: Item, at: Vec2, unit: f32, tint: Color) {
-        if let Some(slot) = self.sheet.get(&Key::Card(item)) {
-            let size = vec2(slot.w as f32, slot.h as f32) * unit;
-            self.blit(slot, Rect::new(at.x, at.y, size.x, size.y), tint);
-        }
     }
 
     /// The lights `p` gives off: where, in tiles, and how far they reach.
@@ -472,7 +454,7 @@ mod tests {
         let mut d = DecorSprites::default();
         let [path, lamp] = [1, 8].map(|id| {
             let p = Piece::new(0, Item::of(id).unwrap(), 4050, 0, 100);
-            d.prepare(Season::Summer, &[p], &[]);
+            d.prepare(Season::Summer, &[p]);
             p.foot.y - d.top(&p).y
         });
         assert!((0.9..=1.0).contains(&path), "{path}");
@@ -489,7 +471,7 @@ mod tests {
                     stage,
                     ..Piece::new(1, item, 4050, 0, 100)
                 };
-                d.prepare(Season::Summer, &[p], &[]);
+                d.prepare(Season::Summer, &[p]);
                 d.top(&p)
             });
             let tops: Vec<Vec2> = tops.collect();
@@ -641,10 +623,9 @@ mod tests {
             });
         }
         assert!(all.len() > 270, "{}", all.len());
-        let cards: Vec<Item> = all.iter().map(|p| p.item).collect();
         for season in crate::art::kit::SEASONS {
             let mut d = DecorSprites::default();
-            d.prepare(season, &all, &cards);
+            d.prepare(season, &all);
             let there = |p: &Piece| d.sheet.get(&p.key());
             assert!(all.iter().all(|p| there(p).is_some()), "{season:?}");
             let face = |p: &Piece| d.sheet.get(&Key::Face(p.time)).is_some();
@@ -658,7 +639,6 @@ mod tests {
                     assert!(there(&p).is_some(), "{item:?} {beat} {season:?}");
                 }
             }
-            assert!(cards.iter().all(|&i| d.sheet.get(&Key::Card(i)).is_some()));
         }
     }
 
@@ -757,7 +737,7 @@ mod tests {
     fn lamps_shine_and_benches_do_not() {
         let mut d = DecorSprites::default();
         let at = |item| Piece::new(1, item, 5, 0, 100);
-        d.prepare(Season::Summer, &[at(Item::Lamp), at(Item::Bench)], &[]);
+        d.prepare(Season::Summer, &[at(Item::Lamp), at(Item::Bench)]);
         assert!(d.lights(&at(Item::Bench)).is_empty());
         let (p, reach) = d.lights(&at(Item::Lamp))[0];
         assert!(p.y < 0.5 && p.y > -2.5 && reach > 1.0, "{p:?} {reach}");

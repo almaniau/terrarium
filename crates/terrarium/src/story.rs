@@ -72,15 +72,10 @@ fn weekday(d: &Date) -> &'static str {
     NAMES[time::days_from_civil(d.year, d.month, d.day).rem_euclid(7) as usize]
 }
 
-/// "Thu, Dec 10, 2026  3:45 PM  Winter" for the top bar.
-pub fn top_date_text(c: &Calendar) -> String {
-    format!(
-        "{}, {}  {}  {}",
-        weekday(&c.date),
-        date_text(&c.date),
-        time_label(c.minute_of_day),
-        c.season.name()
-    )
+/// "Thu, Dec 10, 2026, Winter", for pointing at the clock.
+pub fn day_text(c: &Calendar) -> String {
+    let (day, date) = (weekday(&c.date), date_text(&c.date));
+    format!("{day}, {date}, {}", c.season.name())
 }
 
 /// A dated chronicle line.
@@ -88,7 +83,7 @@ pub fn chronicle_line(e: &Entry, clock: &WorldClock, t: &TimeConfig) -> String {
     format!("{}: {}", date_label(e.tick, clock, t), event_text(&e.event))
 }
 
-/// "Fernley (Hamlet)" for the top bar.
+/// "Fernley (Hamlet)", for the day's card.
 pub fn settlement_text(s: &Settlement) -> String {
     format!("{} ({})", s.name, s.tier.name())
 }
@@ -126,36 +121,32 @@ pub fn duration_text(ticks: u64, t: &TimeConfig) -> String {
 }
 
 /// A letter as lines: what changed, what happened, how the time passed,
-/// then the latest notable events, dated.
+/// then the latest notable events, dated. The first is its heading; what a
+/// villager writes ends with their name.
 pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<String> {
     let r = match &letter.body {
         LetterBody::Away(r) => r,
         LetterBody::Thanks { name, kind, .. } => {
             let mut lines = vec![format!("A thank-you from {name}")];
-            lines.extend(wrap(
-                &format!(
-                    "Thank you for {}! It means more than you know. {name}",
-                    request_text(*kind)
-                ),
-                LETTER_CHARS,
+            lines.push(format!(
+                "Thank you for {}! It means more than you know.",
+                request_text(*kind)
             ));
+            lines.push(name.clone());
             return lines;
         }
         LetterBody::Note { name, text, .. } => {
             let mut lines = vec![format!("A note from {name}")];
-            lines.extend(wrap(text, LETTER_CHARS));
+            lines.push(text.clone());
             return lines;
         }
         LetterBody::Farewell {
             name, age, hearts, ..
         } => {
             let mut lines = vec![format!("Farewell from {name}")];
-            lines.extend(wrap(
-                &format!(
-                    "After {age} good years I am retiring to a quiet cottage over the \
+            lines.push(format!(
+                "After {age} good years I am retiring to a quiet cottage over the \
                      hills. Thank you for watching over us."
-                ),
-                LETTER_CHARS,
             ));
             if *hearts > 0 {
                 lines.push(format!(
@@ -168,14 +159,12 @@ pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<
         }
         LetterBody::Sighted { name, side, .. } => {
             let mut lines = vec![format!("News from {name}")];
-            lines.extend(wrap(
-                &format!(
-                    "I went past the edge of the land we know, and there is an island to \
-                     the {}! I can't wait to see more of it. {name}",
-                    side.name()
-                ),
-                LETTER_CHARS,
+            lines.push(format!(
+                "I went past the edge of the land we know, and there is an island to \
+                     the {}! I can't wait to see more of it.",
+                side.name()
             ));
+            lines.push(name.clone());
             return lines;
         }
     };
@@ -325,12 +314,13 @@ pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
 }
 
 /// The ledger: what is in the wallet, what each part of village life has
-/// earned today, and what it earned on the last day that was paid.
+/// earned today, and what it earned on the last day that was paid. Tabs part
+/// the columns.
 pub fn ledger_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
     let name = &cfg.economy.name;
     let (today, last) = (sim.earned_today(cfg), sim.overseer.last_payday());
     let paid_before = last.total() > 0;
-    let row = |label: &str, now: &str, then: &str| format!("{label:<20}{now:>10}{then:>14}");
+    let row = |label: &str, now: &str, then: &str| format!("{label}\t{now}\t{then}");
     let amounts = |label: &str, now: u32, then: u32| {
         let then = if paid_before {
             then.to_string()
@@ -358,9 +348,6 @@ pub fn ledger_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
     lines
 }
 
-/// Letter text wraps at this many characters (the centered panel fits 56).
-pub const LETTER_CHARS: usize = 54;
-
 /// What a request asks for, to follow "wishes for".
 pub fn request_text(kind: RequestKind) -> &'static str {
     match kind {
@@ -381,57 +368,15 @@ pub fn request_hint(kind: RequestKind) -> &'static str {
     }
 }
 
-/// `text` broken at spaces into lines of at most `width` characters. A word
-/// longer than `width` is cut.
-pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
+/// What a villager says today, in quotes, and any open wish with its hint.
+pub fn neighbor_lines(sim: &SimState, v: &Villager, cfg: &SimConfig) -> Vec<String> {
     let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
-        // Cut words that can never fit.
-        while word.len() > width {
-            if !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-            }
-            lines.push(word.drain(..width).collect());
-        }
-        if word.is_empty() {
-            continue;
-        }
-        let used = line.chars().count();
-        if used > 0 && used + 1 + word.len() > width {
-            lines.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.extend(word);
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
-
-/// The neighbor part of the inspect panel, wrapped to `width`: personality
-/// and hearts, today's chatter in quotes, and any open wish with its hint.
-pub fn neighbor_lines(sim: &SimState, v: &Villager, cfg: &SimConfig, width: usize) -> Vec<String> {
-    let mut lines = wrap(
-        &format!(
-            "{}, {} of {} hearts",
-            sim.personality(v.id).name(),
-            sim.hearts(v.id, cfg),
-            cfg.neighbors.max_hearts
-        ),
-        width,
-    );
     if let Some(said) = terrarium_core::neighbors::chatter(sim, v.id, cfg) {
-        lines.extend(wrap(&format!("\"{said}\""), width));
+        lines.push(format!("\"{said}\""));
     }
     if let Some(r) = sim.neighbors.request_of(v.id) {
-        lines.extend(wrap(&format!("Wishes for {}", request_text(r.kind)), width));
-        lines.extend(wrap(&format!("({})", request_hint(r.kind)), width));
+        lines.push(format!("Wishes for {}", request_text(r.kind)));
+        lines.push(format!("({})", request_hint(r.kind)));
     }
     lines
 }
@@ -440,20 +385,6 @@ pub fn neighbor_lines(sim: &SimState, v: &Villager, cfg: &SimConfig, width: usiz
 pub fn catch_up_text(progress: f32) -> String {
     let pct = (progress.clamp(0.0, 1.0) * 100.0).floor() as u32;
     format!("Catching up on time away...  {pct}%")
-}
-
-/// `text` cut to at most `max` characters, ending in "..." when cut (if
-/// there is room for it).
-pub fn fit_chars(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    if max <= 3 {
-        return text.chars().take(max).collect();
-    }
-    let mut out: String = text.chars().take(max - 3).collect();
-    out.push_str("...");
-    out
 }
 
 /// "A", "A and B", or "A, B, and C".
@@ -683,10 +614,10 @@ mod tests {
     }
 
     #[test]
-    fn the_top_bar_shows_weekday_date_time_and_season() {
+    fn the_clock_tells_weekday_date_and_season() {
         let cfg = SimConfig::embedded().unwrap();
         let cal = december_clock().calendar(0, &cfg.time);
-        assert_eq!(top_date_text(&cal), "Thu, Dec 10, 2026  3:45 PM  Winter");
+        assert_eq!(day_text(&cal), "Thu, Dec 10, 2026, Winter");
     }
 
     #[test]
@@ -698,16 +629,6 @@ mod tests {
         assert_eq!(settlement_text(&st), "Fernley (Hamlet)");
     }
 
-    #[test]
-    fn long_text_is_clipped_with_an_ellipsis() {
-        assert_eq!(fit_chars("Short", 10), "Short");
-        assert_eq!(fit_chars("A very long line", 8), "A ver...");
-        assert_eq!(fit_chars("Anything", 2), "An");
-        assert_eq!(fit_chars("", 5), "");
-    }
-
-    /// A sim where villager 0 and 1 are partners with a child (villager 2's
-    /// slot reused), and villager 3 is a first-generation single.
     fn family() -> (SimConfig, SimState, [u32; 3]) {
         let cfg = SimConfig::embedded().unwrap();
         let mut sim = SimState::new(42, &cfg).unwrap();
@@ -1122,37 +1043,15 @@ mod tests {
     }
 
     #[test]
-    fn wrap_breaks_at_spaces_and_cuts_long_words() {
-        assert_eq!(wrap("", 10), Vec::<String>::new());
-        assert_eq!(wrap("one two three", 7), vec![s("one two"), s("three")]);
-        assert_eq!(wrap("one two three", 100), vec![s("one two three")]);
-        assert_eq!(wrap("abcdefghij", 4), vec![s("abcd"), s("efgh"), s("ij")]);
-        for line in wrap("Morning! Isn't Fernley looking lovely this spring?", 12) {
-            assert!(line.chars().count() <= 12, "{line}");
-        }
-    }
-
-    #[test]
-    fn the_panel_shows_personality_hearts_and_todays_chatter() {
+    fn a_villager_has_something_to_say_every_day() {
         let cfg = SimConfig::embedded().unwrap();
         let mut sim = SimState::new(42, &cfg).unwrap();
         let id = sim.villagers[0].id;
         sim.visit(id, &cfg);
         let v = sim.villager(id).unwrap().clone();
-        let lines = neighbor_lines(&sim, &v, &cfg, 30);
-        assert_eq!(
-            lines[0],
-            format!("{}, 0 of 5 hearts", sim.personality(id).name())
-        );
         let said = terrarium_core::neighbors::chatter(&sim, id, &cfg).unwrap();
-        let quoted: String = lines[1..].join(" ");
-        assert!(quoted.starts_with('"'), "{lines:?}");
-        assert!(quoted.contains(&said[..said.len().min(10)]), "{lines:?}");
-        assert!(lines.iter().all(|l| l.chars().count() <= 30), "{lines:?}");
-        assert!(
-            !lines.iter().any(|l| l.starts_with("Wishes")),
-            "no wish yet"
-        );
+        let lines = neighbor_lines(&sim, &v, &cfg);
+        assert_eq!(lines, [format!("\"{said}\"")], "and no wish yet");
     }
 
     #[test]
@@ -1160,7 +1059,7 @@ mod tests {
         let (cfg, sim) = wishing(RequestKind::Food);
         let r = sim.neighbors.requests()[0].clone();
         let v = sim.villager(r.villager).unwrap().clone();
-        let lines = neighbor_lines(&sim, &v, &cfg, 60);
+        let lines = neighbor_lines(&sim, &v, &cfg);
         assert!(
             lines.contains(&format!("Wishes for {}", request_text(RequestKind::Food))),
             "{lines:?}"
@@ -1209,8 +1108,8 @@ mod tests {
             &t,
         );
         assert_eq!(note[0], "A note from Bo");
-        assert!(note.len() > 2, "long notes wrap: {note:?}");
-        assert!(note.iter().all(|l| l.chars().count() <= LETTER_CHARS));
+        assert_eq!(note[1], long.trim());
+        assert_eq!(thanks.last().unwrap(), "Ada", "signed");
 
         let bye = letter_lines(
             &letter(LetterBody::Farewell {
@@ -1243,7 +1142,7 @@ mod tests {
         );
         assert_eq!(news[0], "News from Ada");
         assert!(news.join(" ").contains("northeast"), "{news:?}");
-        assert!(news.iter().all(|l| l.chars().count() <= LETTER_CHARS));
+        assert_eq!(news.last().unwrap(), "Ada", "signed");
         assert_eq!(
             event_text(&Event::Sighted {
                 id: 1,

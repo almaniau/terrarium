@@ -19,4 +19,6 @@ pub mod props;
 pub mod scenery;
 pub mod sheet;
 pub mod sprite;
+pub mod ui_kit;
+pub mod ui_sample;
 pub mod world_sample;

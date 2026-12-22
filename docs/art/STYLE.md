@@ -450,8 +450,8 @@ Land nobody has seen lies under a bank of fog (`render/fog.rs`).
 
 ![The wallet, prices, and ledger](sprigs.png)
 
-The currency's mark is a drawn sprig, 7 by 7 font pixels so it stands level
-with the text beside it: light leaves lit from the top left, a darker shaded
+The currency's mark is a drawn sprig, one of the interface's icons, so it stands
+level with the text beside it: light leaves lit from the top left, a darker shaded
 side, and a brown stem. It stands before every amount on the HUD (the wallet
 and the powers' prices); sentences spell the name out.
 
@@ -535,3 +535,31 @@ places and moves them). Drawing only: the sim and the world hash are unchanged.
   tiles. A bird already scared when it comes into view is not there.
 - **Sizes.** Shown from 12 px per tile in, fading in to 15; none on the map. At most 200
   in a frame; a frame of them costs well under a tenth of a millisecond.
+
+## The interface
+
+![In the game: a villager, the shop, a letter, the ledger, the chronicle, and a building at night](ui.png)
+
+![Every letter, button state, and icon](ui-kit.png)
+
+- **Two materials.** Things that stay (the sign, the clock, the belt of powers) are
+  wood. Things that open (panels, letters, the shop, notes) are paper. Both have the
+  dark outline of the world's art, one light edge on top, and one dark edge below.
+- **One pixel size.** Everything is drawn in font pixels and scaled by a whole number, so
+  no edge blurs. `art/ui_kit.rs` holds the letters, frames, buttons, and icons, all
+  drawn in code for this game.
+- **Two sizes of letters.** Small for text, and large for names and titles. Text is
+  measured and wrapped in pixels, never by counting letters.
+- **Buttons say their state.** Lighter when pointed at, one pixel lower when pressed, and
+  faded when they cannot be used. Text keeps a contrast of at least 4.5 to 1.
+- **Lamplight.** Paper and wood darken as night falls, and never glare.
+- **Room for the world.** The middle stays open. A villager's or building's panel moves to
+  the other side when it would cover what it is about. The arrow over the belt folds
+  the powers away.
+- **Motion.** Panels settle in, notes slide in and fade, and the mail wiggles once for a
+  new letter. All of it comes to rest in well under a second.
+- **Where it lives.** `ui.rs` says where things are and what a click means, `hud.rs` paints
+  the bars and panels, and `shop.rs` paints the shop. A part is repainted only when what
+  it shows changes.
+- **Seeing it.** `--art-shot PATH --scene ui` writes the kit by day and by night without a
+  window. With `--shot`, `--open villager|building|chronicle|mail` starts with a panel open.

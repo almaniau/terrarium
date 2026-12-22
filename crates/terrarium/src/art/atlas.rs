@@ -20,7 +20,7 @@ use super::kit::{CRITTERS, Critter, SPECIES, STAGES, Stage, TREE_LOOKS, WOOD_SPE
 use super::preview::save_png;
 use super::props;
 use super::sprite::Grid;
-use crate::font;
+use super::ui_kit::{self, GLYPH_H, LINE};
 
 /// One sprite: the row it belongs to, its label, and the texel it stands on.
 pub struct Entry {
@@ -355,15 +355,8 @@ pub fn export_bakes(dir: &Path, rows: &[String]) -> Result<usize, String> {
 
 /// Width of `text` in image pixels at font scale `l`.
 fn text_w(text: &str, l: i32) -> i32 {
-    let n = text.chars().count() as i32;
-    if n == 0 { 0 } else { (n * ADVANCE - 1) * l }
+    ui_kit::width(text) * l
 }
-
-/// Font pixels from one letter to the next.
-const ADVANCE: i32 = 6;
-/// A line of labels in font pixels: 7 rows of glyph and 2 of space.
-const LINE: i32 = 9;
-const GLYPH_H: i32 = 7;
 
 /// Where each entry goes at `k` image pixels per art pixel. Every length is
 /// a multiple of `k` or of the label scale, so doubling both doubles the page.
@@ -424,16 +417,9 @@ pub fn layout(entries: &[Entry], k: i32) -> Layout {
 
 /// Writes `text` with its top-left at (x, y), each font pixel `l` wide.
 fn write(c: &mut Canvas, text: &str, x: i32, y: i32, l: i32) {
-    for (i, ch) in text.chars().enumerate() {
-        let gx = x + i as i32 * ADVANCE * l;
-        for (ry, bits) in font::glyph(ch).iter().enumerate() {
-            for rx in 0..5 {
-                if bits & (0x10 >> rx) != 0 {
-                    c.rect(gx + rx * l, y + ry as i32 * l, l, l, INK);
-                }
-            }
-        }
-    }
+    let mut small = Canvas::new(ui_kit::width(text), GLYPH_H);
+    ui_kit::text(&mut small, 0, 0, text, INK);
+    c.draw(&small.scaled(l), x, y);
 }
 
 /// The atlas image at `k` image pixels per art pixel.
@@ -493,7 +479,6 @@ mod tests {
     use crate::art::critters;
     use crate::art::kit::{self, SPECIES, STAGES};
     use crate::art::{book, props};
-    use crate::font;
 
     const KINDS: usize = 4;
     const SEASONS: usize = 4;
@@ -680,16 +665,9 @@ mod tests {
         let (img, lay) = render(&e, k);
         for c in &lay.cells {
             let x = &e[c.entry];
-            let lit: usize = x
-                .label
-                .chars()
-                .map(|ch| {
-                    font::glyph(ch)
-                        .iter()
-                        .map(|r| r.count_ones() as usize)
-                        .sum::<usize>()
-                })
-                .sum();
+            let mut label = Canvas::new(ui_kit::width(&x.label), GLYPH_H);
+            ui_kit::text(&mut label, 0, 0, &x.label, INK);
+            let lit = label.rgba().chunks(4).filter(|p| p[3] > 0).count();
             let below = c.sprite.1 + x.canvas.h * k;
             let mut ink = 0;
             for iy in below..c.y + c.h {

@@ -756,6 +756,62 @@ mod tests {
     }
 
     #[test]
+    fn inviting_opens_the_days_postcards() {
+        let (cfg, mut sim) = town();
+        let mut shelf = Shelf::default();
+        let n = sim.villagers.len();
+        assert_eq!(shelf.press(Spot::Invite, &mut sim, &cfg), None);
+        assert!(shelf.cards());
+        assert_eq!(sim.villagers.len(), n, "nobody comes before the stamp");
+        assert!(shelf.back());
+        assert!(!shelf.cards() && !shelf.back());
+        // Looking costs nothing, so there is no need for Sprigs.
+        sim.overseer = SimState::new(42, &cfg).unwrap().overseer;
+        shelf.press(Spot::Invite, &mut sim, &cfg);
+        assert!(shelf.cards());
+    }
+
+    #[test]
+    fn presents_are_out_for_whoever_is_chosen() {
+        let (cfg, mut sim) = town();
+        let mut shelf = Shelf::default();
+        let id = sim.villagers[0].id;
+        shelf.meet(Some(id));
+        assert_eq!(shelf.spots(), GIFTS.map(Spot::Give));
+        let gift = sim.likes(id)[0];
+        let had = sim.overseer.sprigs();
+        assert_eq!(called(Spot::Give(gift), Some(id), &sim, &cfg), gift_name(gift));
+        assert_eq!(shelf.press(Spot::Give(gift), &mut sim, &cfg), Some(true));
+        let price = cfg.people.present(gift).price;
+        assert_eq!(sim.overseer.sprigs(), had - price);
+        // One a day.
+        for g in GIFTS {
+            assert_eq!(called(Spot::Give(g), Some(id), &sim, &cfg), "Tomorrow");
+            assert_eq!(shelf.press(Spot::Give(g), &mut sim, &cfg), None);
+        }
+        assert_eq!(sim.overseer.sprigs(), had - price);
+        shelf.meet(None);
+        assert_eq!(shelf.spots(), FRONT);
+        // What is being built stays out.
+        shelf.press(Spot::Build, &mut sim, &cfg);
+        shelf.meet(Some(id));
+        assert_eq!(shelf.spots(), STOCK);
+    }
+
+    #[test]
+    fn a_present_that_cannot_be_paid_is_not_given() {
+        let (cfg, mut sim) = town();
+        sim.overseer = SimState::new(42, &cfg).unwrap().overseer;
+        let mut dear = cfg.clone();
+        dear.people.presents[5].price = sim.overseer.sprigs() + 1;
+        let mut shelf = Shelf::default();
+        shelf.meet(Some(sim.villagers[0].id));
+        let had = sim.overseer.sprigs();
+        assert_eq!(shelf.press(Spot::Give(Gift::Scarf), &mut sim, &dear), None);
+        assert_eq!(sim.overseer.sprigs(), had);
+    }
+
+    #[test]
     fn a_well_in_hand_shows_the_fields_it_would_water() {
         let (cfg, mut sim) = town();
         let farm = site(&mut sim, BuildingKind::Farm, &cfg);
@@ -774,9 +830,11 @@ mod tests {
     fn everything_on_the_shelf_fits_and_is_told_apart() {
         for season in [Season::Summer, Season::Winter] {
             let mut seen: Vec<Canvas> = Vec::new();
-            for spot in [&FRONT[..], &STOCK[..]].concat() {
+            for spot in [&FRONT[..], &STOCK[..], &GIVES[..]].concat() {
                 let c = model(spot, season);
-                let (w, h) = (crate::ui::SPOT_W, crate::ui::PLANK);
+                let give = matches!(spot, Spot::Give(_));
+                let w = crate::ui::spot_w(if give { 6 } else { 4 });
+                let h = crate::ui::PLANK;
                 assert!(c.w <= w - 4 && c.h <= h + 2, "{spot:?} {}x{}", c.w, c.h);
                 assert!(seen.iter().all(|o| o.rgba() != c.rgba()), "{spot:?}");
                 seen.push((*c).clone());
@@ -787,14 +845,14 @@ mod tests {
     #[test]
     fn a_name_is_a_name_and_stays_on_the_screen() {
         for (screen, s) in WINDOWS {
-            for n in [2, 4] {
+            for n in [2, 4, 6] {
                 let p = Parts {
                     shelf: n,
                     ..parts()
                 };
                 let l = Layout::new(screen, s, &p);
                 let whole = Rect::new(0.0, 0.0, screen.x, screen.y);
-                let spots = if n == 2 { &FRONT[..] } else { &STOCK[..] };
+                let spots = [&FRONT[..], &STOCK[..], &GIVES[..]][n / 2 - 1];
                 for (i, &spot) in spots.iter().enumerate() {
                     let plate = Plate::new(spot_name(spot), false);
                     let f = plate.over(&l, i).unwrap();

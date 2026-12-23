@@ -3,10 +3,12 @@
 mod art;
 mod bench;
 mod camera;
+mod cards;
 mod clock;
 mod debug;
 mod desktop;
 mod diorama;
+mod friend;
 mod hud;
 mod naming;
 mod pacing;

@@ -596,11 +596,13 @@ pub mod tests {
                 Some((Dock::Villager, 180, Side::Left)),
                 Some((Dock::Building, 80, Side::Right)),
             ] {
-                for (chronicle, shelf, shop) in [
-                    (false, 2, false),
-                    (true, 2, false),
-                    (true, 4, false),
-                    (false, 4, true),
+                for (chronicle, shelf, shop, friend) in [
+                    (false, 2, false, false),
+                    (true, 2, false, false),
+                    (true, 4, false, false),
+                    (false, 4, true, false),
+                    (false, 6, false, true),
+                    (true, 6, false, true),
                 ] {
                     all.push(Parts {
                         sign,
@@ -610,6 +612,7 @@ pub mod tests {
                         modal: None,
                         shelf,
                         shop,
+                        friend,
                         dev,
                     });
                 }
@@ -661,12 +664,20 @@ pub mod tests {
                 ] {
                     assert_eq!(l.click(f.rect().center()), Some(a), "{screen}");
                 }
-                for i in 0..4 {
+                for i in 0..6 {
                     let r = l.slot(i);
                     assert_eq!(r.is_some(), i < p.shelf && !p.shop);
                     if let Some(r) = r {
                         assert_eq!(l.click(r.center()), Some(UiAction::Slot(i)));
                         assert!(inside(&r, &l.shelf.unwrap().rect()));
+                    }
+                }
+                // The panel has buttons of its own.
+                assert_eq!(l.friend.is_some(), p.friend && p.dock.is_none());
+                if let Some(all) = l.friend {
+                    let does = [UiAction::Follow, UiAction::Rename, UiAction::About];
+                    for (f, a) in all.iter().zip(does) {
+                        assert_eq!(l.click(f.rect().center()), Some(a), "{screen}");
                     }
                 }
                 if let Some((what, f)) = l.dock {

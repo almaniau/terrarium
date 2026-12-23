@@ -1,7 +1,7 @@
 //! Tending a home: what can be done to one stands around it once it is
 //! clicked, and the house itself shows what each would change before it is
-//! paid for. Nothing explains itself in words. What a click does is decided
-//! here, so it is tested without a window.
+//! paid for. What the mouse is on has a name and a price, and no more words
+//! than that. What a click does is decided here, so it is tested without a window.
 
 use macroquad::prelude::*;
 use terrarium_core::build::{Garden, Lot};
@@ -15,7 +15,7 @@ use crate::art::homes::{DOORS, Home, ROOFS, Warmth};
 use crate::art::kit::O;
 use crate::art::ui_kit::{self as kit, Icon, Skin};
 use crate::hud::{AT, Painted, Part, sheet};
-use crate::shelf::{hang, plate, tag_w};
+use crate::shelf::{NAME_H, TAG_H, hang, plate, plate_w, tag_w};
 use crate::ui::{Area, Frame, Mouse};
 
 /// How long what is known about the ground beside a home holds, in ticks.
@@ -25,8 +25,8 @@ const TOKEN: i32 = 27;
 const POT: i32 = 24;
 const POT_STEP: i32 = 27;
 const BED_STEP: i32 = 18;
-/// Room around everything for a price or a name.
-const PAD: (i32, i32) = (64, 28);
+/// Room around everything for a name and a price.
+const PAD: (i32, i32) = (100, 48);
 
 /// Something to click beside a home.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,34 @@ pub enum Button {
     Do(Upgrade),
     /// Take out the paint.
     Brush,
+}
+
+impl Button {
+    /// What it is called, in a word or two.
+    fn name(self) -> &'static str {
+        const ROOF: [&str; 5] = [
+            "Red roof",
+            "Blue roof",
+            "Green roof",
+            "Purple roof",
+            "Yellow roof",
+        ];
+        const DOOR: [&str; 5] = [
+            "Teal door",
+            "Red door",
+            "Yellow door",
+            "Blue door",
+            "White door",
+        ];
+        match self {
+            Button::Do(Upgrade::Bigger) => "Bigger home",
+            Button::Do(Upgrade::Hearth) => "Fireplace",
+            Button::Do(Upgrade::Garden) => "Garden",
+            Button::Do(Upgrade::Roof(c)) => ROOF[usize::from(c)],
+            Button::Do(Upgrade::Door(c)) => DOOR[usize::from(c)],
+            Button::Brush => "Paint",
+        }
+    }
 }
 
 /// How home `id` looks.
@@ -204,6 +232,15 @@ struct Item {
     can: bool,
 }
 
+/// The name of what the mouse is on, and its price if it has one: where the
+/// top middle of each is, and whether the price is out of reach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Label {
+    name: &'static str,
+    at: (i32, i32),
+    price: Option<(i32, i32, u32, bool)>,
+}
+
 /// Where everything around a home is on the screen.
 #[derive(Clone, Debug)]
 pub struct Yard {
@@ -332,25 +369,50 @@ impl Yard {
         self.item(p).is_some() || self.bed_at(p).is_some()
     }
 
-    /// A price hung by `i`: beside a token, or under a pot, where it is on
-    /// the screen. Its top middle.
-    fn tag_at(&self, i: &Item, n: u32) -> (i32, i32) {
+    /// The name and price of `i`: beside a token, or over and under a pot,
+    /// wherever there is room on the screen.
+    fn label(&self, i: &Item) -> Label {
         let (x, y, w, h) = i.area;
-        let (mid, half) = (x + w / 2, tag_w(n) / 2);
-        let shown = |area: Area| {
-            let r = self.f.sub(area);
-            r.x >= 0.0 && r.y >= 0.0 && r.right() <= self.screen.x && r.bottom() <= self.screen.y
-        };
-        if w == POT {
-            let under = (mid - half, y + h - 3, 2 * half, 21);
-            return (mid, if shown(under) { y + h - 3 } else { y - 22 });
-        }
+        let mid = x + w / 2;
+        let name = i.button.name();
+        let half = plate_w(name).max(i.price.map_or(0, tag_w)) / 2 + 1;
+        let tall = NAME_H + i.price.map_or(0, |_| TAG_H);
+        // The screen, as the sheet counts.
+        let edge = |at: f32| at / self.f.s;
+        let x0 = edge(-self.f.at.x).ceil() as i32;
+        let y0 = edge(-self.f.at.y).ceil() as i32;
+        let x1 = edge(self.screen.x - self.f.at.x).floor() as i32;
+        let y1 = edge(self.screen.y - self.f.at.y).floor() as i32;
+        let across = |at: i32| at.min(x1 - half).max(x0 + half);
+        let down = |at: i32| at.min(y1 - tall).max(y0);
+
+        // The middle, the top of the name, and the top of the price.
+        let stack = |mid: i32, top: i32| (mid, top, top + NAME_H);
         let out = w / 2 + 5 + half;
-        let left = mid < self.f.w / 2;
-        let beside = |left: bool| if left { mid - out } else { mid + out };
-        let at = beside(left);
-        let fits = shown((at - half, y, 2 * half, 21));
-        (if fits { at } else { beside(!left) }, y - 1)
+        let beside = |at: i32| stack(at, down(y - 5));
+        let over = stack(across(mid), y - 5 - tall);
+        let under = stack(across(mid), y + h + 2);
+        let around = (across(mid), y - 5 - NAME_H, y + h - 3);
+        let (near, far) = if mid < self.f.w / 2 {
+            (beside(mid - out), beside(mid + out))
+        } else {
+            (beside(mid + out), beside(mid - out))
+        };
+        let tries = if w == POT {
+            [around, over, under, near, far]
+        } else {
+            [near, far, over, under, around]
+        };
+        let fits = |&(mid, name, price): &(i32, i32, i32)| {
+            let end = i.price.map_or(name + NAME_H, |_| price + TAG_H);
+            mid - half >= x0 && mid + half <= x1 && name >= y0 && end <= y1
+        };
+        let (mid, top, hung) = tries.into_iter().find(fits).unwrap_or(tries[0]);
+        Label {
+            name,
+            at: (mid, top),
+            price: i.price.map(|n| (mid, hung, n, !i.can)),
+        }
     }
 
     fn show(&self, facts: &Facts, mouse: Vec2, night: bool) -> Show {
@@ -367,11 +429,6 @@ impl Yard {
         }
         let bed = self.bed_at(mouse);
         let name = bed.and_then(|(a, who)| Some((a.0 + a.2 / 2, a.1 + a.3 + 3, who.clone()?)));
-        let tag = on.and_then(|i| {
-            let n = i.price?;
-            let (x, y) = self.tag_at(i, n);
-            Some((x, y, n, !i.can))
-        });
         Show {
             size: (self.f.w, self.f.h),
             items: self
@@ -380,7 +437,7 @@ impl Yard {
                 .map(|i| (*i, on.is_some_and(|o| o == i)))
                 .collect(),
             beds,
-            tag,
+            label: on.map(|i| self.label(i)),
             name,
             night,
         }
@@ -394,8 +451,8 @@ struct Show {
     /// Each, and whether the mouse is on it.
     items: Vec<(Item, bool)>,
     beds: Vec<Area>,
-    /// A price: where, how much, and whether it is out of reach.
-    tag: Option<(i32, i32, u32, bool)>,
+    /// The name and price of what the mouse is on.
+    label: Option<Label>,
     /// Who sleeps in the bed the mouse is on.
     name: Option<(i32, i32, String)>,
     night: bool,
@@ -427,8 +484,11 @@ impl Part for Show {
         for a in &self.beds {
             c.draw(&bed, AT + a.0, AT + a.1);
         }
-        if let Some((x, y, n, short)) = self.tag {
-            hang(&mut c, AT + x, AT + y, n, short, &k);
+        if let Some(l) = &self.label {
+            if let Some((x, y, n, short)) = l.price {
+                hang(&mut c, AT + x, AT + y, n, short, &k);
+            }
+            plate(&mut c, AT + l.at.0, AT + l.at.1, l.name, &k);
         }
         if let Some((mid, y, name)) = &self.name {
             plate(&mut c, AT + mid, AT + y, name, &k);
@@ -516,6 +576,18 @@ mod tests {
             let beds = self.beds.iter().map(|b| b.0);
             let all = self.items.iter().map(|i| i.area).chain(beds);
             all.map(|a| self.f.sub(a)).collect()
+        }
+    }
+
+    impl Label {
+        fn areas(&self) -> Vec<Area> {
+            let w = plate_w(self.name);
+            let mut all = vec![(self.at.0 - w / 2, self.at.1, w, NAME_H)];
+            all.extend(self.price.map(|(x, y, n, _)| {
+                let w = tag_w(n);
+                (x - w / 2, y, w, TAG_H)
+            }));
+            all
         }
     }
 
@@ -664,6 +736,87 @@ mod tests {
                             assert!(inside(a, &whole), "{screen} {texel} {foot} {a:?}");
                             for b in &all[i + 1..] {
                                 assert!(!a.overlaps(b), "{a:?} and {b:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whatever_the_mouse_is_on_has_a_short_name() {
+        let (cfg, mut sim, id) = town();
+        let mut t = Tend::default();
+        let named = |y: &Yard, what| {
+            let i = y.items.iter().find(|i| i.button == what).unwrap();
+            let l = y.label(i);
+            (l.name, l.price.map(|p| p.2))
+        };
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        for (what, name, price) in [
+            (Button::Do(Upgrade::Bigger), "Bigger home", Some(180)),
+            (Button::Do(Upgrade::Hearth), "Fireplace", Some(90)),
+            (Button::Do(Upgrade::Garden), "Garden", Some(60)),
+            (Button::Brush, "Paint", None),
+        ] {
+            assert_eq!(named(&y, what), (name, price));
+            let f = t.facts(id, &mut sim, &cfg).unwrap();
+            let show = y.show(&f, y.spot(what).unwrap().center(), false);
+            assert_eq!(show.label.map(|l| l.name), Some(name), "it is shown");
+        }
+        let f = t.facts(id, &mut sim, &cfg).unwrap();
+        let off = y.show(&f, vec2(-50.0, -50.0), false);
+        assert_eq!(off.label, None, "only what the mouse is on");
+
+        click(&mut t, Button::Brush, id, &mut sim, &cfg);
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        let lot = sim.estate.lot(id);
+        let mut names = Vec::new();
+        for i in &y.items {
+            let l = y.label(i);
+            let has = match i.button {
+                Button::Do(Upgrade::Roof(c)) => c == lot.roof,
+                Button::Do(Upgrade::Door(c)) => c == lot.door,
+                _ => false,
+            };
+            assert_eq!(l.price.is_none(), has, "{} has a price to pay", l.name);
+            assert!(l.name.split(' ').count() <= 2, "a name, not a sentence");
+            names.push(l.name);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 10, "every color has its own");
+    }
+
+    #[test]
+    fn names_and_prices_stay_on_the_screen_and_off_what_they_name() {
+        let (cfg, mut sim, id) = town();
+        let mut t = Tend::default();
+        for paint in [false, true] {
+            if paint {
+                click(&mut t, Button::Brush, id, &mut sim, &cfg);
+            }
+            let f = t.facts(id, &mut sim, &cfg).unwrap();
+            for (screen, s) in WINDOWS {
+                let whole = Rect::new(0.0, 0.0, screen.x, screen.y);
+                for texel in [0.5, 2.0, 4.0, 6.0] {
+                    for (fx, fy) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
+                        let foot = screen * vec2(fx, fy);
+                        let y = Yard::new(&f, paint, (foot, texel), screen, s);
+                        for i in &y.items {
+                            let l = y.label(i);
+                            let all = l.areas();
+                            for &a in &all {
+                                let r = y.f.sub(a);
+                                let what = format!("{screen} {s} {texel} {foot} {}", l.name);
+                                assert!(inside(&r, &whole), "{what}: {r:?}");
+                                assert!(inside(&r, &y.f.rect()), "{what} is cut off");
+                                let on = y.f.sub(i.area).center();
+                                assert!(!r.contains(on), "{what} covers it");
+                            }
+                            if let [a, b] = all[..] {
+                                assert!(b.1 >= a.1 + a.3, "{} is over its price", l.name);
                             }
                         }
                     }

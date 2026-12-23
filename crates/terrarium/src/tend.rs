@@ -673,6 +673,87 @@ mod tests {
     }
 
     #[test]
+    fn whatever_the_mouse_is_on_has_a_short_name() {
+        let (cfg, mut sim, id) = town();
+        let mut t = Tend::default();
+        let named = |y: &Yard, what| {
+            let i = y.items.iter().find(|i| i.button == what).unwrap();
+            let l = y.label(i);
+            (l.name, l.price.map(|p| p.2))
+        };
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        for (what, name, price) in [
+            (Button::Do(Upgrade::Bigger), "Bigger home", Some(180)),
+            (Button::Do(Upgrade::Hearth), "Fireplace", Some(90)),
+            (Button::Do(Upgrade::Garden), "Garden", Some(60)),
+            (Button::Brush, "Paint", None),
+        ] {
+            assert_eq!(named(&y, what), (name, price));
+            let f = t.facts(id, &mut sim, &cfg).unwrap();
+            let show = y.show(&f, y.spot(what).unwrap().center(), false);
+            assert_eq!(show.label.map(|l| l.name), Some(name), "it is shown");
+        }
+        let f = t.facts(id, &mut sim, &cfg).unwrap();
+        let off = y.show(&f, vec2(-50.0, -50.0), false);
+        assert_eq!(off.label, None, "only what the mouse is on");
+
+        click(&mut t, Button::Brush, id, &mut sim, &cfg);
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        let lot = sim.estate.lot(id);
+        let mut names = Vec::new();
+        for i in &y.items {
+            let l = y.label(i);
+            let has = match i.button {
+                Button::Do(Upgrade::Roof(c)) => c == lot.roof,
+                Button::Do(Upgrade::Door(c)) => c == lot.door,
+                _ => false,
+            };
+            assert_eq!(l.price.is_none(), has, "{} has a price to pay", l.name);
+            assert!(l.name.split(' ').count() <= 2, "a name, not a sentence");
+            names.push(l.name);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 10, "every color has its own");
+    }
+
+    #[test]
+    fn names_and_prices_stay_on_the_screen_and_off_what_they_name() {
+        let (cfg, mut sim, id) = town();
+        let mut t = Tend::default();
+        for paint in [false, true] {
+            if paint {
+                click(&mut t, Button::Brush, id, &mut sim, &cfg);
+            }
+            let f = t.facts(id, &mut sim, &cfg).unwrap();
+            for (screen, s) in WINDOWS {
+                let whole = Rect::new(0.0, 0.0, screen.x, screen.y);
+                for texel in [0.5, 2.0, 4.0, 6.0] {
+                    for (fx, fy) in [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
+                        let foot = screen * vec2(fx, fy);
+                        let y = Yard::new(&f, paint, (foot, texel), screen, s);
+                        for i in &y.items {
+                            let l = y.label(i);
+                            let all = l.areas();
+                            for &a in &all {
+                                let r = y.f.sub(a);
+                                let what = format!("{screen} {s} {texel} {foot} {}", l.name);
+                                assert!(inside(&r, &whole), "{what}: {r:?}");
+                                assert!(inside(&r, &y.f.rect()), "{what} is cut off");
+                                let on = y.f.sub(i.area).center();
+                                assert!(!r.contains(on), "{what} covers it");
+                            }
+                            if let [a, b] = all[..] {
+                                assert!(!y.f.sub(a).overlaps(&y.f.sub(b)), "{}", l.name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_garden_is_shown_where_it_will_be_dug() {
         let (cfg, mut sim, id) = town();
         let mut t = Tend::default();

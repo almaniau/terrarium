@@ -11,12 +11,12 @@
     // What each present costs and the friendship it brings. One a villager
     // likes brings liked_pct of that. Everybody likes two.
     presents: [
-        (gift: Flowers, name: "Flowers", price: 15, points: 10),
-        (gift: Cake, name: "Cake", price: 20, points: 13),
-        (gift: Book, name: "Book", price: 30, points: 18),
-        (gift: Kite, name: "Kite", price: 35, points: 20),
-        (gift: Tools, name: "Tools", price: 45, points: 24),
-        (gift: Scarf, name: "Scarf", price: 60, points: 30),
+        (gift: Flowers, price: 15, points: 10),
+        (gift: Cake, price: 20, points: 13),
+        (gift: Book, price: 30, points: 18),
+        (gift: Kite, price: 35, points: 20),
+        (gift: Tools, price: 45, points: 24),
+        (gift: Scarf, price: 60, points: 30),
     ],
     liked_pct: 250,
     // From this many hearts on they tell you what they like.

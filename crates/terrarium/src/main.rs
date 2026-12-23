@@ -29,16 +29,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use macroquad::miniquad::conf::Icon;
 use macroquad::prelude::*;
 use terrarium_core::away::CatchUp;
+use terrarium_core::place::Refusal;
 use terrarium_core::rng::SplitMix64;
 use terrarium_core::save::{self, LoadOutcome};
 use terrarium_core::time::{Hemisphere, WorldClock};
 use terrarium_core::{SimConfig, SimState};
 
 use camera::{Camera, CameraController};
+use cards::{Album, Cards};
 use clock::SimClock;
 use debug::DebugOverlay;
 use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
 use diorama::Diorama;
+use friend::{Friend, Portrait};
 use hud::{Hud, Plan, View};
 use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
@@ -87,6 +90,8 @@ const OFFSET_CHECK_EVERY: Duration = Duration::from_secs(60);
 const BAKES_PER_FRAME: u32 = 1;
 const NOTICE_SECONDS: f64 = 8.0;
 /// Power outcome notices are short-lived.
+/// How long somebody shows what they think of a present.
+const THANKS_SECONDS: f64 = 3.0;
 const OUTCOME_SECONDS: f64 = 3.5;
 const PAUSED_NOTE: &str = "Paused: the power takes effect when time resumes.";
 const DEFAULT_BENCH_TICKS: u64 = 36_000; // one real hour at 10 Hz
@@ -686,6 +691,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let first = sim.buildings.first().map(|b| b.id);
     let mut selected_building: Option<u32> = first.filter(|_| starts(StartOpen::Building));
     let mut following = false;
+    // The panel about who was clicked, and how they took a present, until when.
+    let mut about = starts(StartOpen::Villager);
+    let mut thanks: Option<(u32, bool, f64)> = None;
+    let mut album = Album::default();
+    let mut portrait = Portrait::default();
     let mut targeting = Targeting::default();
     let mut chronicle_open = starts(StartOpen::Chronicle);
     let mut chronicle_scroll = 0usize;
@@ -844,6 +854,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 selected_building = None;
             }
             following &= selected.is_some();
+            about &= selected.is_some();
+            shelf.meet(selected);
             let (modal, modal_lines, progress) = modal_view(
                 &sim,
                 &cfg,
@@ -858,11 +870,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             );
             // The panel moves out of the way of who it is about.
             let w = sim.world.width();
-            let about = selected.and_then(|id| sim.villager(id));
-            let about = about.map(|v| entities::villager_pos(v, w, alpha));
+            let who = selected.and_then(|id| sim.villager(id));
+            let who = who.map(|v| entities::villager_pos(v, w, alpha));
             let site = selected_building.and_then(|id| sim.buildings.iter().find(|b| b.id == id));
             let site = site.map(|b| vec2((b.tile % w) as f32 + 0.5, (b.tile / w) as f32 + 0.5));
-            if let Some(at) = about.or(site) {
+            if let Some(at) = who.or(site) {
                 side = ui::dock_side(side, camera.world_to_screen(at, screen), screen, s);
             }
             // All there is to show, as things stand when it is asked.
@@ -870,7 +882,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 ($modal:expr, $lines:expr, $progress:expr) => {
                     View {
                         speed: (!clock.paused).then_some(speed),
-                        selected: selected.and_then(|id| sim.villager(id)),
+                        selected: selected.filter(|_| about).and_then(|id| sim.villager(id)),
                         // A home has everything beside it, and no panel.
                         building: selected_building
                             .filter(|&id| !tend::is_home(&sim, id))
@@ -880,7 +892,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         scroll: chronicle_scroll,
                         naming: naming.as_ref(),
                         shop: shop.open && $modal.is_none() && catch_up.is_none(),
-                        shelf: shelf.spots().len(),
+                        // The cards lie where it stands in a small window.
+                        shelf: if shelf.cards() {
+                            0
+                        } else {
+                            shelf.spots().len()
+                        },
+                        friend: selected.is_some() && !shelf.building(),
                         dev: args.dev,
                         modal: $modal.map(|kind| (kind, &$lines[..], $progress)),
                     }
@@ -927,6 +945,40 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     })
                 }};
             }
+            // The day's postcards, over the town.
+            macro_rules! cards {
+                () => {
+                    (playing && shelf.cards() && modal.is_none() && catch_up.is_none())
+                        .then(|| Cards::new((&sim, &cfg), &layout))
+                };
+            }
+            // What is around who was clicked, and the room there is for it.
+            macro_rules! met {
+                ($cam:expr, $layout:expr) => {{
+                    let free = playing && !shelf.cards() && !shelf.building();
+                    let id = selected.filter(|_| free);
+                    let now = get_time();
+                    let said = thanks.filter(|t| Some(t.0) == id && now < t.2);
+                    let who = id.and_then(|id| sim.villager(id));
+                    let who = who.and_then(|v| {
+                        let child = v.is_child(sim.tick, &cfg);
+                        let w = sim.world.width();
+                        let (feet, head) = entities::standing(v, child, w, alpha, ($cam, screen));
+                        let seen = Rect::new(0.0, 0.0, screen.x, screen.y).contains(feet);
+                        let f = Friend::new((&sim, &cfg), v.id, said.map(|t| t.1), now)?;
+                        seen.then_some((f, feet, head))
+                    });
+                    who.map(|(f, feet, head)| {
+                        let l: &ui::Layout = $layout;
+                        let floor = l.shelf.map_or(screen.y, |f| f.at.y);
+                        let room = Rect::new(0.0, l.top, screen.x, floor - l.top);
+                        let at = f.places(feet, head, room, l.s);
+                        (f, at, room)
+                    })
+                }};
+            }
+            let postcards = cards!();
+            let near = met!(&camera, &layout).map(|(_, at, _)| at);
             let around = yard!(camera);
             if around.is_none() {
                 tend.put_away();
@@ -934,6 +986,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let over_ui = |p: Vec2| {
                 layout.contains(p)
                     || around.as_ref().is_some_and(|(y, _)| y.contains(p))
+                    || postcards.as_ref().is_some_and(|c| c.contains(p))
+                    || near.is_some_and(|at| at.contains(p))
                     || panel.as_ref().is_some_and(|x| x.contains(p))
                     || bubble.as_ref().is_some_and(|x| x.f.contains(p))
             };
@@ -1037,6 +1091,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         shop.open = false;
                         shop.put_away();
                         shelf.put_away();
+                        (selected, following) = (None, false);
                         shelf.press(spot, &mut sim, &cfg);
                     }
                 }
@@ -1073,7 +1128,24 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if is_mouse_button_pressed(MouseButton::Left) {
                 let pressed = panel.as_ref().and_then(|x| x.press(mouse_now));
                 let pressed = pressed.or(bubble.as_ref().and_then(|x| x.press(mouse_now)));
-                if let Some(p) = pressed {
+                if let Some(c) = &postcards
+                    && !layout.contains(mouse_now)
+                {
+                    if let Some(slot) = c.press(mouse_now) {
+                        match sim.invite(slot, &cfg) {
+                            // There they are.
+                            Ok(id) => {
+                                shelf.put_away();
+                                (selected, selected_building) = (Some(id), None);
+                                (following, about) = (true, false);
+                            }
+                            Err(r @ Refusal::NoShore) => say = Some(r.message().into()),
+                            Err(_) => {}
+                        }
+                    } else if !c.contains(mouse_now) {
+                        shelf.back();
+                    }
+                } else if let Some(p) = pressed {
                     if let shop::Press::Tool(tool) = p {
                         targeting.select(tool);
                     }
@@ -1103,6 +1175,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             match ui_action {
                 Some(UiAction::Follow) => following = !following,
+                Some(UiAction::About) => about = true,
                 Some(UiAction::Rename) => {
                     naming = selected.and_then(|id| NameEntry::for_villager(&sim, id));
                 }
@@ -1112,6 +1185,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     clock.set_speed(SPEEDS[i]);
                     clock.paused = false;
                 }
+                // Closing the panel about somebody is not leaving them.
+                Some(UiAction::CloseInspect) if about => about = false,
                 Some(UiAction::CloseInspect) => {
                     selected = None;
                     selected_building = None;
@@ -1121,8 +1196,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     targeting.cancel();
                     shop.put_away();
                     let spot = shelf.spots().get(i).copied();
-                    if let Some(spot) = spot {
-                        shelf.press(spot, &mut sim, &cfg);
+                    if let Some(spot) = spot
+                        && let Some(liked) = shelf.press(spot, &mut sim, &cfg)
+                        && let Some(id) = selected
+                    {
+                        thanks = Some((id, liked, get_time() + THANKS_SECONDS));
                     }
                 }
                 Some(UiAction::Mail | UiAction::Wallet) if catch_up.is_some() => {}
@@ -1252,6 +1330,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                             Clicked::Villager(id) => Some(id),
                             _ => None,
                         };
+                        if selected.is_some() {
+                            shelf.put_away();
+                        }
                         selected_building = match on {
                             Clicked::Building(id) => Some(id),
                             _ => None,
@@ -1515,7 +1596,19 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     };
                     tokens.draw(yard, facts, on, night);
                 }
+                if let Some((who, at, room)) = met!(&view, &layout) {
+                    let on = if layout.contains(mouse.at) {
+                        Mouse::AWAY
+                    } else {
+                        mouse
+                    };
+                    portrait.draw(&who, &at, room, on, night);
+                }
                 hud.draw(&plan, (&sim, &cfg), &st, mouse, night, t);
+                portrait.draw_knobs(&layout, following, mouse, night);
+                if let Some(c) = cards!() {
+                    album.draw(&c, mouse, night);
+                }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {
                     let panel = shop.open.then(|| Panel::new(&shop, &layout, &sim, &cfg));

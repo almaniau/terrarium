@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use macroquad::prelude::*;
 use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::people::Gift;
 use terrarium_core::place::Refusal;
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState, Terrain};
@@ -18,6 +19,7 @@ use crate::art::canvas::Canvas;
 use crate::art::kit::O;
 use crate::art::ui_kit::{self as kit, Icon, Skin};
 use crate::camera::Camera;
+use crate::friend::{gift_icon, gift_name};
 use crate::hud::{AT, Painted, Part, sheet};
 use crate::render::decor::ground_tint;
 use crate::render::structures::{self, StructureSprites};
@@ -38,6 +40,8 @@ pub enum Spot {
     Build,
     Invite,
     Kind(BuildingKind),
+    /// A present for who was clicked.
+    Give(Gift),
 }
 
 const FRONT: [Spot; 2] = [Spot::Build, Spot::Invite];
@@ -50,6 +54,25 @@ const STOCK: [Spot; 4] = [
     Spot::Kind(BuildingKind::Storehouse),
 ];
 
+const GIVES: [Spot; 6] = [
+    Spot::Give(Gift::Flowers),
+    Spot::Give(Gift::Cake),
+    Spot::Give(Gift::Book),
+    Spot::Give(Gift::Kite),
+    Spot::Give(Gift::Tools),
+    Spot::Give(Gift::Scarf),
+];
+
+/// What `s` is called now: what has to wait for the morning says so.
+fn called(s: Spot, whom: Option<u32>, sim: &SimState, cfg: &SimConfig) -> &'static str {
+    let waits = match s {
+        Spot::Give(_) => whom.is_some_and(|id| sim.can_give(id, cfg) == Err(Refusal::Today)),
+        Spot::Invite => sim.postcards(cfg).is_empty(),
+        _ => false,
+    };
+    if waits { "Tomorrow" } else { spot_name(s) }
+}
+
 fn spot_name(s: Spot) -> &'static str {
     match s {
         Spot::Build => "Build",
@@ -58,6 +81,7 @@ fn spot_name(s: Spot) -> &'static str {
         Spot::Kind(BuildingKind::Farm) => "Farm",
         Spot::Kind(BuildingKind::Well) => "Well",
         Spot::Kind(BuildingKind::Storehouse) => "Storehouse",
+        Spot::Give(g) => gift_name(g),
     }
 }
 
@@ -66,14 +90,22 @@ fn price(s: Spot, cfg: &SimConfig) -> Option<u32> {
         Spot::Build => None,
         Spot::Invite => Some(cfg.people.invite),
         Spot::Kind(k) => Some(k.cost(&cfg.buildings).price),
+        Spot::Give(g) => Some(cfg.people.present(g).price),
     }
 }
 
-/// Whether it can be taken now: there are Sprigs for it, and room.
-fn ready(s: Spot, sim: &SimState, cfg: &SimConfig) -> bool {
-    let paid = price(s, cfg).is_none_or(|n| n <= sim.overseer.sprigs());
-    let comes = s != Spot::Invite || !sim.postcards(cfg).is_empty();
-    paid && comes
+/// There are Sprigs for it.
+fn paid(s: Spot, sim: &SimState, cfg: &SimConfig) -> bool {
+    price(s, cfg).is_none_or(|n| n <= sim.overseer.sprigs())
+}
+
+/// Whether a click on it does something now. Looking at postcards is free.
+fn ready(s: Spot, whom: Option<u32>, sim: &SimState, cfg: &SimConfig) -> bool {
+    match s {
+        Spot::Invite => !sim.postcards(cfg).is_empty(),
+        Spot::Give(_) => paid(s, sim, cfg) && whom.is_some_and(|id| sim.can_give(id, cfg).is_ok()),
+        _ => paid(s, sim, cfg),
+    }
 }
 
 /// What is in hand.
@@ -98,13 +130,30 @@ pub struct Shelf {
     /// The buildings are out.
     stock: bool,
     held: Option<Held>,
+    /// The day's postcards are out.
+    cards: bool,
+    /// Who was clicked: the presents are out for them.
+    whom: Option<u32>,
     /// What is known about the spot under the mouse, and since when.
     known: Option<(Aim, u64)>,
 }
 
 impl Shelf {
     pub fn spots(&self) -> &'static [Spot] {
-        if self.stock { &STOCK } else { &FRONT }
+        match (self.stock, self.whom) {
+            (true, _) => &STOCK,
+            (false, Some(_)) => &GIVES,
+            (false, None) => &FRONT,
+        }
+    }
+
+    /// Who was clicked, if anybody.
+    pub fn meet(&mut self, whom: Option<u32>) {
+        self.whom = whom;
+    }
+
+    pub fn cards(&self) -> bool {
+        self.cards
     }
 
     pub fn held(&self) -> Option<Held> {
@@ -131,27 +180,29 @@ impl Shelf {
     /// Esc or a right click. False if there was nothing to put back.
     pub fn back(&mut self) -> bool {
         self.known = None;
-        self.held.take().is_some() || std::mem::take(&mut self.stock)
+        std::mem::take(&mut self.cards)
+            || self.held.take().is_some()
+            || std::mem::take(&mut self.stock)
     }
 
-    /// A click on something that stands on the shelf.
-    pub fn press(&mut self, spot: Spot, sim: &mut SimState, cfg: &SimConfig) {
-        if !ready(spot, sim, cfg) {
-            return;
+    /// A click on something that stands on the shelf. Says whether whoever
+    /// was given a present likes it.
+    pub fn press(&mut self, spot: Spot, sim: &mut SimState, cfg: &SimConfig) -> Option<bool> {
+        if !ready(spot, self.whom, sim, cfg) {
+            return None;
         }
         self.known = None;
         match spot {
             Spot::Build => self.stock = true,
-            Spot::Invite => {
-                let card = sim.postcards(cfg).first().map(|c| c.slot);
-                card.map(|slot| sim.invite(slot, cfg));
-            }
+            Spot::Invite => self.cards = true,
+            Spot::Give(g) => return sim.give(self.whom?, g, cfg).ok(),
             // A second click puts it back.
             Spot::Kind(k) => {
                 let new = Some(Held::New(k));
                 self.held = if self.held == new { None } else { new };
             }
         }
+        None
     }
 
     /// Pick up a building that stands, if the Sprigs to move it are there.
@@ -271,6 +322,7 @@ fn paint_model(s: Spot, season: Season) -> Canvas {
     };
     match s {
         Spot::Kind(k) => house(k),
+        Spot::Give(g) => big(gift_icon(g)),
         Spot::Build => {
             let (home, hammer) = (house(BuildingKind::Hut), big(Icon::Build));
             let mut c = Canvas::new(home.w + hammer.w - 4, home.h);
@@ -334,6 +386,8 @@ struct Thing {
     spot: Spot,
     price: Option<u32>,
     ready: bool,
+    /// Its price is out of reach.
+    short: bool,
     pointed: bool,
     /// In hand, and so not on the shelf.
     away: bool,
@@ -347,13 +401,15 @@ impl Board {
         mouse: Mouse,
         night: bool,
     ) -> Board {
-        let things = shelf.spots().iter().enumerate().map(|(i, &spot)| {
-            let pointed = f.sub(slot_area(i)).contains(mouse.at);
+        let spots = shelf.spots();
+        let things = spots.iter().enumerate().map(|(i, &spot)| {
+            let pointed = f.sub(slot_area(i, spots.len())).contains(mouse.at);
             Thing {
                 spot,
                 // In front, a price shows once it is asked for.
-                price: price(spot, cfg).filter(|_| shelf.stock || pointed),
-                ready: ready(spot, sim, cfg),
+                price: price(spot, cfg).filter(|_| spots != FRONT || pointed),
+                ready: ready(spot, shelf.whom, sim, cfg),
+                short: !paid(spot, sim, cfg),
                 pointed,
                 away: matches!((shelf.held, spot), (Some(Held::New(h)), Spot::Kind(k)) if h == k),
             }
@@ -373,7 +429,7 @@ impl Part for Board {
         let mut c = sheet(w, SHELF_H);
         plank(&mut c, AT, AT + PLANK, w, &k);
         for (i, t) in self.things.iter().enumerate() {
-            let (x, _, wide, _) = slot_area(i);
+            let (x, _, wide, _) = slot_area(i, self.things.len());
             let mid = AT + x + wide / 2;
             let a = model(t.spot, self.season);
             let half = a.w / 2 - 3;
@@ -395,7 +451,7 @@ impl Part for Board {
                 }
             }
             if let Some(n) = t.price {
-                hang(&mut c, mid, AT + PLANK + 11, n, !t.ready, &k);
+                hang(&mut c, mid, AT + PLANK + 11, n, t.short, &k);
             }
         }
         c
@@ -503,7 +559,7 @@ pub fn picture(
     let pointed = board.things.iter().position(|t| t.pointed);
     let mut out = vec![(board.paint(), f)];
     if let Some(i) = pointed {
-        let plate = Plate::new(spot_name(shelf.spots()[i]), false);
+        let plate = Plate::new(called(shelf.spots()[i], shelf.whom, all.0, all.1), false);
         out.extend(plate.over(l, i).map(|f| (plate.paint(), f)));
     }
     out
@@ -533,7 +589,7 @@ impl Rack {
         let pointed = board.things.iter().position(|t| t.pointed);
         self.board.draw(board, f, Vec2::ZERO, 1.0);
         if let Some(i) = pointed {
-            let plate = Plate::new(spot_name(shelf.spots()[i]), night);
+            let plate = Plate::new(called(shelf.spots()[i], shelf.whom, sim, cfg), night);
             if let Some(f) = plate.over(l, i) {
                 self.plate.draw(plate, f, Vec2::ZERO, 1.0);
             }
@@ -625,6 +681,7 @@ mod tests {
     use crate::ui::Parts;
     use crate::ui::tests::{WINDOWS, inside, parts};
     use terrarium_core::camp;
+    use terrarium_core::people::GIFTS;
 
     fn town() -> (SimConfig, SimState) {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();
@@ -708,7 +765,7 @@ mod tests {
         let mut shelf = Shelf::default();
         shelf.press(Spot::Build, &mut sim, &cfg);
         let dear = BuildingKind::Storehouse;
-        assert!(!ready(Spot::Kind(dear), &sim, &cfg));
+        assert!(!ready(Spot::Kind(dear), None, &sim, &cfg));
         shelf.press(Spot::Kind(dear), &mut sim, &cfg);
         assert_eq!(shelf.held(), None);
     }
@@ -780,7 +837,10 @@ mod tests {
         assert_eq!(shelf.spots(), GIFTS.map(Spot::Give));
         let gift = sim.likes(id)[0];
         let had = sim.overseer.sprigs();
-        assert_eq!(called(Spot::Give(gift), Some(id), &sim, &cfg), gift_name(gift));
+        assert_eq!(
+            called(Spot::Give(gift), Some(id), &sim, &cfg),
+            gift_name(gift)
+        );
         assert_eq!(shelf.press(Spot::Give(gift), &mut sim, &cfg), Some(true));
         let price = cfg.people.present(gift).price;
         assert_eq!(sim.overseer.sprigs(), had - price);

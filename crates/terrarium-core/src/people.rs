@@ -62,7 +62,6 @@ const JOBS: [Job; 2] = [Job::Waters, Job::Cooks];
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Present {
     pub gift: Gift,
-    pub name: String,
     pub price: u32,
     pub points: u32,
 }
@@ -107,9 +106,9 @@ impl PeopleConfig {
                 return Err(format!("{g:?} must be listed exactly once"));
             }
         }
-        let odd = |p: &Present| p.price == 0 || p.points == 0 || p.name.trim().is_empty();
+        let odd = |p: &Present| p.price == 0 || p.points == 0;
         if self.presents.iter().any(odd) {
-            return Err("presents need a name, a price, and points".into());
+            return Err("presents need a price and points".into());
         }
         if self.liked_pct <= 100 || self.quick_pct < 100 {
             return Err("liked_pct must be > 100 and quick_pct >= 100".into());

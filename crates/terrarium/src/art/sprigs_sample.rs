@@ -4,9 +4,10 @@
 
 use std::path::Path;
 
-use macroquad::prelude::vec2;
+use macroquad::prelude::{Rect, Vec2, vec2};
 use terrarium_core::camp::BuildingKind;
 use terrarium_core::homes::Upgrade;
+use terrarium_core::people::{Gift, Job};
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
@@ -21,6 +22,8 @@ use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
 use super::props;
 use super::ui_kit::{self as ui, Icon, Press, Skin};
+use crate::cards::{self, Card, Cards, On};
+use crate::friend::{self, Friend, sized};
 use crate::hud::AT;
 use crate::render::structures::FENCE;
 use crate::shelf::{self, Shelf, Spot};
@@ -583,13 +586,6 @@ fn stands(c: &mut Canvas, a: &Canvas, x: i32, lift: i32) {
     c.draw(a, x - a.w / 2, SHELF + 4 - lift - a.h);
 }
 
-fn sized(i: Icon, z: i32) -> Canvas {
-    let (w, h) = ui::icon_size(i);
-    let mut c = Canvas::new(w, h);
-    ui::icon(&mut c, i, 0, 0);
-    c.scaled(z)
-}
-
 /// A round token with a picture, its middle at (x, y).
 fn token(c: &mut Canvas, x: i32, y: i32, i: Icon, on: bool, k: &Skin) {
     let p = if on { Press::Hover } else { Press::Normal };
@@ -625,70 +621,18 @@ fn spot(s: &mut Stage, (x, y): (i32, i32), (w, h): (i32, i32)) {
     }
 }
 
-/// A postcard from somebody who would like to move in: where they are now,
-/// what they love beside them, and the fare as the stamp.
+/// A postcard as the game paints it.
 fn postcard(who: (&str, u32), called: &str, loves: [Icon; 2], sea: bool, k: &Skin) -> Canvas {
-    let (w, h) = (188, 138);
-    let mut c = Canvas::new(w + 3, h + 3);
-    c.rect_a(3, 3, w, h, O, 0.3);
-    c.rect(0, 0, w, h, O);
-    c.rect(1, 1, w - 2, h - 2, k.paper_lit);
-    // The view, inside a white border that is wider below.
-    let (vw, vh) = (w - 14, h - 34);
-    let mut v = Canvas::filled(vw, vh, hex(0xa9d8ea));
-    v.rect(0, 0, vw, 26, hex(0x93cbe6));
-    for (x, y) in [(18, 16), (92, 10)] {
-        v.disc(x, y, 5, hex(0xf4fafc));
-        v.disc(x + 8, y - 2, 7, hex(0xf4fafc));
-        v.disc(x + 17, y, 5, hex(0xf4fafc));
-        v.rect(x - 4, y + 2, 26, 4, hex(0xf4fafc));
-    }
-    if sea {
-        v.rect(0, 46, vw, 30, hex(0x4f9fc8));
-        for i in 0..13 {
-            let (x, y) = (i * 37 % vw, 50 + i * 11 % 22);
-            v.rect(x, y, 9, 1, hex(0xa6dcec));
-        }
-        v.rect(0, 74, vw, 2, hex(0xe8f6f4));
-        v.rect(0, 76, vw, vh - 76, hex(0xecd6a4));
-    } else {
-        for (x, r, col) in [(20, 46, 0x86a8b8), (76, 56, 0x7397a4), (150, 50, 0x86a8b8)] {
-            v.disc(x, 92, r, hex(col));
-        }
-        v.rect(0, 68, vw, vh - 68, hex(0x8cc26a));
-        for (x, y) in [(8, 72), (26, 78), (156, 74)] {
-            let a = decor::bake(Item::Pine, Dress::new(Season::Summer));
-            v.draw(&a.canvas, x - a.foot.0, y - a.foot.1);
-        }
-    }
-    let book = book::embedded_book();
-    let look = book.dressed(book.variant(who.0, who.1));
-    let mut p = Canvas::new(WIDTH, book::HEIGHT);
-    look.draw(&mut p, 0, 0, Pose::default());
-    v.oval_a(62, 97, 24, 4, O, 0.25);
-    v.draw(&p.scaled(4), 62 - WIDTH * 2, 98 - book::HEIGHT * 4);
-    for (i, love) in loves.into_iter().enumerate() {
-        let a = sized(love, 2);
-        let x = 102 + i as i32 * 30;
-        v.oval_a(x + a.w / 2, 96, a.w / 2, 2, O, 0.25);
-        v.draw(&a, x, 97 - a.h);
-    }
-    c.draw(&v, 7, 7);
-    // The stamp is the price.
-    let (sx, sy) = (w - 42, 12);
-    c.rect(sx, sy, 31, 34, hex(0xfffaeb));
-    for d in (0..34).step_by(4) {
-        for (x, y) in [(sx + d.min(30), sy), (sx + d.min(30), sy + 33)] {
-            c.rect(x, y, 2, 1, hex(0x93cbe6));
-        }
-        c.rect(sx, sy + d, 1, 2, hex(0x93cbe6));
-        c.rect(sx + 30, sy + d, 1, 2, hex(0x93cbe6));
-    }
-    c.rect(sx + 3, sy + 3, 25, 28, hex(0xe9c46a));
-    ui::icon(&mut c, Icon::Sprig, sx + 9, sy + 6);
-    ui::text(&mut c, sx + 9, sy + 20, "80", k.ink);
-    ui::title(&mut c, 12, h - 23, called, k.ink);
-    c
+    let card = Card {
+        look: book::embedded_book().variant(who.0, who.1),
+        name: called.into(),
+        loves,
+        sea,
+        fare: 80,
+        can: true,
+        on: false,
+    };
+    cards::postcard(&card, k)
 }
 
 /// The town where it all happens.
@@ -1065,6 +1009,131 @@ fn tended(has: &[Upgrade], paint: bool, on: Option<Button>) -> Canvas {
     c
 }
 
+/// A town with beds to spare, and Sprigs.
+fn roomy() -> (SimConfig, SimState) {
+    let (cfg, mut sim, id) = homestead();
+    let had = sim.overseer.sprigs();
+    sim.overseer.grant(5_000, &cfg.economy);
+    let homes: Vec<u32> = sim.buildings.iter().map(|b| b.id).collect();
+    for b in homes.into_iter().chain([id]) {
+        let _ = sim.improve(b, Upgrade::Bigger, &cfg);
+    }
+    let (now, want) = (sim.overseer.sprigs(), had.max(345));
+    if now < want {
+        sim.overseer.grant(want - now, &cfg.economy);
+    }
+    (cfg, sim)
+}
+
+const SCREEN: (f32, f32) = (1280.0, 720.0);
+
+/// Whatever is on the screen, over `c`, and the mouse at `on`.
+fn with_parts(c: &mut Canvas, all: Vec<(Canvas, crate::ui::Frame)>, on: Mouse) {
+    let k = ui::skin(false);
+    let s = SCALE as f32;
+    over(c, 0, 0, 640, 360, |u| {
+        bars(u, &k);
+        for (a, f) in all {
+            let at = (f.at / s).round();
+            u.draw(&a, at.x as i32 - AT, at.y as i32 - AT);
+        }
+        mouse(u, (on.at.x / s) as i32, (on.at.y / s) as i32);
+    });
+}
+
+/// The day's postcards as the game shows them, with the mouse on `on` of
+/// card `slot`; `full` when there is no bed free.
+fn invited(slot: u8, on: On, full: bool) -> Canvas {
+    let (cfg, mut sim) = roomy();
+    if full {
+        for b in &mut sim.buildings {
+            b.capacity = b.residents.len() as u32;
+        }
+    }
+    let parts = Parts {
+        sign: 126,
+        clock: 78,
+        ..Parts::default()
+    };
+    let l = Layout::new(vec2(SCREEN.0, SCREEN.1), SCALE as f32, &parts);
+    let all = Cards::new((&sim, &cfg), &l);
+    let at = all.spot(slot, on).expect("two cards a day").center();
+    let on = Mouse { at, down: false };
+    let mut c = scene(Play::Invite);
+    with_parts(&mut c, cards::picture(&all, on), on);
+    c
+}
+
+/// What the mouse is on in a picture of somebody.
+#[derive(Clone, Copy, PartialEq)]
+enum Points {
+    Gift(usize),
+    Thought,
+    Hearts,
+    Knob(usize),
+}
+
+/// Somebody who was clicked, as the game shows them, `hearts` good a friend.
+fn met(hearts: u32, wish: bool, given: Option<Gift>, on: Points) -> Canvas {
+    let (cfg, mut sim) = roomy();
+    let mut cfg = cfg;
+    if wish {
+        cfg.neighbors.request_daily_ppm = 1_000_000;
+        while sim.neighbors.requests().is_empty() {
+            sim.step(&cfg);
+        }
+    }
+    let asks = sim.neighbors.requests().first().map(|r| r.villager);
+    let id = asks.filter(|_| wish).unwrap_or(sim.villagers[0].id);
+    let mut fond = cfg.clone();
+    fond.neighbors.visit_points = hearts * cfg.neighbors.points_per_heart;
+    sim.visit(id, &fond);
+    if hearts == 5 {
+        sim.take_on(id, Job::Waters);
+    }
+    let thanks = given.map(|g| sim.give(id, g, &cfg).unwrap_or(false));
+    let mut shelf = Shelf::default();
+    shelf.meet(Some(id));
+    let parts = Parts {
+        sign: 126,
+        clock: 78,
+        shelf: shelf.spots().len(),
+        friend: true,
+        ..Parts::default()
+    };
+    let s = SCALE as f32;
+    let l = Layout::new(vec2(SCREEN.0, SCREEN.1), s, &parts);
+    let who = Friend::new((&sim, &cfg), id, thanks, 0.0).expect("they live here");
+    // Where the scene below has them.
+    let feet = vec2(160.0, 90.0) * ZOOM as f32;
+    let head = feet.y - (book::HEIGHT * ZOOM) as f32;
+    let floor = l.shelf.map_or(SCREEN.1, |f| f.at.y);
+    let room = Rect::new(0.0, l.top, SCREEN.0, floor - l.top);
+    let at = who.places(feet, head, room, s);
+    let mid = |r: Option<Rect>| r.map_or(Vec2::ZERO, |r| r.center());
+    let tag = at.tag.rect();
+    let on = match on {
+        Points::Gift(i) => mid(l.slot(i)),
+        Points::Thought => at.bubble.rect().center(),
+        Points::Hearts => vec2(tag.center().x, tag.y + 5.0 * s),
+        Points::Knob(i) => mid(l.friend.map(|k| k[i].rect())),
+    };
+    let on = Mouse {
+        at: on,
+        down: false,
+    };
+    let look = (sim.personality(id).name(), sim.soul(id));
+    let mut c = town(|s| {
+        s.home(home(0, 0), (84, 62));
+        s.home(home(1, 2), (240, 62));
+        s.folk = vec![folk((160, 90), look.0, look.1), passer((40, 76))];
+    });
+    let mut all = shelf::picture(&shelf, &l, (&sim, &cfg), on);
+    all.extend(friend::picture(&who, &at, &l, room, on));
+    with_parts(&mut c, all, on);
+    c
+}
+
 /// A full town: no two houses alike.
 fn street(season: Season, light: Light) -> Canvas {
     const ROWS: [&str; 13] = [
@@ -1154,6 +1223,27 @@ fn reals() -> Vec<(String, Canvas)> {
         ),
         ("real-11-town".into(), street(Season::Summer, Light::Day)),
         ("real-12-night".into(), street(Season::Winter, Light::Night)),
+        ("real-13-postcards".into(), invited(1, On::Stamp, false)),
+        ("real-14-loves".into(), invited(0, On::Love(0), false)),
+        ("real-15-no-bed".into(), invited(1, On::Stamp, true)),
+        (
+            "real-16-presents".into(),
+            met(3, false, None, Points::Gift(2)),
+        ),
+        (
+            "real-17-new-to-you".into(),
+            met(0, false, None, Points::Thought),
+        ),
+        ("real-18-wish".into(), met(2, true, None, Points::Thought)),
+        (
+            "real-19-given".into(),
+            met(5, false, Some(Gift::Book), Points::Gift(0)),
+        ),
+        ("real-20-hearts".into(), met(5, false, None, Points::Hearts)),
+        (
+            "real-21-rename".into(),
+            met(3, false, None, Points::Knob(1)),
+        ),
     ]
 }
 
@@ -1191,7 +1281,7 @@ mod tests {
     #[test]
     fn every_picture_draws() {
         let all = pictures();
-        assert_eq!(all.len(), 26);
+        assert_eq!(all.len(), 35);
         for (name, c) in all {
             assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

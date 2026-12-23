@@ -19,7 +19,7 @@ pub const SIGN_H: i32 = 44;
 pub const KNOB: i32 = 27;
 const CLOCK_H: i32 = 25;
 /// Where a panel under the sign starts.
-const UNDER_SIGN: i32 = EDGE + SIGN_H + 8;
+pub const UNDER_SIGN: i32 = EDGE + SIGN_H + 8;
 /// The panel for a villager or a building.
 pub const DOCK_W: i32 = 174;
 const CHRONICLE_W: i32 = 300;
@@ -27,7 +27,9 @@ const CHRONICLE_W: i32 = 300;
 pub const CHRONICLE_HEAD: i32 = 36;
 pub const CHRONICLE_LINE: i32 = 12;
 /// Room for one thing on the shelf, and the shelf with all of it.
-pub const SPOT_W: i32 = 67;
+const SPOT_W: i32 = 67;
+/// And for one of many small things.
+const SMALL_W: i32 = 43;
 pub const SHELF_H: i32 = 78;
 /// From the top of the shelf's room down to its board.
 pub const PLANK: i32 = 44;
@@ -36,12 +38,23 @@ const SHELF_W: i32 = shelf_w(4);
 
 /// How long the shelf is with `n` things on it.
 pub const fn shelf_w(n: usize) -> i32 {
-    n as i32 * SPOT_W + 4
+    n as i32 * spot_w(n) + 2 * shelf_end(n)
 }
 
-/// Where thing `i` stands.
-pub fn slot_area(i: usize) -> Area {
-    (2 + i as i32 * SPOT_W, 0, SPOT_W, SHELF_H)
+/// Room for one of `n` things on the shelf.
+pub const fn spot_w(n: usize) -> i32 {
+    if n > 4 { SMALL_W } else { SPOT_W }
+}
+
+/// The board goes on a little at both ends.
+const fn shelf_end(n: usize) -> i32 {
+    if n > 4 { 5 } else { 2 }
+}
+
+/// Where thing `i` of `n` stands.
+pub fn slot_area(i: usize, n: usize) -> Area {
+    let w = spot_w(n);
+    (shelf_end(n) + i as i32 * w, 0, w, SHELF_H)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +66,8 @@ pub enum UiAction {
     Follow,
     /// Rename the villager shown.
     Rename,
+    /// The panel about the villager shown.
+    About,
     /// Something on the shelf, counted from the left.
     Slot(usize),
     /// Open or close the mailbox.
@@ -318,6 +333,8 @@ pub struct Parts {
     pub shelf: usize,
     /// The shop is open, in the shelf's place.
     pub shop: bool,
+    /// Somebody was clicked: the buttons for them, beside the shelf.
+    pub friend: bool,
     /// The clock has pause and speed buttons.
     pub dev: bool,
 }
@@ -333,6 +350,8 @@ pub struct Layout {
     pub ledger: Frame,
     /// What Sprigs buy.
     pub shelf: Option<Frame>,
+    /// Follow, rename, and about, while there is no panel with them.
+    pub friend: Option<[Frame; 3]>,
     pub dock: Option<(Dock, Frame)>,
     pub chronicle: Option<Frame>,
     pub modal: Option<(Modal, Frame)>,
@@ -340,6 +359,8 @@ pub struct Layout {
     pub top: f32,
     /// Where a panel at the right starts.
     pub right_top: f32,
+    /// How many things stand on the shelf.
+    things: usize,
     dev: bool,
 }
 
@@ -444,6 +465,12 @@ impl Layout {
             };
             (kind, f)
         });
+        let shelf = (!p.shop && p.shelf > 0).then(|| frame((w - long) / 2, y, long, SHELF_H));
+        let friend = shelf.filter(|_| p.friend && p.dock.is_none()).map(|_| {
+            let x = (w + long) / 2 + 5;
+            let knob = |i: usize| frame(x + i as i32 * (KNOB + 5), y + PLANK - 8, KNOB, KNOB);
+            std::array::from_fn(knob)
+        });
         Self {
             s,
             screen,
@@ -452,7 +479,9 @@ impl Layout {
             shop,
             mail,
             ledger,
-            shelf: (!p.shop && p.shelf > 0).then(|| frame((w - long) / 2, y, long, SHELF_H)),
+            shelf,
+            friend,
+            things: p.shelf,
             dock,
             chronicle,
             modal,
@@ -477,6 +506,7 @@ impl Layout {
     pub fn frames(&self) -> Vec<Frame> {
         let mut all = vec![self.sign, self.clock, self.shop, self.mail, self.ledger];
         all.extend(self.shelf);
+        all.extend(self.friend.into_iter().flatten());
         all.extend(self.dock.map(|(_, f)| f));
         all.extend(self.chronicle);
         all
@@ -490,8 +520,8 @@ impl Layout {
     /// Where thing `i` stands on the shelf.
     pub fn slot(&self, i: usize) -> Option<Rect> {
         self.shelf
-            .filter(|f| shelf_w(i + 1) <= f.w)
-            .map(|f| f.sub(slot_area(i)))
+            .filter(|_| i < self.things)
+            .map(|f| f.sub(slot_area(i, self.things)))
     }
 
     /// Where a note slides in and how wide it can be, in font pixels: under
@@ -539,8 +569,13 @@ impl Layout {
             }
         }
         let on = |&i: &usize| self.slot(i).is_some_and(|r| r.contains(p));
-        if let Some(i) = (0..4).find(on) {
+        if let Some(i) = (0..self.things).find(on) {
             return Some(UiAction::Slot(i));
+        }
+        let friend = [UiAction::Follow, UiAction::Rename, UiAction::About];
+        let mut friend = self.friend.into_iter().flatten().zip(friend);
+        if let Some((_, a)) = friend.find(|(f, _)| f.contains(p)) {
+            return Some(a);
         }
         if let Some((what, f)) = self.dock {
             if f.sub(close_area(f.w)).contains(p) {

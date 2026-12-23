@@ -12,6 +12,7 @@ use crate::art::book::{HEIGHT, WIDTH};
 use crate::art::homes;
 use crate::camera::Camera;
 use crate::diorama::NewsMark;
+use crate::friend::wish_icon;
 use crate::render::critters::Critters;
 use crate::render::decor::{self, DecorSprites, Piece};
 use crate::render::facing;
@@ -23,7 +24,6 @@ use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
 use crate::tend::{Preview, home_look};
 use terrarium_core::ai::Stage;
-use terrarium_core::neighbors::personality;
 
 /// Sprite units per tile (sprites are designed on an 8x8 grid).
 const UNITS: f32 = 8.0;
@@ -74,6 +74,20 @@ pub fn good_color(g: Good) -> Color {
         Good::Wood => WOOD,
         Good::Stone => STONE,
     }
+}
+
+/// Where the feet of `v` are on the screen, and the top of their head.
+pub fn standing(
+    v: &Villager,
+    child: bool,
+    world_w: u32,
+    alpha: f32,
+    (cam, screen): (&Camera, Vec2),
+) -> (Vec2, f32) {
+    let foot = villager_pos(v, world_w, alpha) + vec2(0.0, FEET);
+    let feet = cam.on_pixel(foot, screen);
+    let tall = HEIGHT as f32 * folk::size(child) * cam.scale / ART_PER_TILE;
+    (feet, feet.y - tall)
 }
 
 /// Villager center in tile coordinates, interpolated by `alpha` (0..1)
@@ -334,7 +348,7 @@ pub fn draw(
         if !visible(p, min, max) || indoors(v, &sim.buildings, w) {
             continue;
         }
-        let who = personality(sim.seed, v.id);
+        let who = sim.personality(v.id);
         let age = if v.is_child(sim.tick, cfg) {
             Age::Child
         } else if v.age_years(sim.tick, &cfg.time) >= cfg.life.elder_age {
@@ -342,7 +356,7 @@ pub fn draw(
         } else {
             Age::Adult
         };
-        let mut var = folk.variant(who.name(), v.id);
+        let mut var = folk.variant(who.name(), sim.soul(v.id));
         var.elder = age == Age::Elder;
         if folk.prepare(var) {
             variants[i] = Some((var, who, age, facing));
@@ -444,6 +458,13 @@ pub fn draw(
                         let working = matches!(v.task.stage, Stage::Work);
                         let act = acts::act(v.task.action, working, v.is_moving(), v.sleeping);
                         let mut frame = acts::frame(act, who, v.id, age, t);
+                        // Who was clicked thinks of it in a larger bubble.
+                        let wish = sim.neighbors.request_of(v.id);
+                        let wish = wish.filter(|_| selected.villager != Some(v.id));
+                        let wish = wish.map(|r| wish_icon(r.kind));
+                        if wish.is_some() || selected.villager == Some(v.id) {
+                            frame.emote = None;
+                        }
                         if tier == Tier::Middle {
                             // Under a pixel here: a blink or a bubble only flickers.
                             frame.emote = None;
@@ -472,8 +493,9 @@ pub fn draw(
                         if !behind {
                             draw_carried(v, &sprite, facing.mirrored());
                         }
-                        if sim.neighbors.request_of(v.id).is_some() {
-                            draw_wish(&sprite, v.id, t);
+                        if let Some(i) = wish {
+                            let up = (t * 0.7 + f64::from(v.id) * 0.61).rem_euclid(2.0) as i32;
+                            folk.draw_wish(i, feet, (unit, cam.dpi), up);
                         }
                         if selected.villager == Some(v.id) {
                             let half = WIDTH as f32 * unit * 0.5 + 2.0;
@@ -484,7 +506,7 @@ pub fn draw(
                     }
                     None => {
                         let s = cam.world_to_screen(p, screen);
-                        draw_rectangle(s.x - 1.5, s.y - 1.5, 3.0, 3.0, shirt(v.id));
+                        draw_rectangle(s.x - 1.5, s.y - 1.5, 3.0, 3.0, shirt(sim.soul(v.id)));
                         if selected.villager == Some(v.id) {
                             let r = (cam.scale * 0.6).max(5.0);
                             draw_rectangle_lines(s.x - r, s.y - r, 2.0 * r, 2.0 * r, 2.0, SELECT);
@@ -593,17 +615,6 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
     {
         ring(villager_pos(v, w, alpha));
     }
-}
-
-/// A small speech bubble with "!" over a villager who wishes for something.
-fn draw_wish(s: &Sprite, id: u32, t: f64) {
-    let bob = ((t * 2.0 + f64::from(id) * 0.61).sin() * 0.3) as f32;
-    let paper = Color::new(1.0, 0.98, 0.92, 0.95);
-    let ink = Color::new(0.85, 0.35, 0.30, 1.0);
-    s.rect(5.0, -5.5 + bob, 3.5, 3.0, paper);
-    s.rect(5.5, -3.0 + bob, 1.0, 1.0, paper);
-    s.rect(6.5, -5.0 + bob, 0.6, 1.3, ink);
-    s.rect(6.5, -3.4 + bob, 0.6, 0.5, ink);
 }
 
 /// What a villager carries home. The villager itself comes from [`Folk`].

@@ -330,11 +330,22 @@ impl Part for Clock {
 
 /// A round button in the corner, with how many letters wait.
 #[derive(Clone, Debug, PartialEq)]
-struct Round {
+pub struct Round {
     icon: Icon,
     badge: usize,
     press: Press,
     night: bool,
+}
+
+impl Round {
+    pub fn plain(icon: Icon, press: Press, night: bool) -> Round {
+        Round {
+            icon,
+            badge: 0,
+            press,
+            night,
+        }
+    }
 }
 
 impl Part for Round {
@@ -363,9 +374,15 @@ impl Part for Round {
     }
 }
 
-fn the_book() -> &'static Book {
+pub fn the_book() -> &'static Book {
     static BOOK: OnceLock<Book> = OnceLock::new();
     BOOK.get_or_init(book::embedded_book)
+}
+
+/// What villager `id` looks like: the one on their postcard, if they came by
+/// one.
+pub fn look_of(sim: &SimState, id: u32) -> Variant {
+    the_book().variant(sim.personality(id).name(), sim.soul(id))
 }
 
 /// What the panel about a villager shows.
@@ -398,7 +415,7 @@ impl Person {
         room: i32,
     ) -> Self {
         let who = sim.personality(v.id);
-        let mut look = the_book().variant(who.name(), v.id);
+        let mut look = look_of(sim, v.id);
         let age = v.age_years(sim.tick, &cfg.time);
         look.elder = age >= cfg.life.elder_age;
         let w = DOCK_W - 20;
@@ -1067,6 +1084,8 @@ pub struct View<'a> {
     pub shop: bool,
     /// How many things stand on the shelf.
     pub shelf: usize,
+    /// The buttons for who was clicked.
+    pub friend: bool,
     pub dev: bool,
     /// The centered panel, its lines, and the progress of catching up.
     pub modal: Option<(Modal, &'a [String], Option<f32>)>,
@@ -1104,6 +1123,7 @@ impl Plan {
             chronicle: v.chronicle,
             modal: page.as_ref().map(|p| (p.kind, p.w, p.h)),
             shelf: v.shelf,
+            friend: v.friend,
             shop: v.shop,
             dev: v.dev,
         };

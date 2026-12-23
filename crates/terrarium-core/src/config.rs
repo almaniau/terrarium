@@ -300,6 +300,7 @@ const ECONOMY_RON: &str = include_str!("../../../data/economy.ron");
 const EXPLORE_RON: &str = include_str!("../../../data/explore.ron");
 const FINDS_RON: &str = include_str!("../../../data/finds.ron");
 const CATALOG_RON: &str = include_str!("../../../data/catalog.ron");
+const PEOPLE_RON: &str = include_str!("../../../data/people.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -384,17 +385,10 @@ pub struct ForestPowerConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct TravelerConfig {
-    pub min_dist: u32,
-    pub max_dist: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PowersConfig {
     pub powers: Vec<PowerDef>,
     pub terraform: TerraformConfig,
     pub forest: ForestPowerConfig,
-    pub traveler: TravelerConfig,
 }
 
 impl PowersConfig {
@@ -429,9 +423,6 @@ impl PowersConfig {
                 f,
                 "terraform and forest radius and step must be > 0",
             ));
-        }
-        if self.traveler.min_dist == 0 || self.traveler.max_dist < self.traveler.min_dist {
-            return Err(invalid(f, "traveler needs 0 < min_dist <= max_dist"));
         }
         Ok(())
     }
@@ -522,6 +513,7 @@ pub struct SimConfig {
     pub economy: crate::overseer::EconomyConfig,
     pub finds: crate::finds::FindsConfig,
     pub catalog: crate::catalog::CatalogConfig,
+    pub people: crate::people::PeopleConfig,
 }
 
 impl SimConfig {
@@ -541,6 +533,7 @@ impl SimConfig {
             economy: parse_ron(ECONOMY_RON, "economy.ron")?,
             finds: parse_ron(FINDS_RON, "finds.ron")?,
             catalog: parse_ron(CATALOG_RON, "catalog.ron")?,
+            people: parse_ron(PEOPLE_RON, "people.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -627,6 +620,9 @@ impl SimConfig {
         self.catalog
             .validate()
             .map_err(|why| invalid("catalog.ron", &why))?;
+        self.people
+            .validate(&self.catalog)
+            .map_err(|why| invalid("people.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

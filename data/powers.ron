@@ -5,11 +5,8 @@
     powers: [
         (kind: Terraform, cost: 10, cooldown_ticks: 0),
         (kind: Forest, cost: 15, cooldown_ticks: 0),
-        (kind: Traveler, cost: 50, cooldown_ticks: 12000),
     ],
     // Elevation change at the brush center; falls off to 1 at the edge.
     terraform: (radius: 3, step: 24),
     forest: (radius: 3),
-    // Travelers arrive on a coastal tile this far (tiles) from the camp.
-    traveler: (min_dist: 12, max_dist: 60),
 )

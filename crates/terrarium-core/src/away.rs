@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::chronicle::{Entry, Event};
 use crate::config::SimConfig;
+use crate::finds::FindKind;
 use crate::neighbors::RequestKind;
+use crate::people::Job;
 use crate::regions::Side;
 use crate::settlement::Tier;
 use crate::sim::SimState;
@@ -111,6 +113,20 @@ pub enum LetterBody {
         id: u32,
         name: String,
         side: Side,
+    },
+    // Sprigs S3. Appended so v14 mailboxes still decode.
+    /// Something a good friend picked up for the player.
+    Present {
+        id: u32,
+        name: String,
+        find: FindKind,
+        sprigs: u32,
+    },
+    /// The best of friends took something on for good.
+    Job {
+        id: u32,
+        name: String,
+        job: Job,
     },
 }
 

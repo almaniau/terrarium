@@ -19,11 +19,11 @@
     building: 25,
     bundle: 10,
     bundle_pays: 5,
-    // Visitors: for each traveler who comes to stay.
+    // Visitors: for each newcomer the player invited.
     traveler: 15,
     // The morning gift, paid as soon as it is claimed.
     gift: 40,
-    // Favors: answering a villager's request pays back what the power cost,
-    // and this much more for each villager it answers.
+    // Favors: a small thank-you for each wish granted. What granting it cost
+    // is spent.
     favor: 20,
 )

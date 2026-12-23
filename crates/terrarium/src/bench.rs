@@ -1,6 +1,6 @@
 //! Headless benchmark (`--bench [TICKS] [--villagers N]`): no window, no
 //! GPU. Measures worldgen, the sim tick with a full population and the
-//! player using a power every in-game hour, save/load, and catching up on
+//! player doing something every in-game hour, save/load, and catching up on
 //! the longest absence that is not simply rested. Section 7 targets: tick
 //! mean under 2 ms and p99 under 10 ms with 500 villagers; catching up
 //! within about 20 s.
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use terrarium_core::away::{AwayPlan, CatchUp};
+use terrarium_core::people::GIFTS;
 use terrarium_core::player::Command;
 use terrarium_core::villager::NeedKind;
 use terrarium_core::{SimConfig, SimState, save};
@@ -40,9 +41,10 @@ fn time_catch_up(sim: &SimState, cfg: &SimConfig) -> (AwayPlan, f64) {
     (plan, t.elapsed().as_secs_f64())
 }
 
-/// A power every in-game hour, cycling through those still in use, aimed at land
-/// around the camp so terraforming really reshapes walked ground.
-fn bench_command(sim: &SimState, n: u64) -> Command {
+/// What the player does every in-game hour: the land tools in turn, aimed at
+/// land around the camp so terraforming really reshapes walked ground, and
+/// then nothing here (a present: see `run`).
+fn bench_command(sim: &SimState, n: u64) -> Option<Command> {
     let w = i64::from(sim.world.width());
     let h = i64::from(sim.world.height());
     let (cx, cy) = (i64::from(sim.camp.tile) % w, i64::from(sim.camp.tile) / w);
@@ -50,12 +52,12 @@ fn bench_command(sim: &SimState, n: u64) -> Command {
     let x = (cx + (k * 7) % 41 - 20).clamp(0, w - 1);
     let y = (cy + (k * 13) % 41 - 20).clamp(0, h - 1);
     let tile = (y * w + x) as u32;
-    match n % 4 {
+    Some(match n % 4 {
         0 => Command::Terraform { tile, raise: false },
         1 => Command::Terraform { tile, raise: true },
         2 => Command::PlantForest { tile },
-        _ => Command::SendTraveler,
-    }
+        _ => return None,
+    })
 }
 
 pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
@@ -80,7 +82,18 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         if i % every == 0 {
             // Keep the wallet full so every power is exercised.
             sim.overseer.grant(cfg.economy.cap, &cfg.economy);
-            sim.command(bench_command(&sim, i / every));
+            let n = i / every;
+            match bench_command(&sim, n) {
+                Some(cmd) => drop(sim.command(cmd)),
+                None => {
+                    let who = sim.villagers[n as usize / 4 % sim.villagers.len()].id;
+                    let gift = GIFTS[n as usize / 4 % GIFTS.len()];
+                    match sim.give(who, gift, cfg) {
+                        Ok(_) => applied += 1,
+                        Err(_) => rejected += 1,
+                    }
+                }
+            }
         }
         let t = Instant::now();
         sim.step(cfg);

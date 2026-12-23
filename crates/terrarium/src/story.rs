@@ -7,6 +7,7 @@ use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::neighbors::RequestKind;
 use terrarium_core::overseer::SOURCES;
+use terrarium_core::people::Job;
 use terrarium_core::settlement::Settlement;
 use terrarium_core::terrain::Terrain;
 use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
@@ -123,7 +124,8 @@ pub fn duration_text(ticks: u64, t: &TimeConfig) -> String {
 /// A letter as lines: what changed, what happened, how the time passed,
 /// then the latest notable events, dated. The first is its heading; what a
 /// villager writes ends with their name.
-pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<String> {
+pub fn letter_lines(letter: &Letter, clock: &WorldClock, cfg: &SimConfig) -> Vec<String> {
+    let t = &cfg.time;
     let r = match &letter.body {
         LetterBody::Away(r) => r,
         LetterBody::Thanks { name, kind, .. } => {
@@ -156,6 +158,22 @@ pub fn letter_lines(letter: &Letter, clock: &WorldClock, t: &TimeConfig) -> Vec<
             }
             lines.push(name.clone());
             return lines;
+        }
+        LetterBody::Present {
+            name, find, sprigs, ..
+        } => {
+            return vec![
+                format!("A present from {name}"),
+                format!("{}: {sprigs} Sprigs", cfg.finds.def(*find).name),
+                name.clone(),
+            ];
+        }
+        LetterBody::Job { name, job, .. } => {
+            let does = match job {
+                Job::Waters => "I will water a field from now on.",
+                Job::Cooks => "I will cook for the town from now on.",
+            };
+            return vec![format!("A promise from {name}"), does.into(), name.clone()];
         }
         LetterBody::Sighted { name, side, .. } => {
             let mut lines = vec![format!("News from {name}")];
@@ -355,6 +373,10 @@ pub fn request_text(kind: RequestKind) -> &'static str {
         RequestKind::Food => "a fuller larder",
         RequestKind::Land => "the ground near home reshaped",
         RequestKind::Company => "a new face in town",
+        RequestKind::Tree => "a tree near home",
+        RequestKind::Bench => "somewhere to sit near home",
+        RequestKind::Hearth => "a fireplace",
+        RequestKind::Neighbor => "a new neighbor",
     }
 }
 
@@ -781,15 +803,15 @@ mod tests {
 
     #[test]
     fn a_letter_tells_what_happened() {
-        let t = SimConfig::embedded().unwrap().time;
+        let cfg = SimConfig::embedded().unwrap();
         let clock = WorldClock::starting_at(1_796_061_600, 0, Hemisphere::North);
-        let r = report(&t);
+        let r = report(&cfg.time);
         let letter = Letter {
             tick: r.to_tick,
             read: false,
             body: LetterBody::Away(r.clone()),
         };
-        let lines = letter_lines(&letter, &clock, &t);
+        let lines = letter_lines(&letter, &clock, &cfg);
         assert_eq!(lines[0], "While you were away (3 days and 3 hours)");
         let has = |want: &str| lines.iter().any(|l| l == want);
         assert!(has("Population 9 -> 14, food 50 -> 84"), "{lines:?}");
@@ -805,16 +827,22 @@ mod tests {
             "{lines:?}"
         );
         let n = lines.len();
-        assert_eq!(lines[n - 2], chronicle_line(&r.highlights[0], &clock, &t));
-        assert_eq!(lines[n - 1], chronicle_line(&r.highlights[1], &clock, &t));
+        assert_eq!(
+            lines[n - 2],
+            chronicle_line(&r.highlights[0], &clock, &cfg.time)
+        );
+        assert_eq!(
+            lines[n - 1],
+            chronicle_line(&r.highlights[1], &clock, &cfg.time)
+        );
     }
 
     #[test]
     fn a_short_letter_skips_what_did_not_happen() {
-        let t = SimConfig::embedded().unwrap().time;
+        let cfg = SimConfig::embedded().unwrap();
         let clock = WorldClock::default();
-        let mut r = report(&t);
-        let h = t.ticks_per_hour();
+        let mut r = report(&cfg.time);
+        let h = cfg.time.ticks_per_hour();
         r.to_tick = 2 * h;
         (r.rested_ticks, r.quiet_days, r.simulated_ticks) = (0, 0, 2 * h);
         (r.born, r.died, r.arrived, r.partnered, r.built, r.birthdays) = (0, 0, 0, 0, 0, 0);
@@ -825,7 +853,7 @@ mod tests {
             read: true,
             body: LetterBody::Away(r),
         };
-        let lines = letter_lines(&letter, &clock, &t);
+        let lines = letter_lines(&letter, &clock, &cfg);
         assert_eq!(
             lines,
             vec![
@@ -1036,12 +1064,12 @@ mod tests {
 
     #[test]
     fn the_panel_shows_an_open_wish_without_telling_you_what_to_do() {
-        let (cfg, sim) = wishing(RequestKind::Food);
+        let (cfg, sim) = wishing(RequestKind::Bench);
         let r = sim.neighbors.requests()[0].clone();
         let v = sim.villager(r.villager).unwrap().clone();
         let lines = neighbor_lines(&sim, &v, &cfg);
         assert!(
-            lines.contains(&format!("Wishes for {}", request_text(RequestKind::Food))),
+            lines.contains(&format!("Wishes for {}", request_text(RequestKind::Bench))),
             "{lines:?}"
         );
         assert!(lines.iter().all(|l| !l.starts_with('(')), "{lines:?}");
@@ -1057,7 +1085,7 @@ mod tests {
 
     #[test]
     fn villager_letters_read_as_letters() {
-        let t = SimConfig::embedded().unwrap().time;
+        let cfg = SimConfig::embedded().unwrap();
         let clock = WorldClock::default();
         let thanks = letter_lines(
             &letter(LetterBody::Thanks {
@@ -1066,7 +1094,7 @@ mod tests {
                 kind: RequestKind::Food,
             }),
             &clock,
-            &t,
+            &cfg,
         );
         assert_eq!(thanks[0], "A thank-you from Ada");
         assert!(
@@ -1082,7 +1110,7 @@ mod tests {
                 text: long.trim().to_string(),
             }),
             &clock,
-            &t,
+            &cfg,
         );
         assert_eq!(note[0], "A note from Bo");
         assert_eq!(note[1], long.trim());
@@ -1096,7 +1124,7 @@ mod tests {
                 hearts: 3,
             }),
             &clock,
-            &t,
+            &cfg,
         );
         assert_eq!(bye[0], "Farewell from Cy");
         assert!(bye.join(" ").contains("82"), "{bye:?}");
@@ -1105,7 +1133,7 @@ mod tests {
 
     #[test]
     fn news_of_a_new_island_says_who_saw_it_and_where() {
-        let t = SimConfig::embedded().unwrap().time;
+        let cfg = SimConfig::embedded().unwrap();
         let clock = WorldClock::default();
         let side = terrarium_core::regions::Side::NorthEast;
         let news = letter_lines(
@@ -1115,7 +1143,7 @@ mod tests {
                 side,
             }),
             &clock,
-            &t,
+            &cfg,
         );
         assert_eq!(news[0], "News from Ada");
         assert!(news.join(" ").contains("northeast"), "{news:?}");
@@ -1132,10 +1160,10 @@ mod tests {
 
     #[test]
     fn goodbyes_in_the_away_letter_count_retirements() {
-        let t = SimConfig::embedded().unwrap().time;
+        let cfg = SimConfig::embedded().unwrap();
         let clock = WorldClock::default();
-        let r = report(&t);
-        let lines = letter_lines(&letter(LetterBody::Away(r)), &clock, &t);
+        let r = report(&cfg.time);
+        let lines = letter_lines(&letter(LetterBody::Away(r)), &clock, &cfg);
         assert!(
             lines.iter().any(|l| l.contains("1 said goodbye")),
             "{lines:?}"

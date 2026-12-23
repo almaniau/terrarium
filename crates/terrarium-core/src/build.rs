@@ -11,8 +11,7 @@ use crate::ai;
 use crate::camp::{self, Building, BuildingKind};
 use crate::config::SimConfig;
 use crate::homes;
-use crate::neighbors;
-use crate::overseer::{Edit, Source};
+use crate::overseer::Edit;
 use crate::path::{self, Reach, beside, passable};
 use crate::place::{KINDS, Refusal, Undone, land_allows};
 use crate::sim::SimState;
@@ -275,15 +274,7 @@ impl SimState {
             ..Lot::default()
         });
         self.sync_structures();
-        let answered = neighbors::on_chosen(self, kind, cfg);
-        if answered > 0 {
-            // Doing a favor never costs anything, and is not undone.
-            let thanks = answered * cfg.economy.favor;
-            self.overseer
-                .pay(Source::Favors, cost.price + thanks, thanks, &cfg.economy);
-        } else {
-            self.note(Edit::Built { id }, cfg);
-        }
+        self.note(Edit::Built { id }, cfg);
         Ok(id)
     }
 

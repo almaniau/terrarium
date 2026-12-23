@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use macroquad::prelude::*;
 use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::people::Gift;
 use terrarium_core::place::Refusal;
-use terrarium_core::player::{Command, PowerKind};
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState, Terrain};
 
@@ -19,6 +19,7 @@ use crate::art::canvas::Canvas;
 use crate::art::kit::O;
 use crate::art::ui_kit::{self as kit, Icon, Skin};
 use crate::camera::Camera;
+use crate::friend::{gift_icon, gift_name};
 use crate::hud::{AT, Painted, Part, sheet};
 use crate::render::decor::ground_tint;
 use crate::render::structures::{self, StructureSprites};
@@ -39,6 +40,8 @@ pub enum Spot {
     Build,
     Invite,
     Kind(BuildingKind),
+    /// A present for who was clicked.
+    Give(Gift),
 }
 
 const FRONT: [Spot; 2] = [Spot::Build, Spot::Invite];
@@ -51,6 +54,25 @@ const STOCK: [Spot; 4] = [
     Spot::Kind(BuildingKind::Storehouse),
 ];
 
+const GIVES: [Spot; 6] = [
+    Spot::Give(Gift::Flowers),
+    Spot::Give(Gift::Cake),
+    Spot::Give(Gift::Book),
+    Spot::Give(Gift::Kite),
+    Spot::Give(Gift::Tools),
+    Spot::Give(Gift::Scarf),
+];
+
+/// What `s` is called now: what has to wait for the morning says so.
+fn called(s: Spot, whom: Option<u32>, sim: &SimState, cfg: &SimConfig) -> &'static str {
+    let waits = match s {
+        Spot::Give(_) => whom.is_some_and(|id| sim.can_give(id, cfg) == Err(Refusal::Today)),
+        Spot::Invite => sim.postcards(cfg).is_empty(),
+        _ => false,
+    };
+    if waits { "Tomorrow" } else { spot_name(s) }
+}
+
 fn spot_name(s: Spot) -> &'static str {
     match s {
         Spot::Build => "Build",
@@ -59,24 +81,31 @@ fn spot_name(s: Spot) -> &'static str {
         Spot::Kind(BuildingKind::Farm) => "Farm",
         Spot::Kind(BuildingKind::Well) => "Well",
         Spot::Kind(BuildingKind::Storehouse) => "Storehouse",
+        Spot::Give(g) => gift_name(g),
     }
 }
 
 fn price(s: Spot, cfg: &SimConfig) -> Option<u32> {
     match s {
         Spot::Build => None,
-        Spot::Invite => Some(cfg.powers.cost(PowerKind::Traveler)),
+        Spot::Invite => Some(cfg.people.invite),
         Spot::Kind(k) => Some(k.cost(&cfg.buildings).price),
+        Spot::Give(g) => Some(cfg.people.present(g).price),
     }
 }
 
-/// Whether it can be taken now: there are Sprigs for it, and room.
-fn ready(s: Spot, sim: &SimState, cfg: &SimConfig) -> bool {
-    let paid = price(s, cfg).is_none_or(|n| n <= sim.overseer.sprigs());
-    let comes = s != Spot::Invite
-        || sim.player.cooldown_left(PowerKind::Traveler, sim.tick) == 0
-            && (sim.villagers.len() as u32) < sim.town_cap(cfg);
-    paid && comes
+/// There are Sprigs for it.
+fn paid(s: Spot, sim: &SimState, cfg: &SimConfig) -> bool {
+    price(s, cfg).is_none_or(|n| n <= sim.overseer.sprigs())
+}
+
+/// Whether a click on it does something now. Looking at postcards is free.
+fn ready(s: Spot, whom: Option<u32>, sim: &SimState, cfg: &SimConfig) -> bool {
+    match s {
+        Spot::Invite => !sim.postcards(cfg).is_empty(),
+        Spot::Give(_) => paid(s, sim, cfg) && whom.is_some_and(|id| sim.can_give(id, cfg).is_ok()),
+        _ => paid(s, sim, cfg),
+    }
 }
 
 /// What is in hand.
@@ -101,13 +130,30 @@ pub struct Shelf {
     /// The buildings are out.
     stock: bool,
     held: Option<Held>,
+    /// The day's postcards are out.
+    cards: bool,
+    /// Who was clicked: the presents are out for them.
+    whom: Option<u32>,
     /// What is known about the spot under the mouse, and since when.
     known: Option<(Aim, u64)>,
 }
 
 impl Shelf {
     pub fn spots(&self) -> &'static [Spot] {
-        if self.stock { &STOCK } else { &FRONT }
+        match (self.stock, self.whom) {
+            (true, _) => &STOCK,
+            (false, Some(_)) => &GIVES,
+            (false, None) => &FRONT,
+        }
+    }
+
+    /// Who was clicked, if anybody.
+    pub fn meet(&mut self, whom: Option<u32>) {
+        self.whom = whom;
+    }
+
+    pub fn cards(&self) -> bool {
+        self.cards
     }
 
     pub fn held(&self) -> Option<Held> {
@@ -134,18 +180,22 @@ impl Shelf {
     /// Esc or a right click. False if there was nothing to put back.
     pub fn back(&mut self) -> bool {
         self.known = None;
-        self.held.take().is_some() || std::mem::take(&mut self.stock)
+        std::mem::take(&mut self.cards)
+            || self.held.take().is_some()
+            || std::mem::take(&mut self.stock)
     }
 
-    /// A click on something that stands on the shelf.
-    pub fn press(&mut self, spot: Spot, sim: &SimState, cfg: &SimConfig) -> Option<Command> {
-        if !ready(spot, sim, cfg) {
+    /// A click on something that stands on the shelf. Says whether whoever
+    /// was given a present likes it.
+    pub fn press(&mut self, spot: Spot, sim: &mut SimState, cfg: &SimConfig) -> Option<bool> {
+        if !ready(spot, self.whom, sim, cfg) {
             return None;
         }
         self.known = None;
         match spot {
             Spot::Build => self.stock = true,
-            Spot::Invite => return Some(Command::SendTraveler),
+            Spot::Invite => self.cards = true,
+            Spot::Give(g) => return sim.give(self.whom?, g, cfg).ok(),
             // A second click puts it back.
             Spot::Kind(k) => {
                 let new = Some(Held::New(k));
@@ -272,6 +322,7 @@ fn paint_model(s: Spot, season: Season) -> Canvas {
     };
     match s {
         Spot::Kind(k) => house(k),
+        Spot::Give(g) => big(gift_icon(g)),
         Spot::Build => {
             let (home, hammer) = (house(BuildingKind::Hut), big(Icon::Build));
             let mut c = Canvas::new(home.w + hammer.w - 4, home.h);
@@ -335,6 +386,8 @@ struct Thing {
     spot: Spot,
     price: Option<u32>,
     ready: bool,
+    /// Its price is out of reach.
+    short: bool,
     pointed: bool,
     /// In hand, and so not on the shelf.
     away: bool,
@@ -348,13 +401,15 @@ impl Board {
         mouse: Mouse,
         night: bool,
     ) -> Board {
-        let things = shelf.spots().iter().enumerate().map(|(i, &spot)| {
-            let pointed = f.sub(slot_area(i)).contains(mouse.at);
+        let spots = shelf.spots();
+        let things = spots.iter().enumerate().map(|(i, &spot)| {
+            let pointed = f.sub(slot_area(i, spots.len())).contains(mouse.at);
             Thing {
                 spot,
                 // In front, a price shows once it is asked for.
-                price: price(spot, cfg).filter(|_| shelf.stock || pointed),
-                ready: ready(spot, sim, cfg),
+                price: price(spot, cfg).filter(|_| spots != FRONT || pointed),
+                ready: ready(spot, shelf.whom, sim, cfg),
+                short: !paid(spot, sim, cfg),
                 pointed,
                 away: matches!((shelf.held, spot), (Some(Held::New(h)), Spot::Kind(k)) if h == k),
             }
@@ -374,7 +429,7 @@ impl Part for Board {
         let mut c = sheet(w, SHELF_H);
         plank(&mut c, AT, AT + PLANK, w, &k);
         for (i, t) in self.things.iter().enumerate() {
-            let (x, _, wide, _) = slot_area(i);
+            let (x, _, wide, _) = slot_area(i, self.things.len());
             let mid = AT + x + wide / 2;
             let a = model(t.spot, self.season);
             let half = a.w / 2 - 3;
@@ -396,7 +451,7 @@ impl Part for Board {
                 }
             }
             if let Some(n) = t.price {
-                hang(&mut c, mid, AT + PLANK + 11, n, !t.ready, &k);
+                hang(&mut c, mid, AT + PLANK + 11, n, t.short, &k);
             }
         }
         c
@@ -504,7 +559,7 @@ pub fn picture(
     let pointed = board.things.iter().position(|t| t.pointed);
     let mut out = vec![(board.paint(), f)];
     if let Some(i) = pointed {
-        let plate = Plate::new(spot_name(shelf.spots()[i]), false);
+        let plate = Plate::new(called(shelf.spots()[i], shelf.whom, all.0, all.1), false);
         out.extend(plate.over(l, i).map(|f| (plate.paint(), f)));
     }
     out
@@ -534,7 +589,7 @@ impl Rack {
         let pointed = board.things.iter().position(|t| t.pointed);
         self.board.draw(board, f, Vec2::ZERO, 1.0);
         if let Some(i) = pointed {
-            let plate = Plate::new(spot_name(shelf.spots()[i]), night);
+            let plate = Plate::new(called(shelf.spots()[i], shelf.whom, sim, cfg), night);
             if let Some(f) = plate.over(l, i) {
                 self.plate.draw(plate, f, Vec2::ZERO, 1.0);
             }
@@ -626,6 +681,7 @@ mod tests {
     use crate::ui::Parts;
     use crate::ui::tests::{WINDOWS, inside, parts};
     use terrarium_core::camp;
+    use terrarium_core::people::GIFTS;
 
     fn town() -> (SimConfig, SimState) {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();
@@ -668,9 +724,9 @@ mod tests {
             let (cfg, mut sim) = town();
             let mut shelf = Shelf::default();
             assert_eq!(shelf.spots(), [Spot::Build, Spot::Invite]);
-            assert_eq!(shelf.press(Spot::Build, &sim, &cfg), None);
+            shelf.press(Spot::Build, &mut sim, &cfg);
             assert_eq!(shelf.spots().len(), 4);
-            shelf.press(Spot::Kind(kind), &sim, &cfg);
+            shelf.press(Spot::Kind(kind), &mut sim, &cfg);
             assert_eq!(shelf.held(), Some(Held::New(kind)));
             let tile = site(&mut sim, kind, &cfg);
             let at = over(&sim, kind, tile);
@@ -690,8 +746,8 @@ mod tests {
     fn where_it_does_not_fit_it_stays_in_hand() {
         let (cfg, mut sim) = town();
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
-        shelf.press(Spot::Kind(BuildingKind::Well), &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
+        shelf.press(Spot::Kind(BuildingKind::Well), &mut sim, &cfg);
         let fire = over(&sim, BuildingKind::Well, sim.camp.tile);
         assert!(shelf.aim(fire, &mut sim, &cfg).unwrap().can.is_err());
         let (had, n) = (sim.overseer.sprigs(), sim.buildings.len());
@@ -707,10 +763,10 @@ mod tests {
         let mut sim = SimState::new(42, &cfg).unwrap();
         sim.step(&cfg);
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
         let dear = BuildingKind::Storehouse;
-        assert!(!ready(Spot::Kind(dear), &sim, &cfg));
-        shelf.press(Spot::Kind(dear), &sim, &cfg);
+        assert!(!ready(Spot::Kind(dear), None, &sim, &cfg));
+        shelf.press(Spot::Kind(dear), &mut sim, &cfg);
         assert_eq!(shelf.held(), None);
     }
 
@@ -720,7 +776,7 @@ mod tests {
         let well = BuildingKind::Well;
         let mut shelf = Shelf::default();
         assert!(!shelf.lift(id, &sim, &cfg), "only while building");
-        shelf.press(Spot::Build, &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
         assert!(shelf.lift(id, &sim, &cfg));
         assert_eq!(shelf.held(), Some(Held::Moving(id)));
         assert_eq!(shelf.lifted(), Some(id));
@@ -738,16 +794,16 @@ mod tests {
         let tile = site(&mut sim, BuildingKind::Well, &cfg);
         let id = sim.build(BuildingKind::Well, tile, &cfg).unwrap();
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
         assert!(!shelf.lift(id, &sim, &cfg));
     }
 
     #[test]
     fn esc_puts_back_one_thing_at_a_time() {
-        let (cfg, sim) = town();
+        let (cfg, mut sim) = town();
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
-        shelf.press(Spot::Kind(BuildingKind::Hut), &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
+        shelf.press(Spot::Kind(BuildingKind::Hut), &mut sim, &cfg);
         assert!(shelf.back());
         assert_eq!(shelf.held(), None);
         assert!(shelf.building());
@@ -757,16 +813,62 @@ mod tests {
     }
 
     #[test]
-    fn inviting_sends_for_a_traveler_when_one_can_come() {
+    fn inviting_opens_the_days_postcards() {
         let (cfg, mut sim) = town();
         let mut shelf = Shelf::default();
-        assert!(ready(Spot::Invite, &sim, &cfg));
-        let cmd = shelf.press(Spot::Invite, &sim, &cfg);
-        assert_eq!(cmd, Some(Command::SendTraveler));
-        sim.command(Command::SendTraveler);
-        sim.step(&cfg);
-        assert!(!ready(Spot::Invite, &sim, &cfg), "one at a time");
-        assert_eq!(shelf.press(Spot::Invite, &sim, &cfg), None);
+        let n = sim.villagers.len();
+        assert_eq!(shelf.press(Spot::Invite, &mut sim, &cfg), None);
+        assert!(shelf.cards());
+        assert_eq!(sim.villagers.len(), n, "nobody comes before the stamp");
+        assert!(shelf.back());
+        assert!(!shelf.cards() && !shelf.back());
+        // Looking costs nothing, so there is no need for Sprigs.
+        sim.overseer = SimState::new(42, &cfg).unwrap().overseer;
+        shelf.press(Spot::Invite, &mut sim, &cfg);
+        assert!(shelf.cards());
+    }
+
+    #[test]
+    fn presents_are_out_for_whoever_is_chosen() {
+        let (cfg, mut sim) = town();
+        let mut shelf = Shelf::default();
+        let id = sim.villagers[0].id;
+        shelf.meet(Some(id));
+        assert_eq!(shelf.spots(), GIFTS.map(Spot::Give));
+        let gift = sim.likes(id)[0];
+        let had = sim.overseer.sprigs();
+        assert_eq!(
+            called(Spot::Give(gift), Some(id), &sim, &cfg),
+            gift_name(gift)
+        );
+        assert_eq!(shelf.press(Spot::Give(gift), &mut sim, &cfg), Some(true));
+        let price = cfg.people.present(gift).price;
+        assert_eq!(sim.overseer.sprigs(), had - price);
+        // One a day.
+        for g in GIFTS {
+            assert_eq!(called(Spot::Give(g), Some(id), &sim, &cfg), "Tomorrow");
+            assert_eq!(shelf.press(Spot::Give(g), &mut sim, &cfg), None);
+        }
+        assert_eq!(sim.overseer.sprigs(), had - price);
+        shelf.meet(None);
+        assert_eq!(shelf.spots(), FRONT);
+        // What is being built stays out.
+        shelf.press(Spot::Build, &mut sim, &cfg);
+        shelf.meet(Some(id));
+        assert_eq!(shelf.spots(), STOCK);
+    }
+
+    #[test]
+    fn a_present_that_cannot_be_paid_is_not_given() {
+        let (cfg, mut sim) = town();
+        sim.overseer = SimState::new(42, &cfg).unwrap().overseer;
+        let mut dear = cfg.clone();
+        dear.people.presents[5].price = sim.overseer.sprigs() + 1;
+        let mut shelf = Shelf::default();
+        shelf.meet(Some(sim.villagers[0].id));
+        let had = sim.overseer.sprigs();
+        assert_eq!(shelf.press(Spot::Give(Gift::Scarf), &mut sim, &dear), None);
+        assert_eq!(sim.overseer.sprigs(), had);
     }
 
     #[test]
@@ -788,9 +890,11 @@ mod tests {
     fn everything_on_the_shelf_fits_and_is_told_apart() {
         for season in [Season::Summer, Season::Winter] {
             let mut seen: Vec<Canvas> = Vec::new();
-            for spot in [&FRONT[..], &STOCK[..]].concat() {
+            for spot in [&FRONT[..], &STOCK[..], &GIVES[..]].concat() {
                 let c = model(spot, season);
-                let (w, h) = (crate::ui::SPOT_W, crate::ui::PLANK);
+                let give = matches!(spot, Spot::Give(_));
+                let w = crate::ui::spot_w(if give { 6 } else { 4 });
+                let h = crate::ui::PLANK;
                 assert!(c.w <= w - 4 && c.h <= h + 2, "{spot:?} {}x{}", c.w, c.h);
                 assert!(seen.iter().all(|o| o.rgba() != c.rgba()), "{spot:?}");
                 seen.push((*c).clone());
@@ -801,14 +905,14 @@ mod tests {
     #[test]
     fn a_name_is_a_name_and_stays_on_the_screen() {
         for (screen, s) in WINDOWS {
-            for n in [2, 4] {
+            for n in [2, 4, 6] {
                 let p = Parts {
                     shelf: n,
                     ..parts()
                 };
                 let l = Layout::new(screen, s, &p);
                 let whole = Rect::new(0.0, 0.0, screen.x, screen.y);
-                let spots = if n == 2 { &FRONT[..] } else { &STOCK[..] };
+                let spots = [&FRONT[..], &STOCK[..], &GIVES[..]][n / 2 - 1];
                 for (i, &spot) in spots.iter().enumerate() {
                     let plate = Plate::new(spot_name(spot), false);
                     let f = plate.over(&l, i).unwrap();

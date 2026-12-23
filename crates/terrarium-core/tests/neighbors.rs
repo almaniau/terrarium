@@ -1,18 +1,15 @@
 //! M7: neighbors. A town capped at `town_cap`, personalities, friendship
-//! hearts, daily chatter, requests answered with powers, villager letters,
+//! hearts, daily chatter, wishes, villager letters,
 //! and elders who retire with a farewell letter.
 
 use std::collections::BTreeSet;
 
 use terrarium_core::away::LetterBody;
-use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::chronicle::Event;
 use terrarium_core::neighbors::{
     self, PERSONALITIES, Personality, Request, RequestKind, chatter, hearts, personality,
 };
-use terrarium_core::overseer::Source;
-use terrarium_core::place::Refusal;
-use terrarium_core::player::{Command, PowerKind, Rejection};
+use terrarium_core::player::{Command, Rejection};
 use terrarium_core::save;
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
 use terrarium_core::{SimConfig, SimState, Terrain};
@@ -148,7 +145,7 @@ fn neighbors_settings_are_validated() {
             c.neighbors.personalities.pop();
         },
         |c| c.neighbors.personalities[0].chatter.clear(),
-        |c| c.neighbors.personalities[0].requests = vec![(RequestKind::Food, 0)],
+        |c| c.neighbors.personalities[0].requests = vec![(RequestKind::Tree, 0)],
     ];
     for (i, f) in broken.iter().enumerate() {
         let mut c = good.clone();
@@ -195,22 +192,6 @@ fn births_wait_when_the_town_is_full() {
         .filter(|e| e.tick > from && matches!(e.event, Event::Born { .. }))
         .count();
     assert_eq!(born, 0);
-}
-
-#[test]
-fn travelers_are_turned_away_when_the_town_is_full() {
-    let cfg = fast();
-    let mut s = new_sim(5, &cfg);
-    fill_town(&mut s, &cfg);
-    rich(&mut s, &cfg);
-    let before = s.overseer.sprigs();
-    assert_eq!(
-        use_power(&mut s, &cfg, Command::SendTraveler),
-        Err(Rejection::TownFull)
-    );
-    assert_eq!(s.villagers.len() as u32, cfg.neighbors.town_cap);
-    assert!(s.overseer.sprigs() >= before, "nothing was charged");
-    assert!(!Rejection::TownFull.message().is_empty());
 }
 
 // ------------------------------------------------------------ personalities
@@ -327,7 +308,7 @@ fn requests_come_from_adults_one_each_and_never_too_many() {
 
 #[test]
 fn requests_lapse_after_their_days() {
-    let cfg = asking_only(RequestKind::Food);
+    let cfg = asking_only(RequestKind::Tree);
     let (mut s, r) = with_request(19, &cfg);
     let mut quiet = cfg.clone();
     quiet.neighbors.request_daily_ppm = 0;
@@ -344,28 +325,16 @@ fn requests_lapse_after_their_days() {
 }
 
 #[test]
-fn powers_answer_the_requests_they_fit() {
-    use RequestKind::*;
-    for (kind, yes, no) in [
-        (Trees, &[PowerKind::Forest][..], PowerKind::Terraform),
-        (Food, &[][..], PowerKind::Forest),
-        (Land, &[PowerKind::Terraform][..], PowerKind::Forest),
-        (Company, &[PowerKind::Traveler][..], PowerKind::Terraform),
-    ] {
-        for &p in yes {
-            assert!(kind.answered_by(p), "{kind:?} by {p:?}");
-        }
-        assert!(!kind.answered_by(no), "{kind:?} not by {no:?}");
-    }
-}
-
-#[test]
 fn answering_a_request_brings_thanks_and_friendship() {
-    let cfg = asking_only(RequestKind::Food);
+    let cfg = asking_only(RequestKind::Tree);
     let (mut s, r) = with_request(23, &cfg);
     rich(&mut s, &cfg);
     let before = s.neighbors.friendship(r.villager).points;
-    choose(&mut s, &cfg, BuildingKind::Farm);
+    let tile = grass_at(&s, r.tile, 1..=cfg.neighbors.request_radius);
+    assert_eq!(
+        use_power(&mut s, &cfg, Command::PlantForest { tile }),
+        Ok(())
+    );
     assert_eq!(s.neighbors.request_of(r.villager), None);
     assert_eq!(
         s.neighbors.friendship(r.villager).points,
@@ -373,97 +342,17 @@ fn answering_a_request_brings_thanks_and_friendship() {
     );
     assert!(letters_from(&s).iter().any(|b| matches!(
         b,
-        LetterBody::Thanks { id, kind: RequestKind::Food, .. } if *id == r.villager
+        LetterBody::Thanks { id, kind: RequestKind::Tree, .. } if *id == r.villager
     )));
     assert!(s.chronicle.entries().any(|e| matches!(
         e.event,
-        Event::Helped { id, kind: RequestKind::Food, .. } if id == r.villager
+        Event::Helped { id, kind: RequestKind::Tree, .. } if id == r.villager
     )));
-}
-
-/// Have a `kind` built at the first spot that takes it.
-fn choose(s: &mut SimState, cfg: &SimConfig, kind: BuildingKind) {
-    let (w, h, fire) = (s.world.width(), s.world.height(), s.camp.tile);
-    let mut near = Vec::new();
-    for r in 1..=cfg.buildings.crowded_radius {
-        camp::ring(w, h, fire, r, |t| {
-            near.push(t);
-            false
-        });
-    }
-    let mut near = near.into_iter();
-    let tile = near.find(|&t| s.can_build(kind, t, None, cfg).is_ok());
-    s.build(kind, tile.unwrap(), cfg).unwrap();
-}
-
-/// What choosing a `kind` leaves the player with, and today's favors.
-fn chosen(s: &mut SimState, cfg: &SimConfig, kind: BuildingKind) -> (i64, u32) {
-    let had = i64::from(s.overseer.sprigs());
-    choose(s, cfg, kind);
-    (
-        i64::from(s.overseer.sprigs()) - had,
-        s.earned_today(cfg).amount(Source::Favors),
-    )
-}
-
-/// The Sprigs `cmd` leaves the player with, over what they had, and what
-/// today's page counts as favors.
-fn gain(s: &mut SimState, cfg: &SimConfig, cmd: Command) -> (i64, u32) {
-    let had = i64::from(s.overseer.sprigs());
-    assert_eq!(use_power(s, cfg, cmd), Ok(()));
-    (
-        i64::from(s.overseer.sprigs()) - had,
-        s.earned_today(cfg).amount(Source::Favors),
-    )
-}
-
-#[test]
-fn a_favor_pays_back_the_power_and_twenty_more() {
-    use RequestKind::*;
-    for kind in [BuildingKind::Farm, BuildingKind::Well] {
-        let cfg = asking_only(Food);
-        let (mut s, _) = with_request(23, &cfg);
-        s.overseer.grant(500, &cfg.economy);
-        assert_eq!(chosen(&mut s, &cfg, kind), (20, 20), "{kind:?}");
-        // Paid back already, so there is nothing to undo.
-        assert_eq!(s.undo(&cfg), Err(Refusal::NothingToUndo));
-        // Nobody asked this time, so it costs what it costs.
-        let price = i64::from(kind.cost(&cfg.buildings).price);
-        assert_eq!(chosen(&mut s, &cfg, kind), (-price, 20));
-        assert!(s.undo(&cfg).is_ok());
-    }
-    let cfg = asking_only(Company);
-    let (mut s, _) = with_request(23, &cfg);
-    s.overseer.grant(500, &cfg.economy);
-    assert_eq!(gain(&mut s, &cfg, Command::SendTraveler), (20, 20));
-    for (kind, seed) in [(Trees, 29), (Land, 29)] {
-        let cfg = asking_only(kind);
-        let (mut s, r) = with_request(seed, &cfg);
-        s.overseer.grant(500, &cfg.economy);
-        let tile = grass_at(&s, r.tile, 1..=cfg.neighbors.request_radius);
-        let cmd = match kind {
-            Trees => Command::PlantForest { tile },
-            _ => Command::Terraform { tile, raise: true },
-        };
-        let had = s.overseer.journal.len();
-        assert_eq!(gain(&mut s, &cfg, cmd), (20, 20), "{kind:?}");
-        assert_eq!(s.overseer.journal.len(), had, "a favor is not undone");
-    }
-}
-
-#[test]
-fn one_farm_that_answers_two_is_paid_back_once() {
-    let cfg = asking_only(RequestKind::Food);
-    let (mut s, _) = with_request(23, &cfg);
-    next_day(&mut s, &cfg);
-    assert_eq!(s.neighbors.requests().len(), 2);
-    s.overseer.grant(500, &cfg.economy);
-    assert_eq!(chosen(&mut s, &cfg, BuildingKind::Farm), (40, 40));
 }
 
 #[test]
 fn a_targeted_power_must_land_near_home() {
-    let cfg = asking_only(RequestKind::Trees);
+    let cfg = asking_only(RequestKind::Tree);
     let (mut s, r) = with_request(29, &cfg);
     rich(&mut s, &cfg);
     let reach = cfg.neighbors.request_radius;
@@ -483,7 +372,7 @@ fn a_targeted_power_must_land_near_home() {
 
 #[test]
 fn the_wrong_power_answers_nothing() {
-    let cfg = asking_only(RequestKind::Food);
+    let cfg = asking_only(RequestKind::Bench);
     let (mut s, r) = with_request(31, &cfg);
     rich(&mut s, &cfg);
     let near = grass_at(&s, r.tile, 1..=cfg.neighbors.request_radius);
@@ -497,7 +386,7 @@ fn the_wrong_power_answers_nothing() {
 
 #[test]
 fn nobody_asks_for_company_in_a_full_town() {
-    let cfg = asking_only(RequestKind::Company);
+    let cfg = asking_only(RequestKind::Neighbor);
     let mut s = new_sim(37, &cfg);
     fill_town(&mut s, &cfg);
     next_day(&mut s, &cfg);
@@ -565,7 +454,7 @@ fn elders_retire_with_a_farewell_letter() {
 
 #[test]
 fn a_villager_who_retires_takes_their_request_along() {
-    let mut cfg = asking_only(RequestKind::Food);
+    let mut cfg = asking_only(RequestKind::Tree);
     let (mut s, r) = with_request(47, &cfg);
     cfg.neighbors.request_daily_ppm = 0;
     let tick = s.tick;
@@ -581,7 +470,7 @@ fn a_villager_who_retires_takes_their_request_along() {
 
 #[test]
 fn friendships_and_requests_survive_save_and_load() {
-    let cfg = asking_only(RequestKind::Trees);
+    let cfg = asking_only(RequestKind::Tree);
     let (mut s, r) = with_request(53, &cfg);
     s.visit(r.villager, &cfg);
     let bytes = save::encode(&s, 1_800_000_000).unwrap();
@@ -621,7 +510,7 @@ fn v7_saves_load_with_no_friendships_or_requests() {
 
 #[test]
 fn neighbors_are_deterministic() {
-    let cfg = asking_only(RequestKind::Food);
+    let cfg = asking_only(RequestKind::Tree);
     let run = || {
         let mut s = new_sim(59, &cfg);
         for _ in 0..3 {

@@ -9,11 +9,15 @@ use std::collections::HashSet;
 use std::f32::consts::FRAC_PI_2;
 
 use macroquad::prelude::*;
+use terrarium_core::neighbors::REQUEST_KINDS;
 
 use crate::art::acts::{EMOTES, Emote, Frame, PROPS, Prop};
 use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, Variant, WIDTH};
+use crate::art::gather;
 use crate::art::props::{self, EMOTE_AT, Props};
 use crate::art::sheet::{Sheet, Slot};
+use crate::art::ui_kit::Icon;
+use crate::friend::wish_icon;
 use crate::render::facing::{Facing, Facings};
 
 /// Art pixels per world tile: a villager is a little over a tile tall.
@@ -116,6 +120,8 @@ enum Key {
     Part(Variant, Part),
     Prop(Prop, u8),
     Emote(Emote),
+    /// What somebody wishes for, over their head.
+    Wish(Icon),
 }
 
 pub struct Folk {
@@ -154,6 +160,14 @@ impl Folk {
             let g = f.props.emote(e);
             f.sheet
                 .insert_with(Key::Emote(e), g.w(), g.h(), |c, x, y| g.draw(c, x, y, &pal));
+        }
+        for k in REQUEST_KINDS {
+            let i = wish_icon(k);
+            if f.sheet.get(&Key::Wish(i)).is_none() {
+                let g = gather::mark(i);
+                f.sheet
+                    .insert_with(Key::Wish(i), g.w, g.h, |c, x, y| c.draw(&g, x, y));
+            }
         }
         f
     }
@@ -230,6 +244,23 @@ impl Folk {
                 self.texture = Some(t);
             }
         }
+    }
+
+    /// What somebody with their feet at `feet` wishes for, over their head.
+    pub fn draw_wish(&self, i: Icon, feet: Vec2, (unit, dpi): (f32, f32), up: i32) {
+        let (Some(tex), Some(slot)) = (&self.texture, self.sheet.get(&Key::Wish(i))) else {
+            return;
+        };
+        let at = (-slot.w / 2, -HEIGHT - 1 - slot.h - up, slot.w, slot.h);
+        let r = place(at, feet, unit, dpi);
+        let part = [slot.x, slot.y, slot.w, slot.h].map(|n| n as f32);
+        let source = Some(Rect::new(part[0], part[1], part[2], part[3]));
+        let p = DrawTextureParams {
+            dest_size: Some(r.size()),
+            source,
+            ..Default::default()
+        };
+        draw_texture_ex(tex, r.x, r.y, WHITE, p);
     }
 
     /// Draws a villager facing `facing` with feet at screen point `feet`, a
@@ -426,7 +457,8 @@ mod tests {
         let f = Folk::new();
         let p = props::embedded();
         let frames: usize = PROPS.iter().map(|&x| p.frames(x).len()).sum();
-        assert_eq!(f.baked(), frames + EMOTES.len());
+        let wishes: HashSet<Icon> = REQUEST_KINDS.map(wish_icon).into_iter().collect();
+        assert_eq!(f.baked(), frames + EMOTES.len() + wishes.len());
     }
 
     #[test]

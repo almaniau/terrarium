@@ -2,7 +2,7 @@
 //! so it is tested without a window.
 
 use macroquad::prelude::*;
-use terrarium_core::player::{Command, Outcome, PowerKind, Rejection};
+use terrarium_core::player::{Command, PowerKind};
 use terrarium_core::{SimConfig, SimState};
 
 use crate::camera::Camera;
@@ -94,16 +94,6 @@ pub fn brush_radius(tool: Tool, cfg: &SimConfig) -> u32 {
     match tool.power() {
         PowerKind::Forest => cfg.powers.forest.radius,
         _ => cfg.powers.terraform.radius,
-    }
-}
-
-/// Text to show for a command's outcome. The map says the rest, except a
-/// newcomer who may land off screen, or finds no shore to land on.
-pub fn notice_for(o: &Outcome) -> Option<&'static str> {
-    match o.result {
-        Err(r @ Rejection::NoReachableCoast) => Some(r.message()),
-        Ok(()) if o.power == PowerKind::Traveler => Some("A traveler has landed on the shore."),
-        _ => None,
     }
 }
 
@@ -199,22 +189,5 @@ mod tests {
             assert!(brush_radius(tool, &cfg) > 0);
             assert!(cfg.powers.cost(tool.power()) > 0);
         }
-    }
-
-    #[test]
-    fn only_newcomers_are_announced() {
-        let out = |power, result| Outcome {
-            serial: 1,
-            power,
-            result,
-        };
-        let said = |power, result| notice_for(&out(power, result));
-        assert!(said(PowerKind::Traveler, Ok(())).is_some());
-        assert!(said(PowerKind::Traveler, Err(Rejection::NoReachableCoast)).is_some());
-        assert_eq!(said(PowerKind::Terraform, Ok(())), None);
-        assert_eq!(
-            said(PowerKind::Forest, Err(Rejection::NotEnoughSprigs)),
-            None
-        );
     }
 }

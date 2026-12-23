@@ -6,7 +6,6 @@ use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::homes::{DOORS, ROOFS, Upgrade};
 use terrarium_core::path::passable;
 use terrarium_core::place::{Refusal, Undone};
-use terrarium_core::player::{Command, PowerKind};
 use terrarium_core::{SimConfig, SimState, save};
 
 const V13_FIXTURE: &[u8] = include_bytes!("fixtures/v13_seed42.sav");
@@ -169,13 +168,22 @@ fn the_town_holds_as_many_as_its_beds_up_to_24() {
     assert_eq!(s.town_cap(&cfg), 24);
 }
 
-/// Send for somebody until the town takes no more.
+/// Invite people, and let homes go up, until the town takes no more.
 fn fill(s: &mut SimState, cfg: &SimConfig) -> usize {
-    for _ in 0..30 {
+    while (s.villagers.len() as u32) < s.town_cap(cfg) {
         s.overseer.grant(1_000, &cfg.economy);
-        s.command(Command::SendTraveler);
-        steps(s, cfg, cfg.powers.cooldown_ticks(PowerKind::Traveler));
-        steps(s, cfg, 20);
+        if s.free_beds() == 0 {
+            let mut all = 0..s.world.len() as u32;
+            let site = |t| s.build(BuildingKind::Hut, t, cfg).ok();
+            let id = all.find_map(site).expect("room for a home");
+            while s.buildings.iter().any(|b| b.id == id && !b.complete()) {
+                s.step(cfg);
+            }
+        }
+        for slot in 0..cfg.people.postcards {
+            let _ = s.invite(slot, cfg);
+        }
+        steps(s, cfg, cfg.time.ticks_per_day / 4);
     }
     s.villagers.len()
 }
@@ -184,10 +192,8 @@ fn fill(s: &mut SimState, cfg: &SimConfig) -> usize {
 fn bigger_homes_let_a_full_town_grow_and_it_stays_content() {
     let (mut cfg, mut s) = town(42);
     cfg.life.enabled = false;
-    // The seasons go on; only births and farewells wait.
-    for def in &mut cfg.powers.powers {
-        def.cooldown_ticks = 200;
-    }
+    // The seasons go on; only births and farewells wait. A hand of cards.
+    cfg.people.postcards = 8;
     assert_eq!(fill(&mut s, &cfg), 16);
     for _ in 0..2 {
         let plain = |id: &u32| !s.estate.lot(*id).big;
@@ -351,7 +357,8 @@ fn a_v13_save_keeps_everything() {
     s.step(&cfg);
     // An older game must refuse what it cannot read, not misread it.
     let bytes = save::encode(&s, 7).unwrap();
-    assert_eq!(bytes[4..8], 14u32.to_le_bytes(), "saved in the new format");
+    let now = save::FORMAT_VERSION;
+    assert_eq!(bytes[4..8], now.to_le_bytes(), "saved in the new format");
 }
 
 /// The food in store, on average over a week.

@@ -380,7 +380,7 @@ pub fn bar(c: &mut Canvas, x: i32, y: i32, w: i32, frac: f32, k: &Skin) {
     c.rect(x + 1, y + 3, n, 4, full[1]);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Sprig,
     People,
@@ -418,6 +418,12 @@ pub enum Icon {
     Tools,
     Toy,
     Scarf,
+    // What somebody has in mind, and what is done with them.
+    Dots,
+    Bench,
+    Water,
+    Eye,
+    Pen,
 }
 
 #[rustfmt::skip]
@@ -536,8 +542,21 @@ fn rows(i: Icon) -> &'static [&'static str] {
         Icon::Toy => &[
             "......oo....", ".....orro...", "....orryyo..", "...orryyyyo.", "..ouuuGGGGo.", "...ouuGGGo..", "....ouGGo...", ".....oGo....", "......o.....", ".....b......", "....rb......", "...b.r......",
         ],
+        Icon::Dots => &["ooo.ooo.ooo", "ooo.ooo.ooo", "ooo.ooo.ooo"],
+        Icon::Bench => &[
+            "ooooooooooooo", "obbbbbbbbbbbo", "ooooooooooooo", "..obo...obo..", "ooooooooooooo", "obbbbbbbbbbbo", "oBBBBBBBBBBBo", "ooooooooooooo", ".obo.....obo.", ".obo.....obo.", ".ooo.....ooo.",
+        ],
+        Icon::Water => &[
+            "....o....", "...ouo...", "...ouo...", "..ouuuo..", ".oukuuuo.", ".oukuuuo.", "oukuuuuuo", "oukuuuuuo", "ouuuuuuuo", ".ouuuuuo.", "..ooooo..",
+        ],
+        Icon::Eye => &[
+            "....oooooo....", "..ookkkkkkoo..", ".okkkouuokkko.", "okkkouoouokkko", "okkkouoouokkko", ".okkkouuokkko.", "..ookkkkkkoo..", "....oooooo....",
+        ],
+        Icon::Pen => &[
+            "........oo.", ".......orro", "......oyrro", ".....oyyyo.", "....oyyyo..", "...oyyyo...", "..oyyyo....", ".okyyo.....", ".okko......", "ooko.......", "ooo........",
+        ],
         Icon::Scarf => &[
-            ".oooooooooo.", "orrkkrrkkrro", "orrkkrrkkrro", ".ooooorrooo.", ".....orro...", ".....okko...", ".....okko...", ".....orro...", ".....orro...", ".....oroo...", "......o.....",
+            "..ooooooo...", ".orrkkrrkko.", "orrooooorro.", "okko...okko.", "orro...orro.", ".okkooorro..", "..orrkkrro..", "...ookrrko..", ".....orrko..", ".....okkro..", ".....orrko..", ".....oroko..",
         ],
     }
 }

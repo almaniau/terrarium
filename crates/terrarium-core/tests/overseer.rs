@@ -165,21 +165,6 @@ fn harvests_and_crafts_pay_for_what_villagers_really_brought_in() {
 }
 
 #[test]
-fn a_traveler_who_comes_to_stay_is_on_the_days_page() {
-    let (cfg, mut s) = steady(42);
-    s.overseer.grant(1_000, &cfg.economy);
-    s.command(Command::SendTraveler);
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Ok(()));
-    let page = s.earned_today(&cfg);
-    assert_eq!(page.amount(Source::Visitors), cfg.economy.traveler);
-    assert!(
-        cfg.economy.traveler < cfg.powers.cost(PowerKind::Traveler),
-        "sending for company is never a way to make money"
-    );
-}
-
-#[test]
 fn the_morning_gift_pays_at_once_and_is_not_paid_again() {
     let (cfg, mut s) = steady(42);
     let had = s.overseer.sprigs();

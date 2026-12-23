@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
+use crate::neighbors::{Neighbors, hearts};
 use crate::overseer::DayTally;
 use crate::path::{Pathfinder, beside, passable, step_cost};
 use crate::rng::SplitMix64;
@@ -153,6 +154,9 @@ pub struct Ctx<'a> {
     pub scratch: &'a mut Vec<(u32, u32)>,
     /// What the village does today, to be paid when the day turns.
     pub(crate) tally: &'a mut DayTally,
+    /// The buildings the player chose, sorted.
+    pub(crate) bought: &'a [u32],
+    pub(crate) friends: &'a Neighbors,
 }
 
 /// Utility at which an active task is interrupted by a better option.
@@ -867,13 +871,12 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
         }
         Action::Build => {
             let site = v.task.target;
-            let b = ctx
-                .buildings
-                .iter_mut()
-                .find(|b| Some(b.tile) == site && !b.complete());
-            match b {
-                Some(b) => {
-                    b.progress = (b.progress + vc.build_work_per_tick).min(b.required);
+            let open = |b: &Building| Some(b.tile) == site && !b.complete();
+            match ctx.buildings.iter().position(open) {
+                Some(i) => {
+                    let work = build_work(v, ctx.buildings[i].id, ctx);
+                    let b = &mut ctx.buildings[i];
+                    b.progress = (b.progress + work).min(b.required);
                     if b.complete() {
                         end_task(v, ctx.claims);
                     }
@@ -884,6 +887,23 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
         Action::Explore => {}
         Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
+}
+
+/// What `v` gets done on building `site` this slow tick: good friends of the
+/// player are quicker at what they asked for.
+fn build_work(v: &Villager, site: u32, ctx: &Ctx) -> u32 {
+    let (cfg, p) = (ctx.cfg, &ctx.cfg.people);
+    let work = cfg.villagers.build_work_per_tick;
+    let points = ctx.friends.friendship(v.id).points;
+    let quick =
+        ctx.bought.binary_search(&site).is_ok() && hearts(points, &cfg.neighbors) >= p.quick_hearts;
+    if !quick {
+        return work;
+    }
+    // Whole numbers, spread evenly over the slow ticks.
+    let n = ctx.tick / u64::from(cfg.time.pace.max(1));
+    let by = |n: u64| n * u64::from(work * p.quick_pct) / 100;
+    (by(n + 1) - by(n)) as u32
 }
 
 /// Resolve queued path requests, at most `path_requests_per_tick`. Stale

@@ -26,7 +26,7 @@ pub enum PowerKind {
 }
 
 /// The powers still in use.
-pub const TOOLS: [PowerKind; 3] = [PowerKind::Terraform, PowerKind::Forest, PowerKind::Traveler];
+pub const TOOLS: [PowerKind; 2] = [PowerKind::Terraform, PowerKind::Forest];
 
 /// Every power there ever was, in the order saves count them.
 pub const POWERS: [PowerKind; 5] = [
@@ -66,7 +66,7 @@ pub enum Command {
     PlantForest { tile: u32 },
     /// Retired: only old saves may still hold one.
     DropCache,
-    /// A new villager arrives on the coast.
+    /// Retired: only old saves may still hold one.
     SendTraveler,
     /// Retired: only old saves may still hold one.
     BlessHarvest,
@@ -98,9 +98,6 @@ pub enum Rejection {
     OnCooldown,
     OutOfBounds,
     NothingToChange,
-    NoReachableCoast,
-    /// The town already holds `town_cap` villagers.
-    TownFull,
     /// Nobody has seen that land yet.
     Unseen,
     /// The power is gone; an old save still asked for it.
@@ -114,10 +111,8 @@ impl Rejection {
             Rejection::OnCooldown => "That power is still recovering",
             Rejection::OutOfBounds => "That is beyond the edge of the world",
             Rejection::NothingToChange => "Nothing there would change",
-            Rejection::NoReachableCoast => "No shore the camp can reach",
             Rejection::Retired => "Nobody does that any more",
             Rejection::Unseen => "Nobody has seen that land yet",
-            Rejection::TownFull => "The town is full: every home has its neighbor",
         }
     }
 }
@@ -384,7 +379,7 @@ pub(crate) fn plant_forest(
 }
 
 /// Candidate landing tiles to collect before choosing one.
-const TRAVELER_CANDIDATES: usize = 32;
+const LANDINGS: usize = 32;
 
 fn coastal(world: &World, t: u32) -> bool {
     let i = t as usize;
@@ -398,20 +393,20 @@ fn coastal(world: &World, t: u32) -> bool {
         })
 }
 
-/// A coastal tile between `min_dist` and `max_dist` (Chebyshev) from `camp`
-/// from which a villager could walk to the camp.
-pub(crate) fn traveler_site(
+/// A coastal tile between `near` and `far` (Chebyshev) from `camp` from which
+/// a villager could walk to the camp.
+pub(crate) fn landing_site(
     world: &World,
     camp: u32,
+    (near, far): (u32, u32),
     rng: &mut SplitMix64,
     pf: &mut Pathfinder,
     cfg: &SimConfig,
 ) -> Option<u32> {
-    let tc = &cfg.powers.traveler;
     let (w, h) = (world.width() as i64, world.height() as i64);
     let (cx, cy) = (i64::from(camp) % w, i64::from(camp) / w);
     let mut found = Vec::new();
-    'rings: for r in tc.min_dist..=tc.max_dist {
+    'rings: for r in near..=far {
         let r = i64::from(r);
         // Ring perimeter in a fixed order: top and bottom rows, then sides.
         let top_bottom = (-r..=r).flat_map(|dx| [(dx, -r), (dx, r)]);
@@ -424,7 +419,7 @@ pub(crate) fn traveler_site(
             let t = (y * w + x) as u32;
             if coastal(world, t) {
                 found.push(t);
-                if found.len() >= TRAVELER_CANDIDATES {
+                if found.len() >= LANDINGS {
                     break 'rings;
                 }
             }
@@ -453,14 +448,14 @@ mod tests {
 
     #[test]
     fn a_used_power_has_to_recover() {
-        let c = cfg();
+        let mut c = cfg();
+        c.powers.powers[0].cooldown_ticks = 50;
+        let kind = c.powers.powers[0].kind;
         let mut p = PlayerState::new();
-        assert_eq!(p.cooldown_left(PowerKind::Traveler, 10), 0);
-        p.start_cooldown(PowerKind::Traveler, 10, &c.powers, 1);
-        let cd = u64::from(c.powers.cooldown_ticks(PowerKind::Traveler));
-        assert!(cd > 0);
-        assert_eq!(p.cooldown_left(PowerKind::Traveler, 10), cd);
-        assert_eq!(p.cooldown_left(PowerKind::Traveler, 10 + cd), 0);
+        assert_eq!(p.cooldown_left(kind, 10), 0);
+        p.start_cooldown(kind, 10, &c.powers, 2);
+        assert_eq!(p.cooldown_left(kind, 10), 100);
+        assert_eq!(p.cooldown_left(kind, 110), 0);
     }
 
     #[test]
@@ -537,6 +532,9 @@ mod tests {
         let mut pf = Pathfinder::new(w.len(), 0);
         let mut rng = SplitMix64::new(1);
         let camp = w.idx(32, 32) as u32;
-        assert_eq!(traveler_site(&w, camp, &mut rng, &mut pf, &c), None);
+        assert_eq!(
+            landing_site(&w, camp, (12, 60), &mut rng, &mut pf, &c),
+            None
+        );
     }
 }

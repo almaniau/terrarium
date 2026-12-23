@@ -17,6 +17,7 @@ pub mod neighbors;
 pub mod overseer;
 pub mod passage;
 pub mod path;
+pub mod people;
 pub mod place;
 pub mod player;
 pub mod regions;

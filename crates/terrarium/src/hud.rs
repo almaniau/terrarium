@@ -1413,7 +1413,7 @@ mod tests {
                 body,
             };
             let mut lines = vec!["40 of 40\tDec 21, 2026".to_string()];
-            lines.extend(story::letter_lines(&l, &sim.clock, t));
+            lines.extend(story::letter_lines(&l, &sim.clock, &cfg));
             (Modal::Letter, lines, None)
         };
         let busy = vec![

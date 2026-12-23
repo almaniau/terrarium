@@ -38,6 +38,8 @@
 //! (Sprigs S1) appends the buildings the player had a hand in; nothing before
 //! it changed shape. v14 (Sprigs S2) says which side of a home its garden is
 //! on, in the byte that said whether there is one, and can undo improvements.
+//! v15 (Sprigs S3) appends people (who came by postcard, presents, and what
+//! friends took on); older saves let go of the wishes nothing grants any more.
 
 use std::fs;
 use std::io::{self, Write};
@@ -49,6 +51,7 @@ use crate::build::Estate;
 use crate::config::SimConfig;
 use crate::finds::Finds;
 use crate::overseer::Overseer;
+use crate::people::People;
 use crate::player::PlayerState;
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
@@ -65,7 +68,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 14;
+pub const FORMAT_VERSION: u32 = 15;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -80,6 +83,7 @@ struct SaveRef<'a> {
     overseer: &'a Overseer,
     finds: &'a Finds,
     estate: &'a Estate,
+    people: &'a People,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +184,12 @@ struct SaveV13 {
     estate: Estate,
 }
 
+#[derive(Deserialize)]
+struct SaveV15 {
+    before: SaveV13,
+    people: People,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -218,6 +228,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         overseer: &sim.overseer,
         finds: &sim.finds,
         estate: &sim.estate,
+        people: &sim.people,
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -233,7 +244,7 @@ pub fn decode(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
 }
 
 /// Decode a save as it was written, without moving a one-island world into
-/// the grid of islands. For tests that compare the two.
+/// the grid of islands or letting go of retired wishes. For tests that compare the two.
 #[doc(hidden)]
 pub fn decode_unmoved(bytes: &[u8], cfg: &SimConfig) -> Result<Loaded, SaveError> {
     decode_as(bytes, cfg, false)
@@ -371,10 +382,11 @@ fn decode_body(
         }
         12 => postcard::from_bytes::<SaveV12>(body)?.into_loaded(),
         // The same shape: a garden was yes or no, and no v13 game dug one.
-        13 | 14 => {
-            let s: SaveV13 = postcard::from_bytes(body)?;
+        13 | 14 => postcard::from_bytes::<SaveV13>(body)?.into_loaded(),
+        15 => {
+            let s: SaveV15 = postcard::from_bytes(body)?;
             let mut loaded = s.before.into_loaded();
-            loaded.sim.estate = s.estate;
+            loaded.sim.people = s.people;
             loaded
         }
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
@@ -391,6 +403,10 @@ fn decode_body(
     let sim = &mut loaded.sim;
     sim.estate.settle(&sim.buildings);
     sim.settle_homes(cfg);
+    sim.people.settle(&sim.villagers);
+    if version < 15 && regions {
+        sim.neighbors.drop_retired();
+    }
     Ok(loaded)
 }
 
@@ -407,6 +423,14 @@ impl SaveV12 {
             sim,
             saved_at_unix: self.saved_at_unix,
         }
+    }
+}
+
+impl SaveV13 {
+    fn into_loaded(self) -> Loaded {
+        let mut loaded = self.before.into_loaded();
+        loaded.sim.estate = self.estate;
+        loaded
     }
 }
 

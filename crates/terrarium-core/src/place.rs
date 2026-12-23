@@ -10,6 +10,7 @@ use crate::camp::{self, BuildingKind, chebyshev};
 use crate::catalog::{Sale, Thing};
 use crate::config::SimConfig;
 use crate::homes;
+use crate::neighbors;
 use crate::overseer::{Edit, LandBefore, Placed};
 use crate::passage::Object;
 use crate::path::{self, Reach, beside, passable};
@@ -47,6 +48,14 @@ pub enum Refusal {
     TooFar,
     /// A building still going up.
     NotFinished,
+    /// Nobody can move in: every bed is taken.
+    NoBed,
+    /// The town holds no more people.
+    TownFull,
+    /// No shore a newcomer could land on and walk to the town.
+    NoShore,
+    /// They had a present already.
+    Today,
 }
 
 impl Refusal {
@@ -71,6 +80,10 @@ impl Refusal {
             Refusal::NothingToUndo => "There is nothing to undo",
             Refusal::TooFar => "That is too far from the town",
             Refusal::NotFinished => "It is still being built",
+            Refusal::NoBed => "No free bed",
+            Refusal::TownFull => "Full town",
+            Refusal::NoShore => "No shore in reach",
+            Refusal::Today => "One a day",
         }
     }
 }
@@ -473,7 +486,16 @@ impl SimState {
         if !project && !o.owned.contains(&item) {
             o.owned.push(item);
         }
-        self.note(Edit::Placed { id }, cfg);
+        if neighbors::on_placed(self, item, tile, cfg) > 0 {
+            // It is theirs now: never undone, and nothing is paid back.
+            self.overseer
+                .placed
+                .last_mut()
+                .expect("just put there")
+                .paid = 0;
+        } else {
+            self.note(Edit::Placed { id }, cfg);
+        }
         Ok(id)
     }
 

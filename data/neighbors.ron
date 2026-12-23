@@ -1,14 +1,13 @@
 // Neighbors (M7). One cozy town: everyone is known by name, has a
 // personality, a friendship with the player measured in hearts, a line of
-// chatter each day, and now and then a request the player can answer with a
-// power. Embedded at build time.
+// chatter each day, and now and then a wish the player can grant. Embedded at build time.
 //
 // Chatter and notes are templates: {name} is the villager, {friend} their
 // closest acquaintance (or "everyone"), {town} the settlement, {season} the
 // season in lower case.
 (
-    // Births wait and travelers are turned away once the town holds this
-    // many villagers.
+    // Births wait and nobody new moves in once the town holds this many
+    // villagers.
     town_cap: 16,
     // Every bed a bigger home adds makes room for one more, up to this many.
     town_most: 24,
@@ -19,7 +18,7 @@
     max_hearts: 5,
     // Dropping by (opening a villager's panel) counts once per game day.
     visit_points: 10,
-    // Answering a request.
+    // Granting a wish.
     request_points: 60,
 
     // Each game day a new request is asked with this chance, while fewer
@@ -28,7 +27,7 @@
     request_daily_ppm: 500000,
     max_open_requests: 2,
     request_days: 3,
-    // Targeted powers answer a request when aimed this close (tiles) to the
+    // A tree or a bench grants a wish when it goes this close (tiles) to the
     // villager's home, or to the camp if they have none.
     request_radius: 8,
 
@@ -42,7 +41,7 @@
     personalities: [
         (
             kind: Cheery,
-            requests: [(Trees, 1), (Food, 2), (Land, 1), (Company, 3)],
+            requests: [(Tree, 1), (Bench, 2), (Hearth, 1), (Neighbor, 3)],
             chatter: [
                 "Morning! Isn't {town} looking lovely this {season}?",
                 "I waved at a cloud and I'm fairly sure it waved back.",
@@ -57,7 +56,7 @@
         ),
         (
             kind: Bookish,
-            requests: [(Trees, 3), (Food, 1), (Land, 2), (Company, 1)],
+            requests: [(Tree, 3), (Bench, 2), (Hearth, 2), (Neighbor, 1)],
             chatter: [
                 "Did you know moss grows thickest on the shady side? I checked.",
                 "I'm writing down everything that happens in {town}. Someone ought to.",
@@ -72,7 +71,7 @@
         ),
         (
             kind: Gruff,
-            requests: [(Trees, 1), (Food, 3), (Land, 2), (Company, 1)],
+            requests: [(Tree, 1), (Bench, 1), (Hearth, 3), (Neighbor, 1)],
             chatter: [
                 "Hmph. Work won't do itself.",
                 "Too much chatter around here. {friend} is fine, I suppose.",
@@ -87,7 +86,7 @@
         ),
         (
             kind: Dreamy,
-            requests: [(Trees, 2), (Food, 1), (Land, 3), (Company, 2)],
+            requests: [(Tree, 3), (Bench, 2), (Hearth, 1), (Neighbor, 2)],
             chatter: [
                 "I dreamt the hills were humming. Can you hear them?",
                 "{friend} and I watched the stars until they got sleepy.",
@@ -102,7 +101,7 @@
         ),
         (
             kind: Sporty,
-            requests: [(Trees, 1), (Food, 2), (Land, 3), (Company, 2)],
+            requests: [(Tree, 2), (Bench, 3), (Hearth, 1), (Neighbor, 2)],
             chatter: [
                 "Race you to the well! Oh, right. You're everywhere at once.",
                 "Hauled twice my weight in wood today. Feeling great!",
@@ -117,7 +116,7 @@
         ),
         (
             kind: Gentle,
-            requests: [(Trees, 2), (Food, 2), (Land, 1), (Company, 2)],
+            requests: [(Tree, 2), (Bench, 2), (Hearth, 2), (Neighbor, 2)],
             chatter: [
                 "I left a little bread by {friend}'s door. Don't tell.",
                 "Have you eaten today? I worry about you.",

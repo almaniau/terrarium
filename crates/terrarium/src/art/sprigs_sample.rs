@@ -930,13 +930,13 @@ fn play(p: Play) -> Canvas {
 
 /// The shelf and the shop's tools as the game paints them, with the mouse on
 /// `at` (in interface pixels).
-fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &SimState, &SimConfig)) -> Canvas {
+fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &mut SimState, &SimConfig)) -> Canvas {
     let cfg = SimConfig::embedded().expect("the data is good");
     let mut sim = SimState::new(42, &cfg).expect("a town");
     let had = sim.overseer.sprigs();
     sim.overseer.grant(345 - had, &cfg.economy);
     let mut shelf = Shelf::default();
-    show(&mut shelf, &sim, &cfg);
+    show(&mut shelf, &mut sim, &cfg);
     let s = SCALE as f32;
     let land = matches!(p, Play::Gather);
     let parts = Parts {
@@ -1121,11 +1121,11 @@ fn reals() -> Vec<(String, Canvas)> {
     let well = Spot::Kind(BuildingKind::Well);
     let (bigger, garden) = (Upgrade::Bigger, Upgrade::Garden);
     let does = |what| Some(Button::Do(what));
-    let front = |_: &mut Shelf, _: &SimState, _: &SimConfig| {};
-    let stock = |h: &mut Shelf, sim: &SimState, cfg: &SimConfig| {
+    let front = |_: &mut Shelf, _: &mut SimState, _: &SimConfig| {};
+    let stock = |h: &mut Shelf, sim: &mut SimState, cfg: &SimConfig| {
         h.press(Spot::Build, sim, cfg);
     };
-    let held = move |h: &mut Shelf, sim: &SimState, cfg: &SimConfig| {
+    let held = move |h: &mut Shelf, sim: &mut SimState, cfg: &SimConfig| {
         stock(h, sim, cfg);
         h.press(well, sim, cfg);
     };

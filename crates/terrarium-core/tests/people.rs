@@ -354,7 +354,8 @@ fn a_friend_of_three_hearts_gives_something_back() {
         for _ in 0..12 {
             let had = s.overseer.sprigs();
             next_day(&mut s, &cfg);
-            let page = s.earned_today(&cfg);
+            // Paid just before the page was closed.
+            let page = s.overseer.last_payday();
             sprigs += page.amount(Source::Friends);
             presents += s
                 .mailbox
@@ -475,10 +476,7 @@ fn wishing(kind: RequestKind) -> (SimConfig, SimState, u32) {
 }
 
 /// Grant the wish with `act`: it pays `price` and gives back only 20.
-fn granted(
-    kind: RequestKind,
-    act: impl Fn(&mut SimState, &SimConfig, u32) -> (u32, bool),
-) {
+fn granted(kind: RequestKind, act: impl Fn(&mut SimState, &SimConfig, u32) -> (u32, bool)) {
     let (cfg, mut s, id) = wishing(kind);
     let asked = s.neighbors.requests().len() as u32;
     let (had, was) = (s.overseer.sprigs(), s.neighbors.friendship(id).points);
@@ -623,9 +621,11 @@ fn people_survive_save_and_load() {
     let cfg = fast();
     let mut a = with_beds(42, &cfg);
     let id = a.invite(1, &cfg).unwrap();
-    a.give(id, Gift::Toy, &cfg).unwrap();
+    a.give(id, Gift::Kite, &cfg).unwrap();
     a.take_on(id, Job::Waters);
-    let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg).unwrap().sim;
+    let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg)
+        .unwrap()
+        .sim;
     assert_eq!(a.hash(), b.hash());
     assert_eq!(a.postcards(&cfg), b.postcards(&cfg));
     assert_eq!((b.soul(id), b.job(id)), (a.soul(id), Some(Job::Waters)));
@@ -650,5 +650,10 @@ fn a_v14_save_loads_with_postcards_waiting() {
     use RequestKind::*;
     next_day(&mut s, &cfg);
     let old = [Trees, Food, Land, Company];
-    assert!(s.neighbors.requests().iter().all(|r| !old.contains(&r.kind)));
+    assert!(
+        s.neighbors
+            .requests()
+            .iter()
+            .all(|r| !old.contains(&r.kind))
+    );
 }

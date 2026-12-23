@@ -546,7 +546,7 @@ fn modal_view(
         let n = sim.mailbox.len();
         let date = story::date_label(l.tick, &sim.clock, &cfg.time);
         let mut lines = vec![format!("{} of {n}\t{date}", i + 1)];
-        lines.extend(story::letter_lines(l, &sim.clock, &cfg.time));
+        lines.extend(story::letter_lines(l, &sim.clock, cfg));
         return (Some(Modal::Letter), lines, None);
     }
     if open.ledger {
@@ -796,11 +796,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 sim.step(&cfg);
             }
             overlay.record_tick(t.elapsed().as_secs_f32() * 1e3 / ticks as f32);
-            for o in sim.take_outcomes() {
-                if let Some(text) = targeting::notice_for(&o) {
-                    notice = Some((text.into(), get_time() + OUTCOME_SECONDS));
-                }
-            }
+            // The map shows what came of it.
+            sim.take_outcomes();
         }
         // Looking in on a villager is a visit (counted once per game day).
         if catch_up.is_none()
@@ -1038,9 +1035,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         shop.open = false;
                         shop.put_away();
                         shelf.put_away();
-                        if let Some(cmd) = shelf.press(spot, &sim, &cfg) {
-                            sim.command(cmd);
-                        }
+                        shelf.press(spot, &mut sim, &cfg);
                     }
                 }
                 if modal.is_none() && is_key_pressed(KeyCode::N) {
@@ -1124,11 +1119,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     targeting.cancel();
                     shop.put_away();
                     let spot = shelf.spots().get(i).copied();
-                    if let Some(cmd) = spot.and_then(|s| shelf.press(s, &sim, &cfg)) {
-                        sim.command(cmd);
-                        if clock.paused {
-                            notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
-                        }
+                    if let Some(spot) = spot {
+                        shelf.press(spot, &mut sim, &cfg);
                     }
                 }
                 Some(UiAction::Mail | UiAction::Wallet) if catch_up.is_some() => {}

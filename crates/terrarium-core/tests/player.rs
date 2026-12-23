@@ -2,7 +2,7 @@
 //! commands at tick boundaries.
 
 use terrarium_core::hash::Fnv64;
-use terrarium_core::path::{Pathfinder, passable};
+use terrarium_core::path::passable;
 use terrarium_core::player::{Command, PowerKind, Rejection};
 use terrarium_core::save;
 use terrarium_core::terrain::{Resource, Terrain};
@@ -90,44 +90,53 @@ fn unaffordable_command_is_rejected_and_free() {
 
 #[test]
 fn cooldown_blocks_repeat_use() {
-    let (cfg, mut s) = new_sim(42);
-    assert!(cfg.powers.cooldown_ticks(PowerKind::Traveler) > 0);
+    let (mut cfg, mut s) = new_sim(42);
+    let forest = PowerKind::Forest;
+    for def in &mut cfg.powers.powers {
+        def.cooldown_ticks = 200;
+    }
     s.overseer.grant(1_000, &cfg.economy);
-    s.command(Command::SendTraveler);
-    s.command(Command::SendTraveler);
+    let tile = far_grass(&s, 12);
+    s.command(Command::PlantForest { tile });
+    s.command(Command::PlantForest { tile });
     s.step(&cfg);
     let o = s.take_outcomes();
     assert_eq!(o[0].result, Ok(()));
     assert_eq!(o[1].result, Err(Rejection::OnCooldown));
 
-    steps(
-        &mut s,
-        &cfg,
-        u64::from(cfg.powers.cooldown_ticks(PowerKind::Traveler)),
-    );
-    s.overseer.grant(1_000, &cfg.economy);
-    s.command(Command::SendTraveler);
+    steps(&mut s, &cfg, u64::from(cfg.powers.cooldown_ticks(forest)));
+    let tile = far_grass(&s, 12);
+    s.command(Command::PlantForest { tile });
     s.step(&cfg);
     assert_eq!(s.take_outcomes()[0].result, Ok(()));
 }
 
 #[test]
+fn nobody_sends_for_travelers_any_more() {
+    let (cfg, mut s) = new_sim(42);
+    s.overseer.grant(1_000, &cfg.economy);
+    let (had, n) = (s.overseer.sprigs(), s.villagers.len());
+    s.command(Command::SendTraveler);
+    s.step(&cfg);
+    assert_eq!(s.take_outcomes()[0].result, Err(Rejection::Retired));
+    assert_eq!((s.overseer.sprigs(), s.villagers.len()), (had, n));
+}
+
+#[test]
 fn same_commands_give_same_hash_and_different_ones_diverge() {
-    let run = |cmd: Option<Command>| {
+    let run = |plants: bool| {
         let (cfg, mut s) = new_sim(7);
         steps(&mut s, &cfg, 300);
-        if let Some(c) = cmd {
+        if plants {
             s.overseer.grant(1_000, &cfg.economy);
-            s.command(c);
+            let tile = far_grass(&s, 12);
+            s.command(Command::PlantForest { tile });
         }
         steps(&mut s, &cfg, 2_000);
         s.hash()
     };
-    assert_eq!(
-        run(Some(Command::SendTraveler)),
-        run(Some(Command::SendTraveler))
-    );
-    assert_ne!(run(Some(Command::SendTraveler)), run(None));
+    assert_eq!(run(true), run(true));
+    assert_ne!(run(true), run(false));
 }
 
 // ---------------------------------------------------------------- terraform
@@ -260,25 +269,6 @@ fn out_of_bounds_target_is_rejected() {
     assert_eq!(s.take_outcomes()[0].result, Err(Rejection::OutOfBounds));
 }
 
-// ---------------------------------------------------------------- traveler
-
-#[test]
-fn traveler_arrives_on_land_reachable_from_camp() {
-    let (cfg, mut s) = new_sim(42);
-    s.overseer.grant(1_000, &cfg.economy);
-    let n = s.villagers.len();
-    s.command(Command::SendTraveler);
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Ok(()));
-    assert_eq!(s.villagers.len(), n + 1);
-
-    let v = s.villagers.last().unwrap();
-    assert!(passable(&s.world, v.tile));
-    assert!(chebyshev(s.world.width(), v.tile, s.camp.tile) >= cfg.powers.traveler.min_dist);
-    let mut pf = Pathfinder::new(s.world.len(), 0);
-    assert!(pf.find(&s.world, s.camp.tile, v.tile, 200_000).is_some());
-}
-
 // ---------------------------------------------------------------- saves
 
 /// The harvest was blessed in an old save: it lasts as long as it was paid
@@ -310,7 +300,6 @@ fn a_blessing_in_an_old_save_runs_out() {
 fn queued_command_survives_save_and_load() {
     let (cfg, mut a) = new_sim(42);
     a.overseer.grant(1_000, &cfg.economy);
-    a.command(Command::SendTraveler);
     let tile = far_grass(&a, 12);
     a.command(Command::PlantForest { tile });
     let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg)

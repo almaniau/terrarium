@@ -35,11 +35,11 @@ pub struct EconomyConfig {
     pub bundle: u32,
     /// ...and what each whole bundle stored in a day pays.
     pub bundle_pays: u32,
-    /// For each traveler who comes to stay.
+    /// For each newcomer who was invited.
     pub traveler: u32,
     /// The morning gift, paid when claimed.
     pub gift: u32,
-    /// Over the power's cost, for each villager whose request it answers.
+    /// For each wish granted.
     pub favor: u32,
 }
 
@@ -69,10 +69,11 @@ pub enum Source {
     Finds,
     Plantings,
     Favors,
+    Friends,
 }
 
 /// Every source, in the order the ledger lists them.
-pub const SOURCES: [Source; 8] = [
+pub const SOURCES: [Source; 9] = [
     Source::Village,
     Source::Harvests,
     Source::Crafts,
@@ -81,6 +82,7 @@ pub const SOURCES: [Source; 8] = [
     Source::Finds,
     Source::Plantings,
     Source::Favors,
+    Source::Friends,
 ];
 
 impl Source {
@@ -94,6 +96,7 @@ impl Source {
             Source::Finds => "Finds and treasure",
             Source::Plantings => "Plantings",
             Source::Favors => "Favors",
+            Source::Friends => "From friends",
         }
     }
 }
@@ -134,7 +137,7 @@ pub(crate) struct DayTally {
     pub(crate) goods: u32,
     /// Buildings finished.
     pub(crate) built: u32,
-    /// Travelers who came to stay.
+    /// Newcomers who were invited.
     pub(crate) travelers: u32,
 }
 

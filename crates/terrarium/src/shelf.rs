@@ -10,7 +10,6 @@ use std::rc::Rc;
 use macroquad::prelude::*;
 use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::place::Refusal;
-use terrarium_core::player::{Command, PowerKind};
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState, Terrain};
 
@@ -65,7 +64,7 @@ fn spot_name(s: Spot) -> &'static str {
 fn price(s: Spot, cfg: &SimConfig) -> Option<u32> {
     match s {
         Spot::Build => None,
-        Spot::Invite => Some(cfg.powers.cost(PowerKind::Traveler)),
+        Spot::Invite => Some(cfg.people.invite),
         Spot::Kind(k) => Some(k.cost(&cfg.buildings).price),
     }
 }
@@ -73,9 +72,7 @@ fn price(s: Spot, cfg: &SimConfig) -> Option<u32> {
 /// Whether it can be taken now: there are Sprigs for it, and room.
 fn ready(s: Spot, sim: &SimState, cfg: &SimConfig) -> bool {
     let paid = price(s, cfg).is_none_or(|n| n <= sim.overseer.sprigs());
-    let comes = s != Spot::Invite
-        || sim.player.cooldown_left(PowerKind::Traveler, sim.tick) == 0
-            && (sim.villagers.len() as u32) < sim.town_cap(cfg);
+    let comes = s != Spot::Invite || !sim.postcards(cfg).is_empty();
     paid && comes
 }
 
@@ -138,21 +135,23 @@ impl Shelf {
     }
 
     /// A click on something that stands on the shelf.
-    pub fn press(&mut self, spot: Spot, sim: &SimState, cfg: &SimConfig) -> Option<Command> {
+    pub fn press(&mut self, spot: Spot, sim: &mut SimState, cfg: &SimConfig) {
         if !ready(spot, sim, cfg) {
-            return None;
+            return;
         }
         self.known = None;
         match spot {
             Spot::Build => self.stock = true,
-            Spot::Invite => return Some(Command::SendTraveler),
+            Spot::Invite => {
+                let card = sim.postcards(cfg).first().map(|c| c.slot);
+                card.map(|slot| sim.invite(slot, cfg));
+            }
             // A second click puts it back.
             Spot::Kind(k) => {
                 let new = Some(Held::New(k));
                 self.held = if self.held == new { None } else { new };
             }
         }
-        None
     }
 
     /// Pick up a building that stands, if the Sprigs to move it are there.
@@ -668,9 +667,9 @@ mod tests {
             let (cfg, mut sim) = town();
             let mut shelf = Shelf::default();
             assert_eq!(shelf.spots(), [Spot::Build, Spot::Invite]);
-            assert_eq!(shelf.press(Spot::Build, &sim, &cfg), None);
+            shelf.press(Spot::Build, &mut sim, &cfg);
             assert_eq!(shelf.spots().len(), 4);
-            shelf.press(Spot::Kind(kind), &sim, &cfg);
+            shelf.press(Spot::Kind(kind), &mut sim, &cfg);
             assert_eq!(shelf.held(), Some(Held::New(kind)));
             let tile = site(&mut sim, kind, &cfg);
             let at = over(&sim, kind, tile);
@@ -690,8 +689,8 @@ mod tests {
     fn where_it_does_not_fit_it_stays_in_hand() {
         let (cfg, mut sim) = town();
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
-        shelf.press(Spot::Kind(BuildingKind::Well), &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
+        shelf.press(Spot::Kind(BuildingKind::Well), &mut sim, &cfg);
         let fire = over(&sim, BuildingKind::Well, sim.camp.tile);
         assert!(shelf.aim(fire, &mut sim, &cfg).unwrap().can.is_err());
         let (had, n) = (sim.overseer.sprigs(), sim.buildings.len());
@@ -707,10 +706,10 @@ mod tests {
         let mut sim = SimState::new(42, &cfg).unwrap();
         sim.step(&cfg);
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
         let dear = BuildingKind::Storehouse;
         assert!(!ready(Spot::Kind(dear), &sim, &cfg));
-        shelf.press(Spot::Kind(dear), &sim, &cfg);
+        shelf.press(Spot::Kind(dear), &mut sim, &cfg);
         assert_eq!(shelf.held(), None);
     }
 
@@ -720,7 +719,7 @@ mod tests {
         let well = BuildingKind::Well;
         let mut shelf = Shelf::default();
         assert!(!shelf.lift(id, &sim, &cfg), "only while building");
-        shelf.press(Spot::Build, &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
         assert!(shelf.lift(id, &sim, &cfg));
         assert_eq!(shelf.held(), Some(Held::Moving(id)));
         assert_eq!(shelf.lifted(), Some(id));
@@ -738,35 +737,22 @@ mod tests {
         let tile = site(&mut sim, BuildingKind::Well, &cfg);
         let id = sim.build(BuildingKind::Well, tile, &cfg).unwrap();
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
         assert!(!shelf.lift(id, &sim, &cfg));
     }
 
     #[test]
     fn esc_puts_back_one_thing_at_a_time() {
-        let (cfg, sim) = town();
+        let (cfg, mut sim) = town();
         let mut shelf = Shelf::default();
-        shelf.press(Spot::Build, &sim, &cfg);
-        shelf.press(Spot::Kind(BuildingKind::Hut), &sim, &cfg);
+        shelf.press(Spot::Build, &mut sim, &cfg);
+        shelf.press(Spot::Kind(BuildingKind::Hut), &mut sim, &cfg);
         assert!(shelf.back());
         assert_eq!(shelf.held(), None);
         assert!(shelf.building());
         assert!(shelf.back());
         assert!(!shelf.building());
         assert!(!shelf.back());
-    }
-
-    #[test]
-    fn inviting_sends_for_a_traveler_when_one_can_come() {
-        let (cfg, mut sim) = town();
-        let mut shelf = Shelf::default();
-        assert!(ready(Spot::Invite, &sim, &cfg));
-        let cmd = shelf.press(Spot::Invite, &sim, &cfg);
-        assert_eq!(cmd, Some(Command::SendTraveler));
-        sim.command(Command::SendTraveler);
-        sim.step(&cfg);
-        assert!(!ready(Spot::Invite, &sim, &cfg), "one at a time");
-        assert_eq!(shelf.press(Spot::Invite, &sim, &cfg), None);
     }
 
     #[test]

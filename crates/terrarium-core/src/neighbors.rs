@@ -1,21 +1,21 @@
 //! Neighbors (SPEC 5.3, M7): one cozy town of at most `town_cap` villagers,
 //! each with a personality, a friendship with the player counted in hearts,
-//! a line of chatter each day, and now and then a request the player answers
-//! with a power. Answered requests bring a thank-you letter; good friends
+//! a line of chatter each day, and now and then a wish the player can grant.
+//! Granted wishes bring a thank-you letter; good friends
 //! write notes; elders retire with a farewell letter.
 //!
-//! Personalities are a pure function of the seed and the villager id, so
-//! they need no saving and old saves get them for free.
+//! Personalities are a pure function of the seed and the villager's soul (see
+//! `people`), so they need no saving and old saves get them for free.
 
 use serde::{Deserialize, Serialize};
 
 use crate::away::{Letter, LetterBody};
-use crate::camp::BuildingKind;
 use crate::chronicle::Event;
 use crate::config::SimConfig;
-use crate::player::PowerKind;
+use crate::overseer::Source;
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
+use crate::villager::Villager;
 
 const PERSONALITY_SALT: u64 = 0x9E16_4B0F_0000_0007;
 const CHATTER_SALT: u64 = 0xC4A7_7E50_0000_0008;
@@ -52,37 +52,41 @@ impl Personality {
     }
 }
 
-/// What a villager asks for, and the powers that answer it.
+/// What a villager wishes for. Append only: requests are saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RequestKind {
-    /// Trees near home: Plant forest.
+    // From before Sprigs S3: only old chronicles and letters name them.
     Trees,
-    /// The larder is low: Drop cache or Bless harvest.
     Food,
-    /// Reshape the ground near home: Terraform.
     Land,
-    /// A new face in town: Send traveler.
     Company,
+    /// A tree near home.
+    Tree,
+    /// Somewhere to sit near home.
+    Bench,
+    /// A hearth in their own home.
+    Hearth,
+    /// Somebody new in town.
+    Neighbor,
 }
 
-pub const REQUEST_KINDS: [RequestKind; 4] = [
+/// Every wish there ever was.
+pub const REQUEST_KINDS: [RequestKind; 8] = [
     RequestKind::Trees,
     RequestKind::Food,
     RequestKind::Land,
     RequestKind::Company,
+    RequestKind::Tree,
+    RequestKind::Bench,
+    RequestKind::Hearth,
+    RequestKind::Neighbor,
 ];
 
 impl RequestKind {
-    /// Whether using `power` answers this request (targeted powers must also
-    /// land within `request_radius` of the request's tile).
-    pub fn answered_by(self, power: PowerKind) -> bool {
-        match self {
-            RequestKind::Trees => power == PowerKind::Forest,
-            // Answered by a farm or a well: see `on_chosen`.
-            RequestKind::Food => false,
-            RequestKind::Land => power == PowerKind::Terraform,
-            RequestKind::Company => power == PowerKind::Traveler,
-        }
+    /// Nothing grants it any more.
+    fn retired(self) -> bool {
+        use RequestKind::*;
+        matches!(self, Trees | Food | Land | Company)
     }
 }
 
@@ -91,8 +95,8 @@ pub struct Request {
     pub id: u32,
     pub villager: u32,
     pub kind: RequestKind,
-    /// Home (or the camp, for the homeless) when asked: targeted powers
-    /// must land near it.
+    /// Home (or the camp, for the homeless) when asked: a tree or a bench
+    /// has to go near it.
     pub tile: u32,
     /// Last game day the request is open.
     pub until_day: i64,
@@ -141,7 +145,7 @@ impl Neighbors {
         &mut self.friends[i].1
     }
 
-    fn add_points(&mut self, id: u32, points: u32, cfg: &NeighborsConfig) {
+    pub(crate) fn add_points(&mut self, id: u32, points: u32, cfg: &NeighborsConfig) {
         let f = self.friendship_mut(id);
         f.points = f.points.saturating_add(points).min(cfg.max_points());
     }
@@ -152,6 +156,11 @@ impl Neighbors {
             self.friends.remove(i);
         }
         self.requests.retain(|r| r.villager != id);
+    }
+
+    /// Let go of the wishes nothing grants any more (after loading).
+    pub(crate) fn drop_retired(&mut self) {
+        self.requests.retain(|r| !r.kind.retired());
     }
 
     pub fn requests(&self) -> &[Request] {
@@ -225,6 +234,9 @@ impl NeighborsConfig {
             if d.chatter.is_empty() || d.notes.is_empty() {
                 return Err(format!("{p:?} needs chatter and notes"));
             }
+            if d.requests.iter().any(|&(k, _)| k.retired()) {
+                return Err(format!("{p:?} wishes for what nothing grants"));
+            }
             if d.requests.iter().all(|&(_, w)| w == 0) {
                 return Err(format!("{p:?} needs a request with weight > 0"));
             }
@@ -233,7 +245,7 @@ impl NeighborsConfig {
     }
 }
 
-/// A villager's personality: fixed for life, from the seed and their id.
+/// The personality of `id` (a soul): fixed for life.
 pub fn personality(seed: u64, id: u32) -> Personality {
     let mut rng = SplitMix64::new(seed ^ PERSONALITY_SALT ^ (u64::from(id) << 32));
     PERSONALITIES[rng.below(PERSONALITIES.len() as u32) as usize]
@@ -276,12 +288,19 @@ fn fill(template: &str, s: &SimState, id: u32, cfg: &SimConfig) -> String {
         .replace("{season}", &season)
 }
 
-/// Where a request's targeted powers must land: home, or the camp.
+/// What a wish has to be granted near: home, or the camp.
 fn request_tile(s: &SimState, id: u32) -> u32 {
     s.villager(id)
         .and_then(|v| v.home)
         .and_then(|h| s.buildings.iter().find(|b| b.id == h))
         .map_or(s.camp.tile, |b| b.tile)
+}
+
+/// The finished home of villager `id`, if it has no hearth.
+fn cold_home(s: &SimState, id: u32) -> Option<u32> {
+    let home = s.villager(id)?.home?;
+    let b = s.buildings.iter().find(|b| b.id == home)?;
+    (b.complete() && !s.estate.lot(home).hearth).then_some(home)
 }
 
 fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
@@ -321,14 +340,19 @@ fn ask(s: &mut SimState, cfg: &SimConfig, day: i64) {
     {
         return;
     }
-    let room = (s.villagers.len() as u32) < s.town_cap(cfg);
-    let allowed = |k: RequestKind| room || k != RequestKind::Company;
-    let weights = |id: u32| -> Vec<(RequestKind, u32)> {
-        n.def(personality(s.seed, id))
+    let room = (s.villagers.len() as u32) < s.town_cap(cfg) && s.free_beds() > 0;
+    // Nobody wishes for what cannot be given.
+    let allowed = |s: &SimState, id: u32, k: RequestKind| match k {
+        RequestKind::Neighbor => room,
+        RequestKind::Hearth => cold_home(s, id).is_some(),
+        _ => true,
+    };
+    let weights = |s: &SimState, id: u32| -> Vec<(RequestKind, u32)> {
+        n.def(s.personality(id))
             .requests
             .iter()
             .copied()
-            .filter(|&(k, w)| w > 0 && allowed(k))
+            .filter(|&(k, w)| w > 0 && allowed(s, id, k))
             .collect()
     };
     let askers: Vec<u32> = s
@@ -336,13 +360,13 @@ fn ask(s: &mut SimState, cfg: &SimConfig, day: i64) {
         .iter()
         .filter(|v| !v.is_child(s.tick, cfg) && s.neighbors.request_of(v.id).is_none())
         .map(|v| v.id)
-        .filter(|&id| !weights(id).is_empty())
+        .filter(|&id| !weights(s, id).is_empty())
         .collect();
     if askers.is_empty() {
         return;
     }
     let id = askers[s.rng.below(askers.len() as u32) as usize];
-    let w = weights(id);
+    let w = weights(s, id);
     let total: u32 = w.iter().map(|e| e.1).sum();
     let mut pick = s.rng.below(total);
     let kind = w
@@ -382,7 +406,7 @@ fn write_note(s: &mut SimState, cfg: &SimConfig) {
         return;
     }
     let id = friends[s.rng.below(friends.len() as u32) as usize];
-    let notes = &n.def(personality(s.seed, id)).notes;
+    let notes = &n.def(s.personality(id)).notes;
     let template = &notes[s.rng.below(notes.len() as u32) as usize];
     let text = fill(template, s, id, cfg);
     let name = s.villager(id).map(|v| v.name.clone()).unwrap_or_default();
@@ -398,30 +422,35 @@ pub(crate) fn deliver(s: &mut SimState, body: LetterBody, cfg: &SimConfig) {
     s.mailbox.deliver(letter, cfg.away.mailbox_cap);
 }
 
-/// A power was used (and succeeded): answer every open request it fits.
-/// Targeted powers must land within `request_radius` of the request's tile.
-/// Returns how many villagers it helped.
-pub(crate) fn on_power(
-    s: &mut SimState,
-    power: PowerKind,
-    at: Option<u32>,
-    cfg: &SimConfig,
-) -> u32 {
-    let n = &cfg.neighbors;
-    let w = s.world.width();
-    let near = |r: &Request| at.is_none_or(|t| chebyshev(w, t, r.tile) <= n.request_radius);
-    answer(s, |r| r.kind.answered_by(power) && near(r), cfg)
+/// Grant every wish for `kind` near `tile`. Returns how many.
+fn grant_near(s: &mut SimState, kind: RequestKind, tile: u32, cfg: &SimConfig) -> u32 {
+    let (w, far) = (s.world.width(), cfg.neighbors.request_radius);
+    let near = |r: &Request| chebyshev(w, tile, r.tile) <= far;
+    grant(s, |r| r.kind == kind && near(r), cfg)
 }
 
-/// The player chose a building: a farm or a well answers whoever worries
-/// about food. Returns how many villagers it helped.
-pub(crate) fn on_chosen(s: &mut SimState, kind: BuildingKind, cfg: &SimConfig) -> u32 {
-    let feeds = matches!(kind, BuildingKind::Farm | BuildingKind::Well);
-    answer(s, |r| feeds && r.kind == RequestKind::Food, cfg)
+/// Something from the shop was set down. Returns how many wishes it granted.
+pub(crate) fn on_placed(s: &mut SimState, item: u16, tile: u32, cfg: &SimConfig) -> u32 {
+    let wish = cfg.people.wish_for(item, &cfg.catalog);
+    wish.map_or(0, |kind| grant_near(s, kind, tile, cfg))
 }
 
-/// Answer every open request that `fits`. Returns how many villagers it helped.
-fn answer(s: &mut SimState, fits: impl Fn(&Request) -> bool, cfg: &SimConfig) -> u32 {
+/// Trees were planted around `tile`. Returns how many wishes that granted.
+pub(crate) fn on_trees(s: &mut SimState, tile: u32, cfg: &SimConfig) -> u32 {
+    grant_near(s, RequestKind::Tree, tile, cfg)
+}
+
+/// Home `id` got a hearth. Returns how many wishes that granted.
+pub(crate) fn on_hearth(s: &mut SimState, id: u32, cfg: &SimConfig) -> u32 {
+    let lives = |v: &&Villager| v.home == Some(id);
+    let there: Vec<u32> = s.villagers.iter().filter(lives).map(|v| v.id).collect();
+    let fits = |r: &Request| r.kind == RequestKind::Hearth && there.contains(&r.villager);
+    grant(s, fits, cfg)
+}
+
+/// Grant every open wish that `fits`: hearts, a letter, and a few Sprigs for
+/// each, but nothing of the price back. Returns how many.
+pub(crate) fn grant(s: &mut SimState, fits: impl Fn(&Request) -> bool, cfg: &SimConfig) -> u32 {
     let n = &cfg.neighbors;
     let answered: Vec<Request> = s
         .neighbors
@@ -449,6 +478,8 @@ fn answer(s: &mut SimState, fits: impl Fn(&Request) -> bool, cfg: &SimConfig) ->
         deliver(s, LetterBody::Thanks { id, name, kind }, cfg);
         helped += 1;
     }
+    let thanks = helped * cfg.economy.favor;
+    s.overseer.pay(Source::Favors, thanks, thanks, &cfg.economy);
     helped
 }
 

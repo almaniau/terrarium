@@ -5,7 +5,6 @@ use terrarium_core::ai::{Action, Task};
 use terrarium_core::chronicle::{Chronicle, Event};
 use terrarium_core::hash::Fnv64;
 use terrarium_core::life::old_age_daily_ppm;
-use terrarium_core::player::Command;
 use terrarium_core::save;
 use terrarium_core::villager::{DAYS_PER_YEAR_DEFAULT, NeedKind};
 use terrarium_core::{SimConfig, SimState};
@@ -324,19 +323,6 @@ fn chronicle_opens_with_the_founding() {
     let first = s.chronicle.entries().next().expect("empty chronicle");
     assert_eq!(first.tick, 0);
     assert!(matches!(first.event, Event::Founded { .. }));
-}
-
-#[test]
-fn traveler_arrival_is_chronicled() {
-    let (cfg, mut s) = new_sim(42);
-    s.overseer.grant(1_000, &cfg.economy);
-    s.command(Command::SendTraveler);
-    s.step(&cfg);
-    assert!(
-        s.chronicle
-            .entries()
-            .any(|e| matches!(&e.event, Event::Arrived { .. }))
-    );
 }
 
 #[test]

@@ -15,8 +15,9 @@ use crate::explore;
 use crate::finds::{self, Finds};
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
-use crate::overseer::{Edit, Ledger, Overseer, Source};
+use crate::overseer::{Edit, Ledger, Overseer};
 use crate::path::{Pathfinder, passable};
+use crate::people::{self, People};
 use crate::player::{self, Command, Outcome, PlayerState, Rejection, TOOLS};
 use crate::rng::SplitMix64;
 use crate::settlement::{self, NameError, Settlement};
@@ -102,6 +103,9 @@ pub struct SimState {
     /// The buildings the player had a hand in: saved as its own block (v13).
     #[serde(skip)]
     pub estate: Estate,
+    /// Newcomers, presents, and helpers: saved as its own block (v15).
+    #[serde(skip)]
+    pub(crate) people: People,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -221,6 +225,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            people: People::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -315,6 +320,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            people: People::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -342,6 +348,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            people: People::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -371,6 +378,7 @@ impl SimState {
             overseer: Overseer::default(),
             finds: Finds::default(),
             estate: Estate::default(),
+            people: People::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -402,6 +410,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            people: People::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -424,6 +433,7 @@ impl SimState {
             }
         }
         self.neighbors.forget(id);
+        self.people.forget(id);
         Some(v)
     }
 
@@ -512,7 +522,7 @@ impl SimState {
         if self.overseer.sprigs() < cost {
             return Err(Rejection::NotEnoughSprigs);
         }
-        let mut was = Vec::new();
+        let was;
         match cmd {
             Command::Terraform { tile, raise } => {
                 let protected = self.protected_tiles(true);
@@ -531,40 +541,19 @@ impl SimState {
                     return Err(Rejection::NothingToChange);
                 }
             }
-            Command::DropCache | Command::BlessHarvest => return Err(Rejection::Retired),
-            Command::SendTraveler => {
-                if self.villagers.len() as u32 >= self.town_cap(cfg) {
-                    return Err(Rejection::TownFull);
-                }
-                let pf = self.rt.pf.as_mut().expect("runtime initialized");
-                let site =
-                    player::traveler_site(&self.world, self.camp.tile, &mut self.rng, pf, cfg)
-                        .ok_or(Rejection::NoReachableCoast)?;
-                let id = self.next_villager_id;
-                self.next_villager_id += 1;
-                let w = self.world.width();
-                let mut v = Villager::spawn(id, site, self.tick, w, &mut self.rng, &cfg.villagers);
-                v.prev_fp = v.fp(w);
-                let event = Event::Arrived {
-                    id,
-                    name: v.name.clone(),
-                };
-                self.villagers.push(v);
-                self.overseer.tally.travelers += 1;
-                self.chronicle.push(self.tick, event);
+            Command::DropCache | Command::BlessHarvest | Command::SendTraveler => {
+                return Err(Rejection::Retired);
             }
         }
         self.overseer.spend(cost);
         self.player
             .start_cooldown(kind, self.tick, &cfg.powers, cfg.time.pace);
-        let answered = neighbors::on_power(self, kind, cmd.tile(), cfg);
-        if answered > 0 {
-            // Doing a favor never costs anything.
-            let thanks = answered * cfg.economy.favor;
-            self.overseer
-                .pay(Source::Favors, cost + thanks, thanks, &cfg.economy);
-        } else if !was.is_empty() {
-            // A favor is not undone: it was paid back already.
+        let granted = match cmd {
+            Command::PlantForest { tile } => neighbors::on_trees(self, tile, cfg),
+            _ => 0,
+        };
+        // A wish that was granted is not undone.
+        if granted == 0 {
             self.note(Edit::Land { paid: cost, was }, cfg);
         }
         Ok(())
@@ -707,6 +696,7 @@ impl SimState {
         if new_day {
             settlement::new_day(self, cfg, cal.season);
             neighbors::new_day(self, cfg, cal.day, quiet);
+            people::new_day(self, cfg, cal.day, quiet);
             if quiet {
                 self.quiet_meals(cfg, cal.season);
                 self.quiet_chats(cfg);
@@ -888,7 +878,7 @@ impl SimState {
 
     /// Villager `id`'s personality (from the seed; fixed for life).
     pub fn personality(&self, id: u32) -> Personality {
-        neighbors::personality(self.seed, id)
+        neighbors::personality(self.seed, self.soul(id))
     }
 
     /// Whole hearts of friendship between the player and villager `id`.
@@ -1026,6 +1016,8 @@ impl SimState {
             spatial: rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut rt.scratch,
             tally: &mut self.overseer.tally,
+            bought: &bought,
+            friends: &self.neighbors,
         };
         for v in &mut self.villagers {
             // Needs advance on the villager's slow ticks only.
@@ -1074,6 +1066,8 @@ impl SimState {
             spatial: self.rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut self.rt.scratch,
             tally: &mut self.overseer.tally,
+            bought: &bought,
+            friends: &self.neighbors,
         };
         for v in &mut self.villagers {
             ai::act(v, &mut ctx);
@@ -1113,6 +1107,11 @@ impl SimState {
         // A town the player never built in is the town it was before v13.
         if !self.estate.lots.is_empty() {
             h.bytes(&postcard::to_stdvec(&self.estate).expect("the estate always serializes"));
+        }
+        // A town nobody was invited to or given anything in is the town it
+        // was before v15.
+        if self.people != People::default() {
+            h.bytes(&postcard::to_stdvec(&self.people).expect("people always serialize"));
         }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());

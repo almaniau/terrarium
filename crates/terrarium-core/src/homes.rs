@@ -7,6 +7,7 @@
 use crate::build::{Estate, Garden, Lot};
 use crate::camp::{self, Building, BuildingKind};
 use crate::config::{BuildingConfig, HomeConfig, SimConfig};
+use crate::neighbors;
 use crate::overseer::Edit;
 use crate::place::{Refusal, Undone, land_allows, settle};
 use crate::sim::SimState;
@@ -149,7 +150,10 @@ impl SimState {
         if what == Upgrade::Garden {
             self.lay_garden(id, garden);
         }
-        self.note(Edit::Improved { id, paid, was }, cfg);
+        let wished = what == Upgrade::Hearth && neighbors::on_hearth(self, id, cfg) > 0;
+        if !wished {
+            self.note(Edit::Improved { id, paid, was }, cfg);
+        }
         Ok(())
     }
 

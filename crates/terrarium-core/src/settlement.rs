@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::camp::{self, Building, BuildingKind};
 use crate::chronicle::Event;
 use crate::config::{CropConfig, SettlementConfig, SimConfig};
+use crate::people::Job;
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::terrain::Terrain;
@@ -158,6 +159,7 @@ pub(crate) fn new_day(s: &mut SimState, cfg: &SimConfig, season: Season) {
     let homes = &cfg.buildings.homes;
     let pct = cfg.buildings.crops.season_pct[season as usize];
     s.pick_gardens(u32::from(homes.garden_food) * pct / 100);
+    s.camp.food += s.people.on(Job::Cooks) * cfg.people.cooks;
     let target = evaluate_tier(s.villagers.len() as u32, &s.buildings, &cfg.settlement);
     if target > s.settlement.tier
         && let Some(next) = s.settlement.tier.next()
@@ -178,14 +180,24 @@ fn grow_crops(s: &mut SimState, cfg: &SimConfig, season: Season) {
             .collect()
     };
     let wells = done(BuildingKind::Well);
-    let farms = done(BuildingKind::Farm);
-    for farm in farms {
-        let watered = wells
+    let near = |farm: u32| {
+        wells
             .iter()
-            .any(|&t| camp::chebyshev(w, t, farm) <= c.well_radius);
-        let g = crop_growth(season, watered, c);
+            .any(|&t| camp::chebyshev(w, t, farm) <= c.well_radius)
+    };
+    let farms = done(BuildingKind::Farm).into_iter();
+    let mut farms: Vec<(bool, u32)> = farms.map(|f| (near(f), f)).collect();
+    // Friends who water fields take one farm each, dry ones first.
+    farms.sort_by_key(|f| f.0);
+    let mut hands = s.people.on(Job::Waters);
+    for (watered, farm) in farms {
+        let mut g = crop_growth(season, watered, c);
         if g == 0 {
             continue;
+        }
+        if hands > 0 {
+            hands -= 1;
+            g = g.saturating_add(c.well_bonus);
         }
         for t in camp::around(&s.world, BuildingKind::Farm, farm) {
             if s.world.terrain_at(t as usize) == Terrain::Farmland {

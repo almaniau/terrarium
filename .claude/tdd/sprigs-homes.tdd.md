@@ -48,3 +48,11 @@ In no group did more people leave by more than luck.
 - Hearths only look warm until S5.
 - The window loop itself (`main.rs`) has no test. It was not tried in a live window.
 - Bench hash unchanged: `0x32EA7BFDC0B78EDF`.
+
+## Names beside a home (2026-12-22)
+
+The user could not tell which icon does what: the tokens showed only a price, against rule 4 of the plan (everything has a name to find).
+
+- RED 81d3265: did not compile (`Yard::label` and `Show.label` missing).
+- GREEN: 535 app and 376 sim tests passed; bench hash unchanged.
+- Guaranteed (`tend.rs`): whatever the mouse is on has a name of one or two words, and a price if it is for sale; every color has its own name; names and prices stay on the screen, at every window size and zoom, and never cover what they name.

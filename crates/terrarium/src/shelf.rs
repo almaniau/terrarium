@@ -30,7 +30,7 @@ use crate::ui::{Frame, Layout, Mouse, PLANK, SHELF_H, slot_area};
 const FRESH_TICKS: u64 = 20;
 /// How high a house hangs over the ground it would go on, in tiles.
 const LIFT: f32 = 0.45;
-const NAME_H: i32 = 17;
+pub const NAME_H: i32 = 17;
 const WATER: Color = Color::new(0.45, 0.80, 0.98, 0.40);
 
 /// Something standing on the shelf.
@@ -315,6 +315,9 @@ pub fn hang(c: &mut Canvas, x: i32, y: i32, n: u32, short: bool, k: &Skin) {
     kit::text(c, x - w / 2 + 18, y + 9, &s, ink);
 }
 
+/// How tall a price is, with its string.
+pub const TAG_H: i32 = 21;
+
 pub fn tag_w(n: u32) -> i32 {
     kit::width(&n.to_string()) + 22
 }
@@ -422,9 +425,13 @@ fn plank(c: &mut Canvas, x: i32, y: i32, w: i32, k: &Skin) {
 
 /// A name on a board, its top middle at (x, y).
 pub fn plate(c: &mut Canvas, x: i32, y: i32, name: &str, k: &Skin) {
-    let w = kit::width(name) + 14;
+    let w = plate_w(name);
     kit::wood(c, x - w / 2, y, w, NAME_H, k);
     kit::text(c, x - w / 2 + 7, y + 5, name, k.chalk);
+}
+
+pub fn plate_w(name: &str) -> i32 {
+    kit::width(name) + 14
 }
 
 /// The name of what the mouse is on.
@@ -440,7 +447,7 @@ impl Plate {
     }
 
     fn w(&self) -> i32 {
-        kit::width(self.name) + 14
+        plate_w(self.name)
     }
 
     /// Over spot `i` of the shelf.
@@ -472,8 +479,6 @@ struct Tag {
     n: u32,
     night: bool,
 }
-
-const TAG_H: i32 = 21;
 
 impl Part for Tag {
     fn paint(&self) -> Canvas {

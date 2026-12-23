@@ -89,9 +89,9 @@ const OFFSET_CHECK_EVERY: Duration = Duration::from_secs(60);
 /// 10 ms, so one keeps a pan smooth at 60 FPS.
 const BAKES_PER_FRAME: u32 = 1;
 const NOTICE_SECONDS: f64 = 8.0;
-/// Power outcome notices are short-lived.
 /// How long somebody shows what they think of a present.
 const THANKS_SECONDS: f64 = 3.0;
+/// Power outcome notices are short-lived.
 const OUTCOME_SECONDS: f64 = 3.5;
 const PAUSED_NOTE: &str = "Paused: the power takes effect when time resumes.";
 const DEFAULT_BENCH_TICKS: u64 = 36_000; // one real hour at 10 Hz

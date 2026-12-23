@@ -243,3 +243,11 @@ towns with it and towns without it are simulated and compared:
 - A garden brings in 6 food a day at 100% season (3 was within luck).
 - A clicked home has no panel: tokens stand beside it, and pointing at a bed names who sleeps there.
 - Save format 14: which side a garden is on, in the byte that said whether there is one.
+
+## S3 as built
+
+- Two postcards a day. Who invites them gets exactly who is on the card: looks, name, personality, and likes come from one number (the soul), which newcomers keep in the save.
+- The panel about a villager stays closed until About is clicked: the picture approved in S0 has none.
+- Follow, Rename, and About stand beside the presents, as the closed panel would have hidden them.
+- What has to wait for the next day is called "Tomorrow" under the mouse.
+- Save format 15. Open wishes of the retired kinds (trees, food, land, company) are dropped when an older save is loaded.

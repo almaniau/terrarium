@@ -222,10 +222,9 @@ impl Friend {
             let n = self.hearts.0;
             let s = if n == 1 { "" } else { "s" };
             (format!("{n} heart{s}"), at.tag.rect(), false)
-        } else if let Some(j) = self.job.filter(|_| part(self.job_area())) {
-            (job_name(j).to_string(), at.tag.rect(), false)
         } else {
-            return None;
+            let j = self.job.filter(|_| part(self.job_area()))?;
+            (job_name(j).to_string(), at.tag.rect(), false)
         };
         let (w, s) = (plate_w(&name), at.tag.s);
         let size = vec2(w as f32, NAME_H as f32) * s;

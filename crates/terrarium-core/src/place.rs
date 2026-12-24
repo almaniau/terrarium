@@ -293,6 +293,9 @@ impl SimState {
         if tiles.iter().any(|&t| level(t) != level(tiles[0])) {
             return Err(Refusal::Ground);
         }
+        if tiles.iter().any(|&t| self.trade.takes_up(t, self.tick)) {
+            return Err(Refusal::Taken);
+        }
         let here = |t: u32| tiles.contains(&t);
         if !thing.flat
             && self

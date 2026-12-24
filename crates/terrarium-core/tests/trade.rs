@@ -360,6 +360,62 @@ fn the_trader_warms_up_by_the_fire_at_night_and_is_back_by_morning() {
 }
 
 #[test]
+fn the_trader_finds_the_fire_from_another_level_too() {
+    let cfg = quiet();
+    let mut levels = 0;
+    for seed in 1..=12 {
+        let mut s = SimState::new(seed, &cfg).unwrap();
+        for _ in 0..20 {
+            s.quiet_day(&cfg);
+        }
+        until_parked(&mut s, &cfg, 4);
+        let level = |t: u32| s.world.level_at(t as usize);
+        levels += u32::from(level(visit(&s).stop) != level(s.camp.tile));
+        while s.trade.visit().is_some_and(|v| !v.by_the_fire(s.tick)) {
+            s.step(&cfg);
+        }
+        assert!(s.trade.visit().is_some(), "seed {seed}: out in the cold");
+    }
+    assert!(levels > 0, "none of these stops is on another level");
+}
+
+#[test]
+fn nothing_is_set_down_where_the_cart_stands_and_it_finds_another_way_out() {
+    use terrarium_core::place::Refusal;
+    let cfg = quiet();
+    let mut s = SimState::new(42, &cfg).unwrap();
+    until_parked(&mut s, &cfg, 3);
+    s.overseer.owned = vec![4; 40];
+    let v = visit(&s).clone();
+    for t in v.stop..v.stop + terrarium_core::trade::WIDE {
+        assert_eq!(s.can_place(4, t, 0, None, &cfg), Err(Refusal::Taken));
+        let house = terrarium_core::camp::BuildingKind::Well;
+        assert!(s.can_build(house, t, None, &cfg).is_err());
+    }
+    // A fence right across the way it would have gone.
+    let last = |v: &Visit, tick| {
+        let end = v.roll(tick).off / STEP as i32;
+        v.stop as i32 + end
+    };
+    let ahead = if v.from_the_west() {
+        v.stop + terrarium_core::trade::WIDE + 1
+    } else {
+        v.stop - 2
+    };
+    let blocked = s.place(4, ahead, 0, &cfg).is_ok();
+    let mut furthest = 0;
+    while let Some(v) = s.trade.visit() {
+        if v.paid().is_some() {
+            furthest = last(v, s.tick);
+        }
+        s.step(&cfg);
+    }
+    assert!(blocked, "there was room for a fence");
+    let over = (v.stop as i32 + 2..=furthest).contains(&(ahead as i32));
+    assert!(!over && furthest != v.stop as i32, "it went the other way");
+}
+
+#[test]
 fn time_away_pays_for_what_was_loaded_and_misses_nothing_else() {
     let cfg = quiet();
     let mut s = SimState::new(42, &cfg).unwrap();

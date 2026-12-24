@@ -292,6 +292,11 @@ impl<'a> Ground<'a> {
         inside.then(|| self.world.idx(x, y) as u32)
     }
 
+    /// People can walk there from the fire.
+    pub(crate) fn reached(&self, t: u32) -> bool {
+        self.reach.has(t)
+    }
+
     /// Open, known land that nothing grows on.
     pub(crate) fn open(&self, t: u32) -> bool {
         let (w, i) = (self.world, t as usize);

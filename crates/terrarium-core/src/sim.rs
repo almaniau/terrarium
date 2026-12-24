@@ -996,6 +996,7 @@ impl SimState {
                 &mut self.next_building_id,
                 &cfg.buildings,
                 pf,
+                |t| self.trade.takes_up(t, self.tick),
             );
         }
         mark_structures(

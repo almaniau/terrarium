@@ -1,8 +1,10 @@
 //! The trader's cart (E2), drawn without a window for approval before any of
 //! it goes into the game.
 
+use macroquad::prelude::Vec2;
 use terrarium_core::time::Season;
-use terrarium_core::villager::Good;
+use terrarium_core::villager::{Good, STEP};
+use terrarium_core::{SimConfig, SimState};
 
 use super::acts::Emote;
 use super::book::{VIEWS, View};
@@ -10,10 +12,14 @@ use super::buildings;
 use super::canvas::{Canvas, hex};
 use super::cart::{self, FULL, GOODS};
 use super::decor::{self, Dress, Item};
+use super::gather_sample::{self, VIEW, with_cart};
 use super::homes;
+use super::kit::TILE;
 use super::preview::Light;
-use super::sprigs_sample::{Folk, Stage, bars, folk, home, mouse, name, over, tag};
+use super::sprigs_sample::{Folk, SCALE, Stage, ZOOM, bars, folk, home, mouse, name, over, tag};
 use super::ui_kit::{self as ui, Icon, Skin};
+use crate::cart::{self as cart_ui, Stand};
+use crate::hud::AT;
 
 /// Everything there is of it, large.
 fn parts() -> Canvas {
@@ -270,6 +276,107 @@ fn stays() -> Canvas {
     s.render(Light::Night).crop(0, 0, 1280, 720)
 }
 
+/// A real town with the cart in it, and the crates `shown` over it: which one
+/// the mouse is on, or none for the cart itself.
+fn real(
+    (cfg, sim): &(SimConfig, SimState),
+    season: Season,
+    (dark, light): (f32, Light),
+    shown: Option<Option<usize>>,
+) -> Canvas {
+    let v = sim.trade.visit().expect("the cart is there");
+    let up = matches!(shown, Some(Some(_)));
+    let asked = shown.flatten().map(|i| v.crates[i]);
+    let lit = asked.map_or(Vec::new(), |o| sim.comes_from(o, cfg));
+    let foot = crate::render::cart::top(sim).expect("it is there");
+    let from = (foot.x as i32 - VIEW.0 / 2, foot.y as i32 - VIEW.1 / 2 + 2);
+    let stage = with_cart(sim, cfg, season, from, (dark, up, &lit));
+    let mut c = stage.render(light).crop(0, 0, 1280, 720);
+    let unit = (TILE * ZOOM) as f32;
+    let top = (foot - Vec2::new(from.0 as f32, from.1 as f32)) * unit;
+    let s = SCALE as f32;
+    let k = ui::skin(false);
+    let stand = Stand::new(v, up, top, Vec2::new(1280.0, 720.0), s);
+    let on = shown.flatten().map(|i| stand.spot(i).center() + 14.0);
+    over(&mut c, 0, 0, 640, 360, |u| {
+        bars(u, &k);
+        if shown.is_some() {
+            let (a, f) = cart_ui::picture(&stand, v, on);
+            let at = (f.at / s).round();
+            u.draw(&a, at.x as i32 - AT, at.y as i32 - AT);
+            let on = on.unwrap_or(top + Vec2::new(20.0, 110.0)) / s;
+            mouse(u, on.x as i32, on.y as i32);
+        }
+        if let Some(n) = cart_ui::paying(sim) {
+            let a = cart_ui::paid_picture(n);
+            let at = top / s;
+            u.draw(&a, at.x as i32 - a.w / 2, at.y as i32 - 20 - AT);
+        }
+    });
+    c
+}
+
+/// A visit from its arrival to its leaving, in a real town.
+fn visit() -> Vec<(&'static str, Canvas)> {
+    let (cfg, mut sim) = gather_sample::town();
+    // Not the one that was there while things were set down around it.
+    while sim.trade.visit().is_some() {
+        sim.step(&cfg);
+    }
+    let day = (0.0, Light::Day);
+    while !sim.trade.visit().is_some_and(|v| {
+        let (now, whole) = (v.roll(sim.tick).off.unsigned_abs(), v.run * STEP);
+        now * 2 < whole
+    }) {
+        sim.step(&cfg);
+    }
+    let mut out = vec![(
+        "cart-6-comes",
+        real(&(cfg.clone(), sim.clone()), Season::Summer, day, None),
+    )];
+    let step = |sim: &mut SimState, until: &dyn Fn(&SimState) -> bool| {
+        while !until(sim) {
+            sim.step(&cfg);
+        }
+    };
+    let there = |sim: &SimState| sim.trade.visit().is_some_and(|v| v.parked(sim.tick));
+    step(&mut sim, &there);
+    let wood = |sim: &SimState| {
+        let v = sim.trade.visit().expect("it is there");
+        v.crates.iter().position(|o| o.good == Good::Wood)
+    };
+    let i = wood(&sim).expect("there are trees");
+    let shot = |sim: &SimState, season, light, shown| {
+        real(&(cfg.clone(), sim.clone()), season, light, shown)
+    };
+    out.push((
+        "cart-7-asks",
+        shot(&sim, Season::Summer, day, Some(Some(i))),
+    ));
+    sim.pick_crate(i);
+    step(&mut sim, &|s| {
+        let v = s.trade.visit().expect("it is there");
+        v.order().is_some_and(|o| v.loaded() * 2 >= o.count)
+    });
+    out.push(("cart-8-fills", shot(&sim, Season::Summer, day, Some(None))));
+    step(&mut sim, &|s| {
+        s.trade.visit().is_some_and(|v| v.by_the_fire(s.tick))
+    });
+    let night = (1.0, Light::Night);
+    out.push(("cart-9-waits", shot(&sim, Season::Summer, night, None)));
+    step(&mut sim, &|s| {
+        let far = |v: &terrarium_core::trade::Visit| v.roll(s.tick).off.unsigned_abs();
+        s.trade
+            .visit()
+            .is_some_and(|v| v.paid().is_some() && far(v) > 2 * STEP)
+    });
+    out.push((
+        "cart-10-goes",
+        shot(&sim, Season::Summer, (0.4, Light::Gold), None),
+    ));
+    out
+}
+
 pub fn all() -> Vec<(String, Canvas)> {
     [
         ("cart-0-parts", parts()),
@@ -280,6 +387,7 @@ pub fn all() -> Vec<(String, Canvas)> {
         ("cart-5-night", stays()),
     ]
     .into_iter()
+    .chain(visit())
     .map(|(name, c)| (name.to_string(), c))
     .collect()
 }

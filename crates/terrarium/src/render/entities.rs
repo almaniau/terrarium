@@ -12,6 +12,7 @@ use crate::art::book::{HEIGHT, WIDTH};
 use crate::art::homes;
 use crate::camera::Camera;
 use crate::friend::wish_icon;
+use crate::render::cart::{self, CartSprites, Seen};
 use crate::render::critters::Critters;
 use crate::render::decor::{self, DecorSprites, Piece};
 use crate::render::facing::{self, Want};
@@ -23,7 +24,7 @@ use crate::render::paint::{self, Stand, TILE_PX};
 use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
 use crate::tend::{Preview, home_look};
-use terrarium_core::ai::Stage;
+use terrarium_core::ai::{Action, Stage};
 
 /// Sprite units per tile (sprites are designed on an 8x8 grid).
 const UNITS: f32 = 8.0;
@@ -43,8 +44,6 @@ const SHIRTS: [Color; 8] = [
 const ROOF: Color = Color::new(0.60, 0.32, 0.20, 1.0);
 const WALL: Color = Color::new(0.88, 0.78, 0.60, 1.0);
 const WOOD: Color = Color::new(0.52, 0.34, 0.20, 1.0);
-const STONE: Color = Color::new(0.66, 0.66, 0.64, 1.0);
-const BERRY: Color = Color::new(0.80, 0.22, 0.34, 1.0);
 const MAILBOX: Color = Color::new(0.30, 0.46, 0.70, 1.0);
 const FLAG: Color = Color::new(0.90, 0.20, 0.18, 1.0);
 const SELECT: Color = Color::new(1.0, 0.92, 0.30, 1.0);
@@ -75,14 +74,6 @@ impl Selection {
 
 pub fn shirt(id: u32) -> Color {
     SHIRTS[(id % 8) as usize]
-}
-
-pub fn good_color(g: Good) -> Color {
-    match g {
-        Good::Food => BERRY,
-        Good::Wood => WOOD,
-        Good::Stone => STONE,
-    }
 }
 
 /// Where the feet of `v` are on the screen, and the top of their head.
@@ -168,16 +159,6 @@ impl Sprite {
         }
     }
 
-    /// A sprite shrunk to `k` of a tile, centered and standing on the same
-    /// ground line as a full-size one. `foot` is the middle of that line on
-    /// the screen, so what a villager carries moves with them.
-    fn scaled(foot: Vec2, k: f32, cam: &Camera) -> Self {
-        Self {
-            origin: foot - vec2(k * 0.5, k) * cam.scale,
-            unit: cam.scale * k / UNITS,
-        }
-    }
-
     fn rect(&self, x: f32, y: f32, w: f32, h: f32, c: Color) {
         draw_rectangle(
             self.origin.x + x * self.unit,
@@ -205,6 +186,8 @@ pub enum Thing {
     Critter(usize),
     /// Something set out for a gathering: an index into this frame's.
     Laid(usize),
+    Cart,
+    Trader,
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -279,6 +262,7 @@ pub fn draw(
     (found, find_sprites): (&[Mark], &FindSprites),
     things: (&DecorSprites, &[Piece]),
     (laid, gathering): (&[Laid], &GatherSprites),
+    (trade, trade_sprites, lit_tiles): (Option<&Seen>, &CartSprites, &[u32]),
     critters: &Critters,
 ) {
     let w = sim.world.width();
@@ -349,6 +333,18 @@ pub fn draw(
         Vec::new()
     };
     finds::clear_saplings(&mut stands, found);
+    let glows = |s: &Stand| lit_tiles.contains(&s.tile);
+    stands
+        .iter()
+        .filter(|s| glows(s))
+        .for_each(|s| trees.prepare_rim(s));
+    // Rocks and the store have no picture of their own to light up.
+    for &tile in lit_tiles
+        .iter()
+        .filter(|&&t| !stands.iter().any(|s| s.tile == t))
+    {
+        light_up(tile, w, cam, screen);
+    }
     items.extend(stands.iter().enumerate().map(|(i, s)| tree_drawn(i, s)));
     let mut variants = vec![None; sim.villagers.len()];
     for (i, v) in sim.villagers.iter().enumerate() {
@@ -412,6 +408,18 @@ pub fn draw(
         x: l.foot.x,
         thing: Thing::Laid(i),
     }));
+    if let Some(c) = trade.filter(|c| visible(c.foot, min - 2.0, max + 2.0)) {
+        items.push(Drawn {
+            base: c.foot.y,
+            x: c.foot.x,
+            thing: Thing::Cart,
+        });
+        items.push(Drawn {
+            base: c.trader.foot.y,
+            x: c.trader.foot.x,
+            thing: Thing::Trader,
+        });
+    }
     depth_sort(&mut items);
 
     for item in &items {
@@ -431,7 +439,23 @@ pub fn draw(
                 structures.draw_garden(west, w, tint, cam, screen);
             }
             Thing::Placed(i) => pictures.draw(&placed[i], WHITE, cam, screen),
-            Thing::Tree(i) => trees.draw(&stands[i], t as f32, cam, screen),
+            Thing::Cart => {
+                if let Some(c) = trade {
+                    trade_sprites.draw(c, cam, screen);
+                }
+            }
+            Thing::Trader => {
+                if let Some(c) = trade {
+                    let unit = cam.scale * folk::size(false) / ART_PER_TILE;
+                    trade_sprites.draw_trader(c, unit, cam, screen);
+                }
+            }
+            Thing::Tree(i) => {
+                if glows(&stands[i]) {
+                    trees.draw_rim(&stands[i], t as f32, cam, screen);
+                }
+                trees.draw(&stands[i], t as f32, cam, screen);
+            }
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
                 let (base, x) = footing(b, &sim.world);
@@ -486,7 +510,8 @@ pub fn draw(
                         let unit = cam.scale * k / ART_PER_TILE;
                         let feet = cam.on_pixel(p + vec2(0.0, FEET), screen);
                         let working = matches!(v.task.stage, Stage::Work);
-                        let act = acts::act(v.task.action, working, v.is_moving(), v.sleeping);
+                        let action = doing(sim, v);
+                        let act = acts::act(action, working, v.is_moving(), v.sleeping);
                         let mut frame = acts::frame(act, who, v.id, age, t);
                         frame.pose.seated = seated;
                         // Who was clicked thinks of it in a larger bubble.
@@ -513,12 +538,15 @@ pub fn draw(
                             0.0,
                             Color { a: sh.alpha, ..ink },
                         );
-                        let sprite =
-                            Sprite::scaled(feet + vec2(0.0, 0.5 - FEET) * cam.scale, k, cam);
                         let behind = facing.view() == crate::art::book::View::Back;
                         let held = sim.finds.held_by(v.id).filter(|_| !v.sleeping);
                         let held = held.filter(|_| tier != Tier::Middle);
                         let hands = finds::held_at(facing.view(), facing.mirrored());
+                        let draw_load = || {
+                            if let Some((good, _)) = v.carrying.filter(|_| !v.sleeping) {
+                                trade_sprites.draw_load(good, feet, unit, facing);
+                            }
+                        };
                         let draw_held = || {
                             if let Some(what) = held {
                                 let up = (HEIGHT - frame.lift.abs()) as f32;
@@ -529,12 +557,12 @@ pub fn draw(
                         };
                         if behind {
                             // Seen from behind, the load is hidden by the body.
-                            draw_carried(v, &sprite, facing.mirrored());
+                            draw_load();
                             draw_held();
                         }
                         folk.draw(var, frame, facing, feet, (unit, cam.dpi), v.sleeping);
                         if !behind {
-                            draw_carried(v, &sprite, facing.mirrored());
+                            draw_load();
                             draw_held();
                         }
                         if let Some(i) = wish {
@@ -663,19 +691,28 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
     }
 }
 
-/// What a villager carries home. The villager itself comes from [`Folk`].
-/// Where a carried load sits across the sprite's 8 units: by the right
-/// hand, or the left when the villager faces left.
-fn carried_x(mirrored: bool) -> f32 {
-    const AT: f32 = 6.5;
-    const WIDE: f32 = 1.5;
-    if mirrored { UNITS - AT - WIDE } else { AT }
+/// What `v` is doing, as it looks: getting wood for the cart is chopping.
+fn doing(sim: &SimState, v: &Villager) -> Action {
+    let good = sim.trade.visit().and_then(|c| c.order()).map(|o| o.good);
+    match (v.task.action, good) {
+        (Action::Haul, Some(Good::Wood)) => Action::Chop,
+        (Action::Haul, Some(Good::Stone)) => Action::Quarry,
+        (a, _) => a,
+    }
 }
 
-fn draw_carried(v: &Villager, s: &Sprite, mirrored: bool) {
-    if let Some((g, _)) = v.carrying {
-        s.rect(carried_x(mirrored), 3.6, 1.5, 1.5, good_color(g));
-    }
+/// Light on a tile something would be taken from.
+fn light_up(tile: u32, w: u32, cam: &Camera, screen: Vec2) {
+    let [r, g, b] = homes::PICKED;
+    let at = vec2((tile % w) as f32, (tile / w) as f32);
+    let (a, b2) = (cam.on_pixel(at, screen), cam.on_pixel(at + 1.0, screen));
+    let ink = |a: f32| {
+        let part = |c: u8| f32::from(c) / 255.0;
+        Color::new(part(r), part(g), part(b), a)
+    };
+    let edge = (cam.scale / TILE_PX as f32).max(1.0);
+    draw_rectangle(a.x, a.y, b2.x - a.x, b2.y - a.y, ink(0.28));
+    draw_rectangle_lines(a.x, a.y, b2.x - a.x, b2.y - a.y, 2.0 * edge, ink(0.9));
 }
 
 /// The light around the home of who was clicked, once more over the night,
@@ -731,7 +768,7 @@ pub fn draw_lights(
         }
     };
     glow(tile_center(sim.camp.tile, w), 5.0, 1.0);
-    for (at, reach) in gather::lights(sim) {
+    for (at, reach) in gather::lights(sim).into_iter().chain(cart::light(sim)) {
         glow(at, reach, 1.0);
     }
     for b in sim
@@ -814,12 +851,6 @@ mod tests {
 
     use super::*;
     use terrarium_core::SimConfig;
-
-    #[test]
-    fn a_carried_load_stays_on_the_hand_side() {
-        assert_eq!(carried_x(false), 6.5, "facing right, the hand is right");
-        assert_eq!(carried_x(true), 0.0, "facing left, it moves across");
-    }
 
     #[test]
     fn interpolation_moves_between_ticks() {

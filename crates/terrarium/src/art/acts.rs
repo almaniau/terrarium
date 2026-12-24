@@ -100,7 +100,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
         Action::Chop => Act::Chop,
         Action::Quarry | Action::Dig => Act::Mine,
         Action::Build => Act::Hammer,
-        Action::Forage | Action::Fetch => Act::Gather,
+        Action::Forage | Action::Fetch | Action::Haul | Action::Pack => Act::Gather,
         Action::Eat => Act::Eat,
         Action::Socialize => Act::Chat,
         Action::Gather => Act::Together,
@@ -267,6 +267,7 @@ mod tests {
         assert_eq!(act(Eat, true, false, false), Act::Eat);
         assert_eq!(act(Socialize, true, false, false), Act::Chat);
         assert_eq!(act(Gather, true, false, false), Act::Together);
+        assert_eq!(act(Haul, true, false, false), Act::Gather);
         assert_eq!(act(Chop, false, true, false), Act::Walk, "on the way");
         assert_eq!(
             act(Chop, false, false, false),

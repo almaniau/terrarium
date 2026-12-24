@@ -252,13 +252,27 @@ pub fn donkey(step: usize) -> Canvas {
 
 /// The cart and the donkey before it: `foot` is the middle of its lowest row.
 pub fn team(crates: &[(Good, u8)], step: usize, lit: bool) -> (Canvas, (i32, i32)) {
-    let mut c = Canvas::new(CART.0 + 24, CART.1);
-    let turn = step as f32 * 0.4;
+    team_as(crates, step, step as f32 * 0.4, lit)
+}
+
+fn team_as(crates: &[(Good, u8)], step: usize, turn: f32, lit: bool) -> (Canvas, (i32, i32)) {
+    let mut c = Canvas::new(TEAM.0.0, TEAM.0.1);
     c.draw(&donkey(step), 66, CART.1 - 23);
     c.draw(&cart(crates, turn, lit), 0, 0);
     // The harness over the donkey's back.
     line(&mut c, (72, 32), (78, 34), 1, WOOD[2]);
-    (c, (51, CART.1 - 1))
+    (c, TEAM.1)
+}
+
+/// The whole team's size, and its foot.
+pub const TEAM: ((i32, i32), (i32, i32)) = ((CART.0 + 24, CART.1), (51, CART.1 - 1));
+
+/// The team on its way: 8 pictures, in which the donkey takes four steps and
+/// the wheels turn from one spoke to the next.
+pub fn rolling(crates: &[(Good, u8)], step: u8, lit: bool) -> (Canvas, (i32, i32)) {
+    let legs = [0, 1, 1, 0, 0, 2, 2, 0][usize::from(step % 8)];
+    let turn = f32::from(step % 8) / 8.0 * std::f32::consts::FRAC_PI_4;
+    team_as(crates, legs, turn, lit)
 }
 
 /// The trader's hat, coat, and pack, over somebody's face.

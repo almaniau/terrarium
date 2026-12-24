@@ -14,6 +14,8 @@ use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
 use terrarium_core::villager::Villager;
 use terrarium_core::{SimConfig, SimState};
 
+use crate::cart::good_name;
+
 /// One chronicle event as a sentence, without the date.
 pub fn event_text(e: &Event) -> String {
     match e {
@@ -45,6 +47,10 @@ pub fn event_text(e: &Event) -> String {
         Event::Gathered { kind, guests } => {
             let what = gathering_name(*kind).to_lowercase();
             format!("{guests} villagers came to the {what}")
+        }
+        Event::Traded { good, count, pays } => {
+            let what = good_name(*good).to_lowercase();
+            format!("The trader paid {pays} Sprigs for {count} {what}")
         }
     }
 }
@@ -998,6 +1004,17 @@ mod tests {
             }),
             "Ada sighted new land to the northeast"
         );
+    }
+
+    #[test]
+    fn the_chronicle_says_what_the_trader_took_and_paid() {
+        use terrarium_core::villager::Good;
+        let e = Event::Traded {
+            good: Good::Wood,
+            count: 40,
+            pays: 80,
+        };
+        assert_eq!(event_text(&e), "The trader paid 80 Sprigs for 40 wood");
     }
 
     #[test]

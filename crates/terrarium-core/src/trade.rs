@@ -131,8 +131,8 @@ pub struct Visit {
     picked: Option<u8>,
     loaded: u32,
     paid: Option<u32>,
-    /// The trader's way to the fire, from where the cart stops, and when they
-    /// set out and turn back.
+    /// The trader's way to the fire, from where the cart stops (nothing if
+    /// there is none), and when they set out and turn back.
     walk: Vec<u32>,
     dusk: u64,
     dawn: u64,
@@ -159,6 +159,10 @@ impl Visit {
     /// The crate that is being filled.
     pub fn order(&self) -> Option<Order> {
         self.crates.get(self.picked()?).copied()
+    }
+
+    pub fn from_the_west(&self) -> bool {
+        self.from_west
     }
 
     /// What is in the crate so far.
@@ -201,6 +205,15 @@ impl Visit {
         }
     }
 
+    /// Tiles of road there are the way it is going now.
+    pub fn road(&self, tick: u64) -> u32 {
+        if tick < self.leaves {
+            self.run
+        } else {
+            self.out
+        }
+    }
+
     /// Where the trader stands beside the cart: before the donkey.
     fn spot(&self) -> u32 {
         if self.from_west {
@@ -234,9 +247,9 @@ impl Visit {
 
     /// The trader sits by the fire.
     pub fn by_the_fire(&self, tick: u64) -> bool {
-        self.walk
-            .last()
-            .is_some_and(|&t| self.walk.len() > 1 && self.trader(tick) == self.center(t))
+        let night = self.parked(tick) && (self.dusk..=self.dawn).contains(&tick);
+        let seat = self.walk.last().filter(|_| night);
+        seat.is_some_and(|&t| self.trader(tick) == self.center(t))
     }
 
     fn center(&self, t: u32) -> (i32, i32) {
@@ -292,6 +305,12 @@ impl Trade {
         self.visit.as_ref()
     }
 
+    /// The cart stands on tile `t`, or will in a moment.
+    pub(crate) fn takes_up(&self, t: u32, tick: u64) -> bool {
+        let here = self.visit().filter(|v| tick < v.leaves);
+        here.is_some_and(|v| (v.stop..v.stop + WIDE).contains(&t))
+    }
+
     pub(crate) fn wants(&self, tick: u64) -> Option<(Good, u32)> {
         self.visit.as_ref()?.wants(tick)
     }
@@ -340,6 +359,22 @@ struct Stop {
     east: u32,
 }
 
+/// How far it is clear, on one level, west and east of a cart on `tile`.
+fn runs(g: &Ground, world: &World, tile: u32, longest: u32) -> (u32, u32) {
+    let (w, x) = (world.width(), tile % world.width());
+    let level = |t: u32| world.level_at(t as usize);
+    let same = |t: u32| g.open(t) && level(t) == level(tile);
+    let run = |next: &dyn Fn(u32) -> Option<u32>| {
+        let on = |k: &u32| next(*k).is_some_and(same);
+        (1..=longest).take_while(on).count() as u32
+    };
+    let last = x + WIDE - 1;
+    (
+        run(&|k| (k <= x).then(|| tile - k)),
+        run(&|k| (last + k < w).then(|| tile + WIDE - 1 + k)),
+    )
+}
+
 /// Open, level ground by the fire for the cart, with some to roll in on.
 fn find_stop(g: &Ground, world: &World, fire: u32, longest: u32) -> Option<Stop> {
     let w = world.width();
@@ -358,12 +393,7 @@ fn find_stop(g: &Ground, world: &World, fire: u32, longest: u32) -> Option<Stop>
             if !(tile + w..tile + w + WIDE).all(|t| same(&t)) {
                 continue;
             }
-            let run = |next: &dyn Fn(u32) -> Option<u32>| {
-                let on = |k: &u32| next(*k).is_some_and(|t| same(&t));
-                (1..=longest).take_while(on).count() as u32
-            };
-            let west = run(&|k| (k <= x).then(|| tile - k));
-            let east = run(&|k| (x + WIDE - 1 + k < w).then(|| tile + WIDE - 1 + k));
+            let (west, east) = runs(g, world, tile, longest);
             if west.max(east) < LEAST_RUN {
                 continue;
             }
@@ -389,7 +419,7 @@ fn walk_to(g: &Ground, world: &World, from: u32, fire: u32) -> Vec<u32> {
     let mut back: HashMap<u32, u32> = HashMap::from([(from, from)]);
     let mut next = VecDeque::from([from]);
     while let Some(t) = next.pop_front() {
-        if chebyshev(w, t, fire) == 2 {
+        if chebyshev(w, t, fire) == 2 && g.open(t) {
             let mut way = vec![t];
             let mut at = t;
             while at != from {
@@ -402,8 +432,9 @@ fn walk_to(g: &Ground, world: &World, from: u32, fire: u32) -> Vec<u32> {
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             if let Some(n) = g.at(t, (dx, dy))
                 && !back.contains_key(&n)
-                && g.open(n)
-                && chebyshev(w, n, fire) <= ROOM + WIDE
+                // Over ramps and bridges too.
+                && g.reached(n)
+                && chebyshev(w, n, fire) <= 2 * (ROOM + WIDE)
                 && world.step_ok(t as usize, n as usize)
             {
                 back.insert(n, t);
@@ -411,7 +442,7 @@ fn walk_to(g: &Ground, world: &World, from: u32, fire: u32) -> Vec<u32> {
             }
         }
     }
-    vec![from]
+    Vec::new()
 }
 
 // ---------------------------------------------------------------- the visit
@@ -507,6 +538,21 @@ fn come(s: &mut SimState, cal: &Calendar, cfg: &SimConfig) -> bool {
     true
 }
 
+/// Look again which way is clear: the town may have built on the road.
+fn find_way_out(s: &mut SimState, cfg: &SimConfig) {
+    let Some(v) = s.trade.visit() else { return };
+    let (west, east) = runs(&Ground::new(s), &s.world, v.stop, cfg.trade.run);
+    let (ahead, back) = if v.from_west {
+        (east, west)
+    } else {
+        (west, east)
+    };
+    if let Some(v) = s.trade.visit.as_mut() {
+        v.onward = ahead >= LEAST_RUN || ahead >= back;
+        v.out = if v.onward { ahead } else { back }.max(1);
+    }
+}
+
 /// It leaves: pay for what is in the crate.
 fn settle(s: &mut SimState, cfg: &SimConfig) {
     let Some(v) = s.trade.visit.as_mut().filter(|v| v.paid.is_none()) else {
@@ -526,11 +572,11 @@ fn settle(s: &mut SimState, cfg: &SimConfig) {
 /// One tick of the trader's comings and goings.
 pub(crate) fn step(s: &mut SimState, cal: &Calendar, cfg: &SimConfig) {
     if let Some(v) = &s.trade.visit {
-        let (leaves, gone) = (s.tick >= v.leaves, s.tick >= v.gone());
-        if leaves {
+        if s.tick >= v.leaves && v.paid.is_none() {
+            find_way_out(s, cfg);
             settle(s, cfg);
         }
-        if gone {
+        if s.trade.visit().is_some_and(|v| s.tick >= v.gone()) {
             s.trade.visit = None;
         }
         return;

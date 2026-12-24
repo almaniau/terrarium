@@ -4,9 +4,12 @@
 //! crown can lean in the wind over a still trunk. The half and quarter
 //! sizes keep their trees baked in, still.
 
+use std::collections::HashMap;
+
 use macroquad::prelude::*;
 use terrarium_core::time::Season;
 
+use crate::art::homes;
 use crate::art::kit::{self, Stage};
 use crate::camera::Camera;
 use crate::render::paint::{Painter, Stand, TILE_PX, art_index};
@@ -30,6 +33,8 @@ pub struct TreeSprites {
     looks: Vec<(f32, Vec2, (i32, i32))>,
     /// Height of a row.
     row: f32,
+    /// The light around each look, once one is needed.
+    rims: HashMap<usize, Texture2D>,
 }
 
 impl Default for TreeSprites {
@@ -45,6 +50,7 @@ impl TreeSprites {
             atlas: None,
             looks: Vec::new(),
             row: 0.0,
+            rims: HashMap::new(),
         }
     }
 
@@ -74,6 +80,41 @@ impl TreeSprites {
         self.atlas = Some(tex);
         self.row = h as f32;
         self.season = Some(season);
+        self.rims.clear();
+    }
+
+    /// Paint the light around `s`, once a season.
+    pub fn prepare_rim(&mut self, s: &Stand) {
+        let Some(season) = self.season else { return };
+        let k = art_index(s.look, s.stage);
+        self.rims.entry(k).or_insert_with(|| {
+            let painter = Painter::new(season);
+            let a = painter.tree_art(k);
+            let mut whole = a.trunk.clone();
+            whole.draw(&a.canopy, 0, 0);
+            let c = homes::rim(&whole);
+            let tex = Texture2D::from_rgba8(c.w as u16, c.h as u16, &c.rgba());
+            tex.set_filter(FilterMode::Nearest);
+            tex
+        });
+    }
+
+    /// The light around a tree, to stand behind it.
+    pub fn draw_rim(&self, s: &Stand, t: f32, cam: &Camera, screen: Vec2) {
+        let k = art_index(s.look, s.stage);
+        let (Some(tex), Some(&(_, size, foot))) = (self.rims.get(&k), self.looks.get(k)) else {
+            return;
+        };
+        let (rim, tile) = (homes::RIM, TILE_PX as f32);
+        let at = |at: i32, foot: i32| (at - foot - rim) as f32 / tile;
+        let a = cam.on_pixel(vec2(at(s.foot.0, foot.0), at(s.foot.1, foot.1)), screen);
+        let texel = cam.scale / tile;
+        let dx = cam.pixel(vec2(lean(s, t) as f32 * texel, 0.0)).x;
+        let params = DrawTextureParams {
+            dest_size: Some((size + 2.0 * rim as f32) * texel),
+            ..Default::default()
+        };
+        draw_texture_ex(tex, a.x + dx, a.y, WHITE, params);
     }
 
     /// Draw a tree at `t` seconds: its trunk, then its crown leaning with

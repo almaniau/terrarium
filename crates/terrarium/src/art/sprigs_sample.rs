@@ -16,7 +16,7 @@ use super::book::{self, Pose, View, WIDTH};
 use super::buildings;
 use super::canvas::{Canvas, Rgb, hex};
 use super::decor::{self, Dress, Item};
-use super::gather::{self, Wares};
+use super::gather::{self, Burst, Wares};
 use super::homes::{self, DOORS, Home, HomeArt, ROOFS, Warmth};
 use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
@@ -398,6 +398,140 @@ fn market() -> Canvas {
         walk((290, 136), "bookish", 14, 1),
     ];
     s.render(Light::Day)
+}
+
+fn sit(at: (i32, i32), who: &'static str, id: u32, view: View, emote: Option<Emote>) -> Folk {
+    Folk {
+        seated: true,
+        view,
+        emote,
+        ..folk(at, who, id)
+    }
+}
+
+/// The whole town at one table, at golden hour.
+fn feast() -> Canvas {
+    let mut s = Stage::new(&LAWN, Season::Autumn);
+    let big = Home {
+        big: true,
+        roof: 1,
+        ..Home::default()
+    };
+    s.home(big, (58, 60));
+    s.home(home(4, 1), (276, 58));
+    s.decor(Item::PumpkinStack, 0, (112, 66));
+    s.decor(Item::Lamp, 0, (16, 92));
+    s.decor(Item::Lamp, 0, (252, 92));
+    let flags = gather::bunting(132);
+    s.things.push((62, flags, (102, 28)));
+    s.mid(gather::feast_table(), (162, 126));
+    let who = ["cheery", "gentle", "sporty", "dreamy", "bookish", "gruff"];
+    let feel = |i: usize| match i {
+        1 => Some(Emote::Heart),
+        4 => Some(Emote::Note),
+        _ => None,
+    };
+    for i in 0..6 {
+        let x = 98 + i as i32 * 26;
+        s.folk
+            .push(sit((x, 98), who[i], i as u32 + 1, View::Front, feel(i)));
+        let other = who[(i + 3) % 6];
+        s.folk
+            .push(sit((x, 134), other, i as u32 + 21, View::Back, None));
+    }
+    s.folk.push(Folk {
+        view: View::Side,
+        leg: 1,
+        ..folk((62, 122), "cheery", 31)
+    });
+    s.render(Light::Gold)
+}
+
+/// A traveling troupe, and everybody on the grass before it.
+fn puppet_show() -> Canvas {
+    let mut s = Stage::new(&LAWN, Season::Summer);
+    s.home(home(2, 2), (42, 58));
+    s.home(home(0, 0), (284, 60));
+    s.decor(Item::PaperLanterns, 0, (96, 74));
+    s.decor(Item::PaperLanterns, 0, (224, 74));
+    s.lights.push((160, 60, 60));
+    s.mid(gather::puppet_booth(), (160, 92));
+    let who = ["dreamy", "sporty", "cheery", "bookish", "gentle", "gruff"];
+    for (i, (x, y)) in [
+        (106, 122),
+        (133, 118),
+        (160, 122),
+        (187, 118),
+        (214, 122),
+        (120, 146),
+        (147, 142),
+        (174, 146),
+        (201, 142),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let feel = match i {
+            1 => Some(Emote::Star),
+            4 => Some(Emote::Heart),
+            _ => None,
+        };
+        s.folk
+            .push(sit((x, y), who[i % 6], i as u32 + 1, View::Back, feel));
+    }
+    s.folk.push(folk((244, 118), "cheery", 33));
+    s.folk.push(folk((72, 120), "gentle", 9));
+    s.render(Light::Night)
+}
+
+/// Fireworks over the roofs, with everybody out to see them.
+fn fireworks() -> Canvas {
+    let mut s = Stage::new(&LAWN, Season::Summer);
+    s.home(home(1, 0), (44, 100));
+    let big = Home {
+        big: true,
+        roof: 3,
+        ..Home::default()
+    };
+    s.home(big, (264, 104));
+    s.decor(Item::Pine, 0, (100, 96));
+    let who = ["cheery", "gentle", "sporty", "dreamy", "bookish", "gruff"];
+    for i in 0..8 {
+        let at = (92 + i * 19, 138 + i % 3 * 6);
+        let emote = match i {
+            2 => Some(Emote::Star),
+            6 => Some(Emote::Heart),
+            _ => None,
+        };
+        s.folk.push(Folk {
+            view: View::Back,
+            emote,
+            ..folk(at, who[i as usize % 6], i as u32 + 1)
+        });
+    }
+    let mut c = s.render(Light::Night);
+    c.rect_a(0, 0, c.w, c.h, hex(0x0e1230), 0.35);
+    let gold = [hex(0xffd866), hex(0xffa040)];
+    let rose = [hex(0xff7a9a), hex(0xffd0dc)];
+    let mint = [hex(0x7ff0d0), hex(0xd8fff0)];
+    let violet = [hex(0xb89aff), hex(0x7fb8ff)];
+    for (b, r, col, age, (x, y)) in [
+        (Burst::Willow, 50, gold, 0.36, (88, 46)),
+        (Burst::Bloom, 44, rose, 0.3, (182, 48)),
+        (Burst::Ring, 26, mint, 0.3, (258, 32)),
+        (Burst::Bloom, 24, violet, 0.24, (134, 84)),
+    ] {
+        // Its color falls on the roofs and the ground below.
+        c.glow(x * ZOOM, y * ZOOM, r * 7, col[0], 0.16);
+        let a = gather::firework(b, r, col, age).scaled(ZOOM);
+        c.draw(&a, x * ZOOM - a.w / 2, y * ZOOM - a.h / 2);
+    }
+    // One on its way up.
+    for k in 0..16 {
+        let a = 1.0 - k as f32 / 16.0;
+        c.rect_a(218 * ZOOM, (84 + k) * ZOOM, ZOOM, ZOOM, gold[0], a);
+    }
+    c
 }
 
 /// One need, and below it how the town looks once it is met.
@@ -1348,6 +1482,9 @@ fn pictures() -> Vec<(String, Canvas)> {
         ("picnic".to_string(), picnic()),
         ("campfire".to_string(), campfire()),
         ("market".to_string(), market()),
+        ("feast".to_string(), feast()),
+        ("puppet-show".to_string(), puppet_show()),
+        ("fireworks".to_string(), fireworks()),
         ("needs".to_string(), needs()),
     ];
     for (p, name) in PANELS {
@@ -1374,7 +1511,7 @@ mod tests {
     #[test]
     fn every_picture_draws() {
         let all = pictures();
-        assert_eq!(all.len(), 37);
+        assert_eq!(all.len(), 40);
         for (name, c) in all {
             assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

@@ -78,6 +78,18 @@ nothing. This plan turns that around.
 - What anybody carries is drawn in their arms now, not only what is for the
   cart.
 
+## E3 look (drawn 2026-12-24, waiting for approval)
+
+- Visitors wear a straw hat, a short cape, and a bag; some have a parasol, and
+  children a pinwheel. In winter they wear knitted hats.
+- In the morning they walk in along the road; before dark they go home. The
+  town sign counts them beside a small straw hat.
+- They stop at what was built or placed, and what they leave shows over it.
+- Pointing at one lights up what they came to see.
+- Something held over the town shows its price, and how many more would come
+  for it. One like many others shows no hat: nobody comes for it.
+- On a market day the most come, up to six.
+
 ## What goes and what stays
 
 | Now | Becomes |

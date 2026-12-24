@@ -23,6 +23,7 @@ use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
 use super::props;
 use super::ui_kit::{self as ui, Icon, Press, Skin};
+use super::visitor::{self, Guest};
 use crate::cards::{self, Card, Cards, On};
 use crate::friend::{self, Friend, sized};
 use crate::hud::AT;
@@ -55,6 +56,8 @@ pub(super) struct Folk {
     /// What they carry home, and the tool in hand and which of its frames.
     pub held: Option<Loot>,
     pub tool: Option<(Prop, usize)>,
+    /// Somebody from elsewhere, and what they have with them.
+    pub guest: Option<Guest>,
 }
 
 pub(super) fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
@@ -69,6 +72,7 @@ pub(super) fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
         child: false,
         held: None,
         tool: None,
+        guest: None,
     }
 }
 
@@ -202,6 +206,9 @@ fn person(c: &mut Canvas, f: &Folk) {
         ..Pose::default()
     };
     look.draw(&mut v, 0, 0, pose);
+    if let Some(g) = f.guest {
+        v = visitor::visitor(g, f.who, f.view, f.leg);
+    }
     if f.left {
         let mut flipped = Canvas::new(v.w, v.h);
         for x in 0..v.w {
@@ -221,6 +228,11 @@ fn person(c: &mut Canvas, f: &Folk) {
     };
     let (left, top) = (x - v.w / 2, y - v.h + down);
     c.draw(&v, left, top);
+    // Thoughts and tools hang on somebody as big as a villager.
+    let (left, top) = match f.guest {
+        Some(_) => (x - WIDTH * big / 2, y - book::HEIGHT * big),
+        None => (left, top),
+    };
     if let Some((tool, i)) = f.tool {
         let art = props::embedded();
         let p = &art.frames(tool)[i];
@@ -1627,10 +1639,16 @@ fn pictures() -> Vec<(String, Canvas)> {
 pub fn shots(path: &Path) -> Result<(), String> {
     let stem = path.with_extension("");
     let stem = stem.to_str().ok_or("the path must be valid UTF-8")?;
-    // `TERRARIUM_ART=cart` draws only what has that in its name.
+    // `TERRARIUM_ART=cart` or `=visit` draws only those.
     let only = std::env::var("TERRARIUM_ART").unwrap_or_default();
-    let mut all = super::cart_sample::all();
-    if !"cart".eq(only.as_str()) {
+    let mut all = Vec::new();
+    if only != "cart" {
+        all.extend(super::visit_sample::all());
+    }
+    if only != "visit" {
+        all.extend(super::cart_sample::all());
+    }
+    if only != "cart" && only != "visit" {
         all.extend(super::gather_sample::all());
         all.extend(pictures());
     }

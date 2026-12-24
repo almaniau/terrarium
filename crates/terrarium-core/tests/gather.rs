@@ -3,6 +3,7 @@
 //! comes makes friends and is in good spirits.
 
 use terrarium_core::ai::{Action, Stage};
+use terrarium_core::camp::BuildingKind;
 use terrarium_core::gather::{Gathering, KINDS, Kind};
 use terrarium_core::place::Refusal;
 use terrarium_core::time::Season;
@@ -110,8 +111,16 @@ fn the_shipped_settings_match_the_plan() {
     for k in others(Kind::Fireworks) {
         assert!(d(k).spirits_days < d(Kind::Fireworks).spirits_days, "{k:?}");
     }
-    let stall = cfg.catalog.things.iter().find(|t| t.key == "stall");
-    assert_eq!(stall.unwrap().price, 200);
+    let stalls = &cfg.gatherings.stalls;
+    assert_eq!(stalls.len(), 3);
+    for t in cfg
+        .catalog
+        .things
+        .iter()
+        .filter(|t| stalls.contains(&t.key))
+    {
+        assert_eq!((t.price, t.size), (200, (3, 1)), "{}", t.name);
+    }
 }
 
 #[test]
@@ -119,7 +128,7 @@ fn broken_settings_are_refused() {
     let cfg = SimConfig::embedded().unwrap();
     assert!(cfg.gatherings.validate(&cfg.catalog).is_ok());
     let spoils: [fn(&mut SimConfig); 7] = [
-        |c| drop(c.gatherings.kinds.pop()),
+        |c| c.gatherings.kinds.retain(|k| k.kind != Kind::Market),
         |c| c.gatherings.kinds[0].minutes = 0,
         |c| c.gatherings.kinds[0].starts = (900, 800),
         |c| c.gatherings.kinds[0].starts = (900, 1500),
@@ -216,7 +225,7 @@ fn a_stall_brings_a_market_the_next_day_and_every_week() {
         assert!(s.gather.now().is_none(), "no stall, no market");
     }
     rich(&mut s, &cfg);
-    put(&mut s, &cfg, "stall");
+    put(&mut s, &cfg, "fruit_stall");
     let bought = s.calendar(&cfg).day;
     let mut days = Vec::new();
     for _ in 0..16 * cfg.time.ticks_per_day {
@@ -421,29 +430,40 @@ fn a_feast_fills_everybody_up_and_leaves_the_store_alone() {
 }
 
 #[test]
-fn good_spirits_make_work_quicker() {
-    let cfg = quiet();
-    let built = |cheer: bool| {
-        let mut s = SimState::new(42, &cfg).unwrap();
-        let start = s.tick;
-        let mut n = 0;
-        for _ in 0..4 * cfg.time.ticks_per_day {
-            if cheer {
-                for id in s.villagers.iter().map(|v| v.id).collect::<Vec<_>>() {
-                    s.cheer_up(id, 1, &cfg);
-                }
-            }
-            s.step(&cfg);
-            n = s.buildings.iter().filter(|b| b.complete()).count();
-            if n >= 3 {
-                break;
-            }
+fn a_home_you_order_is_up_sooner_when_the_town_is_in_good_spirits() {
+    let fast = quiet();
+    // Built on the clock people play on: there most of a job is the work
+    // itself, not the way there.
+    let mut cfg = quiet();
+    cfg.time = SimConfig::embedded().unwrap().time;
+    for seed in [42, 7, 64] {
+        let mut town = SimState::new(seed, &fast).unwrap();
+        for _ in 0..4 * fast.time.ticks_per_day {
+            town.step(&fast);
         }
-        assert!(n >= 3, "the town builds its first homes");
-        s.tick - start
-    };
-    let (plain, quick) = (built(false), built(true));
-    assert!(quick * 100 < plain * 95, "{quick} against {plain}");
+        rich(&mut town, &cfg);
+        let mut near: Vec<(u32, u32)> = (0..town.world.len() as u32)
+            .map(|t| (apart(&town, t, town.camp.tile), t))
+            .filter(|n| (3..24).contains(&n.0))
+            .collect();
+        near.sort_unstable();
+        let lot = |&(_, t): &(u32, u32)| town.build(BuildingKind::Hut, t, &cfg).ok();
+        let home = near.iter().find_map(lot).expect("there is a lot for it");
+        let built = |cheer: bool| {
+            let mut s = town.clone();
+            for v in town.villagers.iter().filter(|_| cheer) {
+                s.cheer_up(v.id, 1, &cfg);
+            }
+            let up = |s: &SimState| s.buildings.iter().any(|b| b.id == home && b.complete());
+            while !up(&s) {
+                s.step(&cfg);
+                assert!(s.tick - town.tick < 100_000, "nobody builds it");
+            }
+            s.tick - town.tick
+        };
+        let (plain, quick) = (built(false), built(true));
+        assert!(quick * 100 < plain * 80, "{seed}: {quick} against {plain}");
+    }
 }
 
 #[test]

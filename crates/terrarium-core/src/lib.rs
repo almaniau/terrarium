@@ -10,6 +10,7 @@ pub mod chronicle;
 pub mod config;
 pub mod explore;
 pub mod finds;
+pub mod gather;
 pub mod hash;
 pub mod homes;
 pub mod life;

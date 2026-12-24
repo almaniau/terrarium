@@ -405,6 +405,10 @@ fn a_friend_of_five_hearts_takes_on_one_thing_for_good() {
 fn food(seed: u64, job: Option<Job>) -> i64 {
     let mut cfg = fast();
     cfg.neighbors.request_daily_ppm = 0;
+    // A picnic eats from the store too.
+    for k in &mut cfg.gatherings.kinds {
+        k.daily_pct = 0;
+    }
     let mut s = town(seed, &cfg);
     while s.calendar(&cfg).season == Season::Winter {
         s.quiet_day(&cfg);

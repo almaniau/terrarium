@@ -1,0 +1,49 @@
+// Gatherings (Sprigs S4): what brings villagers together. Those without a
+// price start by themselves; the others are paid for. Embedded at build time.
+(
+    // price: 0 if it starts by itself.
+    // guests: how many are asked (0: everybody).
+    // starts: the minutes of the day between which it may start.
+    // minutes: how long it lasts.
+    // daily_pct: the chance of one on a day it could be held.
+    // every_days: at least this many days from one to the next.
+    // rouse_pct: those asleep get up for it if they are this rested.
+    // friends: how many chats' worth those who come get to know each other.
+    // spirits_days: how long it leaves them in good spirits.
+    kinds: [
+        (kind: Picnic, price: 0, guests: 4, starts: (690, 840), minutes: 60,
+         daily_pct: 35, every_days: 1, rouse_pct: 100, friends: 1, spirits_days: 1),
+        (kind: Campfire, price: 0, guests: 6, starts: (1140, 1230), minutes: 90,
+         daily_pct: 40, every_days: 1, rouse_pct: 75, friends: 1, spirits_days: 1),
+        (kind: Market, price: 0, guests: 6, starts: (840, 900), minutes: 150,
+         daily_pct: 100, every_days: 7, rouse_pct: 100, friends: 1, spirits_days: 2),
+        (kind: Feast, price: 150, guests: 0, starts: (1080, 1350), minutes: 90,
+         daily_pct: 0, every_days: 1, rouse_pct: 40, friends: 1, spirits_days: 2),
+        (kind: PuppetShow, price: 250, guests: 0, starts: (1080, 1350), minutes: 60,
+         daily_pct: 0, every_days: 1, rouse_pct: 40, friends: 3, spirits_days: 2),
+        (kind: Fireworks, price: 400, guests: 0, starts: (1200, 1430), minutes: 45,
+         daily_pct: 0, every_days: 1, rouse_pct: 40, friends: 1, spirits_days: 4),
+    ],
+    // Those in good spirits work this fast (a home you order is up in 6 minutes
+    // instead of 9).
+    work_pct: 150,
+    // Nobody comes from farther than this (tiles from the fire) unless it was
+    // paid for, and nothing starts by itself for fewer than this many.
+    reach: 40,
+    fewest: 3,
+
+    // Things from catalog.ron. A picnic meets at a table or a seat, and as many
+    // more come. Each seat or lamp within `near` of the fire brings one more to
+    // a campfire, up to `most_more`, and keeps it going this many minutes
+    // longer. Stalls make a market; each after the first brings more.
+    tables: ["picnic_table"],
+    at_a_table: 4,
+    seats: ["bench", "swing"],
+    at_a_seat: 2,
+    lamps: ["lamp", "paper_lanterns", "candle_arch"],
+    near: 9,
+    most_more: 6,
+    longer: 10,
+    stalls: ["fruit_stall", "flower_stall", "craft_stall"],
+    at_a_stall: 3,
+)

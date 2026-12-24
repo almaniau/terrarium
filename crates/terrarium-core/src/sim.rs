@@ -13,6 +13,7 @@ use crate::chronicle::{Chronicle, Event};
 use crate::config::SimConfig;
 use crate::explore;
 use crate::finds::{self, Finds};
+use crate::gather::{self, Gatherings};
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
 use crate::overseer::{Edit, Ledger, Overseer};
@@ -106,6 +107,9 @@ pub struct SimState {
     /// Newcomers, presents, and helpers: saved as its own block (v15).
     #[serde(skip)]
     pub(crate) people: People,
+    /// What brings villagers together: saved as its own block (v17).
+    #[serde(skip)]
+    pub gather: Gatherings,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -133,6 +137,8 @@ pub(crate) struct Runtime {
     /// as new ones come last. None marks them all again (one was moved or
     /// taken away), and the campfire too.
     pub(crate) structures: Option<usize>,
+    /// Catching up on time the player was away.
+    pub(crate) away: bool,
 }
 
 impl Clone for Runtime {
@@ -226,6 +232,7 @@ impl SimState {
             finds: Finds::default(),
             estate: Estate::default(),
             people: People::default(),
+            gather: Gatherings::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -321,6 +328,7 @@ impl SimState {
             finds: Finds::default(),
             estate: Estate::default(),
             people: People::default(),
+            gather: Gatherings::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -349,6 +357,7 @@ impl SimState {
             finds: Finds::default(),
             estate: Estate::default(),
             people: People::default(),
+            gather: Gatherings::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -379,6 +388,7 @@ impl SimState {
             finds: Finds::default(),
             estate: Estate::default(),
             people: People::default(),
+            gather: Gatherings::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -411,6 +421,7 @@ impl SimState {
             finds: Finds::default(),
             estate: Estate::default(),
             people: People::default(),
+            gather: Gatherings::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -434,6 +445,7 @@ impl SimState {
         }
         self.neighbors.forget(id);
         self.people.forget(id);
+        self.gather.forget(id);
         Some(v)
     }
 
@@ -697,6 +709,7 @@ impl SimState {
             settlement::new_day(self, cfg, cal.season);
             neighbors::new_day(self, cfg, cal.day, quiet);
             people::new_day(self, cfg, cal.day, quiet);
+            gather::new_day(self);
             if quiet {
                 self.quiet_meals(cfg, cal.season);
                 self.quiet_chats(cfg);
@@ -715,6 +728,7 @@ impl SimState {
     /// on the same slow ticks.
     pub fn quiet_day(&mut self, cfg: &SimConfig) {
         self.ensure_runtime(cfg);
+        gather::quiet_day(self, cfg);
         let t = &cfg.time;
         let pace = u64::from(t.pace.max(1));
         let end = self.tick + u64::from(t.ticks_per_day);
@@ -1005,6 +1019,7 @@ impl SimState {
             finds: &mut self.finds,
             bought: &bought,
             friends: &self.neighbors,
+            gather: &mut self.gather,
         };
         for v in &mut self.villagers {
             // Needs advance on the villager's slow ticks only.
@@ -1056,6 +1071,7 @@ impl SimState {
             finds: &mut self.finds,
             bought: &bought,
             friends: &self.neighbors,
+            gather: &mut self.gather,
         };
         for v in &mut self.villagers {
             ai::act(v, &mut ctx);
@@ -1069,6 +1085,7 @@ impl SimState {
         self.world.refresh_passage();
         explore::step(self, cfg);
         finds::step(self, cal.day, cfg);
+        gather::step(self, &cal, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1100,6 +1117,10 @@ impl SimState {
         // was before v15.
         if self.people != People::default() {
             h.bytes(&postcard::to_stdvec(&self.people).expect("people always serialize"));
+        }
+        // A town where nothing was ever held is the town it was before v17.
+        if self.gather != Gatherings::default() {
+            h.bytes(&postcard::to_stdvec(&self.gather).expect("gatherings always serialize"));
         }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());

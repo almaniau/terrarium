@@ -243,9 +243,12 @@ impl CatchUp {
             return;
         }
         let n = max_ticks.max(1).min(self.sim_left);
+        // Nothing that was paid for is held with nobody there to see it.
+        sim.rt.away = true;
         for _ in 0..n {
             sim.step(cfg);
         }
+        sim.rt.away = false;
         self.sim_left -= n;
     }
 

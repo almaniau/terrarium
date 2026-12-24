@@ -42,7 +42,8 @@
 //! friends took on); older saves let go of the wishes nothing grants any more.
 //! v16 (earning E1) says who is bringing home what they found; the finds block
 //! before it, with its plantings, is frozen in `v15`, and what was planted is
-//! paid out.
+//! paid out. v17 (Sprigs S4) appends gatherings: what is on, what was paid
+//! for, and who is in good spirits.
 
 use std::fs;
 use std::io::{self, Write};
@@ -53,6 +54,7 @@ use serde::{Deserialize, Serialize};
 use crate::build::Estate;
 use crate::config::SimConfig;
 use crate::finds::Finds;
+use crate::gather::Gatherings;
 use crate::overseer::Overseer;
 use crate::people::People;
 use crate::player::PlayerState;
@@ -73,7 +75,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 16;
+pub const FORMAT_VERSION: u32 = 17;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -89,6 +91,7 @@ struct SaveRef<'a> {
     finds: &'a Finds,
     estate: &'a Estate,
     people: &'a People,
+    gather: &'a Gatherings,
 }
 
 #[derive(Deserialize)]
@@ -196,6 +199,12 @@ struct SaveV15<F> {
     people: People,
 }
 
+#[derive(Deserialize)]
+struct SaveV17 {
+    before: SaveV15<Finds>,
+    gather: Gatherings,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -235,6 +244,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         finds: &sim.finds,
         estate: &sim.estate,
         people: &sim.people,
+        gather: &sim.gather,
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -392,6 +402,12 @@ fn decode_body(
         13 | 14 => postcard::from_bytes::<SaveV13<FindsV15>>(body)?.into_loaded(by_hand),
         15 => postcard::from_bytes::<SaveV15<FindsV15>>(body)?.into_loaded(by_hand),
         16 => postcard::from_bytes::<SaveV15<Finds>>(body)?.into_loaded(|f, _| f),
+        17 => {
+            let s: SaveV17 = postcard::from_bytes(body)?;
+            let mut loaded = s.before.into_loaded(|f, _| f);
+            loaded.sim.gather = s.gather;
+            loaded
+        }
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
         v => return Err(SaveError::Unsupported(v)),
     };

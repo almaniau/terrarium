@@ -55,6 +55,17 @@ nothing. This plan turns that around.
 - Most come on market days, and for a feast, a puppet show, or fireworks
   (`sprigs-rework.plan.md`, S4).
 
+## E2 look (drawn 2026-12-24, waiting for approval)
+
+- A painted cart behind a donkey, led by a trader with a felt hat and a pack.
+  It comes in along the road and stops by the fire.
+- A click on the cart lifts its three crates over it, each with how many and
+  what it pays. Pointing at one shows its name and lights up what it would come
+  from (for wood, the trees).
+- The one that is picked stays on the cart and fills up; people carry it over
+  in their arms. Pointing at the cart shows how far along it is.
+- At dusk the next day it rolls on, and what it pays shows over it.
+
 ## What goes and what stays
 
 | Now | Becomes |

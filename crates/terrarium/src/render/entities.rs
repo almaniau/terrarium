@@ -420,8 +420,8 @@ pub fn draw(
                 let c = &sim.camp;
                 let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
                 let stock = [c.food, c.wood, c.stone];
-                let fire = !gather::tall(sim);
-                structures.draw_camp(camp, spots, stock, fire, t, cam, screen);
+                let fire = (!gather::tall(sim)).then_some(t);
+                structures.draw_camp(camp, spots, stock, fire, cam, screen);
             }
             Thing::Laid(i) => gathering.draw(&laid[i], t, WHITE, cam, screen),
             Thing::Critter(i) => critters.draw_one(i, cam, screen),

@@ -71,6 +71,7 @@ Sprigs are the town's one currency (O1, `data/economy.ron`; before save v11 it w
 
 Villagers find things (save v16, `data/finds.ron`; before that the player clicked them). The player only watches:
 
+- Gatherings (`data/gatherings.ron`): on a nice day a few friends have a picnic, some evenings bring people to the campfire, and once the town has a market stall there is a market about once a week. These start by themselves and cost nothing. The player pays for what is used up or hired: a feast (150), a puppet show (250), or fireworks (400), held on the evening they are paid for, one at a time; a second click calls it off and pays back. Whoever comes makes friends there and is in good spirits for 1 to 4 days, in which their work takes two thirds of the time. A feast is shipped in and leaves the store alone. Saves move to format v17.
 - Daily finds: 4 small things turn up through the day, 3 within 32 tiles of the camp and 1 on the nearest shore within 64. Shells, sea glass, buttons, clovers, pinecones, feathers, pebbles, and the like pay 5, 12, or 40.
 - Somebody who would only wander goes for one they notice, carries it home in their hands, and it pays when they get there. Children notice from twice as far. Looking for things comes after every need and all work, never at night.
 - On 1 day in 5 there is a treasure: a mound within 48 tiles. A grown-up digs it up in five digs and carries the chest home for 30.

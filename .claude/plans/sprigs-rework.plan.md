@@ -235,9 +235,21 @@ towns with it and towns without it are simulated and compared:
 - **What it does**: whoever came knows everybody else there better, and is in
   good spirits for some days, which makes gathering and building quicker. A
   feast fills everybody up without touching the store.
-- **Stall**: a new thing in the shop, 200, turned to choose its wares.
+- **Stall**: a new thing in the shop, 200. Fruit, flowers, and crafts are three
+  things, not three turns of one: a stall is 3 tiles wide, and a turn would
+  swap its sides.
 - Tables, blankets, and the booth are only there while it lasts, and block
   nobody.
+
+## S4 as built
+
+- Events look for an open lawn: a tree or a house that would stand in front is
+  worth a longer walk. A stall opens for every three who come, so a market has
+  more buyers than sellers.
+- Pointing at an event on the shelf shows it in the town, faint, where it would
+  be. Once paid it says Tonight, or Tomorrow after its hour.
+- Good spirits make work take two thirds of the time (150%, not 125%: at 125% a
+  home went up only a minute sooner).
 
 ## Files to change
 

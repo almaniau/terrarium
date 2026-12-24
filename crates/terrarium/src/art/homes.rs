@@ -455,6 +455,63 @@ mod looks {
         }
     }
 
+    /// Every look a finished home can have in the town, but for its colors.
+    fn every_shape() -> Vec<HomeArt> {
+        let mut all = Vec::new();
+        for season in SEASONS {
+            for big in [false, true] {
+                for warmth in [Warmth::Plain, Warmth::Hearth] {
+                    let h = Home {
+                        big,
+                        warmth,
+                        ..Home::default()
+                    };
+                    all.push(look(h, season));
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn the_light_around_a_home_never_covers_it() {
+        for a in every_shape() {
+            let r = rim(&a.canvas);
+            assert_eq!((r.w, r.h), (a.canvas.w + 2 * RIM, a.canvas.h + 2 * RIM));
+            for y in 0..a.canvas.h {
+                for x in 0..a.canvas.w {
+                    if a.canvas.get(x, y).is_some_and(|p| p[3] == 255) {
+                        let over = r.get(x + RIM, y + RIM).map_or(0, |p| p[3]);
+                        assert_eq!(over, 0, "({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_around_a_home_has_no_gaps_and_fades_outward() {
+        for a in every_shape() {
+            let r = rim(&a.canvas);
+            let solid = |x: i32, y: i32| a.canvas.get(x, y).is_some_and(|p| p[3] == 255);
+            let light = |x: i32, y: i32| r.get(x + RIM, y + RIM).map_or(0, |p| p[3]);
+            for y in -1..=a.canvas.h {
+                for x in -1..=a.canvas.w {
+                    let beside = solid(x - 1, y) || solid(x + 1, y);
+                    let touches = beside || solid(x, y - 1) || solid(x, y + 1);
+                    if touches && !solid(x, y) {
+                        assert_eq!(light(x, y), 255, "a gap at ({x}, {y})");
+                    }
+                }
+            }
+            // Straight down from the door, each step is fainter.
+            let (x, y) = (a.foot.0, a.canvas.h);
+            let down: Vec<u8> = (y..y + RIM).map(|y| light(x, y)).collect();
+            assert!(down.is_sorted_by(|a, b| a > b), "{down:?}");
+            assert!(down.iter().all(|&p| p > 0), "{down:?}");
+        }
+    }
+
     #[test]
     fn there_is_paint_for_every_color_the_town_knows() {
         assert_eq!(ROOFS.len(), usize::from(terrarium_core::homes::ROOFS));

@@ -927,6 +927,49 @@ mod tests {
     }
 
     #[test]
+    fn the_home_of_who_was_clicked_lights_up() {
+        let cfg = SimConfig::embedded().unwrap();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let hut = |id, progress| Building {
+            id,
+            kind: BuildingKind::Hut,
+            tile: 3 * id,
+            progress,
+            required: 1,
+            capacity: 2,
+            residents: Vec::new(),
+        };
+        sim.buildings = vec![hut(7, 1), hut(8, 1), hut(9, 0)];
+        let ids: Vec<u32> = sim.villagers.iter().map(|v| v.id).collect();
+        for (i, home) in [Some(7), Some(8), Some(9), None].into_iter().enumerate() {
+            sim.villagers[i].home = home;
+        }
+        let who = |i: usize| Selection {
+            villager: Some(ids[i]),
+            ..Selection::default()
+        };
+        assert_eq!(who(0).home(&sim), Some(7));
+        assert_eq!(who(1).home(&sim), Some(8));
+        assert_eq!(who(2).home(&sim), None, "not built yet");
+        assert_eq!(who(3).home(&sim), None, "no home");
+        assert_eq!(Selection::default().home(&sim), None);
+        let only_house = Selection {
+            building: Some(7),
+            ..Selection::default()
+        };
+        assert_eq!(only_house.home(&sim), None, "nobody was clicked");
+    }
+
+    #[test]
+    fn at_night_a_lit_home_shines_wider_and_brighter() {
+        for hearth in [false, true] {
+            let (wide, bright) = window_light(hearth, false);
+            let (lit_wide, lit_bright) = window_light(hearth, true);
+            assert!(lit_wide > wide && lit_bright > bright, "hearth {hearth}");
+        }
+    }
+
+    #[test]
     fn sleepers_beside_their_own_hut_are_indoors() {
         let cfg = SimConfig::embedded().unwrap();
         let sim = SimState::new(42, &cfg).unwrap();

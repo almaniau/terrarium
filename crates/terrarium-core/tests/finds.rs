@@ -244,7 +244,11 @@ fn nobody_goes_looking_at_night_or_on_an_empty_stomach() {
                 trips += 1;
                 let minute = s.calendar(&cfg).minute_of_day;
                 assert!(!terrarium_core::time::is_night(minute), "{minute}");
-                assert!(v.need(NeedKind::Food) > NEED_MAX / 4, "{} is hungry", v.name);
+                assert!(
+                    v.need(NeedKind::Food) > NEED_MAX / 4,
+                    "{} is hungry",
+                    v.name
+                );
                 assert!(v.carrying.is_none());
                 let child = v.is_child(s.tick, &cfg);
                 assert!(!child || v.task.action == Action::Fetch, "no digging");
@@ -301,7 +305,11 @@ fn now_and_then_a_treasure_is_buried_and_somebody_digs_it_up() {
         brought += usize::from(now.count() < had);
     }
     assert!((2..=9).contains(&seen.len()), "{} in 24 days", seen.len());
-    assert_eq!(u32::from(most) + 1, cfg.finds.treasure.digs, "dug bit by bit");
+    assert_eq!(
+        u32::from(most) + 1,
+        cfg.finds.treasure.digs,
+        "dug bit by bit"
+    );
     assert!(brought >= 2, "{brought} brought home");
 }
 

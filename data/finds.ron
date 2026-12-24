@@ -1,33 +1,36 @@
-// What the player earns by hand: small things to find each day, the day's
-// treasure, and planted Sprigs. New ones come when the game day turns
-// (time.ron: rollover_hour). Distances are in tiles from the camp. Embedded
-// at build time.
+// What villagers find and bring home: small things that turn up through the
+// day, and now and then a treasure to dig up. A day begins when the game day
+// turns (time.ron: rollover_hour). Distances are in tiles from the camp.
+// Embedded at build time.
 (
-    // A day's finds: near the camp, on the nearest shore, and anywhere on
-    // the land the villagers know. With no shore in reach, that one lies
-    // near the camp too.
-    near: (count: 5, within: 32),
+    // What a day brings: on the nearest shore, then near the camp. With no
+    // shore in reach, that one lies near the camp too. They turn up one by
+    // one over this many hours.
+    near: (count: 3, within: 32),
     shore: (count: 1, within: 64),
-    far: 2,
+    hours: 16,
 
-    // What a find pays, and how many in a hundred are nice or rare.
+    // What a find pays once it is home, and how many in a hundred are nice or rare.
     common: 5,
     nice: 12,
     rare: 40,
     nice_pct: 20,
     rare_pct: 5,
 
-    // One common kind a day is the favorite: it pays this many times over,
-    // and at least this many of the day's finds are that kind.
-    favorite_pays: 2,
-    favorite_count: 2,
+    // While none is buried, a day buries a treasure this many times in a
+    // hundred, this near the camp. It takes so many digs to get out, and
+    // pays once it is home.
+    treasure: (within: 48, chance_pct: 20, digs: 5, pays: 30),
 
-    // One buried treasure a day, this near the camp, and what each dig pays.
-    treasure: (within: 48, digs: [2, 3, 5, 8, 12]),
-
-    // Sprigs planted where the treasure was, what they give back, and the
-    // game days it takes. They wait, however long, until they are gathered.
-    planting: (cost: 20, gives: 40, days: 3),
+    // Whoever has nothing better to do goes for a thing this near them: a
+    // grown-up, and a child, who looks hardest. Now and then (times in a
+    // hundred) a grown-up sets out for one farther off, or for the treasure.
+    notice: 10,
+    child_notice: 20,
+    outing_pct: 5,
+    // On a quiet day (time away) nobody walks: this many in a hundred are
+    // found.
+    quiet_pct: 80,
 
     // Every kind once: where it turns up, how special it is, and its name.
     kinds: [

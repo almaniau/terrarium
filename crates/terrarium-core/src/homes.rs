@@ -234,9 +234,7 @@ impl SimState {
             return false;
         };
         let level = |t: u32| self.world.level_at(t as usize);
-        let open = |t: u32| {
-            land_allows(&self.world, t).is_ok() && level(t) == level(tile) && !self.finds.dug_at(t)
-        };
+        let open = |t: u32| land_allows(&self.world, t).is_ok() && level(t) == level(tile);
         let here = |t: u32| plot.contains(&t);
         let mut people = self.villagers.iter();
         plot.into_iter().all(open)

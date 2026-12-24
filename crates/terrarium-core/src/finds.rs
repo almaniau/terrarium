@@ -1,16 +1,17 @@
-//! What the player earns by hand: the day's finds, its treasure, and
-//! planted Sprigs.
+//! What villagers find: small things that turn up through the day on land
+//! they know, and now and then a buried treasure.
 //!
-//! Each game day a few small things turn up on land the villagers know, and
-//! one treasure lies buried near the camp. Picking one up pays at once.
-//! Where they lie comes from the world's seed and the day alone, on a random
-//! stream of its own, so looking for them never changes village life.
-//! Amounts live in `data/finds.ron`.
+//! Whoever has nothing better to do picks one up or digs (`ai`), carries it
+//! home, and there it pays. The player has no hand in it. Where things lie
+//! comes from the world's seed and the day alone, on a random stream of its
+//! own. Amounts live in `data/finds.ron`.
 
 use serde::{Deserialize, Serialize};
 
+use crate::camp;
 use crate::config::SimConfig;
 use crate::overseer::Source;
+use crate::path::passable;
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::terrain::Terrain;
@@ -90,19 +91,14 @@ pub struct Spots {
     pub within: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 pub struct TreasureConfig {
     pub within: u32,
-    /// What each dig pays, first to last.
-    pub digs: Vec<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-pub struct PlantingConfig {
-    pub cost: u32,
-    pub gives: u32,
-    /// Game days until it is ripe.
-    pub days: u32,
+    /// How many days in a hundred bury one, while none is buried.
+    pub chance_pct: u32,
+    /// How often somebody digs until it is out.
+    pub digs: u32,
+    pub pays: u32,
 }
 
 /// Tunables from `data/finds.ron`.
@@ -110,16 +106,23 @@ pub struct PlantingConfig {
 pub struct FindsConfig {
     pub near: Spots,
     pub shore: Spots,
-    pub far: u32,
+    /// A day's things turn up evenly over this many hours.
+    pub hours: u32,
     pub common: u32,
     pub nice: u32,
     pub rare: u32,
     pub nice_pct: u32,
     pub rare_pct: u32,
-    pub favorite_pays: u32,
-    pub favorite_count: u32,
     pub treasure: TreasureConfig,
-    pub planting: PlantingConfig,
+    /// How far off somebody notices a thing, in tiles: a grown-up...
+    pub notice: u32,
+    /// ...and a child.
+    pub child_notice: u32,
+    /// How often in a hundred a grown-up with nothing to do sets out for
+    /// something farther off.
+    pub outing_pct: u32,
+    /// How many things in a hundred are found on a quiet day.
+    pub quiet_pct: u32,
     pub kinds: Vec<KindDef>,
 }
 
@@ -141,17 +144,17 @@ impl FindsConfig {
         if self.nice_pct + self.rare_pct > 100 {
             return Err("nice_pct and rare_pct add up to more than 100".into());
         }
-        if self.near.count < self.favorite_count {
-            return Err("favorite_count must be <= near.count".into());
-        }
         if self.near.within == 0 || self.shore.within == 0 || self.treasure.within == 0 {
             return Err("every distance must be > 0".into());
         }
-        if self.treasure.digs.is_empty() || self.treasure.digs.len() > 100 {
+        if self.hours == 0 || self.hours > 24 {
+            return Err("hours must be 1 to 24".into());
+        }
+        if self.treasure.digs == 0 || self.treasure.digs > 100 {
             return Err("a treasure takes 1 to 100 digs".into());
         }
-        if self.planting.gives <= self.planting.cost || self.planting.days == 0 {
-            return Err("planting must give more than it costs, after a day or more".into());
+        if self.treasure.chance_pct.max(self.outing_pct) > 100 || self.quiet_pct > 100 {
+            return Err("a chance is at most 100 in a hundred".into());
         }
         Ok(())
     }
@@ -180,7 +183,7 @@ pub struct Find {
     pub kind: FindKind,
 }
 
-/// The day's buried treasure. Dug out, it is an open hole to plant in.
+/// A buried treasure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Treasure {
     pub tile: u32,
@@ -188,53 +191,94 @@ pub struct Treasure {
     pub dug: u8,
 }
 
+/// What somebody is bringing home. Append only: it is saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Planting {
-    pub tile: u32,
-    /// The game day it was planted.
-    pub day: i64,
+pub enum Loot {
+    Find(FindKind),
+    Treasure,
 }
 
-/// What there is to find (its own block in saves from v12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub villager: u32,
+    pub what: Loot,
+}
+
+/// What there is to find, and what is on its way home (its own block in
+/// saves; this shape is from v16).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finds {
     /// The game day these turned up. None until the world first moves.
     day: Option<i64>,
-    favorite: Option<FindKind>,
+    /// Things that have turned up today, of `day_brings`...
+    shown: u32,
+    /// ...and the tick the next one does.
+    next: u64,
     items: Vec<Find>,
     treasure: Option<Treasure>,
-    plantings: Vec<Planting>,
+    held: Vec<Held>,
 }
 
 impl Finds {
-    /// Still lying about today.
-    pub fn items(&self) -> &[Find] {
-        &self.items
+    /// What an older save knew, on its way into this shape: what lay about
+    /// that day, and a treasure nobody had touched.
+    pub(crate) fn from_older(day: Option<i64>, items: Vec<Find>, treasure: Option<u32>) -> Self {
+        Self {
+            day,
+            shown: u32::MAX,
+            items,
+            treasure: treasure.map(|tile| Treasure { tile, dug: 0 }),
+            ..Self::default()
+        }
     }
 
-    /// The kind that pays more today.
-    pub fn favorite(&self) -> Option<FindKind> {
-        self.favorite
+    /// Still lying about.
+    pub fn items(&self) -> &[Find] {
+        &self.items
     }
 
     pub fn treasure(&self) -> Option<Treasure> {
         self.treasure
     }
 
-    pub fn plantings(&self) -> &[Planting] {
-        &self.plantings
+    /// Everything on its way home, and who has it.
+    pub fn held(&self) -> &[Held] {
+        &self.held
     }
 
-    /// The treasure or a planting is in the ground here.
-    pub fn dug_at(&self, tile: u32) -> bool {
-        self.treasure.is_some_and(|t| t.tile == tile)
-            || self.plantings.iter().any(|p| p.tile == tile)
+    /// What villager `id` is bringing home.
+    pub fn held_by(&self, id: u32) -> Option<Loot> {
+        self.held.iter().find(|h| h.villager == id).map(|h| h.what)
+    }
+
+    /// Villager `id` picks up what lies on `tile`. False if nothing does.
+    pub(crate) fn pick(&mut self, tile: u32, id: u32) -> bool {
+        let Some(i) = self.items.iter().position(|f| f.tile == tile) else {
+            return false;
+        };
+        let what = Loot::Find(self.items.remove(i).kind);
+        self.held.push(Held { villager: id, what });
+        true
+    }
+
+    /// Villager `id` digs once at `tile`. None with no treasure there, else
+    /// whether that was the last of it.
+    pub(crate) fn dig(&mut self, tile: u32, id: u32, digs: u32) -> Option<bool> {
+        let t = self.treasure.as_mut().filter(|t| t.tile == tile)?;
+        t.dug += 1;
+        let out = u32::from(t.dug) >= digs;
+        if out {
+            self.treasure = None;
+            self.held.push(Held {
+                villager: id,
+                what: Loot::Treasure,
+            });
+        }
+        Some(out)
     }
 
     fn taken(&self, tile: u32) -> bool {
-        self.items.iter().any(|f| f.tile == tile)
-            || self.treasure.is_some_and(|t| t.tile == tile)
-            || self.plantings.iter().any(|p| p.tile == tile)
+        self.items.iter().any(|f| f.tile == tile) || self.treasure.is_some_and(|t| t.tile == tile)
     }
 }
 
@@ -249,9 +293,10 @@ pub fn land_at(world: &World, tile: usize) -> Option<Land> {
     }
 }
 
-/// Land the villagers know with nothing standing on it.
+/// Land the villagers know and can stand on, with nothing on it.
 fn open(world: &World, tile: usize) -> bool {
     world.is_known(tile)
+        && passable(world, tile as u32)
         && land_at(world, tile).is_some()
         && world.object_at(tile).is_none()
         && !world.decor_at(tile)
@@ -328,20 +373,88 @@ fn roll_worth(rng: &mut SplitMix64, cfg: &FindsConfig) -> Worth {
     }
 }
 
-fn stream(seed: u64, day: i64) -> SplitMix64 {
-    SplitMix64::new(seed ^ FINDS_SALT ^ (day as u64).wrapping_mul(0x9E37_79B9))
+/// The random stream for the `n`th thing of `day`.
+fn stream(seed: u64, day: i64, n: u32) -> SplitMix64 {
+    let day = (day as u64).wrapping_mul(0x9E37_79B9);
+    SplitMix64::new(seed ^ FINDS_SALT ^ day ^ (u64::from(n) << 48))
 }
 
-/// One tick: new things when the game day has turned, and anything that got
-/// covered (built on, farmed, flooded, or grown over) moves to a free spot.
+/// The number a day's treasure has among the things of the day.
+const TREASURE: u32 = 0xFFFF;
+/// And the number of the stream that says what a quiet day finds.
+const QUIET: u32 = 0xFFFE;
+
+/// Things a whole day brings.
+fn day_brings(cfg: &FindsConfig) -> u32 {
+    cfg.shore.count + cfg.near.count
+}
+
+/// One tick: the next thing of the day turns up when it is time, anything
+/// that got covered (built on, farmed, flooded, or grown over) moves to a
+/// free spot, and what has come home is paid.
 pub(crate) fn step(s: &mut SimState, day: i64, cfg: &SimConfig) {
+    let brings = day_brings(&cfg.finds);
     if s.finds.day.is_none_or(|d| day > d) {
         new_day(s, day, &cfg.finds);
     }
+    if s.finds.shown < brings && s.tick >= s.finds.next {
+        turn_up(s, &cfg.finds);
+        let hours = u64::from(cfg.finds.hours) * cfg.time.ticks_per_hour();
+        s.finds.next = s.tick + (hours / u64::from(brings)).max(1);
+    }
     uncover(s, &cfg.finds);
+    bring_home(s, cfg);
 }
 
-/// Put a find on `tile`, of a kind that belongs there. False without a tile.
+/// A quiet day: what somebody had with them is home, and what turned up is
+/// found or not, without anybody walking.
+pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
+    let day = s.calendar(cfg).day;
+    if s.finds.day.is_none_or(|d| day > d) {
+        new_day(s, day, &cfg.finds);
+    }
+    let mut home: Vec<Loot> = s.finds.held.drain(..).map(|h| h.what).collect();
+    if !s.villagers.is_empty() {
+        while s.finds.shown < day_brings(&cfg.finds) {
+            turn_up(s, &cfg.finds);
+        }
+        let mut rng = stream(s.seed, day, QUIET);
+        let mut found = || rng.below(100) < cfg.finds.quiet_pct;
+        s.finds.items.retain(|f| {
+            let left = !found();
+            if !left {
+                home.push(Loot::Find(f.kind));
+            }
+            left
+        });
+        if s.finds.treasure.is_some() && found() {
+            s.finds.treasure = None;
+            home.push(Loot::Treasure);
+        }
+    }
+    for what in home {
+        s.pay_loot(what, cfg);
+    }
+}
+
+/// Pay for what is beside the fire or a store by now, and for what somebody
+/// had with them who is not here any more.
+fn bring_home(s: &mut SimState, cfg: &SimConfig) {
+    let w = s.world.width();
+    for i in (0..s.finds.held.len()).rev() {
+        let Held { villager, what } = s.finds.held[i];
+        let home = s.villager(villager).is_none_or(|v| {
+            let store = camp::drop_point(w, s.camp.tile, &s.buildings, v.tile);
+            camp::chebyshev(w, v.tile, store) <= 1
+        });
+        if home {
+            s.finds.held.remove(i);
+            s.pay_loot(what, cfg);
+        }
+    }
+}
+
+/// Put a thing on `tile`, of a kind that belongs there. False without a tile.
 fn place(s: &mut SimState, tile: Option<u32>, worth: Worth, cfg: &FindsConfig) -> bool {
     let Some((tile, land)) = tile.and_then(|t| Some((t, land_at(&s.world, t as usize)?))) else {
         return false;
@@ -351,45 +464,37 @@ fn place(s: &mut SimState, tile: Option<u32>, worth: Worth, cfg: &FindsConfig) -
     true
 }
 
+/// Yesterday's things are gone; a treasure stays until it is dug up.
 fn new_day(s: &mut SimState, day: i64, cfg: &FindsConfig) {
-    let rng = &mut stream(s.seed, day);
-    s.finds = Finds {
-        day: Some(day),
-        plantings: std::mem::take(&mut s.finds.plantings),
-        ..Finds::default()
-    };
-    let near = Some(cfg.near.within);
+    s.finds.day = Some(day);
+    s.finds.items.clear();
+    s.finds.shown = 0;
+    s.finds.next = s.tick;
+    let mut rng = stream(s.seed, day, TREASURE);
+    if s.finds.treasure.is_none() && rng.below(100) < cfg.treasure.chance_pct {
+        let tile = somewhere(s, &mut rng, None, Some(cfg.treasure.within));
+        s.finds.treasure = tile.map(|tile| Treasure { tile, dug: 0 });
+    }
+}
 
-    // The favorite is a common kind from a land near the camp.
-    let first = rng.below(INLAND.len() as u32) as usize;
-    let favorite = (0..INLAND.len())
-        .map(|i| INLAND[(first + i) % INLAND.len()])
-        .find(|&land| somewhere(s, rng, Some(land), near).is_some());
-    s.finds.favorite = favorite.map(|land| cfg.kind_of(land, Worth::Common));
-
-    let mut left = cfg.near.count;
-    if favorite.is_some() {
-        for _ in 0..cfg.favorite_count {
-            let tile = somewhere(s, rng, favorite, near);
-            left -= u32::from(place(s, tile, Worth::Common, cfg));
+/// The next thing of the day: first those on the shore, then those near the
+/// camp. With no shore in reach, those lie near the camp too.
+fn turn_up(s: &mut SimState, cfg: &FindsConfig) {
+    let n = s.finds.shown;
+    s.finds.shown += 1;
+    let mut rng = stream(s.seed, s.finds.day.unwrap_or(0), n);
+    let worth = roll_worth(&mut rng, cfg);
+    if n < cfg.shore.count {
+        let tile = on_shore(s, &mut rng, cfg.shore.within);
+        if place(s, tile, worth, cfg) {
+            return;
         }
     }
-    for _ in 0..cfg.shore.count {
-        let tile = on_shore(s, rng, cfg.shore.within);
-        let worth = roll_worth(rng, cfg);
-        left += u32::from(!place(s, tile, worth, cfg));
-    }
-    let near = std::iter::repeat_n(near, left as usize);
-    let far = std::iter::repeat_n(None, cfg.far as usize);
-    for within in near.chain(far) {
-        let land = INLAND[rng.below(INLAND.len() as u32) as usize];
-        let tile =
-            somewhere(s, rng, Some(land), within).or_else(|| somewhere(s, rng, None, within));
-        let worth = roll_worth(rng, cfg);
-        place(s, tile, worth, cfg);
-    }
-    s.finds.treasure =
-        somewhere(s, rng, None, Some(cfg.treasure.within)).map(|tile| Treasure { tile, dug: 0 });
+    let near = Some(cfg.near.within);
+    let land = INLAND[rng.below(INLAND.len() as u32) as usize];
+    let tile =
+        somewhere(s, &mut rng, Some(land), near).or_else(|| somewhere(s, &mut rng, None, near));
+    place(s, tile, worth, cfg);
 }
 
 /// Where something on `tile` goes if the tile got covered: free land of the
@@ -398,7 +503,7 @@ fn moved(s: &SimState, tile: u32, land: Option<Land>, within: u32) -> Option<u32
     if open(&s.world, tile as usize) {
         return None;
     }
-    let mut rng = stream(s.seed ^ u64::from(tile), s.finds.day.unwrap_or(0));
+    let mut rng = stream(s.seed ^ u64::from(tile), s.finds.day.unwrap_or(0), 0);
     somewhere(s, &mut rng, land, Some(within)).or_else(|| somewhere(s, &mut rng, land, None))
 }
 
@@ -415,93 +520,25 @@ fn uncover(s: &mut SimState, cfg: &FindsConfig) {
     {
         s.finds.treasure = Some(Treasure { tile, ..t });
     }
-    for i in 0..s.finds.plantings.len() {
-        if let Some(to) = moved(s, s.finds.plantings[i].tile, None, cfg.treasure.within) {
-            s.finds.plantings[i].tile = to;
-        }
-    }
 }
 
-/// Each of these is an input from the player, like a command, and pays at
-/// once.
 impl SimState {
-    /// What picking up a `kind` pays today.
-    pub fn find_pays(&self, kind: FindKind, cfg: &SimConfig) -> u32 {
+    /// What `what` pays once it is home.
+    pub fn loot_pays(&self, what: Loot, cfg: &SimConfig) -> u32 {
         let c = &cfg.finds;
-        let worth = match c.def(kind).worth {
-            Worth::Common => c.common,
-            Worth::Nice => c.nice,
-            Worth::Rare => c.rare,
-        };
-        if self.finds.favorite == Some(kind) {
-            worth * c.favorite_pays
-        } else {
-            worth
+        match what {
+            Loot::Treasure => c.treasure.pays,
+            Loot::Find(kind) => match c.def(kind).worth {
+                Worth::Common => c.common,
+                Worth::Nice => c.nice,
+                Worth::Rare => c.rare,
+            },
         }
     }
 
-    /// Pick up what lies on `tile`. Returns what it was and what it paid.
-    pub fn pick_find(&mut self, tile: u32, cfg: &SimConfig) -> Option<(FindKind, u32)> {
-        let i = self.finds.items.iter().position(|f| f.tile == tile)?;
-        let Find { kind, .. } = self.finds.items.remove(i);
-        let sprigs = self.find_pays(kind, cfg);
+    fn pay_loot(&mut self, what: Loot, cfg: &SimConfig) {
+        let sprigs = self.loot_pays(what, cfg);
         self.overseer
             .pay(Source::Finds, sprigs, sprigs, &cfg.economy);
-        Some((kind, sprigs))
-    }
-
-    /// Dig once at the day's treasure. Returns what the dig paid, or None
-    /// when there is nothing left to dig for.
-    pub fn dig(&mut self, cfg: &SimConfig) -> Option<u32> {
-        let t = self.finds.treasure.as_mut()?;
-        let sprigs = *cfg.finds.treasure.digs.get(usize::from(t.dug))?;
-        t.dug += 1;
-        self.overseer
-            .pay(Source::Finds, sprigs, sprigs, &cfg.economy);
-        Some(sprigs)
-    }
-
-    /// The treasure is dug out, and its hole is open for planting.
-    pub fn hole_open(&self, cfg: &SimConfig) -> bool {
-        self.finds
-            .treasure
-            .is_some_and(|t| usize::from(t.dug) >= cfg.finds.treasure.digs.len())
-    }
-
-    /// Plant Sprigs in the open hole. Returns false, changing nothing,
-    /// without a hole or without the Sprigs.
-    pub fn plant(&mut self, cfg: &SimConfig) -> bool {
-        let Some(t) = self.finds.treasure.filter(|_| self.hole_open(cfg)) else {
-            return false;
-        };
-        if !self.overseer.spend(cfg.finds.planting.cost) {
-            return false;
-        }
-        self.finds.treasure = None;
-        self.finds.plantings.push(Planting {
-            tile: t.tile,
-            day: self.calendar(cfg).day,
-        });
-        true
-    }
-
-    /// Game days until `p` is ripe (0: now).
-    pub fn days_to_ripe(&self, p: &Planting, cfg: &SimConfig) -> u32 {
-        let grown = (self.calendar(cfg).day - p.day).max(0);
-        u32::try_from(i64::from(cfg.finds.planting.days) - grown).unwrap_or(0)
-    }
-
-    /// Gather the ripe planting on `tile`. Returns the Sprigs it gave; the
-    /// ledger counts what that is over the Sprigs planted.
-    pub fn gather(&mut self, tile: u32, cfg: &SimConfig) -> Option<u32> {
-        let i = self.finds.plantings.iter().position(|p| p.tile == tile)?;
-        if self.days_to_ripe(&self.finds.plantings[i], cfg) > 0 {
-            return None;
-        }
-        self.finds.plantings.remove(i);
-        let p = cfg.finds.planting;
-        self.overseer
-            .pay(Source::Plantings, p.gives, p.gives - p.cost, &cfg.economy);
-        Some(p.gives)
     }
 }

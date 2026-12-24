@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
+use crate::finds::Finds;
 use crate::neighbors::{Neighbors, hearts};
 use crate::overseer::DayTally;
 use crate::path::{Pathfinder, beside, passable, step_cost};
@@ -34,6 +35,9 @@ pub enum Action {
     // P2 of explore and fog. Appended so older saves still decode. Never
     // scored: `explore` sends villagers out.
     Explore,
+    // Earning rework E1. Never scored: whoever would only wander does these.
+    Fetch,
+    Dig,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -62,6 +66,8 @@ impl Action {
             Action::Build => "Building",
             Action::Wander => "Wandering",
             Action::Explore => "Exploring",
+            Action::Fetch => "Fetching",
+            Action::Dig => "Digging",
         }
     }
 
@@ -154,6 +160,7 @@ pub struct Ctx<'a> {
     pub scratch: &'a mut Vec<(u32, u32)>,
     /// What the village does today, to be paid when the day turns.
     pub(crate) tally: &'a mut DayTally,
+    pub(crate) finds: &'a mut Finds,
     /// The buildings the player chose, sorted.
     pub(crate) bought: &'a [u32],
     pub(crate) friends: &'a Neighbors,
@@ -366,7 +373,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             420 + homeless_bonus
         }
         Action::Wander => 40,
-        Action::Explore => return None,
+        Action::Explore | Action::Fetch | Action::Dig => return None,
     };
     if base == 0 {
         return None;
@@ -461,7 +468,8 @@ pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
 
 /// The walk ends beside the target rather than on it: trees, rocks,
 /// bushes, building sites, homes, and stores are worked from next door.
-/// Only wandering and walking up to a friend end on the tile itself.
+/// Only wandering, picking a thing up, and walking up to a friend end on
+/// the tile itself.
 pub fn approaches(action: Action, leg: Leg) -> bool {
     leg == Leg::Camp
         || matches!(
@@ -473,6 +481,7 @@ pub fn approaches(action: Action, leg: Leg) -> bool {
                 | Action::Deliver
                 | Action::Build
                 | Action::Sleep
+                | Action::Dig
         )
 }
 
@@ -500,11 +509,56 @@ fn claim(ctx: &mut Ctx, tile: u32, id: u32) {
     ctx.claims[tile as usize] = id + 1;
 }
 
+/// Somebody with nothing better to do takes home what they have found, goes
+/// for something they notice, or now and then sets out for something farther
+/// off. By day only, and children never go far. False: a wander it is.
+fn fetch(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
+    if ctx.finds.held_by(v.id).is_some() {
+        let store = drop_point(v.tile, ctx);
+        begin(v, Action::Fetch, s, Some(store));
+        request_path(v, store, Leg::Camp, ctx);
+        return true;
+    }
+    if ctx.night || v.carrying.is_some() {
+        return false;
+    }
+    let c = &ctx.cfg.finds;
+    let child = v.is_child(ctx.tick, ctx.cfg);
+    let fed = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= NEED_MAX / 2;
+    if !fed {
+        return false;
+    }
+    let buried = ctx.finds.treasure().filter(|_| !child).map(|t| t.tile);
+    let lying = ctx.finds.items().iter().map(|f| f.tile);
+    let w = ctx.world.width();
+    let nearest = lying
+        .chain(buried)
+        .filter(|&t| ctx.claims[t as usize] == 0 && !v.failed_targets.contains(&t))
+        .map(|t| (chebyshev(w, v.tile, t), t))
+        .min();
+    let Some((far, t)) = nearest else {
+        return false;
+    };
+    let notice = if child { c.child_notice } else { c.notice };
+    if far > notice && (child || ctx.rng.below(100) >= c.outing_pct) {
+        return false;
+    }
+    let a = if Some(t) == buried {
+        Action::Dig
+    } else {
+        Action::Fetch
+    };
+    begin(v, a, s, Some(t));
+    claim(ctx, t, v.id);
+    request_path(v, t, Leg::Target, ctx);
+    true
+}
+
 fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
     match a {
-        Action::Idle | Action::Explore => false,
+        Action::Idle | Action::Explore | Action::Fetch | Action::Dig => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -584,6 +638,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             request_path(v, site, Leg::Target, ctx);
             true
         }
+        Action::Wander if fetch(v, s, ctx) => true,
         Action::Wander => {
             let (w, h) = (ctx.world.width() as i64, ctx.world.height() as i64);
             let (x, y) = ((v.tile as i64) % w, (v.tile as i64) / w);
@@ -609,12 +664,14 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     }
 }
 
-/// The tile `v` holds a gather claim on, if any. A claim is taken when a
-/// gather task starts and released once gathering stops (before the walk
+/// The tile `v` holds a claim on, if any. A claim is taken when a task of
+/// gathering, fetching, or digging starts and released once gathering stops (before the walk
 /// back to camp), so it is fully determined by the task stage. That lets the
 /// claims layer be rebuilt exactly after a load.
 pub fn claimed_tile(v: &Villager) -> Option<u32> {
-    let holding = v.task.action.gathers().is_some()
+    let takes =
+        v.task.action.gathers().is_some() || matches!(v.task.action, Action::Fetch | Action::Dig);
+    let holding = takes
         && matches!(
             v.task.stage,
             Stage::AwaitPath(Leg::Target) | Stage::Walk(Leg::Target) | Stage::Work
@@ -753,6 +810,10 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             v.task.stage = Stage::Work;
             v.task.timer = vc.work_ticks_per_unit;
         }
+        Action::Fetch | Action::Dig => {
+            v.task.stage = Stage::Work;
+            v.task.timer = dig_ticks(v.task.action, vc.work_ticks_per_unit);
+        }
         Action::Sleep => {
             v.sleeping = true;
             v.task.stage = Stage::Work;
@@ -782,6 +843,11 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
         Action::Explore => v.task.stage = Stage::Work,
         Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
+}
+
+/// Slow ticks to pick a thing up, or for one dig.
+fn dig_ticks(a: Action, per_dig: u32) -> u32 {
+    if a == Action::Dig { per_dig } else { 1 }
 }
 
 fn work(v: &mut Villager, ctx: &mut Ctx) {
@@ -847,6 +913,29 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                 }
             } else {
                 v.task.timer = vc.work_ticks_per_unit;
+            }
+        }
+        Action::Fetch | Action::Dig => {
+            v.task.timer = v.task.timer.saturating_sub(1);
+            let Some(t) = v.task.target.filter(|_| v.task.timer == 0) else {
+                return;
+            };
+            let got = if v.task.action == Action::Fetch {
+                ctx.finds.pick(t, v.id).then_some(true)
+            } else {
+                ctx.finds.dig(t, v.id, cfg.finds.treasure.digs)
+            };
+            match got {
+                Some(true) => {
+                    if ctx.claims[t as usize] == v.id + 1 {
+                        ctx.claims[t as usize] = 0;
+                    }
+                    let store = drop_point(v.tile, ctx);
+                    request_path(v, store, Leg::Camp, ctx);
+                }
+                Some(false) => v.task.timer = vc.work_ticks_per_unit,
+                // It moved, or it was gone with the day.
+                None => end_task(v, ctx.claims),
             }
         }
         Action::Sleep => {

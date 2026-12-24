@@ -37,8 +37,6 @@ pub struct EconomyConfig {
     pub bundle_pays: u32,
     /// For each newcomer who was invited.
     pub traveler: u32,
-    /// The morning gift, paid when claimed.
-    pub gift: u32,
     /// For each wish granted.
     pub favor: u32,
 }
@@ -65,8 +63,10 @@ pub enum Source {
     Harvests,
     Crafts,
     Visitors,
+    /// The morning gift, until v16. Old pages keep it.
     Gift,
     Finds,
+    /// Sprigs planted by hand, until v16.
     Plantings,
     Favors,
     Friends,
@@ -98,6 +98,11 @@ impl Source {
             Source::Favors => "Favors",
             Source::Friends => "From friends",
         }
+    }
+
+    /// Pays nothing any more; it is only on old pages.
+    pub fn retired(self) -> bool {
+        matches!(self, Source::Gift | Source::Plantings)
     }
 }
 
@@ -216,7 +221,7 @@ pub struct Overseer {
     wallet: u32,
     /// Still to be paid when the day turns.
     pub(crate) tally: DayTally,
-    /// Paid already today (the morning gift, and what was earned by hand).
+    /// Paid already today (finds brought home, favors, and presents).
     paid_today: Ledger,
     last_payday: Ledger,
     /// The game day the last payday opened. None until the world first
@@ -265,12 +270,6 @@ impl Overseer {
         }
     }
 
-    /// The morning gift: paid at once, and on today's page.
-    pub(crate) fn pay_gift(&mut self, cfg: &EconomyConfig) -> u32 {
-        self.pay(Source::Gift, cfg.gift, cfg.gift, cfg);
-        cfg.gift
-    }
-
     /// Pay `sprigs` at once. Today's page lists `earned` of them: the rest
     /// is the player's own money coming back.
     pub(crate) fn pay(&mut self, from: Source, sprigs: u32, earned: u32, cfg: &EconomyConfig) {
@@ -292,7 +291,7 @@ impl Overseer {
         l
     }
 
-    /// Today's page so far, the gift and what is still to be paid together.
+    /// Today's page so far, what is paid and what is still to be together.
     pub fn today(&self, villagers: u32, cfg: &EconomyConfig) -> Ledger {
         let mut page = self.due(villagers, cfg);
         for &(source, n) in &self.paid_today.0 {
@@ -343,12 +342,12 @@ mod tests {
             travelers: 1,
         };
         let page = o.today(12, &cfg);
-        assert_eq!(page.amount(Source::Village), 20 + 4 * 12);
+        assert_eq!(page.amount(Source::Village), 60 + 4 * 12);
         assert_eq!(page.amount(Source::Harvests), 7);
         assert_eq!(page.amount(Source::Crafts), 2 * 25 + 4 * 5);
         assert_eq!(page.amount(Source::Visitors), 15);
         assert_eq!(page.amount(Source::Gift), 0);
-        assert_eq!(page.total(), 68 + 7 + 70 + 15);
+        assert_eq!(page.total(), 108 + 7 + 70 + 15);
     }
 
     #[test]

@@ -11,11 +11,13 @@ use terrarium_core::{Resource, SimConfig, SimState, Terrain};
 
 const V10_FIXTURE: &[u8] = include_bytes!("fixtures/v10_seed42.sav");
 
-/// A world on twenty-minute days whose people neither come nor go, so a
-/// day's earnings can be worked out by hand.
+/// A world on twenty-minute days whose people neither come nor go, with
+/// nothing to find, so a day's earnings can be worked out by hand.
 fn steady(seed: u64) -> (SimConfig, SimState) {
     let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
     cfg.life.enabled = false;
+    (cfg.finds.near.count, cfg.finds.shore.count) = (0, 0);
+    cfg.finds.treasure.chance_pct = 0;
     let s = SimState::new(seed, &cfg).unwrap();
     (cfg, s)
 }
@@ -336,7 +338,7 @@ fn sixty_days_of_village_life_pay_what_was_planned() {
         let (day, town) = (earned / 60, people / 60);
         println!("seed {seed}: {day} Sprigs a day in a town of {town}");
         assert!(
-            (90..=130).contains(&day),
+            (130..=180).contains(&day),
             "seed {seed}: {day} a day in a town of {town}"
         );
     }

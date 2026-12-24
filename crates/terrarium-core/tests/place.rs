@@ -243,7 +243,6 @@ fn undo_reaches_back_a_hundred_edits() {
 fn undoing_a_removal_costs_what_it_paid_back() {
     let (mut cfg, mut s) = rich(42);
     let bench = id(&cfg, "bench");
-    while s.dig(&cfg).is_some() {}
     let at = spot(&mut s, bench, 1, &cfg);
     let n = s.place(bench, at, 1, &cfg).unwrap();
     // Spend all but 5 on a very dear bit of path.
@@ -253,7 +252,10 @@ fn undoing_a_removal_costs_what_it_paid_back() {
     s.place(path, t, 0, &cfg).unwrap();
     let placed = s.overseer.placed.clone();
     assert_eq!(s.take_away(n, &cfg), Some(60));
-    assert!(s.plant(&cfg), "20 more go into the ground");
+    cfg.people.presents[0].price = 20;
+    let (somebody, flowers) = (s.villagers[0].id, cfg.people.presents[0].gift);
+    s.give(somebody, flowers, &cfg)
+        .expect("20 go into a present");
     assert_eq!(s.overseer.sprigs(), 45);
     assert_eq!(s.undo(&cfg), Err(Refusal::NotEnoughSprigs));
     s.overseer.grant(20, &cfg.economy);

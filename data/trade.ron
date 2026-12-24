@@ -18,10 +18,11 @@
     // Food for each villager that is never taken from the store.
     store_keeps: 3,
     // For ten grown-ups, a crate holds `least` to `most`; ten of the good pay
-    // `pays`.
+    // `pays`, give or take up to `swing` in a hundred from visit to visit.
+    swing: 40,
     goods: [
         (good: Food, least: 15, most: 25, pays: 45),
         (good: Wood, least: 30, most: 50, pays: 20),
-        (good: Stone, least: 20, most: 30, pays: 45),
+        (good: Stone, least: 20, most: 30, pays: 35),
     ],
 )

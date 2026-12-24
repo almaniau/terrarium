@@ -55,7 +55,7 @@ nothing. This plan turns that around.
 - Most come on market days, and for a feast, a puppet show, or fireworks
   (`sprigs-rework.plan.md`, S4).
 
-## E2 look (drawn 2026-12-24, waiting for approval)
+## E2 look (approved 2026-12-24)
 
 - A painted cart behind a donkey, led by a trader with a felt hat and a pack.
   It comes in along the road and stops by the fire.
@@ -65,6 +65,18 @@ nothing. This plan turns that around.
 - The one that is picked stays on the cart and fills up; people carry it over
   in their arms. Pointing at the cart shows how far along it is.
 - At dusk the next day it rolls on, and what it pays shows over it.
+
+## E2 as built
+
+- For ten grown-ups: 15 to 25 food, 30 to 50 wood, or 20 to 30 stone, worth
+  about 90 each. Prices swing by up to 40% a visit, or stone would always be
+  the best pick.
+- The cart is only ever seen from the side, so it rolls along one straight,
+  level row, 4 to 24 tiles, and fades in and out at its ends.
+- The town builds around the spot it stands on, and does not wait for it:
+  waiting cost new towns houses.
+- What anybody carries is drawn in their arms now, not only what is for the
+  cart.
 
 ## What goes and what stays
 

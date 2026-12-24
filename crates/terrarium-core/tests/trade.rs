@@ -31,13 +31,18 @@ fn visit(s: &SimState) -> &Visit {
 
 /// Step until the cart has stopped, at most `days` from now.
 fn until_parked(s: &mut SimState, cfg: &SimConfig, days: u32) {
+    assert!(parks(s, cfg, days), "no cart in {days} days");
+}
+
+/// The same, or false if none comes: a few towns have no level ground for it.
+fn parks(s: &mut SimState, cfg: &SimConfig, days: u32) -> bool {
     for _ in 0..days * cfg.time.ticks_per_day {
         s.step(cfg);
         if s.trade.visit().is_some_and(|v| v.parked(s.tick)) {
-            return;
+            return true;
         }
     }
-    panic!("no cart in {days} days");
+    false
 }
 
 fn until_paid(s: &mut SimState, cfg: &SimConfig) {
@@ -158,6 +163,27 @@ fn it_brings_crates_that_differ_and_the_town_can_fill() {
         assert_eq!((v.picked(), v.loaded(), v.paid()), (None, 0, None));
     }
     assert!(seen.len() > 4, "not the same every time: {seen:?}");
+}
+
+#[test]
+fn no_crate_pays_best_every_time() {
+    let cfg = quiet();
+    let mut best = [0; 3];
+    for seed in 1..=24 {
+        let mut s = SimState::new(seed, &cfg).unwrap();
+        if !parks(&mut s, &cfg, 3) {
+            continue;
+        }
+        let v = visit(&s);
+        if v.crates.len() == 3 {
+            let most = v.crates.iter().map(|c| c.pays).max().unwrap();
+            let i = v.crates.iter().position(|c| c.pays == most).unwrap();
+            best[i] += 1;
+        }
+    }
+    let all: i32 = best.iter().sum();
+    assert!(all >= 12, "{best:?}");
+    assert!(best.iter().all(|&n| n > 0 && 10 * n <= 6 * all), "{best:?}");
 }
 
 #[test]
@@ -488,6 +514,7 @@ fn broken_settings_are_refused() {
         |c| c.goods[0].most = c.goods[0].least - 1,
         |c| c.goods[0].pays = 0,
         |c| c.farthest = 0,
+        |c| c.swing = 100,
     ] {
         let mut c = good.clone();
         spoil(&mut c);

@@ -56,6 +56,7 @@ pub struct TradeConfig {
     pub run: u32,
     pub farthest: u32,
     pub store_keeps: u32,
+    pub swing: u32,
     pub goods: Vec<GoodDef>,
 }
 
@@ -84,6 +85,9 @@ impl TradeConfig {
             if g.least == 0 || g.most < g.least || g.pays == 0 {
                 return Err(format!("{:?} needs 1 or more, and pay", g.good));
             }
+        }
+        if self.swing >= 100 {
+            return Err("swing must be under 100, or a crate pays nothing".into());
         }
         if self.farthest == 0 || self.run < LEAST_RUN {
             return Err("farthest and run are too short".into());
@@ -477,6 +481,8 @@ fn crates(s: &SimState, stop: u32, day: i64, cfg: &SimConfig) -> Vec<Order> {
         .iter()
         .filter_map(|g| {
             let per_ten = g.least + rng.below(g.most - g.least + 1);
+            // What the trader is short of pays better this time.
+            let rate = 100 - c.swing + rng.below(2 * c.swing + 1);
             let wanted = fives(hands * per_ten);
             let most = match g.good {
                 Good::Food => u32::MAX,
@@ -486,7 +492,7 @@ fn crates(s: &SimState, stop: u32, day: i64, cfg: &SimConfig) -> Vec<Order> {
             (count > 0).then(|| Order {
                 good: g.good,
                 count,
-                pays: fives(count * g.pays),
+                pays: fives(count * g.pays * rate / 100),
             })
         })
         .collect()

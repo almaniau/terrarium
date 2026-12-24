@@ -640,6 +640,28 @@ fn to_the_cart(v: &mut Villager, ctx: &mut Ctx) {
     }
 }
 
+/// One slow tick of packing food for the cart at the store.
+fn pack(v: &mut Villager, ctx: &mut Ctx) {
+    v.task.timer = v.task.timer.saturating_sub(1);
+    if v.task.timer > 0 {
+        return;
+    }
+    let mut n = u32::from(v.carrying.map_or(0, |(_, n)| n));
+    let left = match ctx.trade.wants(ctx.tick) {
+        Some((Good::Food, left)) => left.saturating_sub(n).min(to_spare(ctx)),
+        _ => 0,
+    };
+    if left > 0 && ctx.camp.take(Good::Food, 1) {
+        n += 1;
+        v.carrying = Some((Good::Food, n as u8));
+        if left > 1 && n < u32::from(ctx.cfg.villagers.carry_capacity) {
+            v.task.timer = unit_ticks(v, ctx);
+            return;
+        }
+    }
+    to_the_cart(v, ctx);
+}
+
 /// One slow tick of getting `good` for the cart from `t`.
 fn haul(v: &mut Villager, t: u32, ctx: &mut Ctx) {
     v.task.timer = v.task.timer.saturating_sub(1);
@@ -999,15 +1021,8 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             v.task.timer = unit_ticks(v, ctx);
         }
         Action::Pack => {
-            let left = match ctx.trade.wants(ctx.tick) {
-                Some((Good::Food, left)) => left.min(to_spare(ctx)),
-                _ => 0,
-            };
-            let n = left.min(u32::from(vc.carry_capacity));
-            if n > 0 && ctx.camp.take(Good::Food, n) {
-                v.carrying = Some((Good::Food, n as u8));
-            }
-            to_the_cart(v, ctx);
+            v.task.stage = Stage::Work;
+            v.task.timer = unit_ticks(v, ctx);
         }
         Action::Fetch | Action::Dig => {
             v.task.stage = Stage::Work;
@@ -1193,8 +1208,9 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             Some(t) => haul(v, t, ctx),
             None => end_task(v, ctx.claims),
         },
+        Action::Pack => pack(v, ctx),
         Action::Explore => {}
-        Action::Pack | Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
+        Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
 }
 

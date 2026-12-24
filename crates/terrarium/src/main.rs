@@ -157,6 +157,8 @@ shelf:    4 build: take a building and click where it goes, or click one of
           the town's to pick it up; 5 invite somebody; 6 an event for the
           whole town, and a second click calls it off; right-click or
           Esc puts things back
+trader:   every other day a cart stops by the fire: click it to see its
+          crates, and one of them to have the town fill it
 land:     the shop's Land tab raises and lowers land and plants trees; Ctrl+Z
           undoes that and everything above";
 
@@ -1633,7 +1635,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     let at = view.screen_to_world(mouse.at, screen);
                     let on = free && render::cart::over(&sim, at);
                     let on = on && !v.roll(sim.tick).moving;
-                    crate_rack.draw(all, v, Some(mouse.at).filter(|_| free), on, night);
+                    crate_rack.draw(all, v, free.then_some(mouse.at), on, night);
                     if let Some(n) = cart::paying(&sim) {
                         crate_rack.draw_paid(n, *top, layout.s, night);
                     }

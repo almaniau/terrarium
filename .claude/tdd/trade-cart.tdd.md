@@ -50,6 +50,6 @@ One test was replaced: "a town that picks nothing goes on as if no cart came" co
 - 24 grown towns: a stop was found in 23. The other one starves with or without a cart.
 - A copy of the user's save, 13 people, 3 real days: 20 food for 120, 50 wood for 105, or 25 stone for 75. Each was full 10 to 20 minutes after it was picked. No need fell under 51, against 58 with nothing picked. It saves and opens the same.
 - The tick it comes on takes at most 9 ms on that save.
-- Bench: mean 1.5 and 1.3 ms a tick against 1.9 and 1.3 for main, taking turns, measured before people walked around the cart. World hash the same as main.
+- Bench, 6,000 ticks: mean 0.40 and 0.39 ms a tick against 0.44 and 0.37 for main, taking turns. World hash the same as main.
 
 Not tested: the drawing in the running game, which needs a window. Pictures of real towns: `cart-6` to `cart-10`.

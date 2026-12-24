@@ -99,6 +99,37 @@ pub fn look(h: Home, season: Season) -> HomeArt {
     }
 }
 
+/// How far the light around a home reaches, in texels.
+pub const RIM: i32 = 3;
+/// The yellow that marks what was clicked.
+pub const PICKED: Rgb = hex(0xffeb4d);
+
+/// Light along the outline of `c`, to stand behind it: a bright edge that
+/// fades outward. `RIM` texels larger on every side.
+pub fn rim(c: &Canvas) -> Canvas {
+    let mut r = Canvas::new(c.w + 2 * RIM, c.h + 2 * RIM);
+    let solid = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] == 255);
+    let near = || (-RIM..=RIM).flat_map(|dy| (-RIM..=RIM).map(move |dx| (dx, dy)));
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let at = (x - RIM, y - RIM);
+            if solid(at.0, at.1) {
+                continue;
+            }
+            let far = near().filter(|d| solid(at.0 + d.0, at.1 + d.1));
+            let alpha = match far.map(|(dx, dy)| dx * dx + dy * dy).min() {
+                Some(..=2) => 255,
+                Some(..=5) => 120,
+                Some(..=10) => 50,
+                _ => continue,
+            };
+            let [red, green, blue] = PICKED;
+            r.set(x, y, [red, green, blue, alpha]);
+        }
+    }
+    r
+}
+
 /// The windows' panes, from day blue to `lit` and `glint`.
 fn panes(c: &mut Canvas, lit: Rgb, glint: Rgb) {
     for y in 0..c.h {
@@ -505,7 +536,9 @@ mod looks {
                 }
             }
             // Straight down from the door, each step is fainter.
-            let (x, y) = (a.foot.0, a.canvas.h);
+            let x = a.foot.0;
+            let ground = (0..a.canvas.h).rev().find(|&y| solid(x, y));
+            let y = ground.expect("a home has a front") + 1;
             let down: Vec<u8> = (y..y + RIM).map(|y| light(x, y)).collect();
             assert!(down.is_sorted_by(|a, b| a > b), "{down:?}");
             assert!(down.iter().all(|&p| p > 0), "{down:?}");

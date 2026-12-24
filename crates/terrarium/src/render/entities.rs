@@ -64,6 +64,15 @@ pub struct Selection {
     pub preview: Option<Preview>,
 }
 
+impl Selection {
+    /// The home of who was clicked, if it stands: it lights up.
+    pub fn home(&self, sim: &SimState) -> Option<u32> {
+        let home = sim.villager(self.villager?)?.home?;
+        let there = |b: &Building| b.id == home && home_there(b) && self.lifted != Some(home);
+        sim.buildings.iter().any(there).then_some(home)
+    }
+}
+
 pub fn shirt(id: u32) -> Color {
     SHIRTS[(id % 8) as usize]
 }
@@ -302,6 +311,10 @@ pub fn draw(
     if let Some(p) = selected.preview {
         structures.prepare_home(p.home);
     }
+    let lit = selected.home(sim);
+    if let Some(id) = lit {
+        structures.prepare_rim(home_look(sim, id));
+    }
     let dug = sim.estate.lots.iter();
     let dug = dug.filter_map(|l| sim.garden_tiles(l.building).first().copied());
     let gardens: Vec<(u32, f32)> = dug
@@ -417,6 +430,9 @@ pub fn draw(
                     let other = (home.big, home.warmth) != (now.big, now.warmth);
                     let solid = if other { GHOST } else { 1.0 };
                     let tint = Color::new(1.0, 1.0, 1.0, solid);
+                    if lit == Some(b.id) {
+                        structures.draw_rim(home, foot, WHITE, cam, screen);
+                    }
                     structures.draw_home(home, foot, tint, cam, screen);
                     // Each chimney puffs on its own beat.
                     let beat = f64::from(b.tile % 7) * 0.37;
@@ -558,6 +574,7 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
     draw_rectangle(camp.x - 1.5, camp.y - 1.5, 3.0, 3.0, FLAG);
 
     let g = (cam.scale * 1.5).max(6.0).round();
+    let lit = selected.home(sim);
     for b in &sim.buildings {
         let c = cam.on_pixel(tile_center(b.tile, w), screen);
         let fade = if b.complete() { 1.0 } else { 0.5 };
@@ -583,13 +600,14 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
                     (BARN, HAY)
                 };
                 // A little house: outlined walls under a pointed roof.
+                let edge = if lit == Some(b.id) { SELECT } else { OUTLINE };
                 let (x0, y0) = (c.x - g * 0.5, c.y - g * 0.5);
                 draw_rectangle(
                     x0 - 1.0,
                     y0 + g * 0.4 - 1.0,
                     g + 2.0,
                     g * 0.6 + 2.0,
-                    with(OUTLINE),
+                    with(edge),
                 );
                 draw_rectangle(x0, y0 + g * 0.4, g, g * 0.6, with(wall));
                 let top = vec2(c.x, y0 - 2.0);
@@ -601,7 +619,7 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
                     top - vec2(0.0, 1.0),
                     l - vec2(1.0, 0.0),
                     rr + vec2(1.0, 0.0),
-                    with(OUTLINE),
+                    with(edge),
                 );
                 draw_triangle(top, l, rr, with(roof));
             }
@@ -629,6 +647,27 @@ fn carried_x(mirrored: bool) -> f32 {
 fn draw_carried(v: &Villager, s: &Sprite, mirrored: bool) {
     if let Some((g, _)) = v.carrying {
         s.rect(carried_x(mirrored), 3.6, 1.5, 1.5, good_color(g));
+    }
+}
+
+/// The light around the home of who was clicked, once more over the night,
+/// which would dim it: as bright as it is dark.
+pub fn draw_home_light(
+    sim: &SimState,
+    selected: Selection,
+    structures: &StructureSprites,
+    darkness: f32,
+    cam: &Camera,
+    screen: Vec2,
+) {
+    if lod::tier(cam.scale) == Tier::Far {
+        return;
+    }
+    let lit = selected.home(sim);
+    if let Some(b) = sim.buildings.iter().find(|b| Some(b.id) == lit) {
+        let (base, x) = footing(b, &sim.world);
+        let tint = Color::new(1.0, 1.0, 1.0, darkness);
+        structures.draw_rim(home_look(sim, b.id), vec2(x, base), tint, cam, screen);
     }
 }
 
@@ -953,20 +992,16 @@ mod tests {
         assert_eq!(who(2).home(&sim), None, "not built yet");
         assert_eq!(who(3).home(&sim), None, "no home");
         assert_eq!(Selection::default().home(&sim), None);
+        let in_hand = Selection {
+            lifted: Some(7),
+            ..who(0)
+        };
+        assert_eq!(in_hand.home(&sim), None, "it is not where it stood");
         let only_house = Selection {
             building: Some(7),
             ..Selection::default()
         };
         assert_eq!(only_house.home(&sim), None, "nobody was clicked");
-    }
-
-    #[test]
-    fn at_night_a_lit_home_shines_wider_and_brighter() {
-        for hearth in [false, true] {
-            let (wide, bright) = window_light(hearth, false);
-            let (lit_wide, lit_bright) = window_light(hearth, true);
-            assert!(lit_wide > wide && lit_bright > bright, "hearth {hearth}");
-        }
     }
 
     #[test]

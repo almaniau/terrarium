@@ -12,13 +12,15 @@ use super::acts::{self, Age};
 use super::canvas::Canvas;
 use super::decor;
 use super::gather as pictures;
+use super::homes;
 use super::kit::TILE;
 use super::preview::Light;
 use super::sprigs_sample::{Folk, SCALE, Stage, ZOOM, bars, folk, mouse, over};
 use super::ui_kit;
 use crate::hud::AT;
+use crate::render::cart;
 use crate::render::entities::villager_pos;
-use crate::render::facing::{self, Facings, Want};
+use crate::render::facing::{self, Facing, Facings, Want};
 use crate::render::folk::FEET;
 use crate::render::gather::{self, Laid};
 use crate::render::{paint, structures};
@@ -28,7 +30,7 @@ use crate::tend::home_look;
 use crate::ui::{Layout, Mouse, Parts};
 
 /// Tiles across and down.
-const VIEW: (i32, i32) = (22, 13);
+pub(super) const VIEW: (i32, i32) = (22, 13);
 
 /// A town some weeks old, with benches, lamps, and stalls by its fire.
 pub fn town() -> (SimConfig, SimState) {
@@ -78,7 +80,19 @@ fn wait(sim: &mut SimState, cfg: &SimConfig, kind: Kind) -> bool {
 }
 
 /// The town around tile (`x0`, `y0`), as it is now.
-fn around(sim: &SimState, cfg: &SimConfig, season: Season, (x0, y0): (i32, i32)) -> Stage {
+fn around(sim: &SimState, cfg: &SimConfig, season: Season, at: (i32, i32)) -> Stage {
+    with_cart(sim, cfg, season, at, (0.0, false, &[]))
+}
+
+/// And with the trader's cart: how dark it is, whether its crates are in the
+/// air, and the tiles that are lit up.
+pub(super) fn with_cart(
+    sim: &SimState,
+    cfg: &SimConfig,
+    season: Season,
+    (x0, y0): (i32, i32),
+    (dark, up, lit): (f32, bool, &[u32]),
+) -> Stage {
     let w = sim.world.width();
     let ground = |x: i32, y: i32| {
         let t = (y * w as i32 + x) as usize;
@@ -111,6 +125,12 @@ fn around(sim: &SimState, cfg: &SimConfig, season: Season, (x0, y0): (i32, i32))
     ) {
         let a = painter.tree_art(paint::art_index(st.look, st.stage));
         let to = (st.foot.0 - x0 * TILE, st.foot.1 - y0 * TILE);
+        if lit.contains(&st.tile) {
+            let mut whole = a.trunk.clone();
+            whole.draw(&a.canopy, 0, 0);
+            let corner = (to.0 - a.foot.0 - homes::RIM, to.1 - a.foot.1 - homes::RIM);
+            s.things.push((to.1, homes::rim(&whole), corner));
+        }
         s.stand(a.trunk.clone(), a.foot, to);
         s.stand(a.canopy.clone(), a.foot, to);
     }
@@ -151,6 +171,24 @@ fn around(sim: &SimState, cfg: &SimConfig, season: Season, (x0, y0): (i32, i32))
     for l in gather::laid(sim) {
         lay(&mut s, &l, at(l.foot), at(Vec2::new(0.0, l.base)).1);
     }
+    if let Some(c) = cart::seen(sim, dark, up) {
+        let (a, foot) = super::cart::rolling(&c.look.crates, c.look.step, c.look.lit);
+        let (a, foot) = if c.east {
+            (a, foot)
+        } else {
+            (flipped(&a), (a.w - 1 - foot.0, foot.1))
+        };
+        s.stand(a, foot, at(c.foot));
+        if let Some((p, reach)) = cart::light(sim).filter(|_| dark > 0.0) {
+            let (x, y) = at(p);
+            s.lights.push((x, y, (reach * TILE as f32 * 0.8) as i32));
+        }
+        let t = c.trader;
+        let a = super::cart::trader(t.face.view(), t.leg);
+        let a = if t.face.mirrored() { flipped(&a) } else { a };
+        let foot = (a.w / 2, a.h - 1);
+        s.stand(a, foot, at(t.foot));
+    }
     for v in &sim.villagers {
         let place = gather::place(sim, v);
         let down = place.map_or(Vec2::ZERO, |p| p.shift);
@@ -167,6 +205,13 @@ fn around(sim: &SimState, cfg: &SimConfig, season: Season, (x0, y0): (i32, i32))
         let working = v.task.stage == Doing::Work;
         let act = acts::act(v.task.action, working, v.is_moving(), false);
         let f = acts::frame(act, who, v.id, Age::Adult, 7.3);
+        if let Some((good, _)) = v.carrying {
+            let a = super::cart::load(good);
+            let out = cart::reach_out(face) as i32;
+            let depth = if face == Facing::Back { -1 } else { 1 };
+            let corner = (to.0 - a.w / 2 + out, to.1 - 10);
+            s.things.push((to.1 + depth, a, corner));
+        }
         s.folk.push(Folk {
             view: face.view(),
             left: face.mirrored(),
@@ -180,6 +225,14 @@ fn around(sim: &SimState, cfg: &SimConfig, season: Season, (x0, y0): (i32, i32))
     s
 }
 
+fn flipped(a: &Canvas) -> Canvas {
+    let mut c = Canvas::new(a.w, a.h);
+    for x in 0..a.w {
+        c.draw_region(a, x, 0, 1, a.h, a.w - 1 - x, 0);
+    }
+    c
+}
+
 fn lay(s: &mut Stage, l: &Laid, to: (i32, i32), base: i32) {
     let (c, down) = l.bit.art(1);
     let corner = (to.0 - c.w / 2, to.1 + 1 - (c.h - down));
@@ -191,7 +244,7 @@ fn lay(s: &mut Stage, l: &Laid, to: (i32, i32), base: i32) {
 }
 
 /// The corner of the view with `kind`'s place in its middle.
-fn corner(sim: &SimState, tile: u32) -> (i32, i32) {
+pub(super) fn corner(sim: &SimState, tile: u32) -> (i32, i32) {
     let w = sim.world.width();
     let (x, y) = ((tile % w) as i32, (tile / w) as i32);
     (x - VIEW.0 / 2 + 1, y - VIEW.1 / 2)

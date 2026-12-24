@@ -152,6 +152,9 @@ impl SimState {
                 _ => {}
             }
         }
+        if foot.iter().any(|&t| self.trade.takes_up(t, self.tick)) {
+            return Err(Refusal::Taken);
+        }
         let far = b.max_radius.max(b.crowded_radius);
         if camp::chebyshev(world.width(), self.camp.tile, tile) > far {
             return Err(Refusal::TooFar);

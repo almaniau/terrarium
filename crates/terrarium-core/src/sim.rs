@@ -25,6 +25,7 @@ use crate::settlement::{self, NameError, Settlement};
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season, WorldClock};
+use crate::trade::{self, Trade};
 use crate::villager::{NEED_MAX, NeedKind, Villager};
 use crate::world::{World, WorldError};
 use crate::worldgen;
@@ -110,6 +111,9 @@ pub struct SimState {
     /// What brings villagers together: saved as its own block (v17).
     #[serde(skip)]
     pub gather: Gatherings,
+    /// The trader's cart: saved as its own block (v18).
+    #[serde(skip)]
+    pub trade: Trade,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -137,6 +141,8 @@ pub(crate) struct Runtime {
     /// as new ones come last. None marks them all again (one was moved or
     /// taken away), and the campfire too.
     pub(crate) structures: Option<usize>,
+    /// Tiles the trader's cart closes off.
+    pub(crate) cart: Vec<u32>,
     /// Catching up on time the player was away.
     pub(crate) away: bool,
 }
@@ -233,6 +239,7 @@ impl SimState {
             estate: Estate::default(),
             people: People::default(),
             gather: Gatherings::default(),
+            trade: Trade::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -329,6 +336,7 @@ impl SimState {
             estate: Estate::default(),
             people: People::default(),
             gather: Gatherings::default(),
+            trade: Trade::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -358,6 +366,7 @@ impl SimState {
             estate: Estate::default(),
             people: People::default(),
             gather: Gatherings::default(),
+            trade: Trade::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -389,6 +398,7 @@ impl SimState {
             estate: Estate::default(),
             people: People::default(),
             gather: Gatherings::default(),
+            trade: Trade::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -422,6 +432,7 @@ impl SimState {
             estate: Estate::default(),
             people: People::default(),
             gather: Gatherings::default(),
+            trade: Trade::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -729,6 +740,7 @@ impl SimState {
     pub fn quiet_day(&mut self, cfg: &SimConfig) {
         self.ensure_runtime(cfg);
         gather::quiet_day(self, cfg);
+        trade::quiet_day(self, cfg);
         let t = &cfg.time;
         let pace = u64::from(t.pace.max(1));
         let end = self.tick + u64::from(t.ticks_per_day);
@@ -925,6 +937,7 @@ impl SimState {
             &self.buildings,
             &mut self.rt.structures,
         );
+        self.sync_cart();
     }
 
     pub fn step(&mut self, cfg: &SimConfig) {
@@ -986,6 +999,7 @@ impl SimState {
                 &mut self.next_building_id,
                 &cfg.buildings,
                 pf,
+                |t| self.trade.takes_up(t, self.tick),
             );
         }
         mark_structures(
@@ -999,6 +1013,13 @@ impl SimState {
 
         let decide_every = u64::from(cfg.villagers.decide_every_ticks);
         let nearby_radius = cfg.villagers.nearby_radius;
+        // Only a crate that is being filled needs to know who is at it.
+        let filling = self.trade.wants(self.tick).is_some();
+        let coming = if filling {
+            self.villagers.iter().map(|v| ai::brings(v, cfg)).sum()
+        } else {
+            0
+        };
         let mut ctx = Ctx {
             world: &mut self.world,
             camp: &mut self.camp,
@@ -1020,6 +1041,8 @@ impl SimState {
             bought: &bought,
             friends: &self.neighbors,
             gather: &mut self.gather,
+            trade: &mut self.trade,
+            coming,
         };
         for v in &mut self.villagers {
             // Needs advance on the villager's slow ticks only.
@@ -1072,6 +1095,8 @@ impl SimState {
             bought: &bought,
             friends: &self.neighbors,
             gather: &mut self.gather,
+            trade: &mut self.trade,
+            coming,
         };
         for v in &mut self.villagers {
             ai::act(v, &mut ctx);
@@ -1086,6 +1111,7 @@ impl SimState {
         explore::step(self, cfg);
         finds::step(self, cal.day, cfg);
         gather::step(self, &cal, cfg);
+        trade::step(self, &cal, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1121,6 +1147,10 @@ impl SimState {
         // A town where nothing was ever held is the town it was before v17.
         if self.gather != Gatherings::default() {
             h.bytes(&postcard::to_stdvec(&self.gather).expect("gatherings always serialize"));
+        }
+        // A town no cart ever came to is the town it was before v18.
+        if self.trade != Trade::default() {
+            h.bytes(&postcard::to_stdvec(&self.trade).expect("the trade always serializes"));
         }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());

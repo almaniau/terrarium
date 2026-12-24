@@ -113,7 +113,7 @@ impl Stage {
         self.stand(a, foot, at);
     }
 
-    fn home(&mut self, h: Home, at: (i32, i32)) {
+    pub fn home(&mut self, h: Home, at: (i32, i32)) {
         self.house(h, homes::bake(h, self.season), at);
     }
 
@@ -147,7 +147,7 @@ impl Stage {
         self.stand(a.canvas, a.foot, at);
     }
 
-    fn decor(&mut self, item: Item, turn: u8, at: (i32, i32)) {
+    pub fn decor(&mut self, item: Item, turn: u8, at: (i32, i32)) {
         let d = Dress {
             turn,
             ..Dress::new(self.season)
@@ -824,7 +824,7 @@ fn shelf(c: &mut Canvas, w: i32, k: &Skin) {
 }
 
 /// A price on a string, hung with its top middle at (x, y).
-fn tag(c: &mut Canvas, x: i32, y: i32, n: u32, k: &Skin) {
+pub(super) fn tag(c: &mut Canvas, x: i32, y: i32, n: u32, k: &Skin) {
     let s = n.to_string();
     let w = ui::width(&s) + 22;
     c.rect(x, y, 1, 5, O);
@@ -834,7 +834,7 @@ fn tag(c: &mut Canvas, x: i32, y: i32, n: u32, k: &Skin) {
 }
 
 /// The one name on screen: of what the mouse is on.
-fn name(c: &mut Canvas, mid: i32, y: i32, s: &str, k: &Skin) {
+pub(super) fn name(c: &mut Canvas, mid: i32, y: i32, s: &str, k: &Skin) {
     let w = ui::width(s) + 14;
     ui::wood(c, mid - w / 2, y, w, 17, k);
     ui::text(c, mid - w / 2 + 7, y + 5, s, k.chalk);
@@ -932,7 +932,7 @@ fn town_on(rows: &[&str], set: impl FnOnce(&mut Stage)) -> Canvas {
     s.render(Light::Day).crop(0, 0, 1280, 720)
 }
 
-fn home(roof: usize, door: usize) -> Home {
+pub(super) fn home(roof: usize, door: usize) -> Home {
     Home {
         roof,
         door,
@@ -1627,8 +1627,14 @@ fn pictures() -> Vec<(String, Canvas)> {
 pub fn shots(path: &Path) -> Result<(), String> {
     let stem = path.with_extension("");
     let stem = stem.to_str().ok_or("the path must be valid UTF-8")?;
-    let held = super::gather_sample::all();
-    for (name, c) in held.into_iter().chain(pictures()) {
+    // `TERRARIUM_ART=cart` draws only what has that in its name.
+    let only = std::env::var("TERRARIUM_ART").unwrap_or_default();
+    let mut all = super::cart_sample::all();
+    if !"cart".eq(only.as_str()) {
+        all.extend(super::gather_sample::all());
+        all.extend(pictures());
+    }
+    for (name, c) in all {
         preview::save_png(Path::new(&format!("{stem}-{name}.png")), &c)?;
     }
     Ok(())

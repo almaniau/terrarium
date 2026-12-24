@@ -7,6 +7,7 @@ mod art;
 mod bench;
 mod camera;
 mod cards;
+mod cart;
 mod clock;
 mod debug;
 mod desktop;
@@ -40,6 +41,7 @@ use terrarium_core::{SimConfig, SimState};
 
 use camera::{Camera, CameraController};
 use cards::{Album, Cards};
+use cart::{Offer, Stand};
 use clock::SimClock;
 use debug::DebugOverlay;
 use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
@@ -49,6 +51,7 @@ use hud::{Hud, Plan, View};
 use naming::{NameEntry, NameTarget};
 use pacing::{FramePacer, WallpaperView};
 use platform::{DesktopLink, Signal};
+use render::cart::CartSprites;
 use render::decor::{self, DecorSprites, Piece};
 use render::entities::{self, Selection};
 use render::finds;
@@ -154,6 +157,8 @@ shelf:    4 build: take a building and click where it goes, or click one of
           the town's to pick it up; 5 invite somebody; 6 an event for the
           whole town, and a second click calls it off; right-click or
           Esc puts things back
+trader:   every other day a cart stops by the fire: click it to see its
+          crates, and one of them to have the town fill it
 land:     the shop's Land tab raises and lowers land and plants trees; Ctrl+Z
           undoes that and everything above";
 
@@ -458,6 +463,8 @@ enum Clicked {
     Put,
     /// Something placed.
     Placed(u32),
+    /// The trader's cart.
+    Cart,
     Villager(u32),
     Building(u32),
     Ground,
@@ -489,6 +496,7 @@ fn clicked_on(
     let radius = (8.0 / scale).max(0.8);
     entities::pick_villager(sim, at, alpha, radius)
         .map(Clicked::Villager)
+        .or_else(|| render::cart::over(sim, at).then_some(Clicked::Cart))
         .or_else(|| decor::pick(sim, cfg, at).map(Clicked::Placed))
         .or_else(|| entities::pick_building(sim, at).map(Clicked::Building))
         .unwrap_or(Clicked::Ground)
@@ -655,6 +663,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
     let mut find_sprites = finds::FindSprites::default();
     let mut gathering = GatherSprites::default();
+    let mut cart_sprites = CartSprites::default();
     let mut critters = render::critters::Critters::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
@@ -666,6 +675,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut counter = Counter::default();
     let mut shelf = Shelf::default();
     let mut rack = Rack::default();
+    // What the trader would take.
+    let mut offer = Offer::default();
+    let mut crate_rack = cart::Rack::default();
+    let mut sources = cart::Sources::default();
     // The home that was clicked, and what stands around it.
     let mut tend = Tend::default();
     let mut tokens = Tokens::default();
@@ -885,7 +898,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 shop.open = false;
                 shop.put_away();
                 shelf.put_away();
+                offer.put_away();
             }
+            offer.tidy(&sim);
             shop.tidy(&sim);
             shelf.tidy(&sim);
             let buying = modal.is_none() && catch_up.is_none();
@@ -917,6 +932,22 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         let yard = Yard::new(&f, tend.painting(), at, screen, layout.s);
                         Some((yard, f))
                     })
+                }};
+            }
+            // The trader's crates, over the cart.
+            macro_rules! crates {
+                ($cam:expr) => {{
+                    let free = playing
+                        && modal.is_none()
+                        && catch_up.is_none()
+                        && !shelf.cards()
+                        && !shelf.building()
+                        && shop.hand().is_none()
+                        && targeting.armed().is_none();
+                    let v = sim.trade.visit().filter(|_| free);
+                    let top = render::cart::top(&sim).map(|p| $cam.world_to_screen(p, screen));
+                    v.zip(top)
+                        .map(|(v, top)| (Stand::new(v, offer.open(), top, screen, layout.s), top))
                 }};
             }
             // The day's postcards, over the town.
@@ -953,6 +984,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             let postcards = cards!();
             let near = met!(&camera, &layout).map(|(_, at, _)| at);
+            let crates = crates!(camera).map(|c| c.0);
             let around = yard!(camera);
             if around.is_none() {
                 tend.put_away();
@@ -961,6 +993,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 layout.contains(p)
                     || around.as_ref().is_some_and(|(y, _)| y.contains(p))
                     || postcards.as_ref().is_some_and(|c| c.contains(p))
+                    || crates.as_ref().is_some_and(|c| c.contains(p))
                     || near.is_some_and(|at| at.contains(p))
                     || panel.as_ref().is_some_and(|x| x.contains(p))
                     || bubble.as_ref().is_some_and(|x| x.f.contains(p))
@@ -1024,7 +1057,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         targeting.cancel();
                     } else if shelf.back() {
                         // Put back.
-                    } else if tend.back() {
+                    } else if offer.back() || tend.back() {
                         // The paint is put away.
                     } else if selected.is_some() || selected_building.is_some() {
                         selected = None;
@@ -1082,6 +1115,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 targeting.cancel();
                 shelf.back();
                 tend.back();
+                offer.back();
                 if buying {
                     shop.back();
                 }
@@ -1126,6 +1160,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         camera.center = there;
                         following = false;
                     }
+                } else if let Some(c) = &crates
+                    && !layout.contains(mouse_now)
+                    && let Some(i) = c.pointed(mouse_now)
+                {
+                    offer.press(i, &mut sim);
                 } else if let Some((y, _)) = &around
                     && !layout.contains(mouse_now)
                     && y.contains(mouse_now)
@@ -1261,6 +1300,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     shop.open = false;
                     shop.put_away();
                 }
+                if on != Clicked::Cart {
+                    offer.put_away();
+                }
                 match on {
                     Clicked::Power => {
                         let tile = targeting::tile_at(world_pt, ww, wh);
@@ -1272,6 +1314,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         }
                     }
                     Clicked::Put => shop.put(world_pt, &mut sim, &cfg),
+                    Clicked::Cart => {
+                        (selected, selected_building) = (None, None);
+                        shelf.put_away();
+                        offer.click(&sim);
+                    }
                     Clicked::Placed(id) => {
                         shop.pick(id);
                         (selected, selected_building) = (None, None);
@@ -1435,6 +1482,18 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     gathering.draw(l, t, WHITE, &view, screen);
                 }
             }
+            let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
+            let trader = render::cart::seen(&sim, darkness, offer.open());
+            cart_sprites.prepare(&sim, trader.as_ref());
+            // What the crate with the mouse on it would be filled from.
+            let crates = crates!(view);
+            let asked = crates.as_ref().and_then(|(c, _)| {
+                let i = c
+                    .pointed(mouse_now)
+                    .filter(|_| !layout.contains(mouse_now))?;
+                Some(sim.trade.visit()?.crates[i])
+            });
+            let sources = asked.map_or(Vec::new(), |o| sources.of(o, &sim, &cfg));
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);
             find_sprites.draw(&marks_found, sim.world.width(), &view, screen);
@@ -1464,6 +1523,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 (&marks_found, &find_sprites),
                 (&decor_sprites, &placed),
                 (&laid, &gathering),
+                (trader.as_ref(), &cart_sprites, &sources),
                 &critters,
             );
             critters.draw_air(&view, screen);
@@ -1472,7 +1532,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             fog.draw(&view, screen, t);
             targeting::draw_effects(&sim, &view, screen);
 
-            let darkness = 1.0 - terrarium_core::time::daylight(cal.minute_of_day) as f32 / 1000.0;
             if darkness > 0.0 {
                 draw_rectangle(
                     0.0,
@@ -1570,6 +1629,16 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 portrait.draw_knobs(&layout, following, mouse, night);
                 if let Some(c) = cards!() {
                     album.draw(&c, mouse, night);
+                }
+                if let (Some((all, top)), Some(v)) = (&crates, sim.trade.visit()) {
+                    let free = !layout.contains(mouse.at);
+                    let at = view.screen_to_world(mouse.at, screen);
+                    let on = free && render::cart::over(&sim, at);
+                    let on = on && !v.roll(sim.tick).moving;
+                    crate_rack.draw(all, v, free.then_some(mouse.at), on, night);
+                    if let Some(n) = cart::paying(&sim) {
+                        crate_rack.draw_paid(n, *top, layout.s, night);
+                    }
                 }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {

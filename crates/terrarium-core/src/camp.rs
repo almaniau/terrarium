@@ -360,8 +360,22 @@ pub fn find_site(
     cfg: &BuildingConfig,
     pf: &mut Pathfinder,
 ) -> Option<u32> {
+    find_free_site(world, camp, buildings, kind, cfg, pf, |_| false)
+}
+
+/// `find_site`, off the tiles that are `busy` for now.
+fn find_free_site(
+    world: &World,
+    camp: &Camp,
+    buildings: &[Building],
+    kind: BuildingKind,
+    cfg: &BuildingConfig,
+    pf: &mut Pathfinder,
+    busy: impl Fn(u32) -> bool,
+) -> Option<u32> {
     let from = doorstep(world, camp);
-    let reached = |t| way_in(world, from, kind, t, pf);
+    let free = |t| !footprint(world, kind, t).into_iter().any(&busy);
+    let reached = |t| free(t) && way_in(world, from, kind, t, pf);
     first_site(world, camp, buildings, kind, cfg, 0, reached).map(|(_, t)| t)
 }
 
@@ -702,6 +716,8 @@ pub fn plan_step(
     next_building_id: &mut u32,
     cfg: &BuildingConfig,
     pf: &mut Pathfinder,
+    // Whether a tile is taken for now: the town builds elsewhere.
+    busy: impl Fn(u32) -> bool,
 ) {
     for b in buildings.iter_mut().filter(|b| b.complete()) {
         for v in villagers.iter_mut() {
@@ -724,7 +740,7 @@ pub fn plan_step(
     let cost = kind.cost(cfg);
     if camp.wood >= cost.wood
         && camp.stone >= cost.stone
-        && let Some(tile) = find_site(world, camp, buildings, kind, cfg, pf)
+        && let Some(tile) = find_free_site(world, camp, buildings, kind, cfg, pf, busy)
     {
         camp.wood -= cost.wood;
         camp.stone -= cost.stone;

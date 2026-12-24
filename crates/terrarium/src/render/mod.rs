@@ -1,3 +1,4 @@
+pub mod cart;
 pub mod chunks;
 pub mod clutter;
 pub mod critters;

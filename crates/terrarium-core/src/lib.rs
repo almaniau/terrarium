@@ -29,6 +29,7 @@ pub mod sim;
 pub mod spatial;
 pub mod terrain;
 pub mod time;
+pub mod trade;
 pub mod villager;
 pub mod world;
 pub mod worldgen;

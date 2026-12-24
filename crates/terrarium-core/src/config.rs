@@ -302,6 +302,7 @@ const FINDS_RON: &str = include_str!("../../../data/finds.ron");
 const CATALOG_RON: &str = include_str!("../../../data/catalog.ron");
 const PEOPLE_RON: &str = include_str!("../../../data/people.ron");
 const GATHERINGS_RON: &str = include_str!("../../../data/gatherings.ron");
+const TRADE_RON: &str = include_str!("../../../data/trade.ron");
 
 impl WorldGenConfig {
     pub fn parse(src: &str) -> Result<Self, ConfigError> {
@@ -516,6 +517,7 @@ pub struct SimConfig {
     pub catalog: crate::catalog::CatalogConfig,
     pub people: crate::people::PeopleConfig,
     pub gatherings: crate::gather::GatherConfig,
+    pub trade: crate::trade::TradeConfig,
 }
 
 impl SimConfig {
@@ -537,6 +539,7 @@ impl SimConfig {
             catalog: parse_ron(CATALOG_RON, "catalog.ron")?,
             people: parse_ron(PEOPLE_RON, "people.ron")?,
             gatherings: parse_ron(GATHERINGS_RON, "gatherings.ron")?,
+            trade: parse_ron(TRADE_RON, "trade.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -629,6 +632,9 @@ impl SimConfig {
         self.gatherings
             .validate(&self.catalog)
             .map_err(|why| invalid("gatherings.ron", &why))?;
+        self.trade
+            .validate()
+            .map_err(|why| invalid("trade.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

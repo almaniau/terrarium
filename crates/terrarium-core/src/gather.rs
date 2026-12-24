@@ -265,7 +265,7 @@ fn rolled(seed: u64, day: i64, d: &KindDef) -> Option<u32> {
 // ---------------------------------------------------------------- the ground
 
 /// Where a gathering may be: what can be walked to from the fire.
-struct Ground<'a> {
+pub(crate) struct Ground<'a> {
     world: &'a World,
     reach: Reach,
 }
@@ -273,19 +273,19 @@ struct Ground<'a> {
 /// Offsets from a corner or a middle, in the order they are taken.
 type Seats = Vec<(i32, i32)>;
 /// Two corners of a stretch of ground, as offsets.
-type View = ((i32, i32), (i32, i32));
+pub(crate) type View = ((i32, i32), (i32, i32));
 /// What a tile something stands on is worth, in half tiles squared.
 const HIDDEN: u32 = 150;
 
 impl<'a> Ground<'a> {
-    fn new(s: &'a SimState) -> Self {
+    pub(crate) fn new(s: &'a SimState) -> Self {
         let start = camp::doorstep(&s.world, &s.camp);
         let reach = Reach::new(&s.world, start, None, &[]);
         let world = &s.world;
         Self { world, reach }
     }
 
-    fn at(&self, from: u32, (dx, dy): (i32, i32)) -> Option<u32> {
+    pub(crate) fn at(&self, from: u32, (dx, dy): (i32, i32)) -> Option<u32> {
         let (x, y) = self.world.xy(from as usize);
         let (x, y) = (x.checked_add_signed(dx)?, y.checked_add_signed(dy)?);
         let inside = x < self.world.width() && y < self.world.height();
@@ -293,7 +293,7 @@ impl<'a> Ground<'a> {
     }
 
     /// Open, known land that nothing grows on.
-    fn open(&self, t: u32) -> bool {
+    pub(crate) fn open(&self, t: u32) -> bool {
         let (w, i) = (self.world, t as usize);
         self.reach.has(t)
             && w.is_known(i)
@@ -323,7 +323,7 @@ impl<'a> Ground<'a> {
     }
 
     /// How many tiles of `view` around `from` something stands on.
-    fn taken(&self, from: u32, ((x0, y0), (x1, y1)): View) -> u32 {
+    pub(crate) fn taken(&self, from: u32, ((x0, y0), (x1, y1)): View) -> u32 {
         let all = (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y)));
         let open = |d| self.at(from, d).is_some_and(|t| self.open(t));
         all.filter(|&d| !open(d)).count() as u32

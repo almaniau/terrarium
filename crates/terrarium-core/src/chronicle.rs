@@ -13,6 +13,7 @@ use crate::gather::Kind;
 use crate::neighbors::RequestKind;
 use crate::regions::Side;
 use crate::settlement::Tier;
+use crate::villager::Good;
 
 /// Entries kept; older ones are dropped first.
 pub const CHRONICLE_CAP: u32 = 1_000;
@@ -108,6 +109,13 @@ pub enum Event {
     Gathered {
         kind: Kind,
         guests: u32,
+    },
+    // Earning E2. Appended so v17 chronicles still decode.
+    /// The trader left with what the town had loaded, and paid for it.
+    Traded {
+        good: Good,
+        count: u32,
+        pays: u32,
     },
 }
 

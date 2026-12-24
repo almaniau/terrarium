@@ -84,6 +84,7 @@ fn main() {
             terrarium_core::chronicle::Event::Left { .. } => "left",
             terrarium_core::chronicle::Event::Arrived { .. } => "arrived",
             terrarium_core::chronicle::Event::Gathered { .. } => "gathered",
+            terrarium_core::chronicle::Event::Traded { .. } => "traded",
             terrarium_core::chronicle::Event::TierReached { .. } => "tier",
             terrarium_core::chronicle::Event::Built { .. } => "built",
             terrarium_core::chronicle::Event::Renamed { .. }

@@ -1,0 +1,27 @@
+// The trader's cart. Every other morning it stops by the fire with a few
+// crates; the player picks one, villagers with time to spare fill it, and on
+// the next evening it leaves and pays for what is in the crate.
+(
+    every_days: 2,
+    // Minutes of the day: it comes from `comes` on, or not that day once it is
+    // past `latest`; it leaves at `leaves` on the day after.
+    comes: 540,
+    latest: 900,
+    leaves: 1080,
+    // The trader sits by the fire between these.
+    dusk: 1170,
+    dawn: 420,
+    // Tiles it can be seen rolling in and out, if there is open ground.
+    run: 24,
+    // Villagers go no farther than this from the cart for what they load.
+    farthest: 40,
+    // Food for each villager that is never taken from the store.
+    store_keeps: 3,
+    // For ten grown-ups, a crate holds `least` to `most`; ten of the good pay
+    // `pays`.
+    goods: [
+        (good: Food, least: 15, most: 25, pays: 45),
+        (good: Wood, least: 30, most: 50, pays: 20),
+        (good: Stone, least: 20, most: 30, pays: 45),
+    ],
+)

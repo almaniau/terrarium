@@ -18,6 +18,7 @@ use crate::rng::SplitMix64;
 use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{Calendar, Season};
+use crate::trade::{self, Trade};
 use crate::villager::{Good, NEED_MAX, NeedKind, STEP, Villager};
 use crate::world::{ResKind, World};
 
@@ -41,6 +42,10 @@ pub enum Action {
     Dig,
     // Sprigs S4. Never scored: `gather` asks for company.
     Gather,
+    // Earning E2. Never scored: whoever would only wander fills the crate the
+    // player picked, from the land or from the store.
+    Haul,
+    Pack,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -72,6 +77,7 @@ impl Action {
             Action::Fetch => "Fetching",
             Action::Dig => "Digging",
             Action::Gather => "With friends",
+            Action::Haul | Action::Pack => "Loading the cart",
         }
     }
 
@@ -89,6 +95,8 @@ impl Action {
 pub enum Leg {
     Target,
     Camp,
+    /// To the trader's cart, from v18.
+    Cart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +177,9 @@ pub struct Ctx<'a> {
     pub(crate) bought: &'a [u32],
     pub(crate) friends: &'a Neighbors,
     pub(crate) gather: &'a mut Gatherings,
+    pub(crate) trade: &'a mut Trade,
+    /// What those already at it will bring to the cart.
+    pub(crate) coming: u32,
 }
 
 /// Utility at which an active task is interrupted by a better option.
@@ -180,6 +191,8 @@ const AMONG_FRIENDS: u32 = 400;
 const PAID_FOR: u32 = 900;
 /// What a slow tick at a feast fills up.
 const FEAST_FOOD: u32 = 4_000;
+/// How much taking a load over to the cart is worth, once it is in hand.
+const LADEN: u32 = 600;
 const SOCIAL_RADIUS: u32 = 24;
 const WANDER_RADIUS: u32 = 8;
 /// Wandering keeps within this many tiles of camp (Chebyshev).
@@ -353,6 +366,8 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             }
             pressure(ctx.camp.stone, vc.stock.stone_reserve + ctx.build_need.1) * 5 / 10
         }
+        // What they carry is for the cart.
+        Action::Deliver if matches!(v.task.action, Action::Haul | Action::Pack) => return None,
         Action::Deliver => match v.carrying {
             None => return None,
             Some((_, n)) if n >= vc.carry_capacity => 900,
@@ -384,7 +399,12 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             420 + homeless_bonus
         }
         Action::Wander => 40,
-        Action::Explore | Action::Fetch | Action::Dig | Action::Gather => return None,
+        Action::Explore
+        | Action::Fetch
+        | Action::Dig
+        | Action::Gather
+        | Action::Haul
+        | Action::Pack => return None,
     };
     if base == 0 {
         return None;
@@ -462,7 +482,7 @@ pub(crate) fn begin(v: &mut Villager, action: Action, score: u32, target: Option
 
 /// Some tile beside `t` is open to stand on: a tree deep in the woods
 /// has none until its neighbors are felled.
-fn open_side(world: &World, t: u32) -> bool {
+pub(crate) fn open_side(world: &World, t: u32) -> bool {
     let (x, y) = world.xy(t as usize);
     let (w, h) = (world.width() as i32, world.height() as i32);
     (-1i32..=1).any(|dy| {
@@ -492,10 +512,10 @@ pub fn wander_target_ok(w: u32, camp: u32, from: u32, to: u32) -> bool {
 /// back a few ticks later. Gathering, wandering, and chatting keep the
 /// budget, since a failure there picks another target.
 pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
-    leg == Leg::Camp
+    leg != Leg::Target
         || matches!(
             action,
-            Action::Eat | Action::Deliver | Action::Sleep | Action::Build
+            Action::Eat | Action::Deliver | Action::Sleep | Action::Build | Action::Pack
         )
 }
 
@@ -504,6 +524,9 @@ pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
 /// Only wandering, picking a thing up, and walking up to a friend end on
 /// the tile itself.
 pub fn approaches(action: Action, leg: Leg) -> bool {
+    if leg == Leg::Cart {
+        return false;
+    }
     leg == Leg::Camp
         || matches!(
             action,
@@ -515,6 +538,8 @@ pub fn approaches(action: Action, leg: Leg) -> bool {
                 | Action::Build
                 | Action::Sleep
                 | Action::Dig
+                | Action::Haul
+                | Action::Pack
         )
 }
 
@@ -540,6 +565,113 @@ fn request_path(v: &mut Villager, to: u32, leg: Leg, ctx: &mut Ctx) {
 
 fn claim(ctx: &mut Ctx, tile: u32, id: u32) {
     ctx.claims[tile as usize] = id + 1;
+}
+
+/// What `v` is on the way to the cart with, or will be.
+pub(crate) fn brings(v: &Villager, cfg: &SimConfig) -> u32 {
+    match (v.task.action, v.task.stage) {
+        (Action::Haul | Action::Pack, Stage::Walk(Leg::Cart) | Stage::AwaitPath(Leg::Cart)) => {
+            v.carrying.map_or(0, |(_, n)| u32::from(n))
+        }
+        (Action::Haul | Action::Pack, Stage::Walk(Leg::Camp) | Stage::AwaitPath(Leg::Camp)) => 0,
+        (Action::Haul | Action::Pack, _) => cfg.villagers.carry_capacity.into(),
+        _ => 0,
+    }
+}
+
+/// How much `good` there is for the cart in the store: never the last of it.
+fn to_spare(ctx: &Ctx) -> u32 {
+    let keeps = ctx.cfg.trade.store_keeps * ctx.population;
+    ctx.camp.food.saturating_sub(keeps)
+}
+
+/// Somebody with nothing better to do gets something for the crate the player
+/// picked: by day only, and children never.
+fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
+    let wants = ctx.trade.wants(ctx.tick);
+    let Some((good, _)) = wants.filter(|w| w.1 > ctx.coming) else {
+        return false;
+    };
+    let fed = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= NEED_MAX / 2;
+    if ctx.night || !fed || v.carrying.is_some() || v.is_child(ctx.tick, ctx.cfg) {
+        return false;
+    }
+    if good == Good::Food {
+        if to_spare(ctx) == 0 {
+            return false;
+        }
+        let store = drop_point(v.tile, ctx);
+        begin(v, Action::Pack, s, Some(store));
+        ctx.coming += brings(v, ctx.cfg);
+        request_path(v, store, Leg::Target, ctx);
+        return true;
+    }
+    let Some(from) = ctx.trade.visit().map(|c| c.stop) else {
+        return false;
+    };
+    let (claims, failed) = (&*ctx.claims, &v.failed_targets);
+    let free = |t: u32| claims[t as usize] == 0 && !failed.contains(&t);
+    let Some(t) = trade::nearest(ctx.world, good, from, ctx.cfg.trade.farthest, free) else {
+        return false;
+    };
+    begin(v, Action::Haul, s, Some(t));
+    ctx.coming += brings(v, ctx.cfg);
+    claim(ctx, t, v.id);
+    request_path(v, t, Leg::Target, ctx);
+    true
+}
+
+/// Take what is in hand to the cart, or home if it is off.
+fn to_the_cart(v: &mut Villager, ctx: &mut Ctx) {
+    if v.carrying.is_none() {
+        end_task(v, ctx.claims);
+        return;
+    }
+    let here = ctx.trade.visit().filter(|c| c.parked(ctx.tick));
+    match here.map(|c| c.side(v.id)) {
+        Some(side) => {
+            v.task.score = v.task.score.max(LADEN);
+            request_path(v, side, Leg::Cart, ctx);
+        }
+        None => {
+            let store = drop_point(v.tile, ctx);
+            request_path(v, store, Leg::Camp, ctx);
+        }
+    }
+}
+
+/// One slow tick of getting `good` for the cart from `t`.
+fn haul(v: &mut Villager, t: u32, ctx: &mut Ctx) {
+    v.task.timer = v.task.timer.saturating_sub(1);
+    if v.task.timer > 0 {
+        return;
+    }
+    let i = t as usize;
+    let wants = ctx.trade.wants(ctx.tick);
+    let got = wants.is_some_and(|(good, _)| match good {
+        Good::Wood => ctx.world.chop(i),
+        _ => ctx.world.take_resource(i) == Some(Resource::Stone),
+    });
+    let mut n = u32::from(v.carrying.map_or(0, |(_, n)| n));
+    if let Some((good, _)) = wants.filter(|_| got) {
+        n += 1;
+        v.carrying = Some((good, n as u8));
+    }
+    let more = match wants {
+        Some((good, left)) => {
+            let kind = trade::kind_of(good);
+            got && n < left && ctx.world.offers(i, kind)
+        }
+        None => false,
+    };
+    if more && n < u32::from(ctx.cfg.villagers.carry_capacity) {
+        v.task.timer = unit_ticks(v, ctx);
+        return;
+    }
+    if ctx.claims[i] == v.id + 1 {
+        ctx.claims[i] = 0;
+    }
+    to_the_cart(v, ctx);
 }
 
 /// Somebody with nothing better to do takes home what they have found, goes
@@ -591,7 +723,13 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
     match a {
-        Action::Idle | Action::Explore | Action::Fetch | Action::Dig | Action::Gather => false,
+        Action::Idle
+        | Action::Explore
+        | Action::Fetch
+        | Action::Dig
+        | Action::Gather
+        | Action::Haul
+        | Action::Pack => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -671,7 +809,11 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             request_path(v, site, Leg::Target, ctx);
             true
         }
-        Action::Wander if fetch(v, s, ctx) => true,
+        Action::Wander
+            if ctx.finds.held_by(v.id).is_none() && load_cart(v, s, ctx) || fetch(v, s, ctx) =>
+        {
+            true
+        }
         Action::Wander => {
             let (w, h) = (ctx.world.width() as i64, ctx.world.height() as i64);
             let (x, y) = ((v.tile as i64) % w, (v.tile as i64) / w);
@@ -702,8 +844,8 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
 /// back to camp), so it is fully determined by the task stage. That lets the
 /// claims layer be rebuilt exactly after a load.
 pub fn claimed_tile(v: &Villager) -> Option<u32> {
-    let takes =
-        v.task.action.gathers().is_some() || matches!(v.task.action, Action::Fetch | Action::Dig);
+    let takes = v.task.action.gathers().is_some()
+        || matches!(v.task.action, Action::Fetch | Action::Dig | Action::Haul);
     let holding = takes
         && matches!(
             v.task.stage,
@@ -829,6 +971,15 @@ pub fn act(v: &mut Villager, ctx: &mut Ctx) {
 fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
+    if leg == Leg::Cart {
+        if let Some((good, n)) = v.carrying {
+            // What there is no room for goes home.
+            let left = u32::from(n) - ctx.trade.load(good, u32::from(n), ctx.tick);
+            v.carrying = (left > 0).then_some((good, left as u8));
+        }
+        end_task(v, ctx.claims);
+        return;
+    }
     if leg == Leg::Camp {
         deposit(v, ctx.camp, ctx.tally);
         end_task(v, ctx.claims);
@@ -842,6 +993,21 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
         Action::Forage | Action::Chop | Action::Quarry => {
             v.task.stage = Stage::Work;
             v.task.timer = unit_ticks(v, ctx);
+        }
+        Action::Haul => {
+            v.task.stage = Stage::Work;
+            v.task.timer = unit_ticks(v, ctx);
+        }
+        Action::Pack => {
+            let left = match ctx.trade.wants(ctx.tick) {
+                Some((Good::Food, left)) => left.min(to_spare(ctx)),
+                _ => 0,
+            };
+            let n = left.min(u32::from(vc.carry_capacity));
+            if n > 0 && ctx.camp.take(Good::Food, n) {
+                v.carrying = Some((Good::Food, n as u8));
+            }
+            to_the_cart(v, ctx);
         }
         Action::Fetch | Action::Dig => {
             v.task.stage = Stage::Work;
@@ -1023,8 +1189,12 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             }
             _ => end_task(v, ctx.claims),
         },
+        Action::Haul => match v.task.target {
+            Some(t) => haul(v, t, ctx),
+            None => end_task(v, ctx.claims),
+        },
         Action::Explore => {}
-        Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
+        Action::Pack | Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
 }
 

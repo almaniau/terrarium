@@ -97,7 +97,7 @@ const PAUSED_NOTE: &str = "Paused: the power takes effect when time resumes.";
 const DEFAULT_BENCH_TICKS: u64 = 36_000; // one real hour at 10 Hz
 const DEFAULT_BENCH_VILLAGERS: u32 = 500;
 /// Night tint strength at full darkness.
-const NIGHT_ALPHA: f32 = 0.55;
+pub(crate) const NIGHT_ALPHA: f32 = 0.55;
 /// Initial zoom in screen pixels per tile.
 const START_SCALE: f32 = 20.0;
 
@@ -1517,6 +1517,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     Color::new(0.04, 0.06, 0.18, darkness * NIGHT_ALPHA),
                 );
                 entities::draw_lights(&sim, &view, screen, darkness, (&decor_sprites, &placed));
+                let all = &structure_sprites;
+                entities::draw_home_light(&sim, selection, all, darkness, &view, screen);
                 critters.draw_lights(&view, screen, t);
             }
             let marks = diorama::news_marks(sim.mailbox.unread(), sim.gift_ready(&cfg));

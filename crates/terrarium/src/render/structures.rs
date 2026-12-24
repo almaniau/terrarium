@@ -91,6 +91,8 @@ pub struct StructureSprites {
     /// Finished homes, each look once it is seen, and from the foot of each
     /// to the top of its chimney, in texels.
     homes: HashMap<Home, (Piece, (i32, i32))>,
+    /// The light around a home, each look once it is needed.
+    rims: HashMap<Home, Piece>,
     garden: Option<Piece>,
     /// Per good (in `GOODS` order): levels 1 to `PILE_LEVELS`.
     piles: Vec<Vec<Piece>>,
@@ -117,6 +119,7 @@ impl StructureSprites {
             })
             .collect();
         self.homes.clear();
+        self.rims.clear();
         let garden = homes::garden(season);
         self.garden = Some(Piece::new(&garden, (garden.w / 2, garden.h - 1)));
         let bottom = |c: &Canvas| (c.w / 2, c.h - 1);
@@ -154,6 +157,25 @@ impl StructureSprites {
             let up = (a.chimney.0 - a.foot.0, a.chimney.1 - a.foot.1);
             (Piece::new(&a.canvas, a.foot), up)
         });
+    }
+
+    /// Bake the light around a home, once a season.
+    pub fn prepare_rim(&mut self, home: Home) {
+        let Some(season) = self.season else {
+            return;
+        };
+        self.rims.entry(home).or_insert_with(|| {
+            let a = homes::look(home, season);
+            let foot = (a.foot.0 + homes::RIM, a.foot.1 + homes::RIM);
+            Piece::new(&homes::rim(&a.canvas), foot)
+        });
+    }
+
+    /// The light around a finished home whose foot is at `at`: behind it.
+    pub fn draw_rim(&self, home: Home, at: Vec2, tint: Color, cam: &Camera, screen: Vec2) {
+        if let Some(p) = self.rims.get(&home) {
+            p.tinted(at, tint, cam, screen);
+        }
     }
 
     /// A finished home standing with its foot at `at`.

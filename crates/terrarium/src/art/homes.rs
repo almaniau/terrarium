@@ -99,6 +99,37 @@ pub fn look(h: Home, season: Season) -> HomeArt {
     }
 }
 
+/// How far the light around a home reaches, in texels.
+pub const RIM: i32 = 3;
+/// The yellow that marks what was clicked.
+pub const PICKED: Rgb = hex(0xffeb4d);
+
+/// Light along the outline of `c`, to stand behind it: a bright edge that
+/// fades outward. `RIM` texels larger on every side.
+pub fn rim(c: &Canvas) -> Canvas {
+    let mut r = Canvas::new(c.w + 2 * RIM, c.h + 2 * RIM);
+    let solid = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] == 255);
+    let near = || (-RIM..=RIM).flat_map(|dy| (-RIM..=RIM).map(move |dx| (dx, dy)));
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let at = (x - RIM, y - RIM);
+            if solid(at.0, at.1) {
+                continue;
+            }
+            let far = near().filter(|d| solid(at.0 + d.0, at.1 + d.1));
+            let alpha = match far.map(|(dx, dy)| dx * dx + dy * dy).min() {
+                Some(..=2) => 255,
+                Some(..=5) => 120,
+                Some(..=10) => 50,
+                _ => continue,
+            };
+            let [red, green, blue] = PICKED;
+            r.set(x, y, [red, green, blue, alpha]);
+        }
+    }
+    r
+}
+
 /// The windows' panes, from day blue to `lit` and `glint`.
 fn panes(c: &mut Canvas, lit: Rgb, glint: Rgb) {
     for y in 0..c.h {
@@ -452,6 +483,65 @@ mod looks {
                     assert_eq!(at(y - 1), 0, "nothing above the chimney");
                 }
             }
+        }
+    }
+
+    /// Every look a finished home can have in the town, but for its colors.
+    fn every_shape() -> Vec<HomeArt> {
+        let mut all = Vec::new();
+        for season in SEASONS {
+            for big in [false, true] {
+                for warmth in [Warmth::Plain, Warmth::Hearth] {
+                    let h = Home {
+                        big,
+                        warmth,
+                        ..Home::default()
+                    };
+                    all.push(look(h, season));
+                }
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn the_light_around_a_home_never_covers_it() {
+        for a in every_shape() {
+            let r = rim(&a.canvas);
+            assert_eq!((r.w, r.h), (a.canvas.w + 2 * RIM, a.canvas.h + 2 * RIM));
+            for y in 0..a.canvas.h {
+                for x in 0..a.canvas.w {
+                    if a.canvas.get(x, y).is_some_and(|p| p[3] == 255) {
+                        let over = r.get(x + RIM, y + RIM).map_or(0, |p| p[3]);
+                        assert_eq!(over, 0, "({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_around_a_home_has_no_gaps_and_fades_outward() {
+        for a in every_shape() {
+            let r = rim(&a.canvas);
+            let solid = |x: i32, y: i32| a.canvas.get(x, y).is_some_and(|p| p[3] == 255);
+            let light = |x: i32, y: i32| r.get(x + RIM, y + RIM).map_or(0, |p| p[3]);
+            for y in -1..=a.canvas.h {
+                for x in -1..=a.canvas.w {
+                    let beside = solid(x - 1, y) || solid(x + 1, y);
+                    let touches = beside || solid(x, y - 1) || solid(x, y + 1);
+                    if touches && !solid(x, y) {
+                        assert_eq!(light(x, y), 255, "a gap at ({x}, {y})");
+                    }
+                }
+            }
+            // Straight down from the door, each step is fainter.
+            let x = a.foot.0;
+            let ground = (0..a.canvas.h).rev().find(|&y| solid(x, y));
+            let y = ground.expect("a home has a front") + 1;
+            let down: Vec<u8> = (y..y + RIM).map(|y| light(x, y)).collect();
+            assert!(down.is_sorted_by(|a, b| a > b), "{down:?}");
+            assert!(down.iter().all(|&p| p > 0), "{down:?}");
         }
     }
 

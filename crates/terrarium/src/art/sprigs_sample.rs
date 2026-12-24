@@ -110,6 +110,15 @@ impl Stage {
         self.house(h, homes::look(h, self.season), at);
     }
 
+    /// The home of who was clicked, as the game draws it.
+    fn lit(&mut self, h: Home, at: (i32, i32)) {
+        let a = homes::look(h, self.season);
+        let (x, y) = (at.0 - a.foot.0, at.1 - a.foot.1);
+        let corner = (x - homes::RIM, y - homes::RIM);
+        self.things.push((at.1, homes::rim(&a.canvas), corner));
+        self.house(h, a, at);
+    }
+
     fn house(&mut self, h: Home, a: HomeArt, at: (i32, i32)) {
         for (x, y, r) in a.lights {
             let bright = if h.warmth == Warmth::Hearth { r + 6 } else { r };
@@ -1075,6 +1084,92 @@ enum Points {
 
 /// Somebody who was clicked, as the game shows them, `hearts` good a friend.
 fn met(hearts: u32, wish: bool, given: Option<Gift>, on: Points) -> Canvas {
+    met_at(hearts, wish, given, on, |who| {
+        town(|s| {
+            s.home(home(0, 0), (84, 62));
+            s.home(home(1, 2), (240, 62));
+            s.folk = vec![folk((160, 90), who.0, who.1), passer((40, 76))];
+        })
+    })
+}
+
+/// Somebody who was clicked, away from home: theirs is lit.
+fn at_home(big: bool, night: bool) -> Canvas {
+    const ROWS: [&str; 12] = [
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        "====================",
+        ".........=..........",
+        ".........=..........",
+        ".........=..........",
+        "====================",
+        "....................",
+        "....................",
+        "....................",
+    ];
+    met_at(2, true, None, Points::Thought, |who| {
+        let mut s = Stage::new(&ROWS, Season::Summer);
+        s.dwelling(home(0, 0), (60, 60));
+        let theirs = Home {
+            big,
+            ..Home::default()
+        };
+        s.lit(theirs, (124, 60));
+        s.dwelling(home(0, 0), (188, 60));
+        let warm = Home {
+            warmth: Warmth::Hearth,
+            ..Home::default()
+        };
+        s.dwelling(warm, (60, 124));
+        s.folk = vec![folk((160, 90), who.0, who.1), passer((250, 76))];
+        let mut c = s.render(Light::Day).crop(0, 0, 1280, 720);
+        // The box around who was clicked.
+        let unit = ZOOM + 1;
+        let (w, h) = (WIDTH * unit + 4, book::HEIGHT * unit + 4);
+        let (x, y) = (160 * ZOOM - w / 2, 90 * ZOOM + 2 - h);
+        for (dx, dy, w, h) in [
+            (0, 0, w, 2),
+            (0, h - 2, w, 2),
+            (0, 0, 2, h),
+            (w - 2, 0, 2, h),
+        ] {
+            c.rect(x + dx, y + dy, w, h, homes::PICKED);
+        }
+        if night {
+            // Deep night, by the game's own numbers.
+            c.rect_a(0, 0, c.w, c.h, [10, 15, 46], crate::NIGHT_ALPHA);
+            for ((x, y), wide, bright) in [
+                ((60, 60), 1.4, 0.8),
+                ((124, 60), 1.4, 0.8),
+                ((188, 60), 1.4, 0.8),
+                ((60, 124), 2.4, 1.2),
+            ] {
+                let tile = (TILE * ZOOM) as f32;
+                let up = (0.6 * tile) as i32;
+                for i in 0..8 {
+                    let r = (wide * (1.0 - i as f32 / 8.0) * tile) as i32;
+                    c.disc_a(x * ZOOM, y * ZOOM - up, r, [255, 158, 61], 0.05 * bright);
+                }
+            }
+            let a = homes::look(theirs, Season::Summer);
+            let at = (124 - a.foot.0 - homes::RIM, 60 - a.foot.1 - homes::RIM);
+            let rim = homes::rim(&a.canvas).scaled(ZOOM);
+            c.draw(&rim, at.0 * ZOOM, at.1 * ZOOM);
+        }
+        c
+    })
+}
+
+/// Somebody who was clicked, over a `scene` that has them at (160, 90).
+fn met_at(
+    hearts: u32,
+    wish: bool,
+    given: Option<Gift>,
+    on: Points,
+    scene: impl FnOnce((&'static str, u32)) -> Canvas,
+) -> Canvas {
     let (cfg, mut sim) = roomy();
     let mut cfg = cfg;
     if wish {
@@ -1123,11 +1218,7 @@ fn met(hearts: u32, wish: bool, given: Option<Gift>, on: Points) -> Canvas {
         down: false,
     };
     let look = (sim.personality(id).name(), sim.soul(id));
-    let mut c = town(|s| {
-        s.home(home(0, 0), (84, 62));
-        s.home(home(1, 2), (240, 62));
-        s.folk = vec![folk((160, 90), look.0, look.1), passer((40, 76))];
-    });
+    let mut c = scene(look);
     let mut all = shelf::picture(&shelf, &l, (&sim, &cfg), on);
     all.extend(friend::picture(&who, &at, &l, room, on));
     with_parts(&mut c, all, on);
@@ -1244,6 +1335,8 @@ fn reals() -> Vec<(String, Canvas)> {
             "real-21-rename".into(),
             met(3, false, None, Points::Knob(1)),
         ),
+        ("real-22-their-home".into(), at_home(true, false)),
+        ("real-23-their-home-night".into(), at_home(false, true)),
     ]
 }
 
@@ -1281,7 +1374,7 @@ mod tests {
     #[test]
     fn every_picture_draws() {
         let all = pictures();
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 37);
         for (name, c) in all {
             assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

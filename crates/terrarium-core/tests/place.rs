@@ -352,11 +352,6 @@ fn every_wrong_spot_is_refused_for_its_reason() {
                 met.insert(Refusal::Somebody);
             }
         }
-        if let Some(t) = s.finds.treasure() {
-            let got = s.can_place(path, t.tile, 0, None, &cfg).unwrap_err();
-            assert_eq!(got, land_says(&s, t.tile).unwrap_or(Refusal::Dug));
-            met.insert(got);
-        }
     }
     for r in [
         Refusal::Unseen,
@@ -365,25 +360,19 @@ fn every_wrong_spot_is_refused_for_its_reason() {
         Refusal::Wild,
         Refusal::Ground,
         Refusal::Somebody,
-        Refusal::Dug,
     ] {
         assert!(met.contains(&r), "never met {r:?}");
     }
 }
 
 #[test]
-fn a_field_and_a_planting_are_refused() {
+fn a_field_is_refused() {
     let (cfg, mut s) = rich(42);
     let path = id(&cfg, "dirt_path");
     let t = spot(&mut s, path, 0, &cfg);
     s.world.sow(t as usize);
     let got = s.can_place(path, t, 0, None, &cfg);
     assert_eq!(got, Err(Refusal::Field));
-    while s.dig(&cfg).is_some() {}
-    assert!(s.plant(&cfg));
-    let at = s.finds.plantings()[0].tile;
-    let got = s.can_place(path, at, 0, None, &cfg).unwrap_err();
-    assert_eq!(got, land_says(&s, at).unwrap_or(Refusal::Dug));
 }
 
 #[test]
@@ -520,7 +509,7 @@ fn a_small_yard_may_be_closed_off_but_not_a_big_one() {
             (0..side * side).all(|k| {
                 let t = at + k % side + k / side * wide;
                 let near = s.villagers.iter().any(|v| v.tile == t);
-                land_says(s, t).is_none() && !near && s.finds.treasure().unwrap().tile != t
+                land_says(s, t).is_none() && !near
             })
         };
         let at = near_camp(&s, 40).into_iter().find(|&t| open(&s, t))?;

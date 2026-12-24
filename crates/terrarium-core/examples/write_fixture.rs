@@ -59,6 +59,12 @@ fn main() {
     // Mail worth saving (v7+): today's gift taken, and one unread letter
     // about the last half day, quoting the latest chronicle entries.
     s.claim_gift(&cfg);
+    // Something found, and Sprigs planted where the treasure was (v12+).
+    let found = s.finds.items()[0].tile;
+    s.pick_find(found, &cfg);
+    while s.dig(&cfg).is_some() {}
+    s.overseer.grant(100, &cfg.economy);
+    assert!(s.plant(&cfg));
     let pop = s.villagers.len() as u32;
     let highlights = s.chronicle.entries().rev().take(2).rev().cloned().collect();
     let report = AwayReport {

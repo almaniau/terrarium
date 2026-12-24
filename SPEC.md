@@ -82,6 +82,7 @@ Doing everything but favors earned 235 and 244 a day over 60 days in two worlds,
 - Postcards (save v15, `data/people.ron`): two a day from people who would like to move in, each with their looks, their name, and the two presents they like. A click on the stamp (80) invites them, if there is a bed free and the town is not full; they land on the shore and look just like their card.
 - Presents: flowers (15), cake (20), a book (30), a kite (35), tools (45), or a scarf (60), one a day for each villager. Each likes 2 of the 6, and one they like brings two and a half times the friendship.
 - Hearts do something: from 1 they tell what they like, from 2 they work half again as fast on what the player had built, from 3 they now and then give something back, and at 5 they take on watering the fields or cooking for good.
+- A click on a villager lights up their home: a yellow edge around the house, over the dark at night, and around its marker on the map view. A wish for a fireplace counts only there.
 - Light touch: name villagers and settlements, mark favorites to follow.
 - Decorating (the shop, `data/catalog.ron`), below.
 

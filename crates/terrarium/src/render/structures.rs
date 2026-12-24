@@ -233,6 +233,8 @@ impl StructureSprites {
         center: Vec2,
         spots: [Vec2; 3],
         stock: [u32; 3],
+        // On a campfire evening a taller one burns in its place.
+        fire: bool,
         t: f64,
         cam: &Camera,
         screen: Vec2,
@@ -247,7 +249,7 @@ impl StructureSprites {
             }
         }
         let f = anim::frame_at(&self.fire_ms, t);
-        if let Some(p) = self.fire.get(f) {
+        if let Some(p) = self.fire.get(f).filter(|_| fire) {
             p.draw(center + vec2(0.0, 0.45), cam, screen);
         }
     }

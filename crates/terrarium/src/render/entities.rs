@@ -14,9 +14,10 @@ use crate::camera::Camera;
 use crate::friend::wish_icon;
 use crate::render::critters::Critters;
 use crate::render::decor::{self, DecorSprites, Piece};
-use crate::render::facing;
+use crate::render::facing::{self, Want};
 use crate::render::finds::{self, FindSprites, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
+use crate::render::gather::{self, GatherSprites, Laid};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::paint::{self, Stand, TILE_PX};
 use crate::render::structures::StructureSprites;
@@ -202,6 +203,8 @@ pub enum Thing {
     Garden(usize),
     /// A small animal: its number among this frame's.
     Critter(usize),
+    /// Something set out for a gathering: an index into this frame's.
+    Laid(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -275,6 +278,7 @@ pub fn draw(
     season: terrarium_core::time::Season,
     (found, find_sprites): (&[Mark], &FindSprites),
     things: (&DecorSprites, &[Piece]),
+    (laid, gathering): (&[Laid], &GatherSprites),
     critters: &Critters,
 ) {
     let w = sim.world.width();
@@ -355,8 +359,10 @@ pub fn draw(
             .partner
             .and_then(|id| sim.villagers.iter().find(|o| o.id == id))
             .map(|o| (o.id, o.fp(w)));
-        let facing = folk.facings.face(v.id, facing::want(v, w, partner), t);
-        let p = villager_pos(v, w, alpha);
+        let at = gather::place(sim, v);
+        let want = at.map_or_else(|| facing::want(v, w, partner), |p| Want::Face(p.face));
+        let facing = folk.facings.face(v.id, want, t);
+        let p = villager_pos(v, w, alpha) + gathering.shift(v.id);
         if !visible(p, min, max) || indoors(v, &sim.buildings, w) {
             continue;
         }
@@ -371,7 +377,7 @@ pub fn draw(
         let mut var = folk.variant(who.name(), sim.soul(v.id));
         var.elder = age == Age::Elder;
         if folk.prepare(var) {
-            variants[i] = Some((var, who, age, facing));
+            variants[i] = Some((var, who, age, facing, at.is_some_and(|p| p.seated)));
         }
         items.push(Drawn {
             base: p.y + FEET,
@@ -400,6 +406,12 @@ pub fn draw(
         x,
         thing: Thing::Critter(i),
     }));
+    let standing = laid.iter().enumerate().filter(|(_, l)| !l.bit.flat());
+    items.extend(standing.map(|(i, l)| Drawn {
+        base: l.base,
+        x: l.foot.x,
+        thing: Thing::Laid(i),
+    }));
     depth_sort(&mut items);
 
     for item in &items {
@@ -407,8 +419,11 @@ pub fn draw(
             Thing::Camp => {
                 let c = &sim.camp;
                 let spots = crate::render::structures::pile_spots(&sim.world, c.tile);
-                structures.draw_camp(camp, spots, [c.food, c.wood, c.stone], t, cam, screen);
+                let stock = [c.food, c.wood, c.stone];
+                let fire = !gather::tall(sim);
+                structures.draw_camp(camp, spots, stock, fire, t, cam, screen);
             }
+            Thing::Laid(i) => gathering.draw(&laid[i], t, WHITE, cam, screen),
             Thing::Critter(i) => critters.draw_one(i, cam, screen),
             Thing::Garden(i) => {
                 let (west, solid) = gardens[i];
@@ -463,16 +478,17 @@ pub fn draw(
             }
             Thing::Villager(i) => {
                 let v = &sim.villagers[i];
-                let p = villager_pos(v, w, alpha);
+                let p = villager_pos(v, w, alpha) + gathering.shift(v.id);
                 let child = v.is_child(sim.tick, cfg);
                 let k = folk::size(child);
                 match variants[i] {
-                    Some((var, who, age, facing)) => {
+                    Some((var, who, age, facing, seated)) => {
                         let unit = cam.scale * k / ART_PER_TILE;
                         let feet = cam.on_pixel(p + vec2(0.0, FEET), screen);
                         let working = matches!(v.task.stage, Stage::Work);
                         let act = acts::act(v.task.action, working, v.is_moving(), v.sleeping);
                         let mut frame = acts::frame(act, who, v.id, age, t);
+                        frame.pose.seated = seated;
                         // Who was clicked thinks of it in a larger bubble.
                         let wish = sim.neighbors.request_of(v.id);
                         let wish = wish.filter(|_| selected.villager != Some(v.id));
@@ -715,6 +731,9 @@ pub fn draw_lights(
         }
     };
     glow(tile_center(sim.camp.tile, w), 5.0, 1.0);
+    for (at, reach) in gather::lights(sim) {
+        glow(at, reach, 1.0);
+    }
     for b in sim
         .buildings
         .iter()

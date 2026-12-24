@@ -287,6 +287,82 @@ fn guests_have_spots_of_their_own_clear_of_the_tables() {
 
 // ------------------------------------------------------------------- paid
 
+/// Tiles around the corner of a part that something stands on: trees,
+/// houses, water, and the edge of the map.
+fn in_the_way(s: &SimState, corner: u32, x: (i32, i32), y: (i32, i32)) -> usize {
+    use terrarium_core::terrain::{Resource, Terrain as Water};
+    let w = s.world.width() as i32;
+    let (cx, cy) = (corner as i32 % w, corner as i32 / w);
+    let taken = |t: u32| {
+        let house = |b: &terrarium_core::camp::Building| {
+            terrarium_core::camp::covers(&s.world, b.kind, b.tile, t)
+        };
+        s.buildings.iter().any(house)
+            || matches!(
+                s.world.terrain_at(t as usize),
+                Water::DeepWater | Water::ShallowWater | Water::River
+            )
+            || s.world.resource_at(t as usize) != Resource::None
+    };
+    let all = (y.0..=y.1).flat_map(|dy| (x.0..=x.1).map(move |dx| (cx + dx, cy + dy)));
+    all.filter(|&(x, y)| taken((y * w + x) as u32)).count()
+}
+
+#[test]
+fn an_event_is_held_on_an_open_lawn_with_nothing_in_front_of_it() {
+    let cfg = quiet();
+    for seed in [42, 7, 64, 5] {
+        let mut s = SimState::new(seed, &cfg).unwrap();
+        for _ in 0..60 {
+            s.quiet_day(&cfg);
+        }
+        for _ in 0..cfg.time.ticks_per_day {
+            s.step(&cfg);
+        }
+        let (corner, _) = s.planned(Kind::PuppetShow, &cfg).unwrap();
+        let n = in_the_way(&s, corner, (-1, 4), (0, 5));
+        assert_eq!(n, 0, "seed {seed}: the stage is hidden");
+        let (_, tables) = s.planned(Kind::Feast, &cfg).unwrap();
+        let t = tables[0];
+        let n = in_the_way(&s, t.tile, (0, i32::from(t.wide) - 1), (-1, 4));
+        assert_eq!(n, 0, "seed {seed}: the table is hidden");
+    }
+}
+
+#[test]
+fn a_market_has_more_buyers_than_sellers() {
+    let cfg = only(Kind::Market);
+    let mut s = SimState::new(42, &cfg).unwrap();
+    rich(&mut s, &cfg);
+    s.step(&cfg);
+    // Each with room behind it for whoever sells.
+    let (w, fire) = (s.world.width(), s.camp.tile);
+    let mut stalls = Vec::new();
+    for id in 28..=30 {
+        let mut near: Vec<u32> = (0..40 * w).map(|k| fire - 20 * w + k).collect();
+        near.retain(|&t| (3..18).contains(&apart(&s, t, fire)));
+        near.sort_by_key(|&t| apart(&s, t, fire));
+        let mut roomy = s.clone();
+        let fits = |t: &u32| {
+            let mut fits = |t| roomy.can_place(id, t, 0, None, &cfg).is_ok();
+            fits(*t) && fits(*t - w)
+        };
+        let t = near.into_iter().find(fits).unwrap();
+        s.place(id, t, 0, &cfg).unwrap();
+        stalls.push(t);
+    }
+    let g = until_held(&mut s, &cfg, 12);
+    let w = s.world.width();
+    let sells = |t: u32| stalls.iter().any(|&stall| stall + 1 == t + w);
+    let sellers = g.guests.iter().filter(|x| sells(x.tile)).count();
+    assert!(sellers >= 1);
+    assert!(
+        2 * sellers <= g.guests.len(),
+        "{sellers} of {}",
+        g.guests.len()
+    );
+}
+
 #[test]
 fn an_event_is_paid_for_starts_that_evening_and_everybody_comes() {
     let cfg = quiet();

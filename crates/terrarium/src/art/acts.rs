@@ -20,6 +20,8 @@ pub enum Act {
     Gather,
     Eat,
     Chat,
+    /// At a gathering, among friends.
+    Together,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,6 +103,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
         Action::Forage | Action::Fetch => Act::Gather,
         Action::Eat => Act::Eat,
         Action::Socialize => Act::Chat,
+        Action::Gather => Act::Together,
         Action::Sleep => Act::Sleep,
         Action::Idle | Action::Deliver | Action::Wander | Action::Explore => Act::Idle,
     }
@@ -173,6 +176,14 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
             if tt.rem_euclid(4.0) < 1.6 {
                 f.emote =
                     Some([Emote::Heart, Emote::Note, Emote::Dots][cycle.rem_euclid(3) as usize]);
+            }
+        }
+        Act::Together => {
+            f.pose.breath = breath;
+            let cycle = (tt / 6.0).floor() as i64 + i64::from(id);
+            if tt.rem_euclid(6.0) < 1.8 {
+                f.emote =
+                    Some([Emote::Heart, Emote::Note, Emote::Star][cycle.rem_euclid(3) as usize]);
             }
         }
         Act::Idle if child => f.lift = hop(tt * 0.83),

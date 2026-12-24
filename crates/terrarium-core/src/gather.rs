@@ -272,6 +272,10 @@ struct Ground<'a> {
 
 /// Offsets from a corner or a middle, in the order they are taken.
 type Seats = Vec<(i32, i32)>;
+/// Two corners of a stretch of ground, as offsets.
+type View = ((i32, i32), (i32, i32));
+/// What a tile something stands on is worth, in half tiles squared.
+const HIDDEN: u32 = 150;
 
 impl<'a> Ground<'a> {
     fn new(s: &'a SimState) -> Self {
@@ -318,12 +322,21 @@ impl<'a> Ground<'a> {
         out
     }
 
-    /// The corner nearest `near` where `size` tiles are open and `want` can
-    /// sit on `seats`, and those seats.
+    /// How many tiles of `view` around `from` something stands on.
+    fn taken(&self, from: u32, ((x0, y0), (x1, y1)): View) -> u32 {
+        let all = (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y)));
+        let open = |d| self.at(from, d).is_some_and(|t| self.open(t));
+        all.filter(|&d| !open(d)).count() as u32
+    }
+
+    /// The corner near `near` where `size` tiles are open and `want` can sit
+    /// on `seats`, and those seats. `view` is what should be open around it,
+    /// from one corner to the other: trees and houses there would hide it, so
+    /// each is worth a longer walk.
     fn spot(
         &self,
         near: u32,
-        size: (u32, u32),
+        (size, view): ((u32, u32), View),
         seats: &[(i32, i32)],
         want: usize,
         taken: &[u32],
@@ -335,7 +348,9 @@ impl<'a> Ground<'a> {
             for x in nx.saturating_sub(ROOM)..(nx + ROOM).min(w.saturating_sub(size.0) + 1) {
                 let middle = (2 * x + size.0 - 1, 2 * y + size.1 - 1);
                 let (dx, dy) = (middle.0.abs_diff(2 * nx), middle.1.abs_diff(2 * ny));
-                corners.push((dx * dx + dy * dy, self.world.idx(x, y) as u32));
+                let corner = self.world.idx(x, y) as u32;
+                let hidden = HIDDEN * self.taken(corner, view);
+                corners.push((dx * dx + dy * dy + hidden, corner));
             }
         }
         corners.sort_unstable();
@@ -440,10 +455,11 @@ impl Ground<'_> {
             return Some(Scene { tile, parts, seats });
         }
         let (mut parts, mut seats) = (Vec::new(), Vec::new());
+        let view = ((-1, -1), (4, 3));
         let mut near = helps.seat.unwrap_or(fire);
         let mut taken = self.flat(fire, &ring(1, 2), &[]);
         while seats.len() < n {
-            let Some((t, on)) = self.spot(near, (4, 2), &ON_BLANKET, 4, &taken) else {
+            let Some((t, on)) = self.spot(near, ((4, 2), view), &ON_BLANKET, 4, &taken) else {
                 break;
             };
             // And a tile of grass between it and the next.
@@ -479,9 +495,14 @@ impl Ground<'_> {
         Some(Scene { tile, parts, seats })
     }
 
-    /// Somebody behind each stall, and the others before them.
-    fn market(&self, stalls: &[u32]) -> Option<Scene> {
+    /// Somebody behind a stall for every three who come, and the others
+    /// before them.
+    fn market(&self, stalls: &[u32], n: usize) -> Option<Scene> {
         let front = |r: i32| vec![(1, r), (0, r), (2, r), (-1, r), (3, r)];
+        let sold = |t: &&u32| self.at(**t, (1, -1)).is_some_and(|b| self.open(b));
+        let open: Vec<u32> = stalls.iter().filter(sold).copied().collect();
+        let open = if open.is_empty() { stalls } else { &open };
+        let stalls = &open[..open.len().min((n / 3).max(1))];
         let mut seats = Vec::new();
         for row in [vec![(1, -1)], front(1), front(2)] {
             for &t in stalls {
@@ -502,7 +523,8 @@ impl Ground<'_> {
             let found = [9i32, 7, 5].into_iter().find_map(|wide| {
                 let on = table_seats(wide);
                 let want = left.min(on.len());
-                let at = self.spot(near, (wide as u32, 2), &on, want, &taken)?;
+                let view = ((-1, -2), (wide, 4));
+                let at = self.spot(near, ((wide as u32, 2), view), &on, want, &taken)?;
                 Some((wide, at))
             });
             let Some((wide, (t, on))) = found else { break };
@@ -520,8 +542,11 @@ impl Ground<'_> {
     fn puppet_show(&self, fire: u32, n: usize, fewest: usize) -> Option<Scene> {
         let taken = self.flat(fire, &ring(1, 1), &[]);
         let on = booth_seats();
+        // The rows of people, and what stands behind the last of them.
+        let view = ((-3, -1), (6, 5 + n as i32 / 5));
         let mut wants = [n, n * 3 / 4, fewest].into_iter();
-        let (tile, seats) = wants.find_map(|want| self.spot(fire, (4, 2), &on, want, &taken))?;
+        let (tile, seats) =
+            wants.find_map(|want| self.spot(fire, ((4, 2), view), &on, want, &taken))?;
         let parts = vec![Part { tile, wide: 4 }];
         Some(Scene { tile, parts, seats })
     }
@@ -566,7 +591,7 @@ impl SimState {
         let mut scene = match kind {
             Kind::Picnic => g.picnic(fire, n, helps),
             Kind::Campfire => g.campfire(fire),
-            Kind::Market => g.market(&helps.stalls),
+            Kind::Market => g.market(&helps.stalls, n),
             Kind::Feast => g.feast(fire, n),
             Kind::PuppetShow => g.puppet_show(fire, n, fewest),
             Kind::Fireworks => Some(Scene {
@@ -587,6 +612,14 @@ impl SimState {
         now <= into_day(cfg.gatherings.def(kind).starts.1)
     }
 
+    /// Where `kind` would be held with everybody there, and what would be set
+    /// out. None where there is no room for it.
+    pub fn planned(&self, kind: Kind, cfg: &SimConfig) -> Option<(u32, Vec<Part>)> {
+        let everybody = self.villagers.len();
+        let scene = self.scene(kind, everybody, &Helps::default(), cfg)?;
+        Some((scene.tile, scene.parts))
+    }
+
     /// Pay for `kind`: it is held this evening, or the next one there is time
     /// for. Takes nothing if refused.
     pub fn book(&mut self, kind: Kind, cfg: &SimConfig) -> Result<(), Refusal> {
@@ -602,9 +635,7 @@ impl SimState {
         if self.overseer.sprigs() < price {
             return Err(Refusal::NotEnoughSprigs);
         }
-        let everybody = self.villagers.len();
-        self.scene(kind, everybody, &Helps::default(), cfg)
-            .ok_or(Refusal::Crowded)?;
+        self.planned(kind, cfg).ok_or(Refusal::Crowded)?;
         self.overseer.spend(price);
         self.gather.booked = Some((kind, price));
         Ok(())

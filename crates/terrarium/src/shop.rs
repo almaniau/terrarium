@@ -831,13 +831,14 @@ impl Part for Shelf {
 
 /// The panel open at `tab`, and where it goes, for a picture of it.
 pub fn panel_picture(
-    tab: Tab,
+    (tab, page): (Tab, usize),
     mouse: Mouse,
     l: &Layout,
     all: (&SimState, &SimConfig),
 ) -> (Canvas, Frame) {
     let mut shop = Shop::default();
     shop.show(tab);
+    shop.page = page;
     let p = Panel::new(&shop, l, all.0, all.1);
     (Shelf::new(&p, &shop, all, mouse, false).paint(), p.f)
 }
@@ -1151,7 +1152,7 @@ mod tests {
     #[test]
     fn the_tabs_show_what_is_for_sale() {
         let (cfg, mut sim) = town();
-        assert_eq!(goods(Tab::Always, &sim, &cfg).len(), 11);
+        assert_eq!(goods(Tab::Always, &sim, &cfg).len(), 14);
         let today = goods(Tab::Today, &sim, &cfg);
         assert_eq!(today.len(), 4, "three specials and the season's");
         assert!(today.iter().all(|&i| sim.for_sale(i, &cfg)));

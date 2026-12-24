@@ -7,6 +7,7 @@ use terrarium_core::time::Season;
 
 use super::buildings::{BRASS, GLASS, GLINT, ROOF, STONE, WATER, WOOD, gable, line};
 use super::canvas::{Canvas, Rgb, hex, luma};
+use super::gather::{self, Wares};
 use super::kit::{self, O, Species, Stage, TILE};
 
 /// Everything that can be bought or built, in the shop's order.
@@ -43,6 +44,10 @@ pub enum Item {
     Pavilion,
     Windmill,
     ClockTower,
+    // Always for sale too, and later than the rest.
+    FruitStall,
+    FlowerStall,
+    CraftStall,
 }
 
 use Item::*;
@@ -72,6 +77,7 @@ pub const SPECIALS: [Item; 8] = [
 ];
 pub const SEASONAL: [Item; 4] = [BlossomTree, PaperLanterns, PumpkinStack, CandleArch];
 pub const PROJECTS: [Item; 4] = [Fountain, Pavilion, Windmill, ClockTower];
+pub const STALLS: [Item; 3] = [FruitStall, FlowerStall, CraftStall];
 
 /// Which sides carry on into the next tile.
 pub const N: u8 = 1;
@@ -148,7 +154,7 @@ impl Item {
     /// The picture of the catalog's thing number `id`.
     pub fn of(id: u16) -> Option<Item> {
         let shop = ALWAYS.iter().chain(&SPECIALS).chain(&SEASONAL);
-        let all = shop.chain(&PROJECTS);
+        let all = shop.chain(&PROJECTS).chain(&STALLS);
         all.copied().nth(usize::from(id.checked_sub(1)?))
     }
 
@@ -194,8 +200,13 @@ impl Item {
             Bench if turn % 2 == 1 => (1, 2),
             Bench | Swing | PaperLanterns | CandleArch => (2, 1),
             PicnicTable | Fountain | Pavilion | Windmill | ClockTower => (2, 2),
+            FruitStall | FlowerStall | CraftStall => (3, 1),
             _ => (1, 1),
         }
+    }
+
+    pub fn stall(self) -> bool {
+        STALLS.contains(&self)
     }
 
     pub fn project(self) -> bool {
@@ -1190,7 +1201,14 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
         Pavilion => pavilion(season),
         Windmill => windmill(season, Some(d.beat)),
         ClockTower => clock_tower(season, d.time),
+        FruitStall => stall(Wares::Fruit, season),
+        FlowerStall => stall(Wares::Flowers, season),
+        CraftStall => stall(Wares::Crafts, season),
     }
+}
+
+fn stall(w: Wares, season: Season) -> DecorArt {
+    finish(gather::stall(w), (25, 53), season)
 }
 
 /// Draw `item` around column `mid`, standing on row `base`: three joined
@@ -1238,6 +1256,13 @@ pub fn card(item: Item, season: Season) -> Canvas {
         c.draw(&a.canvas, 26 - a.foot.0, 2 - top);
         return c;
     }
+    if item.stall() {
+        // Taller than a card by a few rows of boards.
+        let a = bake(item, Dress::new(season)).canvas;
+        c.draw_region(&a, 0, 0, a.w, 43, 2, 1);
+        c.draw_region(&a, 0, 51, a.w, 3, 2, 44);
+        return c;
+    }
     // The candle arch needs a little more headroom than the rest.
     let base = match item {
         CandleArch => 46,
@@ -1257,10 +1282,10 @@ mod tests {
     fn all() -> impl Iterator<Item = super::Item> {
         ALWAYS
             .into_iter()
+            .chain(STALLS)
             .chain(SPECIALS)
             .chain(SEASONAL)
             .chain(PROJECTS)
-            .chain(STALLS)
     }
 
     fn pixels(c: &Canvas) -> Vec<(i32, i32)> {

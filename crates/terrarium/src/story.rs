@@ -5,6 +5,7 @@
 use terrarium_core::away::{Letter, LetterBody};
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
+use terrarium_core::gather::Kind;
 use terrarium_core::neighbors::RequestKind;
 use terrarium_core::overseer::{SOURCES, Source};
 use terrarium_core::people::Job;
@@ -41,6 +42,21 @@ pub fn event_text(e: &Event) -> String {
         Event::Sighted { name, side, .. } => {
             format!("{name} sighted new land to the {}", side.name())
         }
+        Event::Gathered { kind, guests } => {
+            let what = gathering_name(*kind).to_lowercase();
+            format!("{guests} villagers came to the {what}")
+        }
+    }
+}
+
+pub fn gathering_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Picnic => "Picnic",
+        Kind::Campfire => "Campfire",
+        Kind::Market => "Market day",
+        Kind::Feast => "Feast",
+        Kind::PuppetShow => "Puppet show",
+        Kind::Fireworks => "Fireworks",
     }
 }
 
@@ -986,7 +1002,6 @@ mod tests {
 
     #[test]
     fn the_chronicle_says_how_many_came_to_an_event() {
-        use terrarium_core::gather::Kind;
         let text = |kind, guests| event_text(&Event::Gathered { kind, guests });
         assert_eq!(text(Kind::Feast, 12), "12 villagers came to the feast");
         let show = text(Kind::PuppetShow, 9);

@@ -1,5 +1,8 @@
 //! Terrarium: window, main loop, frame pacing, autosave.
 
+// No console window beside the game. Tests keep theirs, to report in.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod art;
 mod bench;
 mod camera;
@@ -1660,6 +1663,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
 
 fn main() -> ExitCode {
     let started = Instant::now();
+    if std::env::args().len() > 1 {
+        platform::print_to_terminal();
+    }
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(msg) => {

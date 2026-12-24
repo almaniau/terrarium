@@ -80,6 +80,13 @@ pub fn detach_from_desktop() {
     windows::detach_from_desktop();
 }
 
+/// Print to the terminal this was started from, if it was: on Windows a
+/// program without a console of its own has to ask.
+pub fn print_to_terminal() {
+    #[cfg(windows)]
+    windows::print_to_terminal();
+}
+
 /// Restore and focus the game window.
 pub fn raise_window() {
     #[cfg(windows)]

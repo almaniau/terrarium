@@ -35,31 +35,34 @@ use crate::ui::{Layout, Mouse, Parts};
 
 const SEED: u64 = 11;
 /// Screen pixels an art pixel, and an interface pixel.
-const ZOOM: i32 = 4;
-const SCALE: i32 = 2;
+pub(super) const ZOOM: i32 = 4;
+pub(super) const SCALE: i32 = 2;
 const SHADOW: Rgb = hex(0x283e48);
 const WARM: Rgb = [255, 190, 100];
 
 /// Somebody in a scene: where their feet are, who, and how they stand.
 #[derive(Clone, Copy)]
-struct Folk {
-    at: (i32, i32),
-    who: (&'static str, u32),
-    view: View,
-    leg: usize,
-    seated: bool,
-    emote: Option<Emote>,
-    child: bool,
+pub(super) struct Folk {
+    pub at: (i32, i32),
+    pub who: (&'static str, u32),
+    pub view: View,
+    /// Seen from the side, facing left.
+    pub left: bool,
+    pub leg: usize,
+    pub seated: bool,
+    pub emote: Option<Emote>,
+    pub child: bool,
     /// What they carry home, and the tool in hand and which of its frames.
-    held: Option<Loot>,
-    tool: Option<(Prop, usize)>,
+    pub held: Option<Loot>,
+    pub tool: Option<(Prop, usize)>,
 }
 
-fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
+pub(super) fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
     Folk {
         at,
         who: (who, id),
         view: View::Front,
+        left: false,
         leg: 0,
         seated: false,
         emote: None,
@@ -70,17 +73,17 @@ fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
 }
 
 /// A piece of town: the ground, what stands on it, and who is about.
-struct Stage {
+pub(super) struct Stage {
     ground: Canvas,
     /// Depth, picture, and its top left.
-    things: Vec<(i32, Canvas, (i32, i32))>,
-    lights: Vec<(i32, i32, i32)>,
-    folk: Vec<Folk>,
+    pub things: Vec<(i32, Canvas, (i32, i32))>,
+    pub lights: Vec<(i32, i32, i32)>,
+    pub folk: Vec<Folk>,
     season: Season,
 }
 
 impl Stage {
-    fn new(rows: &[&str], season: Season) -> Stage {
+    pub fn new(rows: &[&str], season: Season) -> Stage {
         let flat = "0".repeat(rows[0].len());
         let levels = vec![flat.as_str(); rows.len()];
         let map = TileMap::parse(rows, &levels).expect("the maps below are checked by a test");
@@ -94,12 +97,12 @@ impl Stage {
     }
 
     /// Something flat on the ground, by its top left.
-    fn lay(&mut self, a: &Canvas, x: i32, y: i32) {
+    pub fn lay(&mut self, a: &Canvas, x: i32, y: i32) {
         self.ground.draw(a, x, y);
     }
 
     /// Something standing with its `foot` at (x, y).
-    fn stand(&mut self, a: Canvas, foot: (i32, i32), (x, y): (i32, i32)) {
+    pub fn stand(&mut self, a: Canvas, foot: (i32, i32), (x, y): (i32, i32)) {
         let half = (a.w / 2 - 2).min(26);
         self.ground.oval_a(x + 2, y - 2, half, 3, SHADOW, 0.22);
         self.things.push((y, a, (x - foot.0, y - foot.1)));
@@ -115,7 +118,7 @@ impl Stage {
     }
 
     /// A home as the game draws it.
-    fn dwelling(&mut self, h: Home, at: (i32, i32)) {
+    pub fn dwelling(&mut self, h: Home, at: (i32, i32)) {
         self.house(h, homes::look(h, self.season), at);
     }
 
@@ -157,7 +160,7 @@ impl Stage {
         self.stand(a.canvas, a.foot, at);
     }
 
-    fn render(mut self, light: Light) -> Canvas {
+    pub fn render(mut self, light: Light) -> Canvas {
         let mut c = self.ground.scaled(ZOOM);
         self.things.sort_by_key(|t| t.0);
         self.folk.sort_by_key(|f| f.at.1);
@@ -199,6 +202,13 @@ fn person(c: &mut Canvas, f: &Folk) {
         ..Pose::default()
     };
     look.draw(&mut v, 0, 0, pose);
+    if f.left {
+        let mut flipped = Canvas::new(v.w, v.h);
+        for x in 0..v.w {
+            flipped.draw_region(&v, x, 0, 1, v.h, v.w - 1 - x, 0);
+        }
+        v = flipped;
+    }
     let (x, y) = (f.at.0 * ZOOM, f.at.1 * ZOOM);
     c.oval_a(x, y, 24, 6, SHADOW, 0.3);
     let big = if f.child { ZOOM } else { ZOOM + 1 };
@@ -235,7 +245,14 @@ fn person(c: &mut Canvas, f: &Folk) {
 }
 
 /// Interface art over a scene, its top left at screen pixel (x, y).
-fn over(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, paint: impl FnOnce(&mut Canvas)) {
+pub(super) fn over(
+    c: &mut Canvas,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    paint: impl FnOnce(&mut Canvas),
+) {
     let mut p = Canvas::new(w, h);
     paint(&mut p);
     c.draw(&p.scaled(SCALE), x, y);
@@ -534,7 +551,7 @@ fn feast() -> Canvas {
     s.decor(Item::Lamp, 0, (252, 92));
     let flags = gather::bunting(132);
     s.things.push((62, flags, (102, 28)));
-    s.mid(gather::feast_table(), (162, 126));
+    s.mid(gather::feast_table(9), (162, 126));
     let who = ["cheery", "gentle", "sporty", "dreamy", "bookish", "gruff"];
     let feel = |i: usize| match i {
         1 => Some(Emote::Heart),
@@ -770,7 +787,7 @@ const PANELS: [(Play, &str); 8] = [
 const SHELF: i32 = 316;
 
 /// The town's sign and the round buttons.
-fn bars(c: &mut Canvas, k: &Skin) {
+pub(super) fn bars(c: &mut Canvas, k: &Skin) {
     ui::wood(c, 8, 8, 126, 44, k);
     ui::title(c, 18, 14, "Longstead", k.chalk);
     ui::icon(c, Icon::Sprig, 17, 34);
@@ -824,7 +841,7 @@ fn name(c: &mut Canvas, mid: i32, y: i32, s: &str, k: &Skin) {
 }
 
 /// The mouse, its tip at (x, y).
-fn mouse(c: &mut Canvas, x: i32, y: i32) {
+pub(super) fn mouse(c: &mut Canvas, x: i32, y: i32) {
     for (dy, half) in (0..11).zip([1, 2, 3, 4, 5, 6, 7, 8, 5, 3, 2]) {
         c.rect(x - 1, y - 1 + dy, half + 2, 2, O);
     }
@@ -1153,7 +1170,7 @@ fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &mut SimState, &SimCo
     over(&mut c, 0, 0, 640, 360, |u| {
         bars(u, &k);
         let all = if land {
-            vec![shop::panel_picture(Tab::Land, on, &l, (&sim, &cfg))]
+            vec![shop::panel_picture((Tab::Land, 0), on, &l, (&sim, &cfg))]
         } else {
             shelf::picture(&shelf, &l, (&sim, &cfg), on)
         };
@@ -1610,7 +1627,8 @@ fn pictures() -> Vec<(String, Canvas)> {
 pub fn shots(path: &Path) -> Result<(), String> {
     let stem = path.with_extension("");
     let stem = stem.to_str().ok_or("the path must be valid UTF-8")?;
-    for (name, c) in pictures() {
+    let held = super::gather_sample::all();
+    for (name, c) in held.into_iter().chain(pictures()) {
         preview::save_png(Path::new(&format!("{stem}-{name}.png")), &c)?;
     }
     Ok(())

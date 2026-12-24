@@ -14,6 +14,7 @@ pub mod critters;
 pub mod decor;
 pub mod decor_sample;
 pub mod gather;
+pub mod gather_sample;
 pub mod homes;
 pub mod kit;
 pub mod preview;

@@ -12,7 +12,7 @@ use macroquad::prelude::*;
 use terrarium_core::neighbors::REQUEST_KINDS;
 
 use crate::art::acts::{EMOTES, Emote, Frame, PROPS, Prop};
-use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, Variant, WIDTH};
+use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, LEG_ROWS, Variant, WIDTH};
 use crate::art::gather;
 use crate::art::props::{self, EMOTE_AT, Props};
 use crate::art::sheet::{Sheet, Slot};
@@ -301,7 +301,13 @@ impl Folk {
         };
         // Top-left of the whole sprite from the feet, after the hop and sway.
         let left = f.shift - WIDTH / 2;
-        let top = f.lift - HEIGHT;
+        // Sitting, they are on the ground and their legs are out of sight.
+        let down = if pose.seated { LEG_ROWS } else { 0 };
+        let top = f.lift - HEIGHT + down;
+        let lower = Slot {
+            h: lower.h - down,
+            ..lower
+        };
         let lying = if asleep {
             (-FRAC_PI_2, Some(feet))
         } else {

@@ -368,7 +368,8 @@ pub fn draw_shadow(p: &Piece, cam: &Camera, screen: Vec2) {
     let unit = cam.scale / t;
     let (wide, _) = p.item.size(p.turn);
     let c = cam.world_to_screen(p.foot, screen) + vec2(2.0, -3.0) * unit;
-    let half = (wide as f32 * 8.0 - 1.0).min(14.0) * unit;
+    let most = if p.item.stall() { 22.0 } else { 14.0 };
+    let half = (wide as f32 * 8.0 - 1.0).min(most) * unit;
     draw_ellipse(c.x, c.y, half, 3.0 * unit, 0.0, SHADOW);
 }
 

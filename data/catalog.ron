@@ -28,6 +28,10 @@
         (id: 9, key: "oak", name: "Oak", price: 30, size: (1, 1), turns: 1, sale: Always),
         (id: 10, key: "pine", name: "Pine", price: 30, size: (1, 1), turns: 1, sale: Always),
         (id: 11, key: "birch", name: "Birch", price: 30, size: (1, 1), turns: 1, sale: Always),
+        // Stalls: the town holds a market once it has one (gatherings.ron).
+        (id: 28, key: "fruit_stall", name: "Fruit stall", price: 200, size: (3, 1), turns: 1, sale: Always),
+        (id: 29, key: "flower_stall", name: "Flower stall", price: 200, size: (3, 1), turns: 1, sale: Always),
+        (id: 30, key: "craft_stall", name: "Craft stall", price: 200, size: (3, 1), turns: 1, sale: Always),
 
         (id: 12, key: "stepping_stones", name: "Stepping stones", price: 12, size: (1, 1), turns: 1, flat: true, sale: Special),
         (id: 13, key: "brick_path", name: "Brick path", price: 14, size: (1, 1), turns: 1, flat: true, sale: Special),

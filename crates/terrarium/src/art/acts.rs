@@ -20,6 +20,8 @@ pub enum Act {
     Gather,
     Eat,
     Chat,
+    /// At a gathering, among friends.
+    Together,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,6 +103,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
         Action::Forage | Action::Fetch => Act::Gather,
         Action::Eat => Act::Eat,
         Action::Socialize => Act::Chat,
+        Action::Gather => Act::Together,
         Action::Sleep => Act::Sleep,
         Action::Idle | Action::Deliver | Action::Wander | Action::Explore => Act::Idle,
     }
@@ -173,6 +176,14 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
             if tt.rem_euclid(4.0) < 1.6 {
                 f.emote =
                     Some([Emote::Heart, Emote::Note, Emote::Dots][cycle.rem_euclid(3) as usize]);
+            }
+        }
+        Act::Together => {
+            f.pose.breath = breath;
+            let cycle = (tt / 6.0).floor() as i64 + i64::from(id);
+            if tt.rem_euclid(6.0) < 1.8 {
+                f.emote =
+                    Some([Emote::Heart, Emote::Note, Emote::Star][cycle.rem_euclid(3) as usize]);
             }
         }
         Act::Idle if child => f.lift = hop(tt * 0.83),
@@ -255,6 +266,7 @@ mod tests {
         assert_eq!(act(Forage, true, false, false), Act::Gather);
         assert_eq!(act(Eat, true, false, false), Act::Eat);
         assert_eq!(act(Socialize, true, false, false), Act::Chat);
+        assert_eq!(act(Gather, true, false, false), Act::Together);
         assert_eq!(act(Chop, false, true, false), Act::Walk, "on the way");
         assert_eq!(
             act(Chop, false, false, false),
@@ -311,6 +323,17 @@ mod tests {
         }
         let play = run(Act::Idle, Personality::Bookish, Age::Child, 6.0);
         assert!(play.iter().any(|f| f.lift < 0), "children hop");
+    }
+
+    #[test]
+    fn those_at_a_gathering_are_glad_and_hold_nothing() {
+        let f = run(Act::Together, Personality::Gruff, Age::Adult, 24.0);
+        assert!(f.iter().all(|f| f.prop.is_none() && f.lift == 0));
+        for e in [Emote::Heart, Emote::Note, Emote::Star] {
+            assert!(f.iter().any(|f| f.emote == Some(e)), "{e:?}");
+        }
+        let quiet = f.iter().filter(|f| f.emote.is_none()).count();
+        assert!(quiet * 2 > f.len(), "now and then, not all the time");
     }
 
     #[test]

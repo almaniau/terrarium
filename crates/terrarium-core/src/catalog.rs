@@ -67,8 +67,8 @@ impl CatalogConfig {
             if t.key.trim().is_empty() || t.name.trim().is_empty() {
                 return Err(format!("thing {} needs a key and a name", t.id));
             }
-            if !(1..=2).contains(&t.size.0) || !(1..=2).contains(&t.size.1) {
-                return Err(format!("{name} must be 1 or 2 tiles wide and deep"));
+            if !(1..=3).contains(&t.size.0) || !(1..=2).contains(&t.size.1) {
+                return Err(format!("{name} must be 1 to 3 tiles wide and 1 or 2 deep"));
             }
             let before = &self.things[..i];
             if before.iter().any(|o| o.id == t.id || o.key == t.key) {
@@ -171,7 +171,7 @@ mod tests {
         let c = catalog();
         assert!(c.validate().is_ok());
         let of = |f: fn(&Sale) -> bool| c.things.iter().filter(|t| f(&t.sale)).count();
-        assert_eq!(of(|s| *s == Sale::Always), 11);
+        assert_eq!(of(|s| *s == Sale::Always), 14);
         assert_eq!(of(|s| *s == Sale::Special), 8);
         assert_eq!(of(|s| matches!(s, Sale::Season(_))), 4);
         assert_eq!(of(|s| *s == Sale::Project), 4);
@@ -202,7 +202,7 @@ mod tests {
             |c| c.things[0].price = 0,
             |c| c.things[0].turns = 0,
             |c| c.things[0].name = " ".into(),
-            |c| c.things[0].size = (3, 1),
+            |c| c.things[0].size = (4, 1),
             |c| c.things.retain(|t| t.sale != Sale::Always),
             |c| c.specials = 5,
             |c| c.most = 0,

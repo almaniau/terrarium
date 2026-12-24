@@ -217,6 +217,40 @@ towns with it and towns without it are simulated and compared:
 - Invite does what Send traveler did until S3 brings the postcards.
 - Gather is not on the shelf until S4, as it would do nothing.
 
+## S4 in detail (2026-12-23)
+
+- **State**, saved as one more block (save v17): the gathering now (kind,
+  place, end, who is asked, their spot, whether they came), the event paid for,
+  the last day each kind was held, and who is in good spirits until when.
+- **Free ones** start inside a window of the day, by a random stream of their
+  own: a picnic about noon on some days (not in winter, food in store), a
+  campfire at dusk on some days, a market every 7 days from the day after the
+  first stall stands. There is no weather, so a nice day is any but a winter one.
+- **Paid ones** start in the next evening window. Paid inside the window, they
+  start at once. Until they start, a second click gives the Sprigs back. Days
+  away do not use one up: it waits for the next evening somebody is there.
+- **Who comes**: a free one asks a host and those closest to them; a paid one
+  asks everybody. Whoever is hungry, worn out, or out exploring stays away.
+  Those asleep get up for a paid one if they are rested enough.
+- **What it does**: whoever came knows everybody else there better, and is in
+  good spirits for some days, which makes gathering and building quicker. A
+  feast fills everybody up without touching the store.
+- **Stall**: a new thing in the shop, 200. Fruit, flowers, and crafts are three
+  things, not three turns of one: a stall is 3 tiles wide, and a turn would
+  swap its sides.
+- Tables, blankets, and the booth are only there while it lasts, and block
+  nobody.
+
+## S4 as built
+
+- Events look for an open lawn: a tree or a house that would stand in front is
+  worth a longer walk. A stall opens for every three who come, so a market has
+  more buyers than sellers.
+- Pointing at an event on the shelf shows it in the town, faint, where it would
+  be. Once paid it says Tonight, or Tomorrow after its hour.
+- Good spirits make work take two thirds of the time (150%, not 125%: at 125% a
+  home went up only a minute sooner).
+
 ## Files to change
 
 | File | Steps |

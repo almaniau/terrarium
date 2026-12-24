@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::camp::{self, Building, Camp};
 use crate::config::{SimConfig, lookup_pct};
 use crate::finds::Finds;
+use crate::gather::{self, Gatherings, Kind};
 use crate::neighbors::{Neighbors, hearts};
 use crate::overseer::DayTally;
 use crate::path::{Pathfinder, beside, passable, step_cost};
@@ -38,6 +39,8 @@ pub enum Action {
     // Earning rework E1. Never scored: whoever would only wander does these.
     Fetch,
     Dig,
+    // Sprigs S4. Never scored: `gather` asks for company.
+    Gather,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -68,6 +71,7 @@ impl Action {
             Action::Explore => "Exploring",
             Action::Fetch => "Fetching",
             Action::Dig => "Digging",
+            Action::Gather => "With friends",
         }
     }
 
@@ -164,11 +168,18 @@ pub struct Ctx<'a> {
     /// The buildings the player chose, sorted.
     pub(crate) bought: &'a [u32],
     pub(crate) friends: &'a Neighbors,
+    pub(crate) gather: &'a mut Gatherings,
 }
 
 /// Utility at which an active task is interrupted by a better option.
 const SWITCH_MARGIN: u32 = 300;
 const EAT_TICKS: u32 = 10;
+/// How much being at a gathering is worth: only something pressing calls
+/// anybody away from one that was paid for.
+const AMONG_FRIENDS: u32 = 400;
+const PAID_FOR: u32 = 900;
+/// What a slow tick at a feast fills up.
+const FEAST_FOOD: u32 = 4_000;
 const SOCIAL_RADIUS: u32 = 24;
 const WANDER_RADIUS: u32 = 8;
 /// Wandering keeps within this many tiles of camp (Chebyshev).
@@ -373,7 +384,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             420 + homeless_bonus
         }
         Action::Wander => 40,
-        Action::Explore | Action::Fetch | Action::Dig => return None,
+        Action::Explore | Action::Fetch | Action::Dig | Action::Gather => return None,
     };
     if base == 0 {
         return None;
@@ -384,9 +395,31 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
 
 // ---------------------------------------------------------------- decisions
 
+/// Go to the gathering `v` is asked to, unless something keeps them.
+fn join(v: &mut Villager, ctx: &mut Ctx) -> bool {
+    let Some(g) = ctx.gather.now() else {
+        return false;
+    };
+    let d = ctx.cfg.gatherings.def(g.kind);
+    let Some(spot) = g.guest(v.id).map(|x| x.tile) else {
+        return false;
+    };
+    if !gather::may_come(v, d) || v.failed_targets.contains(&spot) {
+        return false;
+    }
+    let score = if d.price > 0 { PAID_FOR } else { AMONG_FRIENDS };
+    end_task(v, ctx.claims);
+    begin(v, Action::Gather, score, Some(spot));
+    request_path(v, spot, Leg::Target, ctx);
+    true
+}
+
 /// Re-plan: start the best action if idle, or switch if something is much
 /// better than the current task.
 pub fn decide(v: &mut Villager, ctx: &mut Ctx) {
+    if join(v, ctx) {
+        return;
+    }
     let mut options: [(u32, Action); ACTIONS.len()] = [(0, Action::Idle); ACTIONS.len()];
     let mut n = 0;
     for &a in &ACTIONS {
@@ -558,7 +591,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
     match a {
-        Action::Idle | Action::Explore | Action::Fetch | Action::Dig => false,
+        Action::Idle | Action::Explore | Action::Fetch | Action::Dig | Action::Gather => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -808,11 +841,19 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
         }
         Action::Forage | Action::Chop | Action::Quarry => {
             v.task.stage = Stage::Work;
-            v.task.timer = vc.work_ticks_per_unit;
+            v.task.timer = unit_ticks(v, ctx);
         }
         Action::Fetch | Action::Dig => {
             v.task.stage = Stage::Work;
-            v.task.timer = dig_ticks(v.task.action, vc.work_ticks_per_unit);
+            v.task.timer = dig_ticks(v.task.action, unit_ticks(v, ctx));
+        }
+        Action::Gather => {
+            v.task.stage = Stage::Work;
+            ctx.gather.arrived(v.id);
+            let picnic = ctx.gather.now().is_some_and(|g| g.kind == Kind::Picnic);
+            if picnic && ctx.camp.take(Good::Food, 1) {
+                eat_one(v, ctx);
+            }
         }
         Action::Sleep => {
             v.sleeping = true;
@@ -912,7 +953,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                     end_task(v, ctx.claims);
                 }
             } else {
-                v.task.timer = vc.work_ticks_per_unit;
+                v.task.timer = unit_ticks(v, ctx);
             }
         }
         Action::Fetch | Action::Dig => {
@@ -933,7 +974,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                     let store = drop_point(v.tile, ctx);
                     request_path(v, store, Leg::Camp, ctx);
                 }
-                Some(false) => v.task.timer = vc.work_ticks_per_unit,
+                Some(false) => v.task.timer = unit_ticks(v, ctx),
                 // It moved, or it was gone with the day.
                 None => end_task(v, ctx.claims),
             }
@@ -973,25 +1014,51 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                 None => end_task(v, ctx.claims),
             }
         }
+        Action::Gather => match ctx.gather.now().map(|g| g.kind) {
+            Some(k) if gather::fit(v, k) => {
+                add_need(v, NeedKind::Social, vc.chat_restore);
+                if k == Kind::Feast {
+                    add_need(v, NeedKind::Food, FEAST_FOOD);
+                }
+            }
+            _ => end_task(v, ctx.claims),
+        },
         Action::Explore => {}
         Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
 }
 
+/// How fast `v` works, in percent: good spirits make them quicker.
+fn work_pct(v: &Villager, ctx: &Ctx) -> u32 {
+    if ctx.gather.cheerful(v.id, ctx.tick) {
+        ctx.cfg.gatherings.work_pct
+    } else {
+        100
+    }
+}
+
+/// Slow ticks to gather one thing.
+fn unit_ticks(v: &Villager, ctx: &Ctx) -> u32 {
+    let ticks = ctx.cfg.villagers.work_ticks_per_unit;
+    (ticks * 100 / work_pct(v, ctx)).max(1)
+}
+
 /// What `v` gets done on building `site` this slow tick: good friends of the
-/// player are quicker at what they asked for.
+/// player are quicker at what they asked for, and so is anybody in good
+/// spirits.
 fn build_work(v: &Villager, site: u32, ctx: &Ctx) -> u32 {
     let (cfg, p) = (ctx.cfg, &ctx.cfg.people);
     let work = cfg.villagers.build_work_per_tick;
     let points = ctx.friends.friendship(v.id).points;
     let quick =
         ctx.bought.binary_search(&site).is_ok() && hearts(points, &cfg.neighbors) >= p.quick_hearts;
-    if !quick {
+    let pct = work_pct(v, ctx) * if quick { p.quick_pct } else { 100 } / 100;
+    if pct == 100 {
         return work;
     }
     // Whole numbers, spread evenly over the slow ticks.
     let n = ctx.tick / u64::from(cfg.time.pace.max(1));
-    let by = |n: u64| n * u64::from(work * p.quick_pct) / 100;
+    let by = |n: u64| n * u64::from(work * pct) / 100;
     (by(n + 1) - by(n)) as u32
 }
 

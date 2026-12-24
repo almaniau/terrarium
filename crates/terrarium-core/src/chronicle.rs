@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use crate::camp::BuildingKind;
+use crate::gather::Kind;
 use crate::neighbors::RequestKind;
 use crate::regions::Side;
 use crate::settlement::Tier;
@@ -101,6 +102,12 @@ pub enum Event {
         id: u32,
         name: String,
         side: Side,
+    },
+    // Sprigs S4. Appended so v16 chronicles still decode.
+    /// Everybody was at something the player paid for.
+    Gathered {
+        kind: Kind,
+        guests: u32,
     },
 }
 

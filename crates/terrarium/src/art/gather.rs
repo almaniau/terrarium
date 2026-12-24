@@ -297,9 +297,44 @@ const CANDLES: [&str; 11] = [
     "...ooooo...",
 ];
 
+/// What stands on a feast table of 3, 5, 7, or 9 tiles, and where.
+fn dishes(tiles: u8) -> &'static [(&'static [&'static str], i32)] {
+    match tiles {
+        ..5 => &[(&CANDLES, 5), (&ROAST, 19), (&JUG, 38)],
+        5..7 => &[
+            (&LOAF, 5),
+            (&JUG, 20),
+            (&ROAST, 32),
+            (&CANDLES, 51),
+            (&PIE, 66),
+        ],
+        7..9 => &[
+            (&LOAF, 5),
+            (&JUG, 19),
+            (&FRUIT, 29),
+            (&CANDLES, 41),
+            (&ROAST, 53),
+            (&CANDLES, 72),
+            (&PIE, 85),
+            (&JUG, 102),
+        ],
+        9.. => &[
+            (&LOAF, 5),
+            (&JUG, 20),
+            (&FRUIT, 32),
+            (&CANDLES, 48),
+            (&ROAST, 64),
+            (&CANDLES, 86),
+            (&PIE, 103),
+            (&JUG, 121),
+            (&LOAF, 131),
+        ],
+    }
+}
+
 /// A long table laid for the whole town. People sit behind it and before it.
-pub fn feast_table() -> Canvas {
-    let mut c = Canvas::new(148, 38);
+pub fn feast_table(tiles: u8) -> Canvas {
+    let mut c = Canvas::new(i32::from(tiles) * TILE + 4, 38);
     let (top, deep, w) = (10, 15, c.w);
     for x in [6, w - 10] {
         c.rect(x, 26, 4, 11, WOOD[1]);
@@ -324,20 +359,9 @@ pub fn feast_table() -> Canvas {
         }
     }
     let feet = top + 13;
-    let all: [(&[&str], i32); 8] = [
-        (&LOAF, 5),
-        (&JUG, 20),
-        (&FRUIT, 32),
-        (&CANDLES, 48),
-        (&ROAST, 64),
-        (&CANDLES, 86),
-        (&PIE, 103),
-        (&JUG, 121),
-    ];
-    for (rows, x) in all {
+    for &(rows, x) in dishes(tiles) {
         grid(&mut c, x, feet - rows.len() as i32, rows, dish);
     }
-    grid(&mut c, 131, feet - 7, &LOAF, dish);
     c
 }
 
@@ -371,6 +395,58 @@ const DRAGON: [&str; 13] = [
     "..ooYYogggo..",
     "...oYYogggo..",
 ];
+
+fn doll(ch: char) -> Option<Rgb> {
+    match ch {
+        's' => Some(hex(0xf2c49a)),
+        'S' => Some(hex(0xd99a70)),
+        'e' => Some(O),
+        _ => dish(ch),
+    }
+}
+
+/// The king and the dragon by themselves.
+pub fn puppets() -> Canvas {
+    let mut c = Canvas::new(23, 13);
+    grid(&mut c, 0, 0, &KING, doll);
+    grid(&mut c, 10, 0, &DRAGON, doll);
+    c
+}
+
+/// Rockets in a crate, ready for the evening.
+pub fn rockets() -> Canvas {
+    let mut c = Canvas::new(38, 42);
+    for (x, y, [lit, dark]) in [(3, 9, TEAL), (24, 7, GOLD), (13, 3, RED)] {
+        // The nose, the paper with its bands, and the stick below.
+        for k in 0..5 {
+            c.rect(
+                x + 4 - k,
+                y + k,
+                2 + 2 * k,
+                1,
+                if k < 2 { CREAM } else { lit },
+            );
+        }
+        c.rect(x + 1, y + 5, 8, 17, CREAM);
+        c.rect(x + 7, y + 5, 2, 17, CREAM_SHADE);
+        for band in [6, 12, 18] {
+            c.rect(x + 1, y + band, 8, 3, lit);
+            c.rect(x + 7, y + band, 2, 3, dark);
+        }
+        c.rect(x + 4, y + 22, 2, 14, WOOD[1]);
+    }
+    outline(&mut c);
+    c.rect(1, 28, 36, 14, O);
+    c.rect(2, 29, 34, 12, WOOD[1]);
+    for y in [29, 35] {
+        c.rect(2, y, 34, 2, WOOD[0]);
+        c.rect(2, y + 5, 34, 1, WOOD[2]);
+    }
+    for x in [5, 31] {
+        c.rect(x, 29, 2, 12, WOOD[2]);
+    }
+    c
+}
 
 /// The puppet troupe's stage: a striped booth with the show in its window.
 pub fn puppet_booth() -> Canvas {
@@ -417,12 +493,6 @@ pub fn puppet_booth() -> Canvas {
         let h = hill.round() as i32;
         c.rect(x, 50 - h, 1, h, hex(0x4f8a5a));
     }
-    let doll = |ch: char| match ch {
-        's' => Some(hex(0xf2c49a)),
-        'S' => Some(hex(0xd99a70)),
-        'e' => Some(O),
-        _ => dish(ch),
-    };
     grid(&mut c, 18, 35, &KING, doll);
     grid(&mut c, 30, 35, &DRAGON, doll);
     // The ledge they stand behind, and curtains drawn aside.
@@ -613,8 +683,10 @@ mod tests {
             stall(Wares::Flowers),
             stall(Wares::Crafts),
             bunting(80),
-            feast_table(),
+            feast_table(9),
             puppet_booth(),
+            puppets(),
+            rockets(),
         ] {
             assert!(painted(&c) * 8 > (c.w * c.h) as usize, "{} x {}", c.w, c.h);
         }
@@ -651,6 +723,17 @@ mod tests {
             assert!(light(&at(0.9)) < light(&at(0.4)), "{b:?} fades");
             assert_eq!(light(&at(1.0)), 0, "{b:?} is gone");
         }
+    }
+
+    #[test]
+    fn a_table_is_as_long_as_its_tiles_and_laid_from_end_to_end() {
+        for tiles in [3, 5, 7, 9] {
+            let c = feast_table(tiles);
+            assert_eq!(c.w, i32::from(tiles) * TILE + 4);
+            let cloth = |x: i32| c.rgb(x, 18);
+            assert_ne!(cloth(c.w / 2), cloth(3), "something stands on it");
+        }
+        assert_ne!(feast_table(5).rgba(), feast_table(7).rgba());
     }
 
     #[test]

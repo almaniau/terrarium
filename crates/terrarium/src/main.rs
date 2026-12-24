@@ -53,6 +53,7 @@ use render::decor::{self, DecorSprites, Piece};
 use render::entities::{self, Selection};
 use render::finds;
 use render::fog::FogView;
+use render::gather::{self, GatherSprites};
 use render::paint::{icon_rgba, sea};
 use render::{ChunkCache, MapView};
 use settings::Settings;
@@ -150,8 +151,9 @@ shop:     pick a thing, then click where it goes (drag for paths, fences,
           away; click a placed thing to move it or take it away. Town
           projects take a free site: pay towards them as you like
 shelf:    4 build: take a building and click where it goes, or click one of
-          the town's to pick it up; 5 invite somebody; right-click or Esc
-          puts things back
+          the town's to pick it up; 5 invite somebody; 6 an event for the
+          whole town, and a second click calls it off; right-click or
+          Esc puts things back
 land:     the shop's Land tab raises and lowers land and plants trees; Ctrl+Z
           undoes that and everything above";
 
@@ -652,6 +654,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut tree_sprites = render::trees::TreeSprites::new();
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
     let mut find_sprites = finds::FindSprites::default();
+    let mut gathering = GatherSprites::default();
     let mut critters = render::critters::Critters::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
@@ -1053,6 +1056,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 for (key, spot) in [
                     (KeyCode::Key4, shelf::Spot::Build),
                     (KeyCode::Key5, shelf::Spot::Invite),
+                    (KeyCode::Key6, shelf::Spot::Gather),
                 ] {
                     if buying && playing && is_key_pressed(key) {
                         targeting.cancel();
@@ -1418,6 +1422,19 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     }
                 }
             }
+            // What an event would look like, with the mouse on it.
+            let mut spots = 0..layout.shelf.map_or(0, |_| shelf.spots().len());
+            let on = |i: &usize| layout.slot(*i).is_some_and(|r| r.contains(mouse_now));
+            let on = spots.find(on).filter(|_| playing);
+            let planned = shelf.planned(on, &sim, &cfg);
+            gathering.prepare(&sim, planned.as_ref());
+            gathering.settle(&sim, get_frame_time());
+            let laid = gather::laid(&sim);
+            if render::lod::map_alpha(view.scale) < 1.0 {
+                for l in laid.iter().filter(|l| l.bit.flat()) {
+                    gathering.draw(l, t, WHITE, &view, screen);
+                }
+            }
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);
             find_sprites.draw(&marks_found, sim.world.width(), &view, screen);
@@ -1446,6 +1463,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 cal.season,
                 (&marks_found, &find_sprites),
                 (&decor_sprites, &placed),
+                (&laid, &gathering),
                 &critters,
             );
             critters.draw_air(&view, screen);
@@ -1468,7 +1486,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 entities::draw_home_light(&sim, selection, all, darkness, &view, screen);
                 critters.draw_lights(&view, screen, t);
             }
+            gathering.draw_sky(&sim, t, &view, screen);
             entities::draw_mailbox(&sim, &view, screen, t);
+            if let Some(p) = &planned {
+                gathering.draw_plan(p, &sim, t, &view, screen);
+            }
 
             if let (Some(p), Some(a)) = (&ghost, aim) {
                 decor_sprites.draw_ghost(p, a.can.is_ok(), &view, screen);

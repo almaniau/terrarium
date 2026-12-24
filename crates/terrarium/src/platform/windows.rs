@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
@@ -317,6 +318,13 @@ pub fn on_battery() -> bool {
         let mut s: SYSTEM_POWER_STATUS = std::mem::zeroed();
         GetSystemPowerStatus(&mut s) != 0 && s.ACLineStatus == 0
     }
+}
+
+/// Without a parent that has a console, as when the game is double-clicked,
+/// this does nothing. Output that goes to a file or a program stays there.
+pub fn print_to_terminal() {
+    // SAFETY: no pointers; it fails with an error code, which is fine here.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
 /// Make the per-user Run entry match `enabled`: present with `command`, or

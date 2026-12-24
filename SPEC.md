@@ -34,8 +34,8 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 
 1. World is procedurally generated from a seed: terrain (water, sand, grass, forest, hills, mountains), rivers, resource deposits.
 2. A small band of villagers spawns. They run on their own needs-based AI.
-3. The world lives on the desktop. A slow camera drifts between the camp, buildings, and villagers. Signs in the world say when something is waiting: a mailbox flag for unread letters, a twinkle for the daily gift.
-4. When the player wants to, a hotkey brings the world forward. They read letters, claim the gift, inspect villagers, and shape the town with Sprigs, which the village earns by living. Esc sends it back to the desktop.
+3. The world lives on the desktop. A slow camera drifts between the camp, buildings, and villagers. Signs in the world say when something is waiting: a mailbox flag for unread letters.
+4. When the player wants to, a hotkey brings the world forward. They read letters, inspect villagers, and shape the town with Sprigs, which the village earns by living. Esc sends it back to the desktop.
 5. The world keeps evolving in real time. Glancing at the desktop shows small changes; coming back after a break shows visible ones.
 
 ## 5. Systems
@@ -46,7 +46,6 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Pace: the sim ticks 10 times a second so villagers walk at normal speed, but needs, work, and the land advance every 7.2 seconds, so a real day holds the same amount of living at any tick rate. Life (aging, partnering, births) runs hourly: a life year is 28 hours, so a child grows up in about 19 days.
 - Offline progression (M5b, decided): when the world is more than a minute behind the clock (on launch or after a sleep), it catches up oldest time first. Anything older than 30 days plus the lived window simply rests. Then up to 30 quiet days pass: daily life only (meals from a food ledger, crops, aging, partnering, births, deaths, and visits), with no walking. Then the most recent hours are lived in full: up to 12, capped at 20 million villager-ticks so big towns live fewer hours and catching up stays under about 20 seconds. A progress screen shows meanwhile, with Skip to let the rest pass quietly.
 - "While you were away" letter (M5b): after an absence of an hour or more, a letter tells how long you were gone, population and food before and after, a tier rise, counts of births, deaths, departures, arrivals, couples, buildings, and milestone birthdays, how the time was spent, and up to 8 dated highlights. A mailbox (M, or the Mail button with an unread count) keeps the latest 30 letters.
-- Daily card (M5b): on the first visit of each game day (the day turns at 05:00) a card greets the player with the date, season, a villager to drop by and see, and a gift of 40 Sprigs to claim once per game day. "Later" puts it off until tomorrow.
 - Milestone birthdays (M5b): a life year is 28 hours, so birthdays cannot follow the real calendar. Instead the chronicle and the letter mark coming of age (16) and becoming an elder (60).
 - Speed controls are for developers only (`--dev`): the world keeps the player's time.
 
@@ -68,12 +67,14 @@ Alternatives the planner may propose if it has a strong reason: Godot 4 (GDScrip
 - Charm (track O, was M9): levels 1 to 5 from decorations, variety, and happiness, shown as blooms on the town sign (not stars); it draws move-ins, and unhappy neighbors may move out with a letter. See `.claude/plans/overseer.plan.md`.
 
 ### 5.5 The overseer and Sprigs (no avatar)
-Sprigs are the town's one currency (O1, `data/economy.ron`; before save v11 it was influence, which turned into Sprigs one for one). The village earns them by living: 20 a day and 4 for each villager, 1 for every 4 food from the fields, 25 for a finished building, 5 for every 10 wood or stone brought to the store, and 15 for a traveler who stays. The day is paid when it turns at 05:00, on days away too; a world that rested past the turn is paid once. The morning gift of 40 is paid when claimed. The wallet (first in the top bar) holds at most 99,999, and a click or L opens the ledger: today's page beside the last payday's. An untouched village of 10 or 11 earned 113 and 118 a day over 60 days in two worlds, gifts included.
+Sprigs are the town's one currency (O1, `data/economy.ron`; before save v11 it was influence, which turned into Sprigs one for one). The village earns them by living: 60 a day and 4 for each villager, 1 for every 4 food from the fields, 25 for a finished building, 5 for every 10 wood or stone brought to the store, and 15 for a traveler who stays. The day is paid when it turns at 05:00, on days away too; a world that rested past the turn is paid once. (Before save v16, 40 of that was a morning gift, claimed on a daily card.) The wallet (first in the top bar) holds at most 99,999, and a click or L opens the ledger: today's page beside the last payday's. An untouched village of 11 earned 153 and 150 a day over 60 days in two worlds, finds included.
 
-The player earns by hand too (save v12, `data/finds.ron`), paid at once:
-- Daily finds: 8 small things turn up when the day turns, 5 within 32 tiles of the camp, 1 on the nearest shore within 64, and 2 anywhere on known land. Shells, sea glass, buttons, clovers, pinecones, feathers, pebbles, and the like pay 5, 12, or 40. A click picks one up. Each day's 8 replace the last.
-- Today's favorite: one common inland kind pays double, and at least 2 of the 8 are that kind. The daily card names it.
-- The day's treasure: one mound within 48 tiles; five digs pay 2, 3, 5, 8, and 12. In the hole it leaves, 20 Sprigs can be planted; 3 days later they give back 40, and wait as long as it takes. An empty hole closes when the day turns.
+Villagers find things (save v16, `data/finds.ron`; before that the player clicked them). The player only watches:
+
+- Daily finds: 4 small things turn up through the day, 3 within 32 tiles of the camp and 1 on the nearest shore within 64. Shells, sea glass, buttons, clovers, pinecones, feathers, pebbles, and the like pay 5, 12, or 40.
+- Somebody who would only wander goes for one they notice, carries it home in their hands, and it pays when they get there. Children notice from twice as far. Looking for things comes after every need and all work, never at night.
+- On 1 day in 5 there is a treasure: a mound within 48 tiles. A grown-up digs it up in five digs and carries the chest home for 30.
+- On days away nobody walks: 80 in 100 of what turns up is found and paid. Sprigs planted in an older save were paid out in full when it was loaded.
 - Favors: answering a request pays back what it cost, and 20 more for each villager it answers.
 
 Doing everything but favors earned 235 and 244 a day over 60 days in two worlds, the village included. Things lie in plain sight on known land, never two on a tile, and move if they get covered. On the desktop they show without their glint and cannot be clicked. Spend Sprigs on:

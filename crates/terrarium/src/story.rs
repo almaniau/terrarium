@@ -6,9 +6,8 @@ use terrarium_core::away::{Letter, LetterBody};
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::neighbors::RequestKind;
-use terrarium_core::overseer::SOURCES;
+use terrarium_core::overseer::{SOURCES, Source};
 use terrarium_core::people::Job;
-use terrarium_core::settlement::Settlement;
 use terrarium_core::terrain::Terrain;
 use terrarium_core::time::{self, Calendar, Date, TimeConfig, WorldClock};
 use terrarium_core::villager::Villager;
@@ -82,11 +81,6 @@ pub fn day_text(c: &Calendar) -> String {
 /// A dated chronicle line.
 pub fn chronicle_line(e: &Entry, clock: &WorldClock, t: &TimeConfig) -> String {
     format!("{}: {}", date_label(e.tick, clock, t), event_text(&e.event))
-}
-
-/// "Fernley (Hamlet)", for the day's card.
-pub fn settlement_text(s: &Settlement) -> String {
-    format!("{} ({})", s.name, s.tier.name())
 }
 
 /// "1 hour", "3 hours": a count with its noun, plural when not one.
@@ -257,80 +251,6 @@ pub fn letter_lines(letter: &Letter, clock: &WorldClock, cfg: &SimConfig) -> Vec
     lines
 }
 
-/// "Good morning" from 05:00, "Good afternoon" from noon, "Good evening"
-/// from 17:00 through the night.
-pub fn greeting(minute_of_day: u32) -> &'static str {
-    match minute_of_day / 60 {
-        5..=11 => "Good morning",
-        12..=16 => "Good afternoon",
-        _ => "Good evening",
-    }
-}
-
-/// The card that greets the player each game day: the date, the season, a
-/// villager to look in on (the same one all day), and the gift.
-pub fn daily_card_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
-    let cal = sim.calendar(cfg);
-    let mut lines = vec![
-        format!(
-            "{}! It is {}, {}",
-            greeting(cal.minute_of_day),
-            weekday(&cal.date),
-            date_text(&cal.date)
-        ),
-        format!(
-            "{} in {}",
-            cal.season.name(),
-            settlement_text(&sim.settlement)
-        ),
-    ];
-    let n = sim.villagers.len() as i64;
-    let wish = sim
-        .neighbors
-        .requests()
-        .iter()
-        .find_map(|r| sim.villager(r.villager).map(|v| (v, r.kind)));
-    lines.push(if let Some((v, kind)) = wish {
-        format!("{} wishes for {}", v.name, request_text(kind))
-    } else if n == 0 {
-        "Nobody lives here yet".into()
-    } else {
-        let v = &sim.villagers[cal.day.rem_euclid(n) as usize];
-        format!(
-            "Drop by and see {}, age {}",
-            v.name,
-            v.age_years(sim.tick, &cfg.time)
-        )
-    });
-    let left = sim.finds.items().len();
-    if left > 0 {
-        let things = if left == 1 { "thing" } else { "things" };
-        lines.push(format!("{left} {things} to find today"));
-        if let Some(best) = sim.finds.favorite() {
-            let times = match cfg.finds.favorite_pays {
-                2 => "double".into(),
-                n => format!("{n} times as much"),
-            };
-            lines.push(format!("{} pay {times}", cfg.finds.def(best).plural));
-        }
-    }
-    let things = sim.specials(cfg);
-    let names = things.iter().filter_map(|&id| cfg.catalog.thing(id));
-    let names: Vec<&str> = names.map(|t| t.name.as_str()).collect();
-    if let [first @ .., last] = &names[..] {
-        lines.push(if first.is_empty() {
-            format!("Shop: {last}")
-        } else {
-            format!("Shop: {}, and {last}", first.join(", "))
-        });
-    }
-    lines.push(format!(
-        "A gift of {} {} is waiting",
-        cfg.economy.gift, cfg.economy.name
-    ));
-    lines
-}
-
 /// The ledger: what is in the wallet, what each part of village life has
 /// earned today, and what it earned on the last day that was paid. Tabs part
 /// the columns.
@@ -351,9 +271,11 @@ pub fn ledger_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         format!("{} {name}", sim.overseer.sprigs()),
         row("", "Today", "Last payday"),
     ];
+    let shown = |s: &&Source| !s.retired() || today.amount(**s) + last.amount(**s) > 0;
     lines.extend(
         SOURCES
             .iter()
+            .filter(shown)
             .map(|&s| amounts(s.name(), today.amount(s), last.amount(s))),
     );
     lines.push(amounts("Total", today.total(), last.total()));
@@ -362,7 +284,6 @@ pub fn ledger_lines(sim: &SimState, cfg: &SimConfig) -> Vec<String> {
         "Paid when the day turns at {}.",
         time_label(cfg.time.rollover_hour * 60)
     ));
-    lines.push("The gift and what you do by hand pay at once.".into());
     lines
 }
 
@@ -507,7 +428,7 @@ mod tests {
     use terrarium_core::away::{AwayReport, Letter, LetterBody};
     use terrarium_core::camp::{Building, BuildingKind};
     use terrarium_core::chronicle::{Entry, Event};
-    use terrarium_core::settlement::{Settlement, Tier};
+    use terrarium_core::settlement::Tier;
     use terrarium_core::time::{Hemisphere, WorldClock};
     use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
     use terrarium_core::{SimConfig, SimState};
@@ -629,15 +550,6 @@ mod tests {
         let cfg = SimConfig::embedded().unwrap();
         let cal = december_clock().calendar(0, &cfg.time);
         assert_eq!(day_text(&cal), "Thu, Dec 10, 2026, Winter");
-    }
-
-    #[test]
-    fn the_settlement_label_names_its_tier() {
-        let st = Settlement {
-            name: s("Fernley"),
-            tier: Tier::Hamlet,
-        };
-        assert_eq!(settlement_text(&st), "Fernley (Hamlet)");
     }
 
     fn family() -> (SimConfig, SimState, [u32; 3]) {
@@ -866,105 +778,29 @@ mod tests {
     }
 
     #[test]
-    fn the_daily_card_greets_and_points_to_a_villager() {
-        let cfg = SimConfig::embedded().unwrap();
-        let sim = SimState::new(42, &cfg).unwrap();
-        let lines = daily_card_lines(&sim, &cfg);
-        // The default world starts at 08:00 on Mar 21, 2026.
-        assert_eq!(lines[0], "Good morning! It is Sat, Mar 21, 2026");
-        assert_eq!(
-            lines[1],
-            format!("Spring in {}", settlement_text(&sim.settlement))
-        );
-        assert!(
-            sim.villagers.iter().any(|v| lines[2].contains(&v.name)),
-            "a villager to visit: {}",
-            lines[2]
-        );
-        assert_eq!(lines.last().unwrap(), "A gift of 40 Sprigs is waiting");
-        assert_eq!(daily_card_lines(&sim, &cfg), lines, "the same all day");
-    }
-
-    #[test]
-    fn the_daily_card_names_todays_specials() {
-        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-        let mut sim = SimState::new(42, &cfg).unwrap();
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..8 {
-            let lines = daily_card_lines(&sim, &cfg);
-            let line = lines.iter().find(|l| l.starts_with("Shop: "));
-            let line = line.unwrap_or_else(|| panic!("{lines:?}"));
-            for id in sim.specials(&cfg) {
-                assert!(line.contains(&cfg.catalog.thing(id).unwrap().name));
-            }
-            assert!(line.chars().count() <= 51, "{line}");
-            seen.insert(line.clone());
-            for _ in 0..cfg.time.ticks_per_day {
-                sim.step(&cfg);
-            }
-        }
-        assert!(seen.len() >= 8, "they change every day");
-    }
-
-    #[test]
-    fn the_daily_card_tells_what_there_is_to_find() {
-        let cfg = SimConfig::embedded().unwrap();
-        let mut sim = SimState::new(42, &cfg).unwrap();
-        sim.step(&cfg);
-        let best = cfg.finds.def(sim.finds.favorite().unwrap());
-        let lines = daily_card_lines(&sim, &cfg);
-        let i = lines.iter().position(|l| l == "8 things to find today");
-        let i = i.unwrap_or_else(|| panic!("what there is to find: {lines:?}"));
-        assert_eq!(lines[i + 1], format!("{} pay double", best.plural));
-        assert_eq!(lines.last().unwrap(), "A gift of 40 Sprigs is waiting");
-        assert!(lines.iter().all(|l| l.chars().count() <= 51));
-        // It counts what is left.
-        let items = sim.finds.items().to_vec();
-        for f in &items[1..] {
-            sim.pick_find(f.tile, &cfg);
-        }
-        let lines = daily_card_lines(&sim, &cfg);
-        assert!(lines.iter().any(|l| l == "1 thing to find today"));
-        sim.pick_find(items[0].tile, &cfg);
-        let lines = daily_card_lines(&sim, &cfg);
-        assert!(
-            !lines
-                .iter()
-                .any(|l| l.contains("to find") || l.contains("double"))
-        );
-    }
-
-    #[test]
     fn the_ledger_shows_where_todays_sprigs_came_from() {
         let cfg = SimConfig::embedded().unwrap();
         let mut sim = SimState::new(42, &cfg).unwrap();
         let people = sim.villagers.len() as u32;
-        let village = 20 + 4 * people;
+        let village = 60 + 4 * people;
         let row = |lines: &[String], name: &str| -> Vec<String> {
             let l = lines.iter().find(|l| l.starts_with(name));
             let l = l.unwrap_or_else(|| panic!("no {name} row in {lines:?}"));
             l[name.len()..].split_whitespace().map(Into::into).collect()
         };
-        sim.claim_gift(&cfg);
         let lines = ledger_lines(&sim, &cfg);
-        assert_eq!(lines[0], "90 Sprigs");
+        assert_eq!(lines[0], "50 Sprigs");
         assert_eq!(
             row(&lines, "The village"),
             [village.to_string(), "-".into()]
         );
         assert_eq!(row(&lines, "Harvests"), ["0", "-"]);
-        assert_eq!(row(&lines, "Morning gift"), ["40", "-"]);
-        for earned_by_hand in ["Finds and treasure", "Plantings", "Favors"] {
-            assert_eq!(row(&lines, earned_by_hand), ["0", "-"]);
+        for by_the_way in ["Finds and treasure", "Favors"] {
+            assert_eq!(row(&lines, by_the_way), ["0", "-"]);
         }
-        assert!(
-            lines.last().unwrap().contains("at once"),
-            "what is not paid at the day's turn: {lines:?}"
-        );
-        assert_eq!(
-            row(&lines, "Total"),
-            [(village + 40).to_string(), "-".into()]
-        );
+        let listed = |name: &str| lines.iter().any(|l| l.starts_with(name));
+        assert!(!listed("Morning gift") && !listed("Plantings"), "no more");
+        assert_eq!(row(&lines, "Total"), [village.to_string(), "-".into()]);
         assert!(
             lines.iter().any(|l| l.contains("5:00 AM")),
             "when the day is paid: {lines:?}"
@@ -975,22 +811,12 @@ mod tests {
         sim.quiet_day(&cfg);
         let lines = ledger_lines(&sim, &cfg);
         assert_eq!(lines[0], format!("{} Sprigs", sim.overseer.sprigs()));
-        assert_eq!(row(&lines, "Morning gift"), ["0", "40"]);
         let both = row(&lines, "Total");
         assert_eq!(both[1], sim.overseer.last_payday().total().to_string());
         assert!(both[0].parse::<u32>().unwrap() > 0);
         for l in &lines {
             assert!(l.chars().count() <= 51, "fits a small window: {l}");
         }
-    }
-
-    #[test]
-    fn greetings_follow_the_hour() {
-        assert_eq!(greeting(5 * 60), "Good morning");
-        assert_eq!(greeting(11 * 60 + 59), "Good morning");
-        assert_eq!(greeting(12 * 60), "Good afternoon");
-        assert_eq!(greeting(17 * 60), "Good evening");
-        assert_eq!(greeting(2 * 60), "Good evening");
     }
 
     #[test]
@@ -1167,18 +993,6 @@ mod tests {
         assert!(
             lines.iter().any(|l| l.contains("1 said goodbye")),
             "{lines:?}"
-        );
-    }
-
-    #[test]
-    fn the_daily_card_points_to_a_neighbor_with_a_wish() {
-        let (cfg, sim) = wishing(RequestKind::Trees);
-        let r = &sim.neighbors.requests()[0];
-        let name = &sim.villager(r.villager).unwrap().name;
-        let lines = daily_card_lines(&sim, &cfg);
-        assert_eq!(
-            lines[2],
-            format!("{name} wishes for {}", request_text(RequestKind::Trees))
         );
     }
 }

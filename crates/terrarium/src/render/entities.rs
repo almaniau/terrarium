@@ -11,12 +11,11 @@ use crate::art::acts::{self, Age};
 use crate::art::book::{HEIGHT, WIDTH};
 use crate::art::homes;
 use crate::camera::Camera;
-use crate::diorama::NewsMark;
 use crate::friend::wish_icon;
 use crate::render::critters::Critters;
 use crate::render::decor::{self, DecorSprites, Piece};
 use crate::render::facing;
-use crate::render::finds::{self, Mark};
+use crate::render::finds::{self, FindSprites, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::paint::{self, Stand, TILE_PX};
@@ -274,7 +273,7 @@ pub fn draw(
     trees: &mut TreeSprites,
     structures: &mut StructureSprites,
     season: terrarium_core::time::Season,
-    found: &[Mark],
+    (found, find_sprites): (&[Mark], &FindSprites),
     things: (&DecorSprites, &[Piece]),
     critters: &Critters,
 ) {
@@ -501,13 +500,26 @@ pub fn draw(
                         let sprite =
                             Sprite::scaled(feet + vec2(0.0, 0.5 - FEET) * cam.scale, k, cam);
                         let behind = facing.view() == crate::art::book::View::Back;
+                        let held = sim.finds.held_by(v.id).filter(|_| !v.sleeping);
+                        let held = held.filter(|_| tier != Tier::Middle);
+                        let hands = finds::held_at(facing.view(), facing.mirrored());
+                        let draw_held = || {
+                            if let Some(what) = held {
+                                let up = (HEIGHT - frame.lift.abs()) as f32;
+                                let out = hands.0 as f32 - WIDTH as f32 * 0.5;
+                                let mid = vec2(out, hands.1 as f32 - up) * unit;
+                                find_sprites.draw_held(what, feet + mid, unit);
+                            }
+                        };
                         if behind {
                             // Seen from behind, the load is hidden by the body.
                             draw_carried(v, &sprite, facing.mirrored());
+                            draw_held();
                         }
                         folk.draw(var, frame, facing, feet, (unit, cam.dpi), v.sleeping);
                         if !behind {
                             draw_carried(v, &sprite, facing.mirrored());
+                            draw_held();
                         }
                         if let Some(i) = wish {
                             let up = (t * 0.7 + f64::from(v.id) * 0.61).rem_euclid(2.0) as i32;
@@ -733,11 +745,10 @@ pub fn draw_lights(
     }
 }
 
-/// Signs at the camp that something is waiting: a mailbox with its flag up
-/// for unread letters, a twinkle for the daily gift. Drawn after the night
-/// tint so they stay readable from across the desktop.
-pub fn draw_news(sim: &SimState, marks: &[NewsMark], cam: &Camera, screen: Vec2, t: f64) {
-    if marks.is_empty() {
+/// The sign at the camp that a letter waits: a mailbox with its flag up.
+/// Drawn after the night tint so it stays readable from across the desktop.
+pub fn draw_mailbox(sim: &SimState, cam: &Camera, screen: Vec2, t: f64) {
+    if sim.mailbox.unread() == 0 {
         return;
     }
     let camp = tile_center(sim.camp.tile, sim.world.width());
@@ -745,31 +756,13 @@ pub fn draw_news(sim: &SimState, marks: &[NewsMark], cam: &Camera, screen: Vec2,
     if !visible(camp, min, max) {
         return;
     }
-    for mark in marks {
-        match mark {
-            NewsMark::Mail => {
-                let s = Sprite::at(camp + vec2(-1.6, -1.2), cam, screen);
-                s.rect(3.5, 3.0, 1.0, 5.0, WOOD);
-                s.rect(2.0, 2.0, 4.0, 2.5, MAILBOX);
-                // The flag lifts and dips a little, like it is waving.
-                let lift = (t * 3.0).sin() as f32 * 0.4;
-                s.rect(5.5, -0.5 + lift, 0.6, 3.0, WOOD);
-                s.rect(6.1, -0.5 + lift, 2.0, 1.4, FLAG);
-            }
-            NewsMark::Gift => {
-                let p = cam.world_to_screen(camp + vec2(1.3, -1.3), screen);
-                let pulse = 0.65 + 0.35 * (t * 2.5).sin() as f32;
-                let r = cam.scale * 0.4 * (0.8 + 0.2 * pulse);
-                let c = Color::new(1.0, 0.88, 0.40, pulse);
-                let thick = (cam.scale * 0.08).max(1.0);
-                draw_line(p.x - r, p.y, p.x + r, p.y, thick, c);
-                draw_line(p.x, p.y - r, p.x, p.y + r, thick, c);
-                let d = r * 0.45;
-                draw_line(p.x - d, p.y - d, p.x + d, p.y + d, thick * 0.6, c);
-                draw_line(p.x - d, p.y + d, p.x + d, p.y - d, thick * 0.6, c);
-            }
-        }
-    }
+    let s = Sprite::at(camp + vec2(-1.6, -1.2), cam, screen);
+    s.rect(3.5, 3.0, 1.0, 5.0, WOOD);
+    s.rect(2.0, 2.0, 4.0, 2.5, MAILBOX);
+    // The flag lifts and dips a little, like it is waving.
+    let lift = (t * 3.0).sin() as f32 * 0.4;
+    s.rect(5.5, -0.5 + lift, 0.6, 3.0, WOOD);
+    s.rect(6.1, -0.5 + lift, 2.0, 1.4, FLAG);
 }
 
 #[cfg(test)]

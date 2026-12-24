@@ -4,7 +4,7 @@
 system for sprigs. it doesnt feel good to just collect things for springs
 because im not an actual player character".
 **Complexity**: Large (3 steps, each its own PR and yes).
-**Status**: waiting for approval.
+**Status**: approved 2026-12-23. E1 built on branch `villagers-find`.
 **Replaces**: the clicking in `daily-finds.plan.md` (F1 to F3).
 
 ## Summary

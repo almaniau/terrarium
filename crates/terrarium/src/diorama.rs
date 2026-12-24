@@ -106,26 +106,6 @@ impl Diorama {
     }
 }
 
-/// Something waiting for the player, shown in the world at the camp.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NewsMark {
-    /// Unread letters: a flag on the mailbox.
-    Mail,
-    /// The daily gift is ready: a sparkle.
-    Gift,
-}
-
-pub fn news_marks(unread: usize, gift_ready: bool) -> Vec<NewsMark> {
-    let mut marks = Vec::new();
-    if unread > 0 {
-        marks.push(NewsMark::Mail);
-    }
-    if gift_ready {
-        marks.push(NewsMark::Gift);
-    }
-    marks
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,13 +233,5 @@ mod tests {
         d.target(DWELL_S, &s);
         let few = &s[..1];
         assert_eq!(d.target(2.0 * DWELL_S, few), Some(s[0]));
-    }
-
-    #[test]
-    fn news_marks_show_what_is_waiting() {
-        assert!(news_marks(0, false).is_empty());
-        assert_eq!(news_marks(2, false), vec![NewsMark::Mail]);
-        assert_eq!(news_marks(0, true), vec![NewsMark::Gift]);
-        assert_eq!(news_marks(1, true), vec![NewsMark::Mail, NewsMark::Gift]);
     }
 }

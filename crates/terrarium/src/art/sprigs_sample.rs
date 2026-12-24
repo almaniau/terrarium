@@ -6,12 +6,13 @@ use std::path::Path;
 
 use macroquad::prelude::{Rect, Vec2, vec2};
 use terrarium_core::camp::BuildingKind;
+use terrarium_core::finds::{FindKind, Loot};
 use terrarium_core::homes::Upgrade;
 use terrarium_core::people::{Gift, Job};
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
-use super::acts::Emote;
+use super::acts::{Emote, Prop};
 use super::book::{self, Pose, View, WIDTH};
 use super::buildings;
 use super::canvas::{Canvas, Rgb, hex};
@@ -25,6 +26,7 @@ use super::ui_kit::{self as ui, Icon, Press, Skin};
 use crate::cards::{self, Card, Cards, On};
 use crate::friend::{self, Friend, sized};
 use crate::hud::AT;
+use crate::render::finds::{self, Look};
 use crate::render::structures::FENCE;
 use crate::shelf::{self, Shelf, Spot};
 use crate::shop::{self, Tab};
@@ -47,6 +49,10 @@ struct Folk {
     leg: usize,
     seated: bool,
     emote: Option<Emote>,
+    child: bool,
+    /// What they carry home, and the tool in hand and which of its frames.
+    held: Option<Loot>,
+    tool: Option<(Prop, usize)>,
 }
 
 fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
@@ -57,6 +63,9 @@ fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
         leg: 0,
         seated: false,
         emote: None,
+        child: false,
+        held: None,
+        tool: None,
     }
 }
 
@@ -192,7 +201,8 @@ fn person(c: &mut Canvas, f: &Folk) {
     look.draw(&mut v, 0, 0, pose);
     let (x, y) = (f.at.0 * ZOOM, f.at.1 * ZOOM);
     c.oval_a(x, y, 24, 6, SHADOW, 0.3);
-    let v = v.scaled(ZOOM + 1);
+    let big = if f.child { ZOOM } else { ZOOM + 1 };
+    let v = v.scaled(big);
     // Somebody sitting is on the ground, not on their feet.
     let down = if f.seated {
         book::LEG_ROWS * (ZOOM + 1)
@@ -201,6 +211,19 @@ fn person(c: &mut Canvas, f: &Folk) {
     };
     let (left, top) = (x - v.w / 2, y - v.h + down);
     c.draw(&v, left, top);
+    if let Some((tool, i)) = f.tool {
+        let art = props::embedded();
+        let p = &art.frames(tool)[i];
+        let mut b = Canvas::new(p.grid.w(), p.grid.h());
+        p.grid.draw(&mut b, 0, 0, &|ch| art.color(ch));
+        c.draw(&b.scaled(big), left + p.at.0 * big, top + p.at.1 * big);
+    }
+    if let Some(what) = f.held {
+        let a = finds::art(what.into());
+        let (x, y) = finds::held_at(f.view, false);
+        let (x, y) = (x - a.w / 2, y - a.h / 2);
+        c.draw(&a.scaled(big), left + x * big, top + y * big);
+    }
     if let Some(e) = f.emote {
         let art = props::embedded();
         let mut b = Canvas::new(16, 16);
@@ -292,6 +315,93 @@ fn picnic() -> Canvas {
         folk((60, 116), "gentle", 9),
     ];
     s.render(Light::Day)
+}
+
+/// A summer's day: three on their way home with what they found, and what
+/// nobody has found yet.
+fn finding() -> Canvas {
+    let mut s = Stage::new(&LAWN, Season::Summer);
+    s.decor(Item::Oak, 0, (40, 62));
+    s.decor(Item::Birch, 0, (96, 48));
+    s.decor(Item::FlowerBed, 0, (206, 60));
+    s.dwelling(
+        Home {
+            roof: 1,
+            ..Home::default()
+        },
+        (268, 66),
+    );
+    s.stand(buildings::bake_campfire(1), (8, 14), (262, 116));
+    for (kind, at) in [
+        (FindKind::Clover, (70, 154)),
+        (FindKind::Pinecone, (28, 84)),
+        (FindKind::Button, (150, 72)),
+    ] {
+        s.lay(&finds::art(Look::Find(kind)), at.0, at.1);
+    }
+    let home = |at, who, id, what| Folk {
+        view: View::Side,
+        leg: 1,
+        held: Some(Loot::Find(what)),
+        ..folk(at, who, id)
+    };
+    s.folk = vec![
+        home((112, 108), "cheery", 1, FindKind::Shell),
+        Folk {
+            child: true,
+            ..home((172, 130), "sporty", 6, FindKind::Feather)
+        },
+        Folk {
+            view: View::Front,
+            leg: 0,
+            ..home((226, 120), "gentle", 3, FindKind::Geode)
+        },
+        folk((292, 122), "bookish", 5),
+    ];
+    s.render(Light::Day)
+}
+
+/// An autumn day at the edge of the woods: one digs, a child looks on, and
+/// one is on the way home with the chest from somewhere else.
+fn treasure() -> Canvas {
+    let mut s = Stage::new(&LAWN, Season::Autumn);
+    for (item, at) in [
+        (Item::Pine, (30, 58)),
+        (Item::Oak, (70, 74)),
+        (Item::Pine, (112, 50)),
+        (Item::Birch, (150, 62)),
+        (Item::Pine, (24, 128)),
+    ] {
+        s.decor(item, 0, at);
+    }
+    s.dwelling(
+        Home {
+            roof: 4,
+            door: 3,
+            ..Home::default()
+        },
+        (270, 70),
+    );
+    s.lay(&finds::art(Look::Mound(3)), 94, 112);
+    s.folk = vec![
+        Folk {
+            view: View::Side,
+            tool: Some((Prop::Pick, 1)),
+            ..folk((84, 118), "gruff", 2)
+        },
+        Folk {
+            child: true,
+            emote: Some(Emote::Heart),
+            ..folk((128, 126), "cheery", 9)
+        },
+        Folk {
+            view: View::Side,
+            leg: 1,
+            held: Some(Loot::Treasure),
+            ..folk((206, 124), "gentle", 4)
+        },
+    ];
+    s.render(Light::Gold)
 }
 
 fn campfire() -> Canvas {
@@ -1479,6 +1589,8 @@ fn pictures() -> Vec<(String, Canvas)> {
     let mut all = vec![
         ("homes".to_string(), home_sheet(Season::Summer)),
         ("homes-winter".to_string(), home_sheet(Season::Winter)),
+        ("finding".to_string(), finding()),
+        ("treasure".to_string(), treasure()),
         ("picnic".to_string(), picnic()),
         ("campfire".to_string(), campfire()),
         ("market".to_string(), market()),
@@ -1511,7 +1623,7 @@ mod tests {
     #[test]
     fn every_picture_draws() {
         let all = pictures();
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 42);
         for (name, c) in all {
             assert!(c.w >= 1280 && c.h >= 720, "{name}: {} x {}", c.w, c.h);
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

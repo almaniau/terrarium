@@ -60,7 +60,7 @@ use shelf::{Rack, Shelf};
 use shop::{Bubble, Counter, Panel, Shop};
 use targeting::Targeting;
 use tend::{Tend, Tokens, Yard};
-use ui::{Modal, Mouse, SPEEDS, Side, UiAction, browse, card_due};
+use ui::{Modal, Mouse, SPEEDS, Side, UiAction, browse};
 
 #[global_allocator]
 static GLOBAL: debug::CountingAlloc = debug::CountingAlloc;
@@ -133,7 +133,6 @@ usage: terrarium [--seed N] [--new] [--southern] [--save PATH] [--dev]
   --open NAME     start with the villager, building, chronicle, or mail panel
                   open; may be given more than once
   --shop          start with the shop open
-  --card          show the day's card in a --shot picture too
   --atlas PATH    write every sprite on one labeled sheet to a PNG and exit;
                   --scale K sets image pixels per art pixel (1 to 16; default 4)
   --export-bakes DIR FAMILY...
@@ -185,8 +184,6 @@ struct Args {
     open: Vec<StartOpen>,
     /// `--shop`: start with the shop open.
     shop: bool,
-    /// `--card`: a review frame shows the day's card too.
-    card: bool,
     /// `--at SECONDS`: the moment of the style sample to capture.
     art_at: Option<f32>,
     /// `--scene cottage|world`: which style sample.
@@ -287,7 +284,6 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                     .push(panel.ok_or(format!("there is no {name} panel to open"))?);
             }
             "--shop" => a.shop = true,
-            "--card" => a.card = true,
             "--look" => {
                 let v = it.next().ok_or("--look needs X,Y in tiles from the camp")?;
                 let at = v
@@ -456,7 +452,6 @@ fn window_conf() -> Conf {
 enum Clicked {
     /// Where to use the aimed power.
     Power,
-    Find(finds::Target),
     /// Where to put the thing in hand.
     Put,
     /// Something placed.
@@ -467,8 +462,8 @@ enum Clicked {
 }
 
 /// What a click at `at` (in tiles) is for: an aimed power first, then the
-/// thing in hand, something to find, a villager, something placed, and a
-/// building. On the desktop nothing is.
+/// thing in hand, a villager, something placed, and a building. On the
+/// desktop nothing is.
 #[allow(clippy::too_many_arguments)]
 fn clicked_on(
     sim: &SimState,
@@ -488,9 +483,6 @@ fn clicked_on(
     }
     if holding {
         return Clicked::Put;
-    }
-    if let Some(t) = finds::pick(sim, cfg, at, finds::reach(scale)) {
-        return Clicked::Find(t);
     }
     let radius = (8.0 / scale).max(0.8);
     entities::pick_villager(sim, at, alpha, radius)
@@ -527,20 +519,15 @@ struct Panels {
     /// The open letter (index into the mailbox, oldest first).
     letter: Option<usize>,
     ledger: bool,
-    /// The question over the open hole.
-    hole: bool,
 }
 
 /// What the centered panel shows, its lines, and the catch-up progress.
-/// Catching up comes first, then an open letter or the ledger, then the daily
-/// card.
+/// Catching up comes first, then an open letter or the ledger.
 fn modal_view(
     sim: &SimState,
     cfg: &SimConfig,
     catch_up: Option<&CatchUp>,
     open: Panels,
-    card_put_off: Option<i64>,
-    naming: bool,
 ) -> (Option<Modal>, Vec<String>, Option<f32>) {
     if let Some(c) = catch_up {
         let p = c.progress();
@@ -561,12 +548,6 @@ fn modal_view(
     }
     if open.ledger {
         return (Some(Modal::Ledger), story::ledger_lines(sim, cfg), None);
-    }
-    if open.hole && sim.hole_open(cfg) {
-        return (Some(Modal::Hole), finds::hole_lines(cfg), None);
-    }
-    if !naming && card_due(sim.gift_ready(cfg), sim.calendar(cfg).day, card_put_off) {
-        return (Some(Modal::Card), story::daily_card_lines(sim, cfg), None);
     }
     (None, Vec::new(), None)
 }
@@ -715,16 +696,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     shop.open = args.shop;
     let mut decor_sprites = DecorSprites::default();
     let mut placed: Vec<Piece> = Vec::new();
-    // The panel over the open hole.
-    let mut hole_asking = false;
-    // The game day the player put the daily card off.
-    // A review frame shows the world: the day's card counts as put off.
-    let mut card_put_off: Option<i64> = args
-        .shot
-        .as_ref()
-        .filter(|_| !args.card)
-        .map(|_| sim.calendar(&cfg).day);
-
     prevent_quit();
     loop {
         if let Some(e) = pending.take() {
@@ -866,10 +837,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 Panels {
                     letter,
                     ledger: ledger_open,
-                    hole: hole_asking,
                 },
-                card_put_off,
-                naming.is_some(),
             );
             // The panel moves out of the way of who it is about.
             let w = sim.world.width();
@@ -1034,7 +1002,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 if is_key_pressed(KeyCode::L) {
                     ui_action = Some(UiAction::Wallet);
                 }
-                if is_key_pressed(KeyCode::B) && modal != Some(Modal::Card) {
+                if is_key_pressed(KeyCode::B) {
                     ui_action = Some(UiAction::Shop);
                 }
                 if buying && is_key_pressed(KeyCode::R) {
@@ -1045,10 +1013,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     say = shop.undo(&mut sim, &cfg);
                 }
                 if is_key_pressed(KeyCode::Escape) {
-                    if matches!(
-                        modal,
-                        Some(Modal::Letter | Modal::Ledger | Modal::Hole | Modal::Card)
-                    ) {
+                    if matches!(modal, Some(Modal::Letter | Modal::Ledger)) {
                         ui_action = Some(UiAction::CloseModal);
                     } else if buying && shop.back() {
                         // Put away, or closed.
@@ -1226,12 +1191,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         c.skip(&mut sim);
                     }
                 }
-                Some(UiAction::ClaimGift) => {
-                    if let Some(points) = sim.claim_gift(&cfg) {
-                        let text = format!("A gift: {points} {}", cfg.economy.name);
-                        notice = Some((text, get_time() + OUTCOME_SECONDS));
-                    }
-                }
                 Some(a @ (UiAction::OlderLetter | UiAction::NewerLetter)) => {
                     if let Some(i) = letter {
                         let older = a == UiAction::OlderLetter;
@@ -1243,31 +1202,22 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 Some(UiAction::CloseModal) => match modal {
                     Some(Modal::Letter) => letter = None,
                     Some(Modal::Ledger) => ledger_open = false,
-                    Some(Modal::Hole) => hole_asking = false,
-                    _ => card_put_off = Some(sim.calendar(&cfg).day),
+                    _ => {}
                 },
-                Some(UiAction::Plant) => {
-                    let text = finds::plant(&mut sim, &cfg);
-                    notice = Some((text, get_time() + OUTCOME_SECONDS));
-                    hole_asking = false;
-                }
                 Some(UiAction::Shop) => {
                     if catch_up.is_none() {
                         shop.toggle();
                         targeting.cancel();
                         shelf.put_away();
-                        (letter, ledger_open, hole_asking) = (None, false, false);
+                        (letter, ledger_open) = (None, false);
                         (selected, selected_building, following) = (None, None, false);
                     }
                 }
                 Some(UiAction::Nothing) | None => {}
             }
 
-            // Digging takes several quick clicks: none of them is a jump.
-            let under = camera.screen_to_world(mouse_now, screen);
-            let on_find = finds::pick(&sim, &cfg, under, finds::reach(camera.scale)).is_some();
             controller.no_double_click =
-                targeting.armed().is_some() || shop.hand().is_some() || shelf.building() || on_find;
+                targeting.armed().is_some() || shop.hand().is_some() || shelf.building();
             controller.drawing = shop.drawing();
             controller.typing = naming.is_some();
             let clicked =
@@ -1321,12 +1271,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     Clicked::Placed(id) => {
                         shop.pick(id);
                         (selected, selected_building) = (None, None);
-                    }
-                    Clicked::Find(target) => {
-                        hole_asking = target == finds::Target::Hole;
-                        if let Some(text) = finds::act(&mut sim, &cfg, target) {
-                            notice = Some((text, get_time() + OUTCOME_SECONDS));
-                        }
                     }
                     Clicked::Villager(_) | Clicked::Building(_) | Clicked::Ground => {
                         selected = match on {
@@ -1424,7 +1368,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             let t = get_time();
-            let marks_found = finds::marks(&sim, &cfg);
+            let marks_found = finds::marks(&sim);
             if render::critters::presence(view.scale) > 0.0 {
                 let d = cal.date;
                 let scene = render::critters::Scene {
@@ -1500,7 +1444,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &mut tree_sprites,
                 &mut structure_sprites,
                 cal.season,
-                &marks_found,
+                (&marks_found, &find_sprites),
                 (&decor_sprites, &placed),
                 &critters,
             );
@@ -1524,13 +1468,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 entities::draw_home_light(&sim, selection, all, darkness, &view, screen);
                 critters.draw_lights(&view, screen, t);
             }
-            let marks = diorama::news_marks(sim.mailbox.unread(), sim.gift_ready(&cfg));
-            entities::draw_news(&sim, &marks, &view, screen, t);
-            // The desktop stays calm: the things are there, without a glint.
-            if playing {
-                let w = sim.world.width();
-                finds::draw_glints(&marks_found, w, &view, screen, t, s * 0.5);
-            }
+            entities::draw_mailbox(&sim, &view, screen, t);
 
             if let (Some(p), Some(a)) = (&ghost, aim) {
                 decor_sprites.draw_ghost(p, a.can.is_ok(), &view, screen);
@@ -1574,10 +1512,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 Panels {
                     letter,
                     ledger: ledger_open,
-                    hole: hole_asking,
                 },
-                card_put_off,
-                naming.is_some(),
             );
             let st = view!(modal, modal_lines, progress);
             let plan = Plan::new(screen, s, side, (&sim, &cfg), &st, t);
@@ -1773,39 +1708,26 @@ mod tests {
     }
 
     #[test]
-    fn a_click_goes_to_the_power_then_finds_then_villagers() {
+    fn a_click_goes_to_the_power_then_villagers_and_never_to_finds() {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();
         let mut sim = SimState::new(42, &cfg).unwrap();
         sim.step(&cfg);
         let tile = sim.finds.items()[0].tile;
         let w = sim.world.width();
         let at = vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
+        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, true, aiming, false, at, 24.0, 1.0);
+        assert_eq!(on(&sim, true), Clicked::Power);
+        assert_eq!(on(&sim, false), Clicked::Ground, "it is not yours to take");
         // A villager stands right on it.
         let v = &mut sim.villagers[0];
         (v.tile, v.next, v.progress) = (tile, None, 0);
         v.prev_fp = v.fp(w);
         let id = v.id;
-        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, true, aiming, false, at, 24.0, 1.0);
-        assert_eq!(on(&sim, true), Clicked::Power);
-        let find = finds::Target::Find(tile);
-        assert_eq!(on(&sim, false), Clicked::Find(find));
+        assert_eq!(on(&sim, false), Clicked::Villager(id));
         for aiming in [false, true] {
             let on = clicked_on(&sim, &cfg, false, aiming, false, at, 24.0, 1.0);
             assert_eq!(on, Clicked::Ground, "nothing to click on the desktop");
         }
-        sim.pick_find(tile, &cfg);
-        assert_eq!(on(&sim, false), Clicked::Villager(id), "the second click");
-        let none = clicked_on(
-            &sim,
-            &cfg,
-            true,
-            false,
-            false,
-            vec2(-20.0, -20.0),
-            24.0,
-            1.0,
-        );
-        assert_eq!(none, Clicked::Ground);
     }
 
     #[test]
@@ -1928,7 +1850,6 @@ mod tests {
         assert_eq!(a.open, [StartOpen::Villager, StartOpen::Chronicle]);
         assert!(parse("--open").is_err() && parse("--open sesame").is_err());
         assert!(parse("--shop").unwrap().shop && !parse("--dev").unwrap().shop);
-        assert!(parse("--card").unwrap().card && !parse("--dev").unwrap().card);
         assert!(parse("--look 4").is_err());
         assert!(parse("--look a,b").is_err());
     }

@@ -138,7 +138,8 @@ pub struct Letter {
     pub body: LetterBody,
 }
 
-/// Letters, oldest first, and the game day of the last gift claimed.
+/// Letters, oldest first. `last_gift_day` was the game day of the last morning
+/// gift claimed; nothing reads it since v16, and it stays for the save format.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mailbox {
     letters: VecDeque<Letter>,

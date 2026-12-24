@@ -1,11 +1,12 @@
-//! What the player earns by hand, on screen: the day's finds, its treasure,
-//! and what is planted. How each looks, the white glint on whatever is ready
-//! to take, and what a click does.
+//! What villagers find, on screen: the small things that lie about, the
+//! buried treasure, and what somebody is carrying home. All of it is only to
+//! look at.
 
 use macroquad::prelude::*;
-use terrarium_core::finds::{FindKind, KINDS};
-use terrarium_core::{SimConfig, SimState};
+use terrarium_core::SimState;
+use terrarium_core::finds::{FindKind, KINDS, Loot};
 
+use crate::art::book::{HEIGHT, View, WIDTH};
 use crate::art::canvas::{Canvas, Rgb, hex};
 use crate::art::kit::{O, Stage};
 use crate::camera::Camera;
@@ -18,14 +19,10 @@ pub enum Look {
     Find(FindKind),
     /// The buried treasure after so many digs.
     Mound(u8),
-    /// Dug out, with room to plant.
-    Hole,
-    /// Planted Sprigs, from a shoot (0) to ripe (3).
-    Plant(u8),
+    /// The treasure, out of the ground.
+    Chest,
 }
 
-/// Planted Sprigs grow through three stages, then are ripe.
-const RIPE: u8 = 3;
 /// Digs that each have a picture of their own (the rest look like the last).
 const MOUNDS: u8 = 5;
 
@@ -33,53 +30,49 @@ const MOUNDS: u8 = 5;
 fn looks() -> Vec<Look> {
     let mut all: Vec<Look> = KINDS.into_iter().map(Look::Find).collect();
     all.extend((0..MOUNDS).map(Look::Mound));
-    all.push(Look::Hole);
-    all.extend((0..=RIPE).map(Look::Plant));
+    all.push(Look::Chest);
     all
 }
 
-/// Something to draw: its tile, how it looks, and whether it glints because
-/// it can be taken now.
+impl From<Loot> for Look {
+    fn from(what: Loot) -> Self {
+        match what {
+            Loot::Find(kind) => Look::Find(kind),
+            Loot::Treasure => Look::Chest,
+        }
+    }
+}
+
+/// Something to draw: its tile, and how it looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark {
     pub tile: u32,
     pub look: Look,
-    pub ready: bool,
 }
 
-/// Everything there is to see.
-pub fn marks(sim: &SimState, cfg: &SimConfig) -> Vec<Mark> {
-    let mut out: Vec<Mark> = sim
-        .finds
-        .items()
-        .iter()
-        .map(|f| Mark {
-            tile: f.tile,
-            look: Look::Find(f.kind),
-            ready: true,
-        })
-        .collect();
-    if let Some(t) = sim.finds.treasure() {
-        let open = sim.hole_open(cfg);
-        out.push(Mark {
-            tile: t.tile,
-            look: if open {
-                Look::Hole
-            } else {
-                Look::Mound(t.dug.min(MOUNDS - 1))
-            },
-            ready: !open,
-        });
-    }
-    for p in sim.finds.plantings() {
-        let left = sim.days_to_ripe(p, cfg);
-        out.push(Mark {
-            tile: p.tile,
-            look: Look::Plant(stage(left, cfg.finds.planting.days)),
-            ready: left == 0,
-        });
-    }
-    out
+/// Everything there is to see on the ground.
+pub fn marks(sim: &SimState) -> Vec<Mark> {
+    let lying = sim.finds.items().iter().map(|f| Mark {
+        tile: f.tile,
+        look: Look::Find(f.kind),
+    });
+    let buried = sim.finds.treasure().map(|t| Mark {
+        tile: t.tile,
+        look: Look::Mound(t.dug.min(MOUNDS - 1)),
+    });
+    lying.chain(buried).collect()
+}
+
+/// Where the middle of what somebody carries home is, in their own pixels
+/// from the top left: before them, in both hands.
+pub fn held_at(view: View, mirrored: bool) -> (i32, i32) {
+    let (mid, ahead) = (WIDTH / 2, 5);
+    let x = match (view, mirrored) {
+        (View::Side, false) => mid + ahead,
+        (View::Side, true) => mid - ahead,
+        _ => mid,
+    };
+    (x, HEIGHT - 4)
 }
 
 /// Saplings are only scenery: none is drawn on top of something to find.
@@ -87,110 +80,9 @@ pub fn clear_saplings(stands: &mut Vec<Stand>, marks: &[Mark]) {
     stands.retain(|s| s.stage != Stage::Sapling || !marks.iter().any(|m| m.tile == s.tile));
 }
 
-/// How far a planting with `left` of `days` to go has grown.
-fn stage(left: u32, days: u32) -> u8 {
-    if left == 0 {
-        return RIPE;
-    }
-    let grown = days.saturating_sub(left) * u32::from(RIPE) / days.max(1);
-    grown.min(u32::from(RIPE) - 1) as u8
-}
-
 /// The middle of `tile`, in tiles.
 fn center(tile: u32, w: u32) -> Vec2 {
     vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5)
-}
-
-/// What a click landed on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target {
-    Find(u32),
-    Treasure,
-    Hole,
-    Plant(u32),
-}
-
-/// The nearest thing to find within `radius` tiles of `at`.
-pub fn pick(sim: &SimState, cfg: &SimConfig, at: Vec2, radius: f32) -> Option<Target> {
-    let w = sim.world.width();
-    let (_, m) = marks(sim, cfg)
-        .into_iter()
-        .map(|m| (center(m.tile, w).distance_squared(at), m))
-        .filter(|&(d, _)| d <= radius * radius)
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.tile.cmp(&b.1.tile)))?;
-    Some(match m.look {
-        Look::Find(_) => Target::Find(m.tile),
-        Look::Mound(_) => Target::Treasure,
-        Look::Hole => Target::Hole,
-        Look::Plant(_) => Target::Plant(m.tile),
-    })
-}
-
-/// How near a click has to be, in tiles: on the thing up close, and eight
-/// screen pixels from far away.
-pub fn reach(scale: f32) -> f32 {
-    (8.0 / scale).max(0.6)
-}
-
-/// Take, dig, or look at `target`. Returns what to tell the player; nothing
-/// for an open hole, which asks first (`hole_lines`).
-pub fn act(sim: &mut SimState, cfg: &SimConfig, target: Target) -> Option<String> {
-    let name = &cfg.economy.name;
-    match target {
-        Target::Find(tile) => {
-            let favorite = sim.finds.favorite();
-            let (kind, paid) = sim.pick_find(tile, cfg)?;
-            let what = &cfg.finds.def(kind).name;
-            Some(if favorite == Some(kind) {
-                format!("{what}: {paid} {name}, today's favorite")
-            } else {
-                format!("{what}: {paid} {name}")
-            })
-        }
-        Target::Treasure => {
-            let paid = sim.dig(cfg)?;
-            Some(if sim.hole_open(cfg) {
-                format!("The last of the treasure: {paid} {name}")
-            } else {
-                format!("You dig up {paid} {name}. There is more")
-            })
-        }
-        Target::Hole => None,
-        Target::Plant(tile) => {
-            if let Some(got) = sim.gather(tile, cfg) {
-                return Some(format!("You gather {got} {name}"));
-            }
-            let p = sim.finds.plantings().iter().find(|p| p.tile == tile)?;
-            Some(match sim.days_to_ripe(p, cfg) {
-                1 => format!("Planted {name}: ready tomorrow"),
-                n => format!("Planted {name}: ready in {n} days"),
-            })
-        }
-    }
-}
-
-/// What the panel over an open hole says.
-pub fn hole_lines(cfg: &SimConfig) -> Vec<String> {
-    let (p, name) = (cfg.finds.planting, &cfg.economy.name);
-    vec![
-        "An empty hole".into(),
-        "Just right for planting.".into(),
-        format!("Plant {} {name} here?", p.cost),
-        format!("In {} days they give back {}.", p.days, p.gives),
-        "They wait for you, however long you take.".into(),
-    ]
-}
-
-/// What planting in the open hole comes to say.
-pub fn plant(sim: &mut SimState, cfg: &SimConfig) -> String {
-    let (p, name) = (cfg.finds.planting, &cfg.economy.name);
-    if !sim.hole_open(cfg) {
-        "The hole has closed".into()
-    } else if sim.plant(cfg) {
-        format!("You plant {} {name}", p.cost)
-    } else {
-        format!("Not enough {name}")
-    }
 }
 
 /// Rows of characters, '.' clear, `o` the dark outline, the rest by `pal`.
@@ -223,7 +115,7 @@ const EARTH: [(char, u32); 6] = [
 
 /// The picture of `look`, 16 pixels to a tile.
 #[rustfmt::skip]
-fn art(look: Look) -> Canvas {
+pub fn art(look: Look) -> Canvas {
     match look {
         Look::Find(kind) => find_art(kind),
         Look::Mound(0) => grid(&[
@@ -271,72 +163,17 @@ fn art(look: Look) -> Canvas {
             ".oDEEEDDDDo.",
             "..oooooooo..",
         ], &EARTH),
-        Look::Hole => grid(&[
-            "..oooooooo..",
-            ".oeeeeEEEEo.",
-            "oeEoooooohEo",
-            "oeohhhhhhoEo",
-            "oEohhhhhhoDo",
-            ".oEooooooDo.",
-            "..oooooooo..",
-        ], &EARTH),
-        Look::Plant(0) => grid(&[
-            "....oo....",
-            "...ollo...",
-            "...oldo...",
-            "..oodooo..",
-            ".oeEdEEEo.",
-            "oeEEEEEEDo",
-            ".oDDDDDDo.",
-            "..oooooo..",
-        ], &EARTH),
-        Look::Plant(1) => grid(&[
-            "..oo..oo..",
-            ".olloollo.",
-            ".oldoodlo.",
-            "..oddddo..",
-            "...oddo...",
-            "..oodooo..",
-            ".oeEdEEEo.",
-            "oeEEEEEEDo",
-            ".oDDDDDDo.",
-            "..oooooo..",
-        ], &EARTH),
-        Look::Plant(2) => grid(&[
-            "....oo....",
-            "...ollo...",
-            ".ooolldoo.",
-            "ollooddllo",
-            "olldodlldo",
-            ".oddddddo.",
-            "..ooddoo..",
-            "...oddo...",
-            "..oodooo..",
-            ".oeEdEEEo.",
-            "oeEEEEEEDo",
-            ".oDDDDDDo.",
-            "..oooooo..",
-        ], &EARTH),
-        Look::Plant(_) => {
-            let mut pal = EARTH.to_vec();
-            pal.extend([('y', 0xffd85a), ('Y', 0xf0a83a)]);
-            grid(&[
-                "....oooo....",
-                "...oyyYlo...",
-                "..oloyYolo..",
-                ".oyyolloyyo.",
-                "olyYldlldYYo",
-                "ollldoyylddo",
-                ".olddoyYddo.",
-                "..oooddooo..",
-                "....oddo....",
-                "...oodooo...",
-                "..oeEdEEEo..",
-                ".oeEEEEEEDo.",
-                "..oDDDDDDo..",
-                "...oooooo...",
-            ], &pal)
-        }
+        Look::Chest => grid(&[
+            "..ooooooo..",
+            ".oBBByBBbo.",
+            "oBbbbybbbdo",
+            "obbbbybbbdo",
+            "ooooyYyoooo",
+            "obbboyobbdo",
+            "obbbbbbbbdo",
+            "odddddddddo",
+            ".ooooooooo.",
+        ], &[('b', 0xc98a55), ('B', 0xe6b27a), ('d', 0x83512f), ('y', 0xffd85a), ('Y', 0xfff0b8)]),
     }
 }
 
@@ -461,17 +298,6 @@ fn find_art(kind: FindKind) -> Canvas {
     }
 }
 
-/// The glint at `t` for whatever lies on `tile`: 0 none, 1 full. Each has
-/// its own beat, and it never goes out altogether.
-fn glint(tile: u32, t: f64) -> f32 {
-    let beat = f64::from(tile.wrapping_mul(0x9e37_79b1) >> 16) / 65_536.0;
-    let wave = ((t * 0.45 + beat) * std::f64::consts::TAU).sin() as f32;
-    0.45 + 0.55 * wave.max(0.0).powi(2)
-}
-
-/// The glint's arms in screen pixels: the same at every zoom.
-const GLINT_PX: f32 = 5.0;
-
 /// The finds' pictures in one texture.
 #[derive(Default)]
 pub struct FindSprites {
@@ -499,6 +325,30 @@ impl FindSprites {
         let tex = Texture2D::from_rgba8(w as u16, h as u16, &sheet.rgba());
         tex.set_filter(FilterMode::Nearest);
         self.atlas = Some(tex);
+    }
+
+    /// Draw what somebody carries home, its middle at `mid` on the screen, at
+    /// `unit` screen pixels to one of its own. `draw` made it ready.
+    pub fn draw_held(&self, what: Loot, mid: Vec2, unit: f32) {
+        let look = Look::from(what);
+        let Some(atlas) = &self.atlas else {
+            return;
+        };
+        let Some(&(_, left, size)) = self.at.iter().find(|(l, _, _)| *l == look) else {
+            return;
+        };
+        let a = mid - (size * 0.5).floor() * unit;
+        draw_texture_ex(
+            atlas,
+            a.x,
+            a.y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(size * unit),
+                source: Some(Rect::new(left, 0.0, size.x, size.y)),
+                ..Default::default()
+            },
+        );
     }
 
     /// Draw the things themselves, on the ground and under whoever walks by.
@@ -536,69 +386,19 @@ impl FindSprites {
     }
 }
 
-/// A small white star over everything that can be taken now, over the night
-/// tint. `s` is the display's scale.
-pub fn draw_glints(marks: &[Mark], w: u32, cam: &Camera, screen: Vec2, t: f64, s: f32) {
-    for m in marks.iter().filter(|m| m.ready) {
-        let p = cam.world_to_screen(center(m.tile, w), screen);
-        if p.x < 0.0 || p.y < 0.0 || p.x > screen.x || p.y > screen.y {
-            continue;
-        }
-        // At the thing's upper right, or right on it where the map shows none.
-        let off = if lod::tier(cam.scale) == Tier::Far {
-            0.0
-        } else {
-            (cam.scale * 0.25).max(GLINT_PX * s)
-        };
-        let p = cam.pixel(p + vec2(off, -off));
-        let shine = glint(m.tile, t);
-        let r = (GLINT_PX * s * (0.6 + 0.4 * shine)).round();
-        let dark = Color::from_rgba(O[0], O[1], O[2], (130.0 * shine) as u8);
-        let light = Color::new(1.0, 1.0, 1.0, 0.5 + 0.5 * shine);
-        for (arm, thick, c) in [(r + s, 3.0 * s, dark), (r, s, light)] {
-            draw_rectangle(p.x - arm, p.y - thick * 0.5, 2.0 * arm, thick, c);
-            draw_rectangle(p.x - thick * 0.5, p.y - arm, thick, 2.0 * arm, c);
-        }
-        let core = (1.5 * s).round();
-        draw_rectangle(p.x - core, p.y - core, 2.0 * core, 2.0 * core, light);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::art::canvas::delta_e;
     use crate::art::kit;
+    use terrarium_core::SimConfig;
     use terrarium_core::finds::Land;
     use terrarium_core::time::Season;
-
-    fn today() -> (SimConfig, SimState) {
-        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-        let mut s = SimState::new(42, &cfg).unwrap();
-        s.step(&cfg);
-        (cfg, s)
-    }
-
-    fn mark_at(s: &SimState, cfg: &SimConfig, tile: u32) -> Mark {
-        let found = marks(s, cfg).into_iter().find(|m| m.tile == tile);
-        found.expect("something on that tile")
-    }
-
-    fn dig_out(s: &mut SimState, cfg: &SimConfig) -> u32 {
-        let tile = s.finds.treasure().unwrap().tile;
-        while s.dig(cfg).is_some() {}
-        tile
-    }
-
-    fn next_day(s: &mut SimState, cfg: &SimConfig) {
-        s.quiet_day(cfg);
-        s.step(cfg);
-    }
 
     #[test]
     fn every_look_is_its_own_small_outlined_picture() {
         let all: Vec<_> = looks().into_iter().map(|l| (l, art(l))).collect();
-        assert_eq!(all.len(), 12 + 5 + 1 + 4);
+        assert_eq!(all.len(), 12 + 5 + 1);
         for (i, (look, a)) in all.iter().enumerate() {
             assert!(a.w <= 16 && a.h <= 16, "{look:?} is over a tile");
             let solid = |x, y| a.get(x, y).is_some_and(|p| p[3] > 0);
@@ -652,33 +452,51 @@ mod tests {
 
     #[test]
     fn everything_there_is_to_find_is_shown() {
-        let (cfg, mut s) = today();
-        let all = marks(&s, &cfg);
-        assert_eq!(all.len(), 9, "eight finds and the treasure");
-        assert!(all.iter().all(|m| m.ready));
-        for f in s.finds.items() {
-            assert_eq!(mark_at(&s, &cfg, f.tile).look, Look::Find(f.kind));
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut s = SimState::new(42, &cfg).unwrap();
+        let (mut lying, mut dug, mut chests) = (0, [false; MOUNDS as usize], 0);
+        for _ in 0..30 * cfg.time.ticks_per_day {
+            s.step(&cfg);
+            if !s.tick.is_multiple_of(5) {
+                continue;
+            }
+            let all = marks(&s);
+            let buried = s.finds.treasure();
+            let things = s.finds.items().len() + usize::from(buried.is_some());
+            assert_eq!(all.len(), things);
+            for (m, f) in all.iter().zip(s.finds.items()) {
+                assert_eq!((m.tile, m.look), (f.tile, Look::Find(f.kind)));
+                lying += 1;
+            }
+            if let Some(t) = buried {
+                let m = all.last().unwrap();
+                assert_eq!((m.tile, m.look), (t.tile, Look::Mound(t.dug)));
+                dug[usize::from(t.dug)] = true;
+            }
+            let held = s.finds.held().iter().map(|h| Look::from(h.what));
+            chests += held.filter(|&l| l == Look::Chest).count();
         }
-        let t = s.finds.treasure().unwrap().tile;
-        for dug in 0..5 {
-            let m = mark_at(&s, &cfg, t);
-            assert_eq!((m.look, m.ready), (Look::Mound(dug), true));
-            s.dig(&cfg);
+        assert!(lying > 0 && chests > 0);
+        assert_eq!(dug, [true; MOUNDS as usize], "every mound is met");
+    }
+
+    /// In front of the body, on their own picture, and ahead of them when
+    /// they walk to a side.
+    #[test]
+    fn what_is_carried_is_in_their_hands() {
+        for look in looks().into_iter().filter(|l| !matches!(l, Look::Mound(_))) {
+            let a = art(look);
+            for view in [View::Front, View::Side] {
+                for mirrored in [false, true] {
+                    let (x, y) = held_at(view, mirrored);
+                    assert!(y - a.h / 2 > HEIGHT / 2, "{look:?} covers the face");
+                    assert!(y + a.h / 2 <= HEIGHT + 1, "{look:?} drags on the ground");
+                    assert!((0..WIDTH).contains(&x));
+                }
+            }
         }
-        let m = mark_at(&s, &cfg, t);
-        assert_eq!(
-            (m.look, m.ready),
-            (Look::Hole, false),
-            "a hole has no glint"
-        );
-        assert!(s.plant(&cfg));
-        for grown in 0..3 {
-            let m = mark_at(&s, &cfg, t);
-            assert_eq!((m.look, m.ready), (Look::Plant(grown), false));
-            next_day(&mut s, &cfg);
-        }
-        let m = mark_at(&s, &cfg, t);
-        assert_eq!((m.look, m.ready), (Look::Plant(RIPE), true));
+        let side = |m| held_at(View::Side, m).0;
+        assert!(side(true) < WIDTH / 2 && side(false) > WIDTH / 2);
     }
 
     #[test]
@@ -692,7 +510,6 @@ mod tests {
         let mark = Mark {
             tile: 7,
             look: Look::Find(FindKind::Pinecone),
-            ready: true,
         };
         let mut all = vec![
             stand(6, Stage::Sapling),
@@ -701,80 +518,5 @@ mod tests {
         ];
         clear_saplings(&mut all, &[mark]);
         assert_eq!(all, [stand(6, Stage::Sapling), stand(7, Stage::Full)]);
-    }
-
-    #[test]
-    fn a_click_takes_the_nearest_thing_in_reach() {
-        let (cfg, s) = today();
-        let w = s.world.width();
-        let f = s.finds.items()[0];
-        let at = center(f.tile, w);
-        for scale in [3.0, 8.0, 24.0, 48.0] {
-            let r = reach(scale);
-            assert!(r * scale >= 8.0, "a small target at {scale}");
-            assert_eq!(pick(&s, &cfg, at, r), Some(Target::Find(f.tile)));
-            let off = at + vec2(r + 0.05, 0.0);
-            assert_ne!(pick(&s, &cfg, off, r), Some(Target::Find(f.tile)));
-        }
-        assert!(reach(48.0) <= 0.6, "close up, only the thing itself");
-        let t = center(s.finds.treasure().unwrap().tile, w);
-        assert_eq!(pick(&s, &cfg, t, 0.6), Some(Target::Treasure));
-        assert_eq!(pick(&s, &cfg, vec2(-50.0, -50.0), 0.6), None);
-    }
-
-    #[test]
-    fn a_click_says_what_it_paid() {
-        let (cfg, mut s) = today();
-        let best = s.finds.favorite().unwrap();
-        for f in s.finds.items().to_vec() {
-            let (had, due) = (s.overseer.sprigs(), s.find_pays(f.kind, &cfg));
-            let text = act(&mut s, &cfg, Target::Find(f.tile)).unwrap();
-            let name = &cfg.finds.def(f.kind).name;
-            assert!(text.starts_with(&format!("{name}: {due} Sprigs")), "{text}");
-            assert_eq!(text.contains("today's favorite"), f.kind == best);
-            assert_eq!(s.overseer.sprigs(), had + due);
-            assert!(text.chars().count() <= 51, "fits a small window: {text}");
-            assert_eq!(act(&mut s, &cfg, Target::Find(f.tile)), None, "gone");
-        }
-        let said: Vec<_> = (0..5)
-            .map(|_| act(&mut s, &cfg, Target::Treasure).unwrap())
-            .collect();
-        assert_eq!(said[0], "You dig up 2 Sprigs. There is more");
-        assert_eq!(said[4], "The last of the treasure: 12 Sprigs");
-    }
-
-    #[test]
-    fn a_hole_asks_before_it_takes_your_sprigs() {
-        let (cfg, mut s) = today();
-        let tile = dig_out(&mut s, &cfg);
-        let had = s.overseer.sprigs();
-        let at = center(tile, s.world.width());
-        assert_eq!(pick(&s, &cfg, at, 0.6), Some(Target::Hole));
-        assert_eq!(act(&mut s, &cfg, Target::Hole), None);
-        assert_eq!(s.overseer.sprigs(), had, "nothing taken yet");
-        let lines = hole_lines(&cfg);
-        assert!(lines.iter().any(|l| l == "Plant 20 Sprigs here?"));
-        assert!(lines.iter().all(|l| l.chars().count() <= 51));
-        assert_eq!(plant(&mut s, &cfg), "You plant 20 Sprigs");
-        assert_eq!(s.overseer.sprigs(), had - 20);
-        assert_eq!(plant(&mut s, &cfg), "The hole has closed");
-
-        let ask = |s: &mut SimState| act(s, &cfg, Target::Plant(tile)).unwrap();
-        assert_eq!(ask(&mut s), "Planted Sprigs: ready in 3 days");
-        next_day(&mut s, &cfg);
-        next_day(&mut s, &cfg);
-        assert_eq!(ask(&mut s), "Planted Sprigs: ready tomorrow");
-        next_day(&mut s, &cfg);
-        assert_eq!(ask(&mut s), "You gather 40 Sprigs");
-    }
-
-    #[test]
-    fn glints_twinkle_on_their_own_beat_and_never_go_out() {
-        let at = |tile: u32| (0..60).map(move |i| glint(tile, f64::from(i) * 0.1));
-        for tile in [5, 6, 70_000] {
-            let (lo, hi) = at(tile).fold((1.0f32, 0.0f32), |(l, h), g| (l.min(g), h.max(g)));
-            assert!(lo >= 0.4 && hi <= 1.0 && hi > 0.95, "{tile}: {lo} to {hi}");
-        }
-        assert!(at(5).zip(at(6)).any(|(a, b)| (a - b).abs() > 0.2));
     }
 }

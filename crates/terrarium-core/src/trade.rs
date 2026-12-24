@@ -16,6 +16,7 @@ use crate::chronicle::Event;
 use crate::config::SimConfig;
 use crate::gather::Ground;
 use crate::overseer::Source;
+use crate::path::way_around;
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::time::Calendar;
@@ -261,6 +262,12 @@ impl Visit {
         ((x * STEP) as i32, (y * STEP) as i32)
     }
 
+    /// The tiles under the cart and the donkey.
+    pub fn stands_on(&self) -> impl Iterator<Item = u32> + use<> {
+        let spot = self.spot();
+        (self.stop..self.stop + WIDE).filter(move |&t| t != spot)
+    }
+
     /// Every tile it stands on or rolls over.
     pub fn ground(&self) -> impl Iterator<Item = u32> + '_ {
         let out_east = self.from_west == self.onward;
@@ -408,7 +415,9 @@ fn find_stop(g: &Ground, world: &World, fire: u32, longest: u32) -> Option<Stop>
             let road = i64::from(west.min(12) + east.min(12));
             let turn = if west.min(east) < LEAST_RUN { 60 } else { 0 };
             let cost = off + HIDDEN * hidden - ROAD * road + turn;
-            if best.as_ref().is_none_or(|b| cost < b.0) {
+            // People must get around it, not only past it.
+            let foot: Vec<u32> = (tile..tile + WIDE).collect();
+            if best.as_ref().is_none_or(|b| cost < b.0) && way_around(world, &foot) {
                 best = Some((cost, Stop { tile, west, east }));
             }
         }
@@ -616,6 +625,32 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
 }
 
 impl SimState {
+    /// Nobody walks through the cart while it stands there. Whoever is on its
+    /// ground as it stops walks off first.
+    pub(crate) fn sync_cart(&mut self) {
+        let here = self.trade.visit().filter(|v| v.parked(self.tick));
+        let had = &self.rt.cart;
+        if here.is_none() && had.is_empty() {
+            return;
+        }
+        let someone = |t: u32| {
+            let mut all = self.villagers.iter();
+            all.any(|v| v.tile == t || v.next == Some(t))
+        };
+        let now: Vec<u32> = here
+            .into_iter()
+            .flat_map(|v| v.stands_on())
+            .filter(|&t| had.contains(&t) || !someone(t))
+            .collect();
+        for &t in had.iter().filter(|t| !now.contains(t)) {
+            self.world.set_structure(t as usize, false);
+        }
+        for &t in &now {
+            self.world.set_structure(t as usize, true);
+        }
+        self.rt.cart = now;
+    }
+
     /// Have the town fill crate `i`, or put it back if it was the one. False
     /// if there is no such crate, or something is in the one picked already.
     pub fn pick_crate(&mut self, i: usize) -> bool {

@@ -316,23 +316,53 @@ fn it_pays_when_it_leaves_and_only_for_what_is_in_the_crate() {
 }
 
 #[test]
-fn a_town_that_picks_nothing_goes_on_as_if_no_cart_came() {
-    let (cfg, mut never) = (quiet(), quiet());
-    never.trade.every_days = 10_000;
-    never.trade.comes = 0;
-    never.trade.latest = 0;
-    let mut a = SimState::new(42, &cfg).unwrap();
-    let mut b = SimState::new(42, &never).unwrap();
-    let mut came = false;
-    for _ in 0..4 * cfg.time.ticks_per_day {
-        a.step(&cfg);
-        b.step(&never);
-        came |= a.trade.visit().is_some();
+fn a_town_that_picks_nothing_loads_nothing_and_is_paid_nothing() {
+    let cfg = quiet();
+    let mut s = SimState::new(42, &cfg).unwrap();
+    let mut came = 0;
+    for _ in 0..5 * cfg.time.ticks_per_day {
+        s.step(&cfg);
+        let at_it = |a| matches!(a, Action::Haul | Action::Pack);
+        assert!(!s.villagers.iter().any(|v| at_it(v.task.action)));
+        if let Some(n) = s.trade.visit().and_then(|v| v.paid()) {
+            assert_eq!(n, 0);
+            came += 1;
+        }
     }
-    assert!(came && b.trade.visit().is_none());
-    assert_eq!(a.villagers, b.villagers);
-    assert_eq!(a.world.hash(), b.world.hash());
-    assert_eq!(a.overseer.sprigs(), b.overseer.sprigs());
+    assert!(came > 0);
+    let told = |e: &terrarium_core::chronicle::Entry| matches!(e.event, Event::Traded { .. });
+    assert!(!s.chronicle.entries().any(told));
+}
+
+#[test]
+fn people_walk_around_the_cart_and_not_through_it() {
+    let cfg = quiet();
+    for seed in [42, 7, 64, 5] {
+        let mut s = SimState::new(seed, &cfg).unwrap();
+        until_parked(&mut s, &cfg, 3);
+        assert!(pick(&mut s, Good::Wood));
+        let on: Vec<u32> = visit(&s).stands_on().collect();
+        assert_eq!(on.len(), 7, "the cart and the donkey");
+        // Whoever is in its way as it stops walks on.
+        for _ in 0..200 {
+            s.step(&cfg);
+        }
+        while visit(&s).parked(s.tick) {
+            for v in &s.villagers {
+                assert!(
+                    !on.contains(&v.tile),
+                    "seed {seed}: {} is in the cart",
+                    v.name
+                );
+            }
+            s.step(&cfg);
+        }
+        until_gone(&mut s, &cfg);
+        s.step(&cfg);
+        assert!(!s.villagers.is_empty());
+        let free = |t: &u32| s.world.object_at(*t as usize).is_none();
+        assert!(on.iter().all(free), "seed {seed}: the ground is free again");
+    }
 }
 
 #[test]

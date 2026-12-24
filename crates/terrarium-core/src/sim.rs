@@ -141,6 +141,8 @@ pub(crate) struct Runtime {
     /// as new ones come last. None marks them all again (one was moved or
     /// taken away), and the campfire too.
     pub(crate) structures: Option<usize>,
+    /// Tiles the trader's cart closes off.
+    pub(crate) cart: Vec<u32>,
     /// Catching up on time the player was away.
     pub(crate) away: bool,
 }
@@ -935,6 +937,7 @@ impl SimState {
             &self.buildings,
             &mut self.rt.structures,
         );
+        self.sync_cart();
     }
 
     pub fn step(&mut self, cfg: &SimConfig) {

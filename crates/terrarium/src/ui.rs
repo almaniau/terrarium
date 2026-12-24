@@ -77,12 +77,9 @@ pub enum UiAction {
     /// Open or close the shop.
     Shop,
     SkipCatchUp,
-    ClaimGift,
-    /// Plant Sprigs in the open hole.
-    Plant,
     OlderLetter,
     NewerLetter,
-    /// Close the letter, or put the daily card off until tomorrow.
+    /// Close the letter or the ledger.
     CloseModal,
     /// Swallowed click on a panel background.
     Nothing,
@@ -94,9 +91,6 @@ pub enum Modal {
     CatchingUp,
     Letter,
     Ledger,
-    /// The open hole: plant in it, or leave it.
-    Hole,
-    Card,
 }
 
 /// A box inside a frame, in font pixels: x, y, width, height.
@@ -113,14 +107,6 @@ impl Modal {
         match self {
             Modal::CatchingUp => &[("Skip", UiAction::SkipCatchUp)],
             Modal::Letter | Modal::Ledger => &[("Close", UiAction::CloseModal)],
-            Modal::Hole => &[
-                ("Plant", UiAction::Plant),
-                ("Leave it", UiAction::CloseModal),
-            ],
-            Modal::Card => &[
-                ("Claim gift", UiAction::ClaimGift),
-                ("Later", UiAction::CloseModal),
-            ],
         }
     }
 
@@ -149,12 +135,6 @@ impl Modal {
 /// How wide a button that says `label` is.
 pub fn button_w(label: &str) -> i32 {
     crate::art::ui_kit::width(label) + 18
-}
-
-/// The daily card shows while today's gift waits, unless the player put it
-/// off today.
-pub fn card_due(gift_ready: bool, today: i64, put_off: Option<i64>) -> bool {
-    gift_ready && put_off != Some(today)
 }
 
 /// The letter to show after Older (`older`) or Newer from `index`, staying
@@ -876,13 +856,7 @@ pub mod tests {
         }
     }
 
-    const KINDS: [Modal; 5] = [
-        Modal::CatchingUp,
-        Modal::Letter,
-        Modal::Ledger,
-        Modal::Hole,
-        Modal::Card,
-    ];
+    const KINDS: [Modal; 3] = [Modal::CatchingUp, Modal::Letter, Modal::Ledger];
 
     #[test]
     fn modal_buttons_do_what_they_say() {
@@ -897,20 +871,6 @@ pub mod tests {
                 ],
             ),
             (Modal::Ledger, vec![("Close", UiAction::CloseModal)]),
-            (
-                Modal::Hole,
-                vec![
-                    ("Plant", UiAction::Plant),
-                    ("Leave it", UiAction::CloseModal),
-                ],
-            ),
-            (
-                Modal::Card,
-                vec![
-                    ("Claim gift", UiAction::ClaimGift),
-                    ("Later", UiAction::CloseModal),
-                ],
-            ),
         ];
         for (kind, want) in cases {
             let p = Parts {
@@ -944,14 +904,6 @@ pub mod tests {
         assert_eq!(mouse(15.0, false).on(r), Press::Hover);
         assert_eq!(mouse(15.0, true).on(r), Press::Down);
         assert_eq!(Mouse::AWAY.on(r), Press::Normal);
-    }
-
-    #[test]
-    fn the_daily_card_shows_once_a_day_until_claimed_or_put_off() {
-        assert!(card_due(true, 100, None));
-        assert!(!card_due(false, 100, None), "already claimed today");
-        assert!(!card_due(true, 100, Some(100)), "put off until tomorrow");
-        assert!(card_due(true, 101, Some(100)), "a new day, a new card");
     }
 
     #[test]

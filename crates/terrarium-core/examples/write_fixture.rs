@@ -56,9 +56,9 @@ fn main() {
         }
     }
     s.command(Command::DropCache);
-    // Mail worth saving (v7+): today's gift taken, and one unread letter
+    // Mail worth saving (v7+): one unread letter
     // about the last half day, quoting the latest chronicle entries.
-    s.claim_gift(&cfg);
+    // The v15 file also has Sprigs planted by hand, which ended with v16.
     let pop = s.villagers.len() as u32;
     let highlights = s.chronicle.entries().rev().take(2).rev().cloned().collect();
     let report = AwayReport {

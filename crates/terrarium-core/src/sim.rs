@@ -760,6 +760,7 @@ impl SimState {
         // all its trees (and is the look a save made now would get).
         self.world.look_again();
         explore::quiet_day(self, cfg);
+        finds::quiet_day(self, cfg);
     }
 
     /// A quiet day's meals: the camp gathers ripe fields and berries nearest
@@ -894,26 +895,11 @@ impl SimState {
         neighbors::visit(self, id, day, &cfg.neighbors)
     }
 
-    /// A gift waits once per game day (the day turns at the rollover hour).
-    pub fn gift_ready(&self, cfg: &SimConfig) -> bool {
-        self.calendar(cfg).day > self.mailbox.last_gift_day
-    }
-
     /// Today's page of the ledger so far: what is paid and what is still to
     /// be paid when the day turns.
     pub fn earned_today(&self, cfg: &SimConfig) -> Ledger {
         self.overseer
             .today(self.villagers.len() as u32, &cfg.economy)
-    }
-
-    /// Claim today's gift of Sprigs. An input, like a command. Returns the
-    /// Sprigs given, or None if today's gift is already taken.
-    pub fn claim_gift(&mut self, cfg: &SimConfig) -> Option<u32> {
-        if !self.gift_ready(cfg) {
-            return None;
-        }
-        self.mailbox.last_gift_day = self.calendar(cfg).day;
-        Some(self.overseer.pay_gift(&cfg.economy))
     }
 
     /// Mark the campfire and every building (sites too) as standing on its
@@ -1016,6 +1002,7 @@ impl SimState {
             spatial: rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut rt.scratch,
             tally: &mut self.overseer.tally,
+            finds: &mut self.finds,
             bought: &bought,
             friends: &self.neighbors,
         };
@@ -1066,6 +1053,7 @@ impl SimState {
             spatial: self.rt.spatial.as_ref().expect("runtime initialized"),
             scratch: &mut self.rt.scratch,
             tally: &mut self.overseer.tally,
+            finds: &mut self.finds,
             bought: &bought,
             friends: &self.neighbors,
         };

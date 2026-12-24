@@ -96,9 +96,9 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     }
     match action {
         Action::Chop => Act::Chop,
-        Action::Quarry => Act::Mine,
+        Action::Quarry | Action::Dig => Act::Mine,
         Action::Build => Act::Hammer,
-        Action::Forage => Act::Gather,
+        Action::Forage | Action::Fetch => Act::Gather,
         Action::Eat => Act::Eat,
         Action::Socialize => Act::Chat,
         Action::Sleep => Act::Sleep,

@@ -504,33 +504,12 @@ fn the_mailbox_keeps_the_latest_letters() {
     assert_eq!(m.unread(), 29);
 }
 
-// ---- the daily gift ----
-
-#[test]
-fn a_gift_waits_each_game_day() {
-    let cfg = real();
-    let mut s = SimState::new(42, &cfg).unwrap();
-    assert!(s.gift_ready(&cfg), "a new world starts with a gift");
-    let before = s.overseer.sprigs();
-    assert_eq!(s.claim_gift(&cfg), Some(cfg.economy.gift));
-    assert_eq!(s.overseer.sprigs(), before + cfg.economy.gift);
-    assert!(!s.gift_ready(&cfg));
-    assert_eq!(s.claim_gift(&cfg), None, "one a day");
-    // The default world starts at 08:00 UTC; the next gift comes at 05:00.
-    let tph = cfg.time.ticks_per_hour();
-    s.rest_until(s.tick + 21 * tph - 1);
-    assert!(!s.gift_ready(&cfg), "04:59:59.9");
-    s.rest_until(s.tick + 1);
-    assert!(s.gift_ready(&cfg), "05:00");
-}
-
 // ---- saves ----
 
 #[test]
-fn letters_and_the_gift_day_survive_save_and_load() {
+fn letters_survive_save_and_load() {
     let (mut s, cfg, real_tick) = owed();
     catch_up(&mut s, &cfg, real_tick, 100_000).finish(&mut s, &cfg);
-    s.claim_gift(&cfg);
     s.mailbox.mark_read(0);
     let bytes = save::encode(&s, 1_800_000_000).unwrap();
     assert_eq!(
@@ -539,7 +518,6 @@ fn letters_and_the_gift_day_survive_save_and_load() {
     );
     let back = save::decode(&bytes, &cfg).unwrap().sim;
     assert_eq!(back.mailbox, s.mailbox);
-    assert!(!back.gift_ready(&cfg));
     assert_eq!(back.hash(), s.hash());
 }
 
@@ -555,7 +533,6 @@ fn v6_saves_load_with_an_empty_mailbox() {
         "the land is untouched"
     );
     assert_eq!(s.mailbox.len(), 0);
-    assert!(s.gift_ready(&cfg));
     assert_eq!(
         (s.clock.epoch_unix, s.clock.utc_offset_s),
         (1_796_061_600, -28_800),
@@ -570,9 +547,10 @@ fn v7_saves_load_exactly() {
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made was
     // 0x68A9_40FC_F7FC_D782. The whole-sim hash moved in v8, which adds
-    // neighbors, in v9, which counts the cuts through the woods, and in
-    // v11, where Sprigs replace influence; the land did not.
-    assert_eq!(s.hash(), 0x3770_DC65_9B56_4238);
+    // neighbors, in v9, which counts the cuts through the woods, in v11,
+    // where Sprigs replace influence, and in v16, which says who is bringing
+    // things home; the land did not.
+    assert_eq!(s.hash(), 0xE81A_2936_9DA6_F11A);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!(s.tick, 9500);
     assert_eq!(loaded.saved_at_unix, 1_796_130_000);
@@ -586,7 +564,6 @@ fn v7_saves_load_exactly() {
         (3500, 9500, 1, 1)
     );
     assert_eq!(r.highlights.len(), 2);
-    assert!(!s.gift_ready(&cfg), "the fixture's gift was claimed");
     // It now saves as v8 (with no neighbors yet) and comes back the same.
     let again = save::encode(s, loaded.saved_at_unix).unwrap();
     assert_eq!(save::decode(&again, &cfg).unwrap().sim.hash(), s.hash());

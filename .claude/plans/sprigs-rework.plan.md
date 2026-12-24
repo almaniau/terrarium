@@ -105,17 +105,33 @@ to 190 a day.
   - 3 hearts: now and then they give something back;
   - 5 hearts: they take on one thing for good, such as mending or watering.
 
-### Gather
+### Gather (changed 2026-12-23)
 
-| Gathering | Price | What happens |
+The paid picnics, campfires, and market days were turned down: "I think its
+illogical to have to pay to bring people together, i think it makes more sense
+for it to be natural for them but then it would make sense for me to pay for
+things that actually cost money". The rule: an event costs Sprigs when
+something is used up or somebody is hired.
+
+**By themselves, for free:**
+
+| Gathering | When | What helps it |
 |---|---|---|
-| Picnic | 60 | Up to 8 villagers eat together outdoors |
-| Campfire evening | 100 | Everyone comes to the fire after dark |
-| Market day | 200 | Stalls and visitors; earns part of its price back, and brings a third postcard |
+| Picnic | A nice day, a few friends free, food in store (it uses a little) | A picnic table or a bench: they meet there, and more join |
+| Campfire evening | Some evenings after dark, at the fire | Benches and lamps nearby: more come, and stay later |
+| Market day | About once a week, once there are stalls | Stalls, bought once (about 200) |
 
-- Villagers walk there and stay about an hour. One gathering a day.
-- Friendships between them grow, and **good spirits** follow: for two days
-  they work faster.
+**Paid, on the evening you pick** (**Gather**, 6, on the shelf):
+
+| Event | Price | What it pays for | What it brings |
+|---|---|---|---|
+| Feast | 150 | Food shipped in | The whole town eats together; the store is not touched |
+| Puppet show | 250 | A traveling troupe | Everyone comes; friendships grow fastest |
+| Fireworks | 400 | The fireworks | The biggest lift in spirits |
+
+- One gathering at a time. Friendships between those who come grow, and
+  **good spirits** follow: for two days they work faster.
+- Prices are first guesses, to be measured.
 
 ### Needs
 
@@ -128,7 +144,7 @@ and has a cure you can buy.
 | Dry fields | A dry week in summer | Fields far from a well give half | A well |
 | Storm damage | Now and then, all year | One roof leaks until the town mends it, about 3 days | Pay 30 to have it mended today |
 | Crowded homes | When families grow | No more children, and lower spirits | A home, or a bigger one |
-| Low spirits | After long quiet weeks | Slower work | A gathering |
+| Low spirits | After long quiet weeks | Slower work | Any gathering; an event you pay for ends them at once |
 
 **The limit, tested:** a need never kills anyone, never makes anyone leave,
 never destroys anything, and always passes by itself. None begins while you

@@ -534,9 +534,9 @@ fn v8_saves_load_exactly() {
     let s = &loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made was
     // 0x4EE6_3B22_9343_3064. The whole-sim hash moved in v9, which counts
-    // the cuts through the woods, and in v11, where Sprigs replace influence;
-    // the land did not.
-    assert_eq!(s.hash(), 0x8BD1_8F1B_BA4A_B984);
+    // the cuts through the woods, in v11, where Sprigs replace influence, and
+    // in v16, which says who is bringing things home; the land did not.
+    assert_eq!(s.hash(), 0xB9AD_BED4_0ABB_A87E);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!((s.tick, loaded.saved_at_unix), (9500, 1_796_130_000));
     assert_eq!(

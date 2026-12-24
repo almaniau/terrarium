@@ -10,7 +10,7 @@
     cap: 99999,
 
     // Every day, for the village itself and for each villager.
-    village: 20,
+    village: 60,
     per_villager: 4,
     // Harvests: one for every this much food brought in from the fields.
     crops_per_sprig: 4,
@@ -21,8 +21,6 @@
     bundle_pays: 5,
     // Visitors: for each newcomer the player invited.
     traveler: 15,
-    // The morning gift, paid as soon as it is claimed.
-    gift: 40,
     // Favors: a small thank-you for each wish granted. What granting it cost
     // is spent.
     favor: 20,

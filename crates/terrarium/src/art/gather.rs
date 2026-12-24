@@ -1,5 +1,6 @@
 //! What gatherings bring out (a picnic blanket, log seats, a tall fire, market
-//! stalls, and bunting), crops in a field, and the thoughts over people.
+//! stalls, bunting, a feast, a puppet show, and fireworks), crops in a field,
+//! and the thoughts over people.
 
 use super::buildings::{STONE, WOOD, outline};
 use super::canvas::{Canvas, Rgb, hex};
@@ -206,6 +207,305 @@ pub fn stall(w: Wares) -> Canvas {
     c
 }
 
+/// Small art by hand: a character a pixel, and what each one is.
+fn grid(c: &mut Canvas, x: i32, y: i32, rows: &[&str], color: impl Fn(char) -> Option<Rgb>) {
+    for (dy, row) in rows.iter().enumerate() {
+        for (dx, ch) in row.chars().enumerate() {
+            if let Some(p) = color(ch) {
+                c.put(x + dx as i32, y + dy as i32, p);
+            }
+        }
+    }
+}
+
+/// What stands on a feast table.
+fn dish(ch: char) -> Option<Rgb> {
+    Some(match ch {
+        'o' => O,
+        'w' => CREAM,
+        'c' => CREAM_SHADE,
+        'b' => hex(0xc9763c),
+        'B' => hex(0xe6a35a),
+        'd' => hex(0x8f4a2c),
+        'r' => hex(0xd84a40),
+        'R' => hex(0xf08a72),
+        'g' => hex(0x5a9a52),
+        'G' => hex(0x9ccc62),
+        'y' => GOLD[0],
+        'Y' => hex(0xffe9a0),
+        't' => TEAL[0],
+        'T' => TEAL[1],
+        _ => return None,
+    })
+}
+
+const ROAST: [&str; 9] = [
+    "....oooooo.....",
+    "..ooBBBBbboo...",
+    ".oBBBBbbbbbboo.",
+    ".oBBbbbbbbbdowo",
+    "oobbbbbbbbddooo",
+    "oGobbbbbddoGgo.",
+    "oGGgoooooggGgo.",
+    ".owwwwwwwwwco..",
+    "..ooooooooooo..",
+];
+const LOAF: [&str; 7] = [
+    "..ooooooo..",
+    ".oBBoBBobo.",
+    "oBBoBBobbdo",
+    "oBbbbbbbddo",
+    ".odddddddo.",
+    "owwwwwwwwco",
+    ".ooooooooo.",
+];
+const FRUIT: [&str; 9] = [
+    "...ooo.....",
+    "..orRooo...",
+    ".oorrogGoo.",
+    "oyYoooggoro",
+    "oyyyorRorro",
+    "ottttttttto",
+    ".otttttTTo.",
+    "..oTTTTTo..",
+    "...ooooo...",
+];
+const PIE: [&str; 7] = [
+    "...ooooooo...",
+    ".ooBBBBBBboo.",
+    "oBBrBBrBBrbbo",
+    "oBBBBrBBrbbdo",
+    "obbbbbbbbbddo",
+    ".owwwwwwwwco.",
+    "..ooooooooo..",
+];
+const JUG: [&str; 10] = [
+    ".oooo..", "ottTo..", ".otTooo", ".ottToo", "ottttTo", "ottttTo", "ottttTo", "ottttTo",
+    ".ottTo.", "..ooo..",
+];
+const CANDLES: [&str; 11] = [
+    ".y...Y...y.",
+    ".Y...y...Y.",
+    ".w...w...w.",
+    ".c...c...c.",
+    ".oo..o..oo.",
+    "..oyoyoyo..",
+    "...oyyyo...",
+    "....oyo....",
+    "....oyo....",
+    "...oyyyo...",
+    "...ooooo...",
+];
+
+/// A long table laid for the whole town. People sit behind it and before it.
+pub fn feast_table() -> Canvas {
+    let mut c = Canvas::new(148, 38);
+    let (top, deep, w) = (10, 15, c.w);
+    for x in [6, w - 10] {
+        c.rect(x, 26, 4, 11, WOOD[1]);
+        c.rect(x, 26, 1, 11, WOOD[0]);
+    }
+    // The cloth: its top, and what hangs over the front.
+    c.rect(1, top, w - 2, deep, CREAM);
+    c.rect(1, top + deep, w - 2, 6, CREAM_SHADE);
+    for x in (1..w - 1).step_by(8) {
+        c.rect(x + 2, top + deep + 6, 5, 1, CREAM_SHADE);
+        c.rect(x + 7, top + deep + 1, 1, 5, hex(0xcdb78f));
+    }
+    // A red runner down the middle.
+    c.rect(1, top + 5, w - 2, 5, RED[0]);
+    c.rect(1, top + 9, w - 2, 1, RED[1]);
+    outline(&mut c);
+    // Plates along both sides.
+    for x in (8..w - 10).step_by(18) {
+        for y in [top + 1, top + 11] {
+            c.rect(x, y, 6, 3, hex(0xb9c9d4));
+            c.rect(x + 1, y, 4, 2, hex(0xf4f8fa));
+        }
+    }
+    let feet = top + 13;
+    let all: [(&[&str], i32); 8] = [
+        (&LOAF, 5),
+        (&JUG, 20),
+        (&FRUIT, 32),
+        (&CANDLES, 48),
+        (&ROAST, 64),
+        (&CANDLES, 86),
+        (&PIE, 103),
+        (&JUG, 121),
+    ];
+    for (rows, x) in all {
+        grid(&mut c, x, feet - rows.len() as i32, rows, dish);
+    }
+    grid(&mut c, 131, feet - 7, &LOAF, dish);
+    c
+}
+
+const KING: [&str; 13] = [
+    "..y.y.y..",
+    "..yyyyy..",
+    "..ooooo..",
+    ".osssSSo.",
+    ".oesseSo.",
+    ".osssSSo.",
+    ".owwwwwo.",
+    "..owwwo..",
+    ".oorrroo.",
+    "osorrRoso",
+    ".oorrroo.",
+    "..orrro..",
+    "..orrro..",
+];
+const DRAGON: [&str; 13] = [
+    ".....oo.oo...",
+    "....ogoogo...",
+    "..oogggggoo..",
+    ".oGGegggggo..",
+    "oGGGGgggggoy.",
+    "owowoogggoyo.",
+    ".ooooogggooy.",
+    "..oYYogggoyo.",
+    "..oYYYogggoo.",
+    ".ooYYYogggo..",
+    ".ogoYYogggo..",
+    "..ooYYogggo..",
+    "...oYYogggo..",
+];
+
+/// The puppet troupe's stage: a striped booth with the show in its window.
+pub fn puppet_booth() -> Canvas {
+    let mut c = Canvas::new(62, 78);
+    // The booth's cloth, in stripes, darker toward its right.
+    for y in 14..76 {
+        for x in 4..58 {
+            let red = (x - 4) / 6 % 2 == 0;
+            let col = match (red, x > 45) {
+                (true, false) => RED[0],
+                (true, true) => RED[1],
+                (false, false) => CREAM,
+                (false, true) => CREAM_SHADE,
+            };
+            c.put(x, y, col);
+        }
+    }
+    // The roof, up to a point, with a flag on it.
+    for k in 0..12 {
+        let half = 5 + k * 2;
+        let y = 6 + k;
+        for x in 31 - half..31 + half {
+            let lit = x < 31 + half / 2;
+            c.put(x, y, if lit { TEAL[0] } else { TEAL[1] });
+        }
+    }
+    for i in 0..9 {
+        let x = 4 + i * 6;
+        c.rect(x, 18, 6, 2, TEAL[1]);
+        c.rect(x + 1, 20, 4, 1, TEAL[1]);
+    }
+    c.rect(30, 0, 1, 7, WOOD[1]);
+    outline(&mut c);
+    grid(&mut c, 31, 0, &["yyyy.", "yyyyy", "yyyy.", "yy..."], dish);
+    // The window: a painted night over hills.
+    c.rect(10, 23, 42, 28, O);
+    c.rect(11, 24, 40, 26, hex(0x46588f));
+    c.rect(11, 38, 40, 12, hex(0x5a6ca4));
+    for (x, y) in [(20, 27), (27, 30), (35, 26), (41, 31), (31, 35)] {
+        c.put(x, y, hex(0xffe9a0));
+    }
+    for x in 11..51 {
+        let hill = 5.0 + 3.0 * ((x as f32) * 0.23).sin();
+        let h = hill.round() as i32;
+        c.rect(x, 50 - h, 1, h, hex(0x4f8a5a));
+    }
+    let doll = |ch: char| match ch {
+        's' => Some(hex(0xf2c49a)),
+        'S' => Some(hex(0xd99a70)),
+        'e' => Some(O),
+        _ => dish(ch),
+    };
+    grid(&mut c, 18, 35, &KING, doll);
+    grid(&mut c, 30, 35, &DRAGON, doll);
+    // The ledge they stand behind, and curtains drawn aside.
+    c.rect(8, 48, 46, 5, O);
+    c.rect(9, 49, 44, 3, WOOD[0]);
+    c.rect(9, 51, 44, 1, WOOD[2]);
+    for k in 0..24 {
+        let wide = 7 - (k / 6).min(3) + i32::from(k > 20);
+        for (x, inner) in [(11, 1), (50, -1)] {
+            for i in 0..wide {
+                let fold = i % 3 == 2;
+                let col = if fold { GOLD[1] } else { GOLD[0] };
+                c.put(x + i * inner, 24 + k, col);
+            }
+            c.put(x + wide * inner, 24 + k, O);
+        }
+    }
+    // A star on the front.
+    let star = [
+        "...y...", "...y...", "yyyyyyy", ".yyyyy.", ".yyyyy.", ".yy.yy.", "y.....y",
+    ];
+    c.disc(31, 63, 7, O);
+    c.disc(31, 63, 6, TEAL[1]);
+    grid(&mut c, 28, 60, &star, dish);
+    c
+}
+
+/// How a firework opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Burst {
+    /// A full ball of sparks.
+    Bloom,
+    /// One round of them.
+    Ring,
+    /// Long trails that droop.
+    Willow,
+}
+
+/// A firework `age` (0 to 1) after it opened, up to `r` wide each way.
+/// It opens fast, slows, and fades.
+pub fn firework(b: Burst, r: i32, colors: [Rgb; 2], age: f32) -> Canvas {
+    let mut c = Canvas::new(2 * r + 3, 2 * r + 3);
+    let mid = r + 1;
+    let age = age.clamp(0.0, 1.0);
+    let open = 1.0 - (1.0 - age).powi(3);
+    let left = (1.4 * (1.0 - age)).min(1.0);
+    let rounds: &[(f32, i32, usize)] = match b {
+        Burst::Bloom => &[(1.0, 28, 0), (0.74, 22, 1), (0.48, 14, 0), (0.22, 7, 1)],
+        Burst::Ring => &[(0.95, 26, 0), (0.6, 14, 1), (0.2, 6, 0)],
+        Burst::Willow => &[(0.95, 18, 0), (0.62, 12, 1), (0.3, 7, 0)],
+    };
+    let trail = match b {
+        Burst::Bloom => 0.24,
+        Burst::Ring => 0.08,
+        Burst::Willow => 0.75,
+    };
+    for &(far, n, col) in rounds {
+        for i in 0..n {
+            let a = (i as f32 + far) / n as f32 * std::f32::consts::TAU;
+            let steps = (trail * far * r as f32).ceil().max(1.0) as i32;
+            for k in 0..=steps {
+                let back = k as f32 / steps as f32;
+                let d = far * open * r as f32 * (1.0 - trail * back);
+                let fall = match b {
+                    Burst::Willow => (d / r as f32).powi(2) * 0.45 * r as f32 * open,
+                    _ => 0.0,
+                };
+                let x = mid + (a.cos() * d).round() as i32;
+                let y = mid + (a.sin() * d * 0.92 + fall).round() as i32;
+                let shine = left * (1.0 - 0.8 * back);
+                c.blend(x, y, colors[col], shine);
+                if k == 0 {
+                    // The spark at the tip, hotter than its trail.
+                    c.blend(x, y, hex(0xfffbe6), shine * 0.7);
+                    c.blend(x + 1, y, colors[col], shine * 0.8);
+                    c.blend(x, y + 1, colors[col], shine * 0.8);
+                }
+            }
+        }
+    }
+    c
+}
+
 /// A string of flags `w` wide between two posts.
 pub fn bunting(w: i32) -> Canvas {
     let mut c = Canvas::new(w, 34);
@@ -313,6 +613,8 @@ mod tests {
             stall(Wares::Flowers),
             stall(Wares::Crafts),
             bunting(80),
+            feast_table(),
+            puppet_booth(),
         ] {
             assert!(painted(&c) * 8 > (c.w * c.h) as usize, "{} x {}", c.w, c.h);
         }
@@ -325,6 +627,30 @@ mod tests {
         }
         assert_ne!(stall(Wares::Fruit).rgba(), stall(Wares::Crafts).rgba());
         assert_ne!(crops(true).rgba(), crops(false).rgba());
+    }
+
+    #[test]
+    fn hand_drawn_pieces_have_even_rows() {
+        let all: [&[&str]; 8] = [&ROAST, &LOAF, &FRUIT, &PIE, &JUG, &CANDLES, &KING, &DRAGON];
+        for rows in all {
+            assert!(rows.iter().all(|r| r.len() == rows[0].len()), "{rows:?}");
+        }
+    }
+
+    #[test]
+    fn fireworks_open_and_fade() {
+        let colors = [GOLD[0], RED[0]];
+        for b in [Burst::Bloom, Burst::Ring, Burst::Willow] {
+            let at = |age| firework(b, 40, colors, age);
+            let wide = |c: &Canvas| {
+                let on = |x: i32| (0..c.h).any(|y| c.get(x, y).is_some_and(|p| p[3] > 0));
+                (0..c.w).filter(|&x| on(x)).count()
+            };
+            let light = |c: &Canvas| c.rgba().chunks(4).map(|p| u64::from(p[3])).sum::<u64>();
+            assert!(wide(&at(0.1)) < wide(&at(0.5)), "{b:?} opens");
+            assert!(light(&at(0.9)) < light(&at(0.4)), "{b:?} fades");
+            assert_eq!(light(&at(1.0)), 0, "{b:?} is gone");
+        }
     }
 
     #[test]

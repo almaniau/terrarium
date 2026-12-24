@@ -11,11 +11,13 @@ use terrarium_core::{Resource, SimConfig, SimState, Terrain};
 
 const V10_FIXTURE: &[u8] = include_bytes!("fixtures/v10_seed42.sav");
 
-/// A world on twenty-minute days whose people neither come nor go, so a
-/// day's earnings can be worked out by hand.
+/// A world on twenty-minute days whose people neither come nor go, with
+/// nothing to find, so a day's earnings can be worked out by hand.
 fn steady(seed: u64) -> (SimConfig, SimState) {
     let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
     cfg.life.enabled = false;
+    (cfg.finds.near.count, cfg.finds.shore.count) = (0, 0);
+    cfg.finds.treasure.chance_pct = 0;
     let s = SimState::new(seed, &cfg).unwrap();
     (cfg, s)
 }
@@ -165,27 +167,6 @@ fn harvests_and_crafts_pay_for_what_villagers_really_brought_in() {
 }
 
 #[test]
-fn the_morning_gift_pays_at_once_and_is_not_paid_again() {
-    let (cfg, mut s) = steady(42);
-    let had = s.overseer.sprigs();
-    assert_eq!(s.claim_gift(&cfg), Some(40));
-    assert_eq!(s.overseer.sprigs(), had + 40);
-    assert_eq!(s.claim_gift(&cfg), None, "one a day");
-    let page = s.earned_today(&cfg);
-    assert_eq!(page.amount(Source::Gift), 40);
-    assert_eq!(page.total(), village(&s, &cfg) + 40);
-
-    to_last_tick_of_day(&mut s, &cfg);
-    let page = s.earned_today(&cfg);
-    let had = s.overseer.sprigs();
-    s.step(&cfg);
-    assert_eq!(s.overseer.sprigs(), had + page.total() - 40);
-    assert_eq!(s.overseer.last_payday().amount(Source::Gift), 40);
-}
-
-// ---------------------------------------------------------------- time away
-
-#[test]
 fn every_quiet_day_is_paid() {
     let (cfg, mut s) = steady(42);
     s.step(&cfg);
@@ -272,7 +253,6 @@ fn a_v10_save_turns_its_influence_into_sprigs() {
 #[test]
 fn the_whole_overseer_block_survives_a_save() {
     let (cfg, mut s) = steady(42);
-    s.claim_gift(&cfg);
     to_last_tick_of_day(&mut s, &cfg);
     s.step(&cfg);
     for _ in 0..4_000 {
@@ -341,7 +321,7 @@ fn the_hash_counts_the_overseer() {
 
 // ---------------------------------------------------------------- the economy
 
-/// Sixty days of a village nobody touches beyond claiming the morning gift.
+/// Sixty days of a village nobody touches.
 #[test]
 fn sixty_days_of_village_life_pay_what_was_planned() {
     for seed in [42, 7] {
@@ -349,7 +329,6 @@ fn sixty_days_of_village_life_pay_what_was_planned() {
         let mut s = SimState::new(seed, &cfg).unwrap();
         let (mut earned, mut people) = (0u32, 0usize);
         for _ in 0..60 {
-            s.claim_gift(&cfg);
             to_last_tick_of_day(&mut s, &cfg);
             s.step(&cfg);
             earned += s.overseer.last_payday().total();
@@ -359,7 +338,7 @@ fn sixty_days_of_village_life_pay_what_was_planned() {
         let (day, town) = (earned / 60, people / 60);
         println!("seed {seed}: {day} Sprigs a day in a town of {town}");
         assert!(
-            (90..=130).contains(&day),
+            (130..=180).contains(&day),
             "seed {seed}: {day} a day in a town of {town}"
         );
     }

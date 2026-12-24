@@ -40,6 +40,9 @@
 //! on, in the byte that said whether there is one, and can undo improvements.
 //! v15 (Sprigs S3) appends people (who came by postcard, presents, and what
 //! friends took on); older saves let go of the wishes nothing grants any more.
+//! v16 (earning E1) says who is bringing home what they found; the finds block
+//! before it, with its plantings, is frozen in `v15`, and what was planted is
+//! paid out.
 
 use std::fs;
 use std::io::{self, Write};
@@ -58,9 +61,11 @@ use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
 use crate::world::{Layers, World, WorldError};
 use v10::PlayerStateV10;
+use v15::FindsV15;
 
 mod v1;
 mod v10;
+mod v15;
 pub(crate) mod v2;
 pub(crate) mod v4;
 pub(crate) mod v5;
@@ -68,7 +73,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 15;
+pub const FORMAT_VERSION: u32 = 16;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -165,8 +170,9 @@ struct SaveV11 {
     overseer: Overseer,
 }
 
+/// v12 to v15 with `FindsV15`, v16 with `Finds`.
 #[derive(Deserialize)]
-struct SaveV12 {
+struct SaveV12<F> {
     saved_at_unix: u64,
     sim: SimState,
     player: PlayerState,
@@ -175,18 +181,18 @@ struct SaveV12 {
     known: Vec<u8>,
     next_trip: u64,
     overseer: Overseer,
-    finds: Finds,
+    finds: F,
 }
 
 #[derive(Deserialize)]
-struct SaveV13 {
-    before: SaveV12,
+struct SaveV13<F> {
+    before: SaveV12<F>,
     estate: Estate,
 }
 
 #[derive(Deserialize)]
-struct SaveV15 {
-    before: SaveV13,
+struct SaveV15<F> {
+    before: SaveV13<F>,
     people: People,
 }
 
@@ -282,6 +288,7 @@ fn decode_body(
     cfg: &SimConfig,
     regions: bool,
 ) -> Result<Loaded, SaveError> {
+    let by_hand = |f: FindsV15, o: &mut Overseer| f.into_current(o, cfg);
     let mut loaded = match version {
         1 => migrate_v1(postcard::from_bytes(body)?, cfg)?,
         2 => {
@@ -380,15 +387,11 @@ fn decode_body(
                 saved_at_unix: s.saved_at_unix,
             }
         }
-        12 => postcard::from_bytes::<SaveV12>(body)?.into_loaded(),
+        12 => postcard::from_bytes::<SaveV12<FindsV15>>(body)?.into_loaded(by_hand),
         // The same shape: a garden was yes or no, and no v13 game dug one.
-        13 | 14 => postcard::from_bytes::<SaveV13>(body)?.into_loaded(),
-        15 => {
-            let s: SaveV15 = postcard::from_bytes(body)?;
-            let mut loaded = s.before.into_loaded();
-            loaded.sim.people = s.people;
-            loaded
-        }
+        13 | 14 => postcard::from_bytes::<SaveV13<FindsV15>>(body)?.into_loaded(by_hand),
+        15 => postcard::from_bytes::<SaveV15<FindsV15>>(body)?.into_loaded(by_hand),
+        16 => postcard::from_bytes::<SaveV15<Finds>>(body)?.into_loaded(|f, _| f),
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
         v => return Err(SaveError::Unsupported(v)),
     };
@@ -410,12 +413,13 @@ fn decode_body(
     Ok(loaded)
 }
 
-impl SaveV12 {
-    fn into_loaded(self) -> Loaded {
+impl<F> SaveV12<F> {
+    /// `finds` makes today's finds of the ones in the file.
+    fn into_loaded(self, finds: impl FnOnce(F, &mut Overseer) -> Finds) -> Loaded {
         let mut sim = self.sim;
         sim.player = self.player;
         sim.overseer = self.overseer;
-        sim.finds = self.finds;
+        sim.finds = finds(self.finds, &mut sim.overseer);
         sim.world.restore_woods_cut(&self.woods_cut);
         sim.world.restore_regions(self.origin, &self.known);
         sim.next_trip = self.next_trip;
@@ -426,10 +430,18 @@ impl SaveV12 {
     }
 }
 
-impl SaveV13 {
-    fn into_loaded(self) -> Loaded {
-        let mut loaded = self.before.into_loaded();
+impl<F> SaveV13<F> {
+    fn into_loaded(self, finds: impl FnOnce(F, &mut Overseer) -> Finds) -> Loaded {
+        let mut loaded = self.before.into_loaded(finds);
         loaded.sim.estate = self.estate;
+        loaded
+    }
+}
+
+impl<F> SaveV15<F> {
+    fn into_loaded(self, finds: impl FnOnce(F, &mut Overseer) -> Finds) -> Loaded {
+        let mut loaded = self.before.into_loaded(finds);
+        loaded.sim.people = self.people;
         loaded
     }
 }

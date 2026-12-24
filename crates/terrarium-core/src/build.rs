@@ -156,9 +156,6 @@ impl SimState {
         if camp::chebyshev(world.width(), self.camp.tile, tile) > far {
             return Err(Refusal::TooFar);
         }
-        if foot.iter().any(|&t| self.finds.dug_at(t)) {
-            return Err(Refusal::Dug);
-        }
         if !camp::fits(world, kind, tile) {
             return Err(Refusal::Ground);
         }

@@ -36,8 +36,6 @@ pub enum Refusal {
     Wild,
     /// A building, the fire, or another placed thing.
     Taken,
-    /// The day's treasure, or a planting.
-    Dug,
     Somebody,
     CutsOff,
     TownNeedsIt,
@@ -71,7 +69,6 @@ impl Refusal {
             Refusal::Field => "Food grows there",
             Refusal::Wild => "Something grows or lies there",
             Refusal::Taken => "Something is in the way",
-            Refusal::Dug => "Something is buried there",
             Refusal::Somebody => "Somebody is standing there",
             Refusal::CutsOff => "That would block somebody's way",
             Refusal::TownNeedsIt => "The town needs that spot to grow",
@@ -295,9 +292,6 @@ impl SimState {
         let level = |t: u32| world.level_at(t as usize);
         if tiles.iter().any(|&t| level(t) != level(tiles[0])) {
             return Err(Refusal::Ground);
-        }
-        if tiles.iter().any(|&t| self.finds.dug_at(t)) {
-            return Err(Refusal::Dug);
         }
         let here = |t: u32| tiles.contains(&t);
         if !thing.flat
@@ -642,9 +636,7 @@ impl SimState {
         let taken = self.protected_tiles(false);
         let free = |l: &&LandBefore| {
             let i = l.tile as usize;
-            taken.binary_search(&l.tile).is_err()
-                && self.world.terrain_at(i) != Terrain::Farmland
-                && !self.finds.dug_at(l.tile)
+            taken.binary_search(&l.tile).is_err() && self.world.terrain_at(i) != Terrain::Farmland
         };
         let back: Vec<&LandBefore> = was.iter().filter(free).collect();
         let here = |t: u32| back.iter().any(|l| l.tile == t);

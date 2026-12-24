@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use macroquad::prelude::*;
 use terrarium_core::camp::Building;
+use terrarium_core::finds::Loot;
 use terrarium_core::villager::{NEED_MAX, NEEDS, NeedKind, Villager};
 use terrarium_core::{SimConfig, SimState};
 
@@ -435,7 +436,12 @@ impl Person {
             v.task.action.name()
         };
         fact("Doing", doing);
+        let found = sim.finds.held_by(v.id).map(|what| match what {
+            Loot::Find(kind) => cfg.finds.def(kind).name.clone(),
+            Loot::Treasure => "Treasure".into(),
+        });
         let holds = v.carrying.map(|(g, n)| format!("{n} {}", g.name()));
+        let holds = found.or(holds);
         fact("Holds", holds.as_deref().unwrap_or("Nothing"));
         let home = v.home.map(|id| format!("Hut {}", id + 1));
         fact("Home", home.as_deref().unwrap_or("None yet"));
@@ -775,16 +781,11 @@ impl Page {
         let mut title = all.next().unwrap_or_default().to_string();
         match kind {
             Modal::Ledger => under = std::mem::replace(&mut title, "Ledger".into()),
-            Modal::Card => {
-                if let Some((hello, date)) = title.clone().split_once("! It is ") {
-                    (title, under) = (format!("{hello}!"), date.to_string());
-                }
-            }
             Modal::CatchingUp => {
                 let what = title.split("...").next().unwrap_or_default();
                 title = what.to_string();
             }
-            Modal::Letter | Modal::Hole => {}
+            Modal::Letter => {}
         }
         if let Some((what, how_long)) = title.clone().split_once(" (") {
             let how_long = how_long.trim_end_matches(')');
@@ -852,7 +853,7 @@ impl Page {
 /// The room for the stamp on what came by mail.
 fn stamp_w(kind: Modal) -> i32 {
     match kind {
-        Modal::Letter | Modal::Card => 44,
+        Modal::Letter => 44,
         _ => 0,
     }
 }
@@ -1445,8 +1446,6 @@ mod tests {
             letter(LetterBody::Away(away)),
             letter(farewell),
             (Modal::Ledger, story::ledger_lines(sim, cfg), None),
-            (Modal::Hole, crate::render::finds::hole_lines(cfg), None),
-            (Modal::Card, story::daily_card_lines(sim, cfg), None),
         ]
     }
 
@@ -1576,9 +1575,6 @@ mod tests {
         let rows = page(3).lines;
         let row = |l: &&Line| matches!(l, Line::Row(..));
         assert!(rows.iter().filter(row).count() >= 8);
-        let card = page(5);
-        assert_eq!(card.title, ["Good morning!"]);
-        assert_eq!(card.under, "Sat, Mar 21, 2026");
     }
 
     #[test]

@@ -681,6 +681,7 @@ mod tests {
     use crate::ui::Parts;
     use crate::ui::tests::{WINDOWS, inside, parts};
     use terrarium_core::camp;
+    use terrarium_core::gather::Kind;
     use terrarium_core::people::GIFTS;
 
     fn town() -> (SimConfig, SimState) {
@@ -723,7 +724,7 @@ mod tests {
         for kind in BUILDINGS {
             let (cfg, mut sim) = town();
             let mut shelf = Shelf::default();
-            assert_eq!(shelf.spots(), [Spot::Build, Spot::Invite]);
+            assert_eq!(shelf.spots(), [Spot::Build, Spot::Invite, Spot::Gather]);
             shelf.press(Spot::Build, &mut sim, &cfg);
             assert_eq!(shelf.spots().len(), 4);
             shelf.press(Spot::Kind(kind), &mut sim, &cfg);
@@ -768,6 +769,73 @@ mod tests {
         assert!(!ready(Spot::Kind(dear), None, &sim, &cfg));
         shelf.press(Spot::Kind(dear), &mut sim, &cfg);
         assert_eq!(shelf.held(), None);
+    }
+
+    #[test]
+    fn an_event_is_paid_for_and_a_second_click_calls_it_off() {
+        for (kind, name) in [
+            (Kind::Feast, "Feast"),
+            (Kind::PuppetShow, "Puppet show"),
+            (Kind::Fireworks, "Fireworks"),
+        ] {
+            let (cfg, mut sim) = town();
+            let mut shelf = Shelf::default();
+            shelf.press(Spot::Gather, &mut sim, &cfg);
+            assert_eq!(shelf.spots().len(), 3);
+            let spot = Spot::Hold(kind);
+            assert!(shelf.spots().contains(&spot));
+            assert_eq!(called(spot, &shelf, &sim, &cfg), name);
+            let had = sim.overseer.sprigs();
+            shelf.press(spot, &mut sim, &cfg);
+            assert_eq!(sim.gather.booked(), Some(kind));
+            assert_eq!(sim.overseer.sprigs(), had - price(spot, &cfg).unwrap());
+            assert_eq!(called(spot, &shelf, &sim, &cfg), "Tonight");
+            for other in shelf.spots().iter().filter(|s| **s != spot) {
+                assert!(!ready(*other, None, &sim, &cfg), "one at a time");
+            }
+            shelf.press(spot, &mut sim, &cfg);
+            assert_eq!((sim.gather.booked(), sim.overseer.sprigs()), (None, had));
+            assert!(shelf.back() && shelf.spots() == FRONT);
+        }
+    }
+
+    #[test]
+    fn what_is_paid_after_the_evening_is_for_tomorrow() {
+        let (cfg, mut sim) = town();
+        while sim.tonight(Kind::Feast, &cfg) {
+            sim.step(&cfg);
+        }
+        let mut shelf = Shelf::default();
+        shelf.press(Spot::Gather, &mut sim, &cfg);
+        shelf.press(Spot::Hold(Kind::Feast), &mut sim, &cfg);
+        let name = called(Spot::Hold(Kind::Feast), &shelf, &sim, &cfg);
+        assert_eq!(name, "Tomorrow");
+    }
+
+    #[test]
+    fn the_town_shows_what_an_event_sets_out_before_it_is_paid() {
+        let (cfg, mut sim) = town();
+        let mut shelf = Shelf::default();
+        assert_eq!(shelf.planned(Some(0), &sim, &cfg), None);
+        shelf.press(Spot::Gather, &mut sim, &cfg);
+        assert_eq!(shelf.planned(None, &sim, &cfg), None);
+        let plan = shelf.planned(Some(0), &sim, &cfg).unwrap();
+        assert_eq!(plan.kind, Kind::Feast);
+        assert!(!plan.parts.is_empty());
+        // What is paid for stays in sight while the events are out.
+        shelf.press(Spot::Hold(Kind::Feast), &mut sim, &cfg);
+        assert_eq!(shelf.planned(None, &sim, &cfg), Some(plan));
+    }
+
+    #[test]
+    fn clicking_somebody_puts_the_events_away() {
+        let (cfg, mut sim) = town();
+        let mut shelf = Shelf::default();
+        shelf.press(Spot::Gather, &mut sim, &cfg);
+        shelf.meet(Some(sim.villagers[0].id));
+        assert_eq!(shelf.spots(), GIVES);
+        shelf.meet(None);
+        assert_eq!(shelf.spots(), FRONT);
     }
 
     #[test]
@@ -838,7 +906,7 @@ mod tests {
         let gift = sim.likes(id)[0];
         let had = sim.overseer.sprigs();
         assert_eq!(
-            called(Spot::Give(gift), Some(id), &sim, &cfg),
+            called(Spot::Give(gift), &shelf, &sim, &cfg),
             gift_name(gift)
         );
         assert_eq!(shelf.press(Spot::Give(gift), &mut sim, &cfg), Some(true));
@@ -846,7 +914,7 @@ mod tests {
         assert_eq!(sim.overseer.sprigs(), had - price);
         // One a day.
         for g in GIFTS {
-            assert_eq!(called(Spot::Give(g), Some(id), &sim, &cfg), "Tomorrow");
+            assert_eq!(called(Spot::Give(g), &shelf, &sim, &cfg), "Tomorrow");
             assert_eq!(shelf.press(Spot::Give(g), &mut sim, &cfg), None);
         }
         assert_eq!(sim.overseer.sprigs(), had - price);
@@ -890,7 +958,7 @@ mod tests {
     fn everything_on_the_shelf_fits_and_is_told_apart() {
         for season in [Season::Summer, Season::Winter] {
             let mut seen: Vec<Canvas> = Vec::new();
-            for spot in [&FRONT[..], &STOCK[..], &GIVES[..]].concat() {
+            for spot in [&FRONT[..], &STOCK[..], &GIVES[..], &EVENTS[..]].concat() {
                 let c = model(spot, season);
                 let give = matches!(spot, Spot::Give(_));
                 let w = crate::ui::spot_w(if give { 6 } else { 4 });
@@ -905,19 +973,20 @@ mod tests {
     #[test]
     fn a_name_is_a_name_and_stays_on_the_screen() {
         for (screen, s) in WINDOWS {
-            for n in [2, 4, 6] {
+            for spots in [&FRONT[..], &STOCK[..], &GIVES[..], &EVENTS[..]] {
+                let n = spots.len();
                 let p = Parts {
                     shelf: n,
                     ..parts()
                 };
                 let l = Layout::new(screen, s, &p);
                 let whole = Rect::new(0.0, 0.0, screen.x, screen.y);
-                let spots = [&FRONT[..], &STOCK[..], &GIVES[..]][n / 2 - 1];
                 for (i, &spot) in spots.iter().enumerate() {
                     let plate = Plate::new(spot_name(spot), false);
                     let f = plate.over(&l, i).unwrap();
                     assert!(inside(&f.rect(), &whole), "{screen} {spot:?}");
-                    assert!(!spot_name(spot).contains(' '), "one word");
+                    let words = spot_name(spot).split(' ').count();
+                    assert!(words <= 2, "a name, not a sentence");
                 }
             }
         }

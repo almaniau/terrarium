@@ -1260,6 +1260,7 @@ mod tests {
             .chain(SPECIALS)
             .chain(SEASONAL)
             .chain(PROJECTS)
+            .chain(STALLS)
     }
 
     fn pixels(c: &Canvas) -> Vec<(i32, i32)> {
@@ -1293,6 +1294,7 @@ mod tests {
                 assert_eq!(t.size(turn), (w as u32, h as u32), "{name}");
             }
             let list: &[Item] = match t.sale {
+                Sale::Always if t.id > 27 => &STALLS,
                 Sale::Always => &ALWAYS,
                 Sale::Special => &SPECIALS,
                 Sale::Season(_) => &SEASONAL,
@@ -1300,7 +1302,7 @@ mod tests {
             };
             assert!(list.contains(&item), "{name}");
         }
-        assert_eq!((Item::of(0), Item::of(28)), (None, None));
+        assert_eq!((Item::of(0), Item::of(31)), (None, None));
     }
 
     #[test]
@@ -1327,7 +1329,7 @@ mod tests {
 
     #[test]
     fn everything_has_its_own_picture_in_every_season_and_turn() {
-        assert_eq!(all().count(), 27);
+        assert_eq!(all().count(), 30);
         for season in SEASONS {
             let mut seen: Vec<(Item, u8, Canvas)> = Vec::new();
             for item in all() {

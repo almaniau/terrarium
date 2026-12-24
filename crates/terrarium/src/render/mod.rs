@@ -7,6 +7,7 @@ pub mod facing;
 pub mod finds;
 pub mod fog;
 pub mod folk;
+pub mod gather;
 pub mod ground;
 pub mod lod;
 pub mod paint;

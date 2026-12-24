@@ -255,6 +255,7 @@ mod tests {
         assert_eq!(act(Forage, true, false, false), Act::Gather);
         assert_eq!(act(Eat, true, false, false), Act::Eat);
         assert_eq!(act(Socialize, true, false, false), Act::Chat);
+        assert_eq!(act(Gather, true, false, false), Act::Together);
         assert_eq!(act(Chop, false, true, false), Act::Walk, "on the way");
         assert_eq!(
             act(Chop, false, false, false),
@@ -311,6 +312,17 @@ mod tests {
         }
         let play = run(Act::Idle, Personality::Bookish, Age::Child, 6.0);
         assert!(play.iter().any(|f| f.lift < 0), "children hop");
+    }
+
+    #[test]
+    fn those_at_a_gathering_are_glad_and_hold_nothing() {
+        let f = run(Act::Together, Personality::Gruff, Age::Adult, 24.0);
+        assert!(f.iter().all(|f| f.prop.is_none() && f.lift == 0));
+        for e in [Emote::Heart, Emote::Note, Emote::Star] {
+            assert!(f.iter().any(|f| f.emote == Some(e)), "{e:?}");
+        }
+        let quiet = f.iter().filter(|f| f.emote.is_none()).count();
+        assert!(quiet * 2 > f.len(), "now and then, not all the time");
     }
 
     #[test]

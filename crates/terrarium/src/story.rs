@@ -985,6 +985,16 @@ mod tests {
     }
 
     #[test]
+    fn the_chronicle_says_how_many_came_to_an_event() {
+        use terrarium_core::gather::Kind;
+        let text = |kind, guests| event_text(&Event::Gathered { kind, guests });
+        assert_eq!(text(Kind::Feast, 12), "12 villagers came to the feast");
+        let show = text(Kind::PuppetShow, 9);
+        assert_eq!(show, "9 villagers came to the puppet show");
+        assert!(text(Kind::Fireworks, 7).ends_with("the fireworks"));
+    }
+
+    #[test]
     fn goodbyes_in_the_away_letter_count_retirements() {
         let cfg = SimConfig::embedded().unwrap();
         let clock = WorldClock::default();

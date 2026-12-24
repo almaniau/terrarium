@@ -654,6 +654,17 @@ mod tests {
     }
 
     #[test]
+    fn a_table_is_as_long_as_its_tiles_and_laid_from_end_to_end() {
+        for tiles in [3, 5, 7, 9] {
+            let c = feast_table(tiles);
+            assert_eq!(c.w, i32::from(tiles) * TILE + 4);
+            let cloth = |x: i32| c.rgb(x, 12);
+            assert_ne!(cloth(c.w / 2), cloth(3), "something stands on it");
+        }
+        assert_ne!(feast_table(5).rgba(), feast_table(7).rgba());
+    }
+
+    #[test]
     fn thoughts_differ() {
         let marks = [Icon::Book, Icon::Treat, Icon::Flowers, Icon::Bed];
         for (n, &a) in marks.iter().enumerate() {

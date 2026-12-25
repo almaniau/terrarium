@@ -128,6 +128,7 @@ fn nobody_goes_hungry_for_long_beside_a_full_store() {
             (5064, 5, 21),
             (5075, 4, 9),
             (5108, 1, 3),
+            (6090, 7, 13),
         ];
         for (seed, month, days) in towns {
             let cfg = &cfg;

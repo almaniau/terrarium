@@ -1722,6 +1722,57 @@ mod tests {
         }
     }
 
+    /// A finished building nobody can get to, with water all around it, near
+    /// somebody who can walk to the fire.
+    fn behind_a_moat(kind: BuildingKind) -> (SimConfig, SimState, u32) {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let x = if cx < 64 { cx + 24 } else { cx - 24 };
+        let y = if cy < 64 { cy + 24 } else { cy - 24 };
+        for b in y - 3..=y + 2 {
+            for a in x - 2..=x + 3 {
+                if a == x - 2 || a == x + 3 || b == y - 3 || b == y + 2 {
+                    let i = s.world.idx(a, b);
+                    s.world.set_terrain(i, Terrain::ShallowWater);
+                }
+            }
+        }
+        s.world.refresh_passage();
+        let mut house = Building::site(kind, s.world.idx(x, y) as u32);
+        house.id = 900;
+        house.progress = u32::MAX;
+        s.buildings.push(house);
+        assert!(s.buildings.iter().any(|b| b.id == 900 && b.complete()));
+        let near = s.world.idx(x + 5, y) as u32;
+        let id = strand(&mut s, near);
+        (cfg, s, id)
+    }
+
+    #[test]
+    fn whoever_cannot_get_home_sleeps_where_they_are_and_eats() {
+        let (cfg, mut s, id) = behind_a_moat(BuildingKind::Hut);
+        s.villagers[0].home = Some(900);
+        s.villagers[0].needs[NeedKind::Rest as usize] = 0;
+        let (mut slept, mut ate) = (false, false);
+        for _ in 0..12_000 {
+            s.step(&cfg);
+            let v = s.villager(id).unwrap();
+            slept |= v.sleeping;
+            ate |= v.need(NeedKind::Food) > NEED_MAX / 4;
+        }
+        assert!(slept && ate, "slept {slept}, ate {ate}");
+    }
+
+    #[test]
+    fn whoever_cannot_get_to_the_store_eats_at_the_fire() {
+        let (cfg, mut s, id) = behind_a_moat(BuildingKind::Storehouse);
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id).unwrap().need(NeedKind::Food) > NEED_MAX / 4
+        });
+        assert!(ate, "they stand by the water");
+    }
+
     #[test]
     fn no_tree_is_cleared_when_water_is_in_the_way() {
         let (cfg, mut s, gap) = town_with_a_sealed_gap();

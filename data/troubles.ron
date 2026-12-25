@@ -1,0 +1,47 @@
+// What the town needs (Sprigs S5), one thing at a time. A need slows the town
+// down, has a cure, and passes by itself after `lasts` days. None begins while
+// nobody is there to see it, and none ever costs a life, a home, or a
+// neighbor. Embedded at build time.
+(
+    // `daily_pct`: the chance on a day it can come up. `every_days`: how many
+    // days must have passed since the last of its kind began.
+    needs: [
+        // Winter: a home without a fireplace.
+        (need: Cold, daily_pct: 35, every_days: 5, lasts: 3),
+        // Summer: farms with no well near.
+        (need: Dry, daily_pct: 20, every_days: 14, lasts: 7),
+        // All year: rain at night, and a roof gives way.
+        (need: Leak, daily_pct: 8, every_days: 12, lasts: 4),
+        // Somebody grown has no bed, in a town where everybody had one.
+        (need: NoBed, daily_pct: 60, every_days: 6, lasts: 5),
+        // Some have been to no gathering for `quiet_days`.
+        (need: Low, daily_pct: 35, every_days: 8, lasts: 4),
+    ],
+    // Days of peace after every need.
+    rest_days: 2,
+    // Minutes of the day between which a need may begin.
+    begins: (480, 1080),
+    // The rain before a leak falls from here until the game day turns.
+    rains_from: 1200,
+    // How well people sleep in a cold or a leaking home.
+    sleep_pct: 70,
+    // How fast people work who live in one, and who have no bed or are in low
+    // spirits.
+    cold_work_pct: 80,
+    low_work_pct: 70,
+    // What a dry field grows, of what it would.
+    dry_pct: 50,
+    // Days somebody lives through without a gathering before it gets to them,
+    // and how many it takes before the town feels it.
+    quiet_days: 6,
+    some: 2,
+    // With less in the store than this for everybody, a need slows nobody
+    // down: a hungry town is never made hungrier.
+    spare_food: 5,
+    // Sprigs to have the roof mended at once.
+    mend_price: 30,
+    // Days before somebody with nothing else to do mends it, and how many
+    // slow ticks it takes them.
+    mend_after: 3,
+    mend_ticks: 150,
+)

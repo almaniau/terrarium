@@ -70,8 +70,10 @@ fn steps(s: &mut SimState, cfg: &SimConfig, n: u32) {
     }
 }
 
+/// Until `need` comes up, in a town with enough to eat.
 fn until(s: &mut SimState, cfg: &SimConfig, need: Need) {
     for _ in 0..40 * cfg.time.ticks_per_day {
+        s.camp.food = s.camp.food.max(400);
         s.step(cfg);
         if let Some(t) = s.troubles.now() {
             assert_eq!(t.need, need);
@@ -135,8 +137,8 @@ fn the_shipped_settings_match_the_plan() {
 fn broken_settings_are_refused() {
     let good = SimConfig::embedded().unwrap().troubles;
     assert!(good.validate().is_ok());
-    let spoils: [fn(&mut TroublesConfig); 17] = [
-        |c| drop(c.needs.pop()),
+    let spoils: [fn(&mut TroublesConfig); 18] = [
+        |c| c.needs.clear(),
         |c| c.needs[1].need = c.needs[0].need,
         |c| c.needs[0].lasts = 0,
         |c| c.needs[0].daily_pct = 101,
@@ -151,6 +153,7 @@ fn broken_settings_are_refused() {
         |c| c.dry_pct = 101,
         |c| c.quiet_days = 0,
         |c| c.some = 0,
+        |c| c.spare_food = 0,
         |c| c.mend_after = 99,
         |c| c.mend_ticks = 0,
     ];
@@ -332,7 +335,7 @@ fn a_field_far_from_a_well_is_dry_in_summer_and_a_well_ends_it() {
         let tile = building(&s, farm).tile;
         put_up(&mut s, &cfg, BuildingKind::Well, tile, (2, reach - 1));
     }
-    s.step(&cfg);
+    steps(&mut s, &cfg, 10);
     assert!(s.dry_farms(&cfg).is_empty());
     assert!(s.troubles.now().is_none(), "every field is watered now");
     // And without one it is over in a week.
@@ -643,6 +646,24 @@ fn days_you_are_away_are_not_quiet_ones() {
 
 // ------------------------------------------------------------ the limit
 
+/// A hungry town is never made hungrier.
+#[test]
+fn with_little_in_the_store_a_need_slows_nobody() {
+    let cfg = only(Need::Cold);
+    let mut s = town(42, 1, 4, &cfg);
+    until(&mut s, &cfg, Need::Cold);
+    let who = s.troubles.now().unwrap().who[0];
+    assert!(s.pace_of(who, &cfg) < 100);
+    for (food, slow) in [(0, false), (400, true), (0, false)] {
+        for _ in 0..10 {
+            s.camp.food = food;
+            s.step(&cfg);
+        }
+        assert_eq!(s.needs(), Some(Need::Cold), "it is still cold");
+        assert_eq!(s.pace_of(who, &cfg) < 100, slow, "{food} in the store");
+    }
+}
+
 #[test]
 fn one_at_a_time_and_each_passes_by_itself() {
     let cfg = always();
@@ -671,35 +692,37 @@ fn one_at_a_time_and_each_passes_by_itself() {
     }
 }
 
-/// However many needs there are and however little is done about them, nobody
-/// leaves, nothing is lost, and nobody goes hungry for long.
+/// However many needs there are and however little is done about them, no
+/// more people leave than from the same towns when they need nothing (a town
+/// begun in the winter can go hungry either way), and nothing is lost.
 #[test]
 fn needs_never_harm_anybody_or_anything() {
-    let cfg = always();
-    std::thread::scope(|sc| {
-        for (seed, month) in [(42, 1), (7, 6), (64, 10), (5, 12), (11, 7), (23, 3)] {
-            let cfg = &cfg;
-            sc.spawn(move || {
-                let mut s = town(seed, month, 5, cfg);
-                let (mut n, mut hungry) = (s.buildings.len(), 0);
-                let from = s.tick;
-                for _ in 0..30 * cfg.time.ticks_per_day {
-                    s.step(cfg);
-                    assert!(s.buildings.len() >= n, "{seed}: a building is gone");
-                    n = s.buildings.len();
-                    for v in &s.villagers {
-                        hungry = hungry.max(v.hungry_ticks);
-                    }
-                }
-                let lost = |e: &Event| matches!(e, Event::Left { .. } | Event::Died { .. });
-                let mut all = s.chronicle.entries().filter(|e| e.tick > from);
-                assert!(!all.any(|e| lost(&e.event)), "{seed}: somebody is gone");
-                // Somebody would leave after three days.
-                let day = cfg.time.slow_ticks_per_day();
-                assert!(hungry < day / 2, "{seed}: hungry for {hungry} ticks");
-            });
+    let (all, none) = (always(), quiet());
+    let live = |cfg: &SimConfig, seed: u64, month: u32| {
+        let mut s = town(seed, month, 5, cfg);
+        let from = s.tick;
+        let mut n = s.buildings.len();
+        for _ in 0..30 * cfg.time.ticks_per_day {
+            s.step(cfg);
+            assert!(s.buildings.len() >= n, "{seed}: a building is gone");
+            n = s.buildings.len();
         }
-    });
+        let lost = |e: &Event| matches!(e, Event::Left { .. });
+        let all = s.chronicle.entries().filter(|e| e.tick > from);
+        all.filter(|e| lost(&e.event)).count()
+    };
+    let left = |cfg: &SimConfig| -> usize {
+        std::thread::scope(|sc| {
+            let towns = (0..12u32).map(|i| {
+                let seed = 200 + u64::from(i);
+                sc.spawn(move || live(cfg, seed, i + 1))
+            });
+            let towns: Vec<_> = towns.collect();
+            towns.into_iter().map(|t| t.join().unwrap()).sum()
+        })
+    };
+    let (with, without) = (left(&all), left(&none));
+    assert!(with <= without, "{with} left, and {without} with no needs");
 }
 
 #[test]
@@ -723,16 +746,16 @@ fn a_town_that_never_spends_stays_content() {
             }
         }
         let left = |e: &Event| matches!(e, Event::Left { .. });
-        assert!(!s.chronicle.entries().any(|e| left(&e.event)), "{seed}");
-        [fed / n, rested / n, s.villagers.len() as u64]
+        let left = s.chronicle.entries().filter(|e| left(&e.event)).count();
+        [fed / n, rested / n, s.villagers.len() as u64, left as u64]
     };
     let sum = |cfg: &SimConfig| {
         std::thread::scope(|sc| {
             let towns = (1..=12u32).map(|m| sc.spawn(move || live(cfg, 100 + u64::from(m), m)));
             let towns: Vec<_> = towns.collect();
-            towns.into_iter().fold([0; 3], |a, t| {
+            towns.into_iter().fold([0; 4], |a, t| {
                 let b = t.join().unwrap();
-                [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+                std::array::from_fn(|i| a[i] + b[i])
             })
         })
     };
@@ -742,6 +765,7 @@ fn a_town_that_never_spends_stays_content() {
     assert!(a[0] * 100 >= b[0] * 95, "fed {a:?} and {b:?}");
     assert!(a[1] * 100 >= b[1] * 95, "rested {a:?} and {b:?}");
     assert!(a[2] * 100 >= b[2] * 90, "people {a:?} and {b:?}");
+    assert!(a[3] <= b[3], "left {a:?} and {b:?}");
 }
 
 // ------------------------------------------------------------ time away

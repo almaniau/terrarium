@@ -198,6 +198,12 @@ impl Gatherings {
         self.booked.map(|b| b.0)
     }
 
+    /// Something the player paid for is on, or will be.
+    pub fn paid_for(&self) -> bool {
+        let paid = |k: Kind| matches!(k, Kind::Feast | Kind::PuppetShow | Kind::Fireworks);
+        self.booked.is_some() || self.now.as_ref().is_some_and(|g| paid(g.kind))
+    }
+
     pub(crate) fn cheerful(&self, id: u32, tick: u64) -> bool {
         let i = self.spirits.binary_search_by_key(&id, |s| s.0);
         i.is_ok_and(|i| self.spirits[i].1 > tick)
@@ -799,6 +805,8 @@ fn finish(s: &mut SimState, cfg: &SimConfig) {
     for x in &came {
         s.cheer_up(x.id, d.spirits_days, cfg);
     }
+    let day = s.calendar(cfg).day;
+    s.troubles.gathered(came.iter().map(|x| x.id), day);
     if d.price > 0 {
         let (kind, guests) = (g.kind, came.len() as u32);
         s.chronicle.push(s.tick, Event::Gathered { kind, guests });

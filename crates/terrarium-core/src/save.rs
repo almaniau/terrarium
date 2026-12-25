@@ -45,7 +45,8 @@
 //! paid out. v17 (Sprigs S4) appends gatherings: what is on, what was paid
 //! for, and who is in good spirits. v18 (earning E2) appends the trader's
 //! cart: where it is, its crates, and what is loaded. v19 (earning E3) appends
-//! the visitors: who is in town, and who has been today.
+//! the visitors: who is in town, and who has been today. v20 (Sprigs S5)
+//! appends what the town needs, and since when.
 
 use std::fs;
 use std::io::{self, Write};
@@ -64,6 +65,7 @@ use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
 use crate::trade::Trade;
+use crate::troubles::Troubles;
 use crate::visitors::Visitors;
 use crate::world::{Layers, World, WorldError};
 use v10::PlayerStateV10;
@@ -79,7 +81,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 19;
+pub const FORMAT_VERSION: u32 = 20;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -98,6 +100,7 @@ struct SaveRef<'a> {
     gather: &'a Gatherings,
     trade: &'a Trade,
     visitors: &'a Visitors,
+    troubles: &'a Troubles,
 }
 
 #[derive(Deserialize)]
@@ -223,6 +226,12 @@ struct SaveV19 {
     visitors: Visitors,
 }
 
+#[derive(Deserialize)]
+struct SaveV20 {
+    before: SaveV19,
+    troubles: Troubles,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -265,6 +274,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         gather: &sim.gather,
         trade: &sim.trade,
         visitors: &sim.visitors,
+        troubles: &sim.troubles,
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -424,10 +434,11 @@ fn decode_body(
         16 => postcard::from_bytes::<SaveV15<Finds>>(body)?.into_loaded(|f, _| f),
         17 => postcard::from_bytes::<SaveV17>(body)?.into_loaded(),
         18 => postcard::from_bytes::<SaveV18>(body)?.into_loaded(),
-        19 => {
-            let s: SaveV19 = postcard::from_bytes(body)?;
+        19 => postcard::from_bytes::<SaveV19>(body)?.into_loaded(),
+        20 => {
+            let s: SaveV20 = postcard::from_bytes(body)?;
             let mut loaded = s.before.into_loaded();
-            loaded.sim.visitors = s.visitors;
+            loaded.sim.troubles = s.troubles;
             loaded
         }
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
@@ -472,6 +483,14 @@ impl<F> SaveV13<F> {
     fn into_loaded(self, finds: impl FnOnce(F, &mut Overseer) -> Finds) -> Loaded {
         let mut loaded = self.before.into_loaded(finds);
         loaded.sim.estate = self.estate;
+        loaded
+    }
+}
+
+impl SaveV19 {
+    fn into_loaded(self) -> Loaded {
+        let mut loaded = self.before.into_loaded();
+        loaded.sim.visitors = self.visitors;
         loaded
     }
 }

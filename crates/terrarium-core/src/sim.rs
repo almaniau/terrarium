@@ -26,6 +26,7 @@ use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season, WorldClock};
 use crate::trade::{self, Trade};
+use crate::troubles::{self, Troubles};
 use crate::villager::{NEED_MAX, NeedKind, Villager};
 use crate::visitors::{self, Visitors};
 use crate::world::{World, WorldError};
@@ -118,6 +119,9 @@ pub struct SimState {
     /// People over for the day: saved as its own block (v19).
     #[serde(skip)]
     pub visitors: Visitors,
+    /// What the town needs: saved as its own block (v20).
+    #[serde(skip)]
+    pub troubles: Troubles,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -245,6 +249,7 @@ impl SimState {
             gather: Gatherings::default(),
             trade: Trade::default(),
             visitors: Visitors::default(),
+            troubles: Troubles::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -343,6 +348,7 @@ impl SimState {
             gather: Gatherings::default(),
             trade: Trade::default(),
             visitors: Visitors::default(),
+            troubles: Troubles::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -374,6 +380,7 @@ impl SimState {
             gather: Gatherings::default(),
             trade: Trade::default(),
             visitors: Visitors::default(),
+            troubles: Troubles::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -407,6 +414,7 @@ impl SimState {
             gather: Gatherings::default(),
             trade: Trade::default(),
             visitors: Visitors::default(),
+            troubles: Troubles::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -442,6 +450,7 @@ impl SimState {
             gather: Gatherings::default(),
             trade: Trade::default(),
             visitors: Visitors::default(),
+            troubles: Troubles::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -466,6 +475,7 @@ impl SimState {
         self.neighbors.forget(id);
         self.people.forget(id);
         self.gather.forget(id);
+        self.troubles.forget(id);
         Some(v)
     }
 
@@ -726,6 +736,7 @@ impl SimState {
             life::new_day(self, cfg);
         }
         if new_day {
+            troubles::new_day(self, prev.day, cal.day);
             settlement::new_day(self, cfg, cal.season);
             neighbors::new_day(self, cfg, cal.day, quiet);
             people::new_day(self, cfg, cal.day, quiet);
@@ -797,6 +808,7 @@ impl SimState {
         explore::quiet_day(self, cfg);
         finds::quiet_day(self, cfg);
         visitors::quiet_day(self, cfg);
+        troubles::quiet_day(self, cfg);
     }
 
     /// A quiet day's meals: the camp gathers ripe fields and berries nearest
@@ -1052,6 +1064,7 @@ impl SimState {
             friends: &self.neighbors,
             gather: &mut self.gather,
             trade: &mut self.trade,
+            troubles: &mut self.troubles,
             coming,
         };
         for v in &mut self.villagers {
@@ -1106,6 +1119,7 @@ impl SimState {
             friends: &self.neighbors,
             gather: &mut self.gather,
             trade: &mut self.trade,
+            troubles: &mut self.troubles,
             coming,
         };
         for v in &mut self.villagers {
@@ -1123,6 +1137,7 @@ impl SimState {
         gather::step(self, &cal, cfg);
         trade::step(self, &cal, cfg);
         visitors::step(self, &cal, cfg);
+        troubles::step(self, &cal, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1166,6 +1181,10 @@ impl SimState {
         // A town nobody came over to is the town it was before v19.
         if self.visitors != Visitors::default() {
             h.bytes(&postcard::to_stdvec(&self.visitors).expect("visitors always serialize"));
+        }
+        // A town that never needed anything is the town it was before v20.
+        if self.troubles != Troubles::default() {
+            h.bytes(&postcard::to_stdvec(&self.troubles).expect("troubles always serialize"));
         }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());

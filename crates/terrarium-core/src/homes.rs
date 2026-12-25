@@ -11,6 +11,7 @@ use crate::neighbors;
 use crate::overseer::Edit;
 use crate::place::{Refusal, Undone, land_allows, settle};
 use crate::sim::SimState;
+use crate::troubles::Need;
 
 /// How many colors there are for a roof and for a door. 0 is as built.
 pub const ROOFS: u8 = 5;
@@ -151,7 +152,10 @@ impl SimState {
             self.lay_garden(id, garden);
         }
         let wished = what == Upgrade::Hearth && neighbors::on_hearth(self, id, cfg) > 0;
-        if !wished {
+        let day = self.calendar(cfg).day;
+        let needed = what == Upgrade::Hearth && self.troubles.answered(Need::Cold, id, day);
+        // What somebody wished for or needed is not taken back.
+        if !wished && !needed {
             self.note(Edit::Improved { id, paid, was }, cfg);
         }
         Ok(())

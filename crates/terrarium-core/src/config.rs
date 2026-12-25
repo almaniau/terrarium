@@ -303,6 +303,7 @@ const CATALOG_RON: &str = include_str!("../../../data/catalog.ron");
 const PEOPLE_RON: &str = include_str!("../../../data/people.ron");
 const GATHERINGS_RON: &str = include_str!("../../../data/gatherings.ron");
 const TRADE_RON: &str = include_str!("../../../data/trade.ron");
+const TROUBLES_RON: &str = include_str!("../../../data/troubles.ron");
 const VISITORS_RON: &str = include_str!("../../../data/visitors.ron");
 
 impl WorldGenConfig {
@@ -520,6 +521,7 @@ pub struct SimConfig {
     pub gatherings: crate::gather::GatherConfig,
     pub trade: crate::trade::TradeConfig,
     pub visitors: crate::visitors::VisitorsConfig,
+    pub troubles: crate::troubles::TroublesConfig,
 }
 
 impl SimConfig {
@@ -543,6 +545,7 @@ impl SimConfig {
             gatherings: parse_ron(GATHERINGS_RON, "gatherings.ron")?,
             trade: parse_ron(TRADE_RON, "trade.ron")?,
             visitors: parse_ron(VISITORS_RON, "visitors.ron")?,
+            troubles: parse_ron(TROUBLES_RON, "troubles.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -641,6 +644,9 @@ impl SimConfig {
         self.visitors
             .validate(&self.catalog)
             .map_err(|why| invalid("visitors.ron", &why))?;
+        self.troubles
+            .validate()
+            .map_err(|why| invalid("troubles.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

@@ -1775,6 +1775,56 @@ mod tests {
         assert!(slept && ate, "slept {slept}, ate {ate}");
     }
 
+    /// More of a thing than anybody remembers failing at, on an island, and
+    /// one farther off that can be walked to.
+    fn most_of_it_on_an_island(what: Resource) -> (SimConfig, SimState, u32, u32) {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        s.villagers.truncate(1);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let away = |c: u32, d: u32| if c < 64 { c + d } else { c - d };
+        let (x, y) = (away(cx, 12), away(cy, 12));
+        for b in y - 4..=y + 4 {
+            for a in x - 4..=x + 4 {
+                let i = s.world.idx(a, b);
+                if a.abs_diff(x).max(b.abs_diff(y)) == 4 {
+                    s.world.set_terrain(i, Terrain::ShallowWater);
+                } else if (a + b) % 2 == 0 {
+                    s.world.set_resource_for_test(i, what, 6);
+                }
+            }
+        }
+        let far = s.world.idx(away(cx, 30), cy);
+        s.world.set_resource_for_test(far, what, 6);
+        s.world.refresh_passage();
+        let id = s.villagers[0].id;
+        (cfg, s, id, far as u32)
+    }
+
+    #[test]
+    fn food_nobody_can_walk_to_does_not_keep_them_from_the_food_behind_it() {
+        let (cfg, mut s, id, far) = most_of_it_on_an_island(Resource::Berries);
+        s.camp.food = 0;
+        s.villagers[0].needs[NeedKind::Food as usize] = 0;
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id).unwrap().need(NeedKind::Food) > 0
+        });
+        assert!(ate, "they never went to the bush they can walk to");
+        assert!(s.world.amount_at(far as usize) < 6);
+    }
+
+    #[test]
+    fn stone_nobody_can_walk_to_does_not_keep_them_from_the_stone_behind_it() {
+        let (cfg, mut s, _, far) = most_of_it_on_an_island(Resource::Stone);
+        s.camp.food = 500;
+        s.camp.stone = 0;
+        let took = (0..12_000).any(|_| {
+            s.step(&cfg);
+            s.world.amount_at(far as usize) < 6
+        });
+        assert!(took, "they never went to the stone they can walk to");
+    }
+
     #[test]
     fn whoever_cannot_get_to_the_store_eats_at_the_fire() {
         let (cfg, mut s, id) = behind_a_moat(BuildingKind::Storehouse);

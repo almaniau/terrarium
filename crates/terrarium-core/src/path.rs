@@ -20,7 +20,6 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 use crate::camp::{chebyshev, neighbors8};
-use crate::passage::Object;
 use crate::terrain::{Resource, Terrain};
 use crate::world::World;
 
@@ -265,7 +264,8 @@ impl Reach {
     }
 }
 
-/// How far through a building `way_out` looks: a house is two tiles wide.
+/// How far through what is in the way `way_out` looks: a house is two tiles
+/// wide.
 const THROUGH: u32 = 1;
 /// How far out of the way `way_around` looks.
 pub(crate) const DETOUR: u32 = 3;
@@ -433,30 +433,28 @@ impl Pathfinder {
         result
     }
 
-    /// Where somebody shut in a building can come out: the nearest open tile
-    /// by the walls around `from` from which there is a way to the `fire`.
-    /// None when they are not in a building, can walk to the fire already, or
-    /// no side leads there. Nobody comes out over water or down a ledge.
+    /// Where somebody with no way at all to the `fire` gets out: the nearest
+    /// open tile around `from` that has one. They come out on another side of
+    /// a house, push through a bush, or climb a ledge, but never cross water.
+    /// None when they can walk to the fire, or no such tile is near.
     pub(crate) fn way_out(&mut self, world: &World, from: u32, fire: u32) -> Option<u32> {
-        let walls = |t: u32| world.object_at(t as usize) == Some(Object::Structure);
-        if !walls(from) || !self.apart(world, from, Goal::Beside(fire)) {
+        if !self.apart(world, from, Goal::Beside(fire)) {
             return None;
         }
         let w = world.width();
-        let mut inside = vec![from];
+        let mut through = vec![from];
         let mut next = 0;
-        while let Some(&t) = inside.get(next) {
+        while let Some(&t) = through.get(next) {
             next += 1;
             for n in steps(world, t) {
-                if !world.step_ok(t as usize, n as usize) || !world.is_known(n as usize) {
+                if !world.is_known(n as usize) || !world.dry_at(n as usize) {
                     continue;
                 }
-                if walls(n) {
-                    if chebyshev(w, from, n) <= THROUGH && !inside.contains(&n) {
-                        inside.push(n);
-                    }
-                } else if passable(world, n) && !self.apart(world, n, Goal::Beside(fire)) {
+                if passable(world, n) && !self.apart(world, n, Goal::Beside(fire)) {
                     return Some(n);
+                }
+                if chebyshev(w, from, n) <= THROUGH && !through.contains(&n) {
+                    through.push(n);
                 }
             }
         }

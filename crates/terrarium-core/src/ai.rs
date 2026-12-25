@@ -1400,17 +1400,6 @@ pub fn process_paths(
                 v.task.stage = Stage::Walk(leg);
             }
             None => {
-                // Born in a house, or standing where one went up, with
-                // bushes or a ledge by the door: out on another side.
-                if v.next.is_none()
-                    && let Some(t) = pf.way_out(world, v.tile, fire)
-                {
-                    v.tile = t;
-                    v.progress = 0;
-                    v.failed_targets.clear();
-                    end_task(v, claims);
-                    continue;
-                }
                 // The whole way was searched, so something stands in it. If
                 // it is only trees (woods grown shut around the villager),
                 // they clear the fewest and set out again.
@@ -1419,6 +1408,17 @@ pub fn process_paths(
                     && !trees.is_empty()
                 {
                     world.cut_through(&trees);
+                    end_task(v, claims);
+                    continue;
+                }
+                // Born in a house, standing where one went up, or shut in by
+                // bushes, walls, and ledges.
+                if v.next.is_none()
+                    && let Some(t) = pf.way_out(world, v.tile, fire)
+                {
+                    v.tile = t;
+                    v.progress = 0;
+                    v.failed_targets.clear();
                     end_task(v, claims);
                     continue;
                 }

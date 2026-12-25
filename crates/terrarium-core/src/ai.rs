@@ -1631,6 +1631,64 @@ mod tests {
         assert!(ate, "still stuck under the tree");
     }
 
+    /// A house in the open, with bushes by the two sides of its own corner
+    /// that are not walls, and somebody hungry on that corner.
+    fn boxed_in_a_house() -> (SimConfig, SimState, u32, u32) {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let x = if cx < 64 { cx + 24 } else { cx - 24 };
+        let y = if cy < 64 { cy + 24 } else { cy - 24 };
+        let corner = s.world.idx(x, y) as u32;
+        for t in crate::camp::footprint(&s.world, BuildingKind::Hut, corner) {
+            s.world.set_structure(t as usize, true);
+        }
+        for (x, y) in [(x - 1, y), (x, y + 1)] {
+            let i = s.world.idx(x, y);
+            s.world.set_resource_for_test(i, Resource::Berries, 0);
+        }
+        s.world.refresh_passage();
+        let id = strand(&mut s, corner);
+        (cfg, s, id, corner)
+    }
+
+    #[test]
+    fn whoever_is_boxed_in_a_house_comes_out_on_its_other_side() {
+        let (cfg, mut s, id, corner) = boxed_in_a_house();
+        let w = s.world.width();
+        let mut last = corner;
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            let v = s.villager(id).unwrap();
+            let far = chebyshev(w, last, v.tile);
+            assert!(far <= 2, "{far} tiles at once");
+            last = v.tile;
+            v.need(NeedKind::Food) > NEED_MAX / 4
+        });
+        assert!(ate, "still in the house");
+    }
+
+    #[test]
+    fn nobody_comes_out_of_a_house_across_water() {
+        let (cfg, mut s, id, corner) = boxed_in_a_house();
+        // A moat one tile from the walls.
+        let (x, y) = s.world.xy(corner as usize);
+        for b in y - 3..=y + 2 {
+            for a in x - 2..=x + 3 {
+                if a == x - 2 || a == x + 3 || b == y - 3 || b == y + 2 {
+                    let i = s.world.idx(a, b);
+                    s.world.set_terrain(i, Terrain::ShallowWater);
+                }
+            }
+        }
+        s.world.refresh_passage();
+        for _ in 0..3_000 {
+            s.step(&cfg);
+            let Some(v) = s.villager(id) else { return };
+            let far = chebyshev(s.world.width(), corner, v.tile);
+            assert!(far <= 2, "over the moat");
+        }
+    }
+
     #[test]
     fn no_tree_is_cleared_when_water_is_in_the_way() {
         let (cfg, mut s, gap) = town_with_a_sealed_gap();

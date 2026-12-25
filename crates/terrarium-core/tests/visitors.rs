@@ -2,6 +2,7 @@
 //! to see what was placed in the town, leave a little there, and go home.
 
 use terrarium_core::camp::chebyshev;
+use terrarium_core::catalog::Sale;
 use terrarium_core::gather::Kind;
 use terrarium_core::overseer::Source;
 use terrarium_core::path::passable;
@@ -11,13 +12,19 @@ use terrarium_core::{SimConfig, SimState, save};
 
 const V18_FIXTURE: &[u8] = include_bytes!("fixtures/v18_seed42.sav");
 
-/// Twenty-minute days on which nobody gathers and no cart comes.
+/// Twenty-minute days on which nobody gathers and no cart comes, and a shop
+/// that sells everything every day.
 fn quiet() -> SimConfig {
     let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
     for k in &mut cfg.gatherings.kinds {
         k.daily_pct = 0;
     }
     cfg.trade.every_days = 10_000;
+    for t in &mut cfg.catalog.things {
+        if t.sale != Sale::Project {
+            t.sale = Sale::Always;
+        }
+    }
     cfg
 }
 

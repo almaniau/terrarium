@@ -27,6 +27,7 @@ use crate::terrain::{Resource, Terrain};
 use crate::time::{self, Calendar, Season, WorldClock};
 use crate::trade::{self, Trade};
 use crate::villager::{NEED_MAX, NeedKind, Villager};
+use crate::visitors::{self, Visitors};
 use crate::world::{World, WorldError};
 use crate::worldgen;
 use crate::{life, save};
@@ -114,6 +115,9 @@ pub struct SimState {
     /// The trader's cart: saved as its own block (v18).
     #[serde(skip)]
     pub trade: Trade,
+    /// People over for the day: saved as its own block (v19).
+    #[serde(skip)]
+    pub visitors: Visitors,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -240,6 +244,7 @@ impl SimState {
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
+            visitors: Visitors::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -337,6 +342,7 @@ impl SimState {
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
+            visitors: Visitors::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -367,6 +373,7 @@ impl SimState {
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
+            visitors: Visitors::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -399,6 +406,7 @@ impl SimState {
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
+            visitors: Visitors::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -433,6 +441,7 @@ impl SimState {
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
+            visitors: Visitors::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -787,6 +796,7 @@ impl SimState {
         self.world.look_again();
         explore::quiet_day(self, cfg);
         finds::quiet_day(self, cfg);
+        visitors::quiet_day(self, cfg);
     }
 
     /// A quiet day's meals: the camp gathers ripe fields and berries nearest
@@ -1112,6 +1122,7 @@ impl SimState {
         finds::step(self, cal.day, cfg);
         gather::step(self, &cal, cfg);
         trade::step(self, &cal, cfg);
+        visitors::step(self, &cal, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1151,6 +1162,10 @@ impl SimState {
         // A town no cart ever came to is the town it was before v18.
         if self.trade != Trade::default() {
             h.bytes(&postcard::to_stdvec(&self.trade).expect("the trade always serializes"));
+        }
+        // A town nobody came over to is the town it was before v19.
+        if self.visitors != Visitors::default() {
+            h.bytes(&postcard::to_stdvec(&self.visitors).expect("visitors always serialize"));
         }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());

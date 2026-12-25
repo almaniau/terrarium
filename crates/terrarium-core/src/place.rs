@@ -302,6 +302,7 @@ impl SimState {
                 .villagers
                 .iter()
                 .any(|v| here(v.tile) || v.next.is_some_and(here))
+            || !thing.flat && tiles.iter().any(|&t| self.visitors.stands_on(t))
         {
             return Err(Refusal::Somebody);
         }

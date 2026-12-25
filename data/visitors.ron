@@ -1,0 +1,48 @@
+// Visitors (earning E3): people from elsewhere who come over for the day to
+// see what the player placed. Every different thing worth seeing brings
+// `draws` of them a day; another of the same brings nobody more. Minutes are
+// minutes of the day, or of a stay. Embedded at build time.
+(
+    // They come from `opens` to `latest`, and turn for home by `home_by`.
+    opens: 510,
+    latest: 930,
+    home_by: 1050,
+    // How long they are in town, and how long they look at one thing.
+    stay: (60, 120),
+    look: (4, 10),
+    // Sprigs each leaves at what they came to see.
+    leaves: 2,
+    most_a_day: 20,
+    // At a time: on any day, and while something is on that they come for.
+    most_here: 4,
+    fair_here: 6,
+    // Tiles from the fire where they come into sight.
+    from: (20, 30),
+    // This many more come for each of these.
+    fair: 4,
+    fairs: [Market, Feast, PuppetShow, Fireworks],
+    sights: [
+        (thing: "flower_bed", draws: 1),
+        (thing: "bench", draws: 1),
+        (thing: "lamp", draws: 1),
+        (thing: "oak", draws: 1),
+        (thing: "pine", draws: 1),
+        (thing: "birch", draws: 1),
+        (thing: "fruit_stall", draws: 1),
+        (thing: "flower_stall", draws: 1),
+        (thing: "craft_stall", draws: 1),
+        (thing: "signpost", draws: 1),
+        (thing: "fruit_tree", draws: 1),
+        (thing: "birdbath", draws: 1),
+        (thing: "swing", draws: 1),
+        (thing: "picnic_table", draws: 1),
+        (thing: "blossom_tree", draws: 1),
+        (thing: "paper_lanterns", draws: 1),
+        (thing: "pumpkin_stack", draws: 1),
+        (thing: "candle_arch", draws: 1),
+        (thing: "fountain", draws: 2),
+        (thing: "pavilion", draws: 2),
+        (thing: "windmill", draws: 2),
+        (thing: "clock_tower", draws: 2),
+    ],
+)

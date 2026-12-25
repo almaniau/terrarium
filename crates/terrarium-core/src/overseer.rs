@@ -72,10 +72,12 @@ pub enum Source {
     Friends,
     /// What the trader's cart paid for.
     Trade,
+    /// What people who came over for the day left.
+    Guests,
 }
 
 /// Every source, in the order the ledger lists them.
-pub const SOURCES: [Source; 10] = [
+pub const SOURCES: [Source; 11] = [
     Source::Village,
     Source::Harvests,
     Source::Crafts,
@@ -86,6 +88,7 @@ pub const SOURCES: [Source; 10] = [
     Source::Favors,
     Source::Friends,
     Source::Trade,
+    Source::Guests,
 ];
 
 impl Source {
@@ -101,6 +104,7 @@ impl Source {
             Source::Favors => "Favors",
             Source::Friends => "From friends",
             Source::Trade => "The trader",
+            Source::Guests => "Visitors",
         }
     }
 

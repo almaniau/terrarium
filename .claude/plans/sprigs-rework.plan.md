@@ -251,7 +251,7 @@ towns with it and towns without it are simulated and compared:
 - Good spirits make work take two thirds of the time (150%, not 125%: at 125% a
   home went up only a minute sooner).
 
-## S5 look (drawn 2026-12-24, waiting for approval)
+## S5 look (approved 2026-12-24)
 
 - **The town sign** shows a small picture while the town needs something, one at
   a time: a snowflake, a bent plant, a house with a hole, a bed, or a rain
@@ -269,6 +269,23 @@ towns with it and towns without it are simulated and compared:
   also a free one; pointing at a paid one shows them glad already.
 - Rain is new. It is only seen on the night before a roof leaks.
 - The switch that turns needs off goes in the menu of the tray icon.
+
+## S5 as built
+
+- The save keeps one need at a time, since when, who and what it is about, and
+  the last day of each kind. Save format 20.
+- With less than 5 food a person in the store nobody is slowed at anything, and
+  food is never gathered more slowly.
+- **Changed from the plan: a cold or leaking home does not make anybody sleep
+  longer.** In 240 winter towns it left the store empty 6% longer, which breaks
+  the limit. They still work at 80%.
+- Town needs in the tray ends the need of the moment too, and turns only its own
+  line in `settings.ron`.
+- **Balance pass:** 24 towns for each thing on sale, with it and without it. No
+  price changed, and nothing is best at everything. One thing did nothing: a
+  second storehouse (200), as villagers stop gathering at 6 food a person
+  however much room there is. Now each storehouse adds 30 to that.
+- Not measured: moving a building and the land tools, which have no number.
 
 ## Files to change
 

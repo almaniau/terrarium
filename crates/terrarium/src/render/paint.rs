@@ -890,6 +890,54 @@ mod tests {
     }
 
     #[test]
+    fn a_dry_field_is_paler_and_only_the_field_changes() {
+        let mut w = world();
+        let side = CHUNK_PX as i32;
+        let (cx, cy) = (4u32, 4u32);
+        let mid = w.idx(cx * 32 + 16, cy * 32 + 16);
+        let ww = w.width() as usize;
+        let tiles: Vec<usize> = (0..9).map(|i| mid + i % 3 + i / 3 * ww).collect();
+        let around = (0..81).map(|i| mid + i % 9 + i / 9 * ww - 3 - 3 * ww);
+        for i in around {
+            w.set_terrain(i, Terrain::Grass);
+        }
+        for &i in &tiles {
+            w.set_terrain(i, Terrain::Farmland);
+        }
+        let paint = |fields: &[(usize, bool)]| {
+            let mut p = Painter::new(Season::Summer);
+            let of = |&(t, dry): &(usize, bool)| Field {
+                tile: t as u32,
+                dry,
+            };
+            p.set_fields(&fields.iter().map(of).collect::<Vec<_>>());
+            let at = (cx as i32 * side, cy as i32 * side);
+            p.paint_window(&w, &no_paths(&w), at.0, at.1, side, side)
+        };
+        let plain = paint(&[]);
+        let all = |dry| tiles.iter().map(|&t| (t, dry)).collect::<Vec<_>>();
+        let (dry, wet) = (paint(&all(true)), paint(&all(false)));
+        let light = |c: &Canvas| -> u32 {
+            let t = TILE_PX as i32;
+            let at = |i: i32| (17 * t + i % t, 17 * t + i / t);
+            let sum = |(x, y)| c.rgb(x, y).iter().map(|&v| u32::from(v)).sum::<u32>();
+            (0..t * t).map(|i| sum(at(i))).sum()
+        };
+        assert!(light(&dry) > light(&plain));
+        assert_ne!(wet.rgba(), plain.rgba());
+        assert_ne!(wet.rgba(), dry.rgba());
+        // Nothing two tiles or more away from the field changes.
+        for y in 0..side {
+            for x in 0..side {
+                let far = |v: i32| !(14 * 16..21 * 16).contains(&v);
+                if far(x) || far(y) {
+                    assert_eq!(dry.rgb(x, y), plain.rgb(x, y), "{x} {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn painting_is_deterministic() {
         let w = world();
         let (mut a, mut b) = (vec![0u8; CHUNK_BYTES], vec![0u8; CHUNK_BYTES]);

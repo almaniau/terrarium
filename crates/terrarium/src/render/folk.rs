@@ -463,8 +463,9 @@ mod tests {
         let f = Folk::new();
         let p = props::embedded();
         let frames: usize = PROPS.iter().map(|&x| p.frames(x).len()).sum();
-        let wishes: HashSet<Icon> = REQUEST_KINDS.map(wish_icon).into_iter().collect();
-        assert_eq!(f.baked(), frames + EMOTES.len() + wishes.len());
+        let mut over: HashSet<Icon> = REQUEST_KINDS.map(wish_icon).into_iter().collect();
+        over.extend([Icon::Hearth, Icon::Water, Icon::Bed, Icon::Low]);
+        assert_eq!(f.baked(), frames + EMOTES.len() + over.len());
     }
 
     #[test]

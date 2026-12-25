@@ -543,6 +543,7 @@ mod tests {
     use crate::ui::tests::{WINDOWS, inside};
     use terrarium_core::build::Garden;
     use terrarium_core::camp;
+    use terrarium_core::troubles::Need;
 
     /// A town with a finished home there is room for a garden by, and its id.
     fn town() -> (SimConfig, SimState, u32) {
@@ -654,6 +655,52 @@ mod tests {
         assert!(!t.back());
     }
 
+    /// A town with a home that has just come to have `need`.
+    fn needing(need: Need) -> (SimConfig, SimState, u32) {
+        let (cfg, sim) = crate::render::needs::tests::town(need);
+        let id = sim.troubles.now().unwrap().place.unwrap();
+        (cfg, sim, id)
+    }
+
+    #[test]
+    fn a_leaking_roof_shows_and_the_hammer_mends_it() {
+        let (cfg, mut sim, id) = needing(Need::Leak);
+        assert!(home_look(&sim, id).leaks);
+        let mut t = Tend::default();
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        assert_eq!(y.price(Button::Mend), Some((30, true)));
+        let i = y.items.iter().find(|i| i.button == Button::Mend).unwrap();
+        assert_eq!(y.label(i).name, "Mend roof");
+        let f = t.facts(id, &mut sim, &cfg).unwrap();
+        assert!(!f.preview(Button::Mend).unwrap().home.leaks);
+        assert!(f.preview(Button::Do(Upgrade::Bigger)).unwrap().home.leaks);
+        let had = sim.overseer.sprigs();
+        click(&mut t, Button::Mend, id, &mut sim, &cfg);
+        assert_eq!(sim.overseer.sprigs(), had - 30);
+        assert!(!home_look(&sim, id).leaks && sim.needs().is_none());
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        assert!(y.spot(Button::Mend).is_none(), "there is nothing to mend");
+    }
+
+    #[test]
+    fn a_cold_home_looks_cold_until_it_has_a_fire() {
+        let (cfg, mut sim, id) = needing(Need::Cold);
+        assert_eq!(home_look(&sim, id).warmth, Warmth::Cold);
+        let mut t = Tend::default();
+        assert!(
+            yard(&mut t, id, &mut sim, &cfg)
+                .spot(Button::Mend)
+                .is_none()
+        );
+        let f = t.facts(id, &mut sim, &cfg).unwrap();
+        let warm = f.preview(Button::Do(Upgrade::Hearth)).unwrap();
+        assert_eq!(warm.home.warmth, Warmth::Hearth);
+        let big = f.preview(Button::Do(Upgrade::Bigger)).unwrap();
+        assert_eq!(big.home.warmth, Warmth::Cold);
+        click(&mut t, Button::Do(Upgrade::Hearth), id, &mut sim, &cfg);
+        assert_eq!(home_look(&sim, id).warmth, Warmth::Hearth);
+    }
+
     #[test]
     fn what_cannot_be_paid_is_shown_but_not_done() {
         let (cfg, mut sim, id) = town();
@@ -717,7 +764,8 @@ mod tests {
 
     #[test]
     fn everything_stays_on_the_screen_and_apart_wherever_the_home_is() {
-        let (cfg, mut sim, id) = town();
+        // With one button more than usual.
+        let (cfg, mut sim, id) = needing(Need::Leak);
         let mut t = Tend::default();
         for paint in [false, true] {
             if paint {
@@ -791,7 +839,7 @@ mod tests {
 
     #[test]
     fn names_and_prices_stay_on_the_screen_and_off_what_they_name() {
-        let (cfg, mut sim, id) = town();
+        let (cfg, mut sim, id) = needing(Need::Leak);
         let mut t = Tend::default();
         for paint in [false, true] {
             if paint {

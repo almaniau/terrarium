@@ -263,6 +263,8 @@ mod tests {
         assert_eq!(act(Chop, true, false, false), Act::Chop);
         assert_eq!(act(Quarry, true, false, false), Act::Mine);
         assert_eq!(act(Build, true, false, false), Act::Hammer);
+        assert_eq!(act(Mend, true, false, false), Act::Hammer);
+        assert_eq!(act(Sit, true, false, false), Act::Idle);
         assert_eq!(act(Forage, true, false, false), Act::Gather);
         assert_eq!(act(Eat, true, false, false), Act::Eat);
         assert_eq!(act(Socialize, true, false, false), Act::Chat);

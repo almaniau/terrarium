@@ -1694,6 +1694,33 @@ mod tests {
     }
 
     #[test]
+    fn the_sign_shows_what_the_town_needs_and_names_it() {
+        for need in terrarium_core::troubles::NEEDS {
+            let (cfg, mut sim) = crate::render::needs::tests::town(need);
+            let sign = |sim: &SimState| Sign::new(sim, Press::Normal, false);
+            let now = sign(&sim);
+            let a = now.need_at().expect("something is needed");
+            assert!(a.0 >= now.people_end() && a.0 + a.2 < now.w());
+            assert!(now.tier_at() >= a.0 + a.2, "the words are clear of it");
+            let l = Plan::new(
+                vec2(1280.0, 720.0),
+                2.0,
+                Side::Right,
+                (&sim, &cfg),
+                &quiet(),
+                0.0,
+            )
+            .layout;
+            let tip = tip_at(&l, l.sign.sub(a).center(), (&sim, &cfg));
+            assert_eq!(tip.unwrap().0, [need.name()]);
+            let with = now.paint().rgba();
+            sim.set_needs(false);
+            assert_eq!(sign(&sim).need_at(), None);
+            assert_ne!(with, sign(&sim).paint().rgba());
+        }
+    }
+
+    #[test]
     fn lamplight_comes_with_the_dark() {
         assert!(!by_night(0.0) && !by_night(0.3));
         assert!(by_night(0.7) && by_night(1.0));

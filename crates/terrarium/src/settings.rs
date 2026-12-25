@@ -317,6 +317,7 @@ mod tests {
             wallpaper_fps: 24,
             battery_fps: 4,
             autostart: true,
+            needs: false,
             version: VERSION,
         };
         assert_eq!(Settings::from_ron(&s.to_ron()).unwrap(), s);
@@ -328,6 +329,7 @@ mod tests {
         assert_eq!(s.start_in, StartMode::Window);
         assert_eq!(s.hotkey, DEFAULT_HOTKEY);
         assert_eq!(s.wallpaper_fps, 30);
+        assert!(s.needs, "the town needs things until it is told not to");
     }
 
     #[test]

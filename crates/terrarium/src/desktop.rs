@@ -306,19 +306,34 @@ mod tests {
     }
 
     #[test]
-    fn tray_menu_offers_play_pause_and_quit() {
+    fn tray_menu_offers_play_pause_needs_and_quit() {
+        let item = |label, event, ticked| TrayItem {
+            label,
+            event,
+            ticked,
+        };
         assert_eq!(
-            tray_menu(false),
+            tray_menu(false, true),
             [
-                ("Play", Event::TrayPlay),
-                ("Pause drawing", Event::TrayToggleRendering),
-                ("Quit", Event::TrayQuit),
+                item("Play", Event::TrayPlay, false),
+                item("Pause drawing", Event::TrayToggleRendering, false),
+                item("Town needs", Event::TrayToggleNeeds, true),
+                item("Quit", Event::TrayQuit, false),
             ]
         );
-        assert_eq!(
-            tray_menu(true)[1],
-            ("Resume drawing", Event::TrayToggleRendering)
-        );
+        let other = tray_menu(true, false);
+        assert_eq!(other[1].label, "Resume drawing");
+        assert!(!other[2].ticked);
+    }
+
+    #[test]
+    fn the_needs_of_the_town_are_switched_from_anywhere() {
+        for start in [StartMode::Wallpaper, StartMode::Window] {
+            let (mut m, _) = ModeMachine::new(start);
+            let was = m.mode();
+            assert_eq!(m.handle(Event::TrayToggleNeeds), Effect::ToggleNeeds);
+            assert_eq!(m.mode(), was, "and nothing else changes");
+        }
     }
 
     #[test]

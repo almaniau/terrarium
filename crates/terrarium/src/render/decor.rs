@@ -488,6 +488,23 @@ mod tests {
     /// Tiles of a path side by side meet on the same pixel at every zoom:
     /// no line of ground shows between them.
     #[test]
+    fn the_light_around_a_thing_stands_right_behind_it() {
+        let p = Piece::new(1, Item::Swing, 100, 0, 64);
+        let cam = Camera {
+            center: p.foot,
+            ..Camera::default()
+        };
+        let screen = vec2(800.0, 600.0);
+        let a = decor::bake(p.item, Dress::new(Season::Summer));
+        let size = vec2(a.canvas.w as f32, a.canvas.h as f32);
+        let own = on_screen(&p, a.foot, size, &cam, screen);
+        let rim = rim_on_screen(&p, a.foot, size, &cam, screen);
+        assert!(own.center().distance(rim.center()) <= 1.0);
+        let texel = cam.scale / TILE_PX as f32;
+        assert!((rim.w - own.w - 2.0 * homes::RIM as f32 * texel).abs() <= 1.0);
+    }
+
+    #[test]
     fn neighbors_meet_without_a_gap() {
         let screen = vec2(1919.0, 1080.0);
         let size = vec2(16.0, 16.0);

@@ -15,5 +15,6 @@ pub mod paint;
 pub mod paths;
 pub mod structures;
 pub mod trees;
+pub mod visitors;
 
 pub use chunks::{ChunkCache, MapView};

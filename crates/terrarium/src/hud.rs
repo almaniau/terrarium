@@ -1635,6 +1635,34 @@ mod tests {
     }
 
     #[test]
+    fn the_sign_counts_visitors_only_while_there_are_some_and_names_them() {
+        let (cfg, mut sim) = crate::render::visitors::tests::town(&["lamp"]);
+        let sign = |sim: &SimState| Sign::new(sim, Press::Normal, false);
+        let (before, w) = (sign(&sim), sign(&sim).w());
+        assert_eq!(before.hat(), None);
+        while sim.visitors.here().is_empty() {
+            sim.step(&cfg);
+        }
+        let now = sign(&sim);
+        let hat = now.hat().expect("somebody is here");
+        assert!(now.w() > w && hat.0 + hat.2 < now.w());
+        let l = Plan::new(
+            vec2(1280.0, 720.0),
+            2.0,
+            Side::Right,
+            (&sim, &cfg),
+            &quiet(),
+            0.0,
+        )
+        .layout;
+        let says = |p: Vec2| tip_at(&l, p, (&sim, &cfg)).map(|t| t.0.join("; "));
+        let on = l.sign.sub(hat).center();
+        assert_eq!(says(on).as_deref(), Some("Visitors"));
+        let name = l.sign.sub((10, 6, 10, 10)).center();
+        assert!(says(name).unwrap().contains("Food"));
+    }
+
+    #[test]
     fn lamplight_comes_with_the_dark() {
         assert!(!by_night(0.0) && !by_night(0.3));
         assert!(by_night(0.7) && by_night(1.0));

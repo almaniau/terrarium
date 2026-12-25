@@ -25,6 +25,7 @@ mod story;
 mod targeting;
 mod tend;
 mod ui;
+mod visits;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

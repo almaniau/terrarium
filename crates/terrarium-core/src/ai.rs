@@ -264,9 +264,22 @@ fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     camp::chebyshev(w, a, b)
 }
 
-/// Nearest place to drop off or take goods: the fire or a storehouse.
-fn drop_point(from: u32, ctx: &Ctx) -> u32 {
-    camp::drop_point(ctx.world.width(), ctx.camp.tile, ctx.buildings, from)
+/// Too hungry to sleep while there is something to eat.
+fn kept_awake(v: &Villager, ctx: &Ctx) -> bool {
+    let food = ctx.camp.food > 0 || matches!(v.carrying, Some((Good::Food, _)));
+    food && v.deficit(NeedKind::Food) > 850
+}
+
+/// Where `v` takes goods, and food: the nearest store or the fire, and the
+/// fire when they found no way to that store today.
+fn drop_point(v: &Villager, ctx: &Ctx) -> u32 {
+    let fire = ctx.camp.tile;
+    let near = camp::drop_point(ctx.world.width(), fire, ctx.buildings, v.tile);
+    if v.failed_targets.contains(&near) {
+        fire
+    } else {
+        near
+    }
 }
 
 // ---------------------------------------------------------------- needs
@@ -388,7 +401,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         },
         Action::Sleep => {
             let d = v.deficit(NeedKind::Rest);
-            if d < 100 {
+            if d < 100 || kept_awake(v, ctx) {
                 return None;
             }
             sq(d) + if ctx.night { 450 } else { 0 }
@@ -621,7 +634,7 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
         if to_spare(ctx) == 0 {
             return false;
         }
-        let store = drop_point(v.tile, ctx);
+        let store = drop_point(v, ctx);
         begin(v, Action::Pack, s, Some(store));
         ctx.coming += brings(v, ctx.cfg);
         request_path(v, store, Leg::Target, ctx);
@@ -705,7 +718,7 @@ fn to_the_cart(v: &mut Villager, ctx: &mut Ctx) {
             request_path(v, side, Leg::Cart, ctx);
         }
         None => {
-            let store = drop_point(v.tile, ctx);
+            let store = drop_point(v, ctx);
             request_path(v, store, Leg::Camp, ctx);
         }
     }
@@ -772,7 +785,7 @@ fn haul(v: &mut Villager, t: u32, ctx: &mut Ctx) {
 /// off. By day only, and children never go far. False: a wander it is.
 fn fetch(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     if ctx.finds.held_by(v.id).is_some() {
-        let store = drop_point(v.tile, ctx);
+        let store = drop_point(v, ctx);
         begin(v, Action::Fetch, s, Some(store));
         request_path(v, store, Leg::Camp, ctx);
         return true;
@@ -832,7 +845,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                 v.task.timer = EAT_TICKS;
                 true
             } else if ctx.camp.food > 0 {
-                let store = drop_point(v.tile, ctx);
+                let store = drop_point(v, ctx);
                 begin(v, a, s, Some(store));
                 request_path(v, store, Leg::Target, ctx);
                 true
@@ -863,13 +876,15 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             if v.carrying.is_none() {
                 return false;
             }
-            let store = drop_point(v.tile, ctx);
+            let store = drop_point(v, ctx);
             begin(v, a, s, Some(store));
             request_path(v, store, Leg::Camp, ctx);
             true
         }
         Action::Sleep => {
+            // With no way home today they sleep where they are.
             let hut = home_building(v, ctx.buildings).map(|b| b.tile);
+            let hut = hut.filter(|t| !v.failed_targets.contains(t));
             begin(v, a, s, hut);
             match hut {
                 Some(t) => request_path(v, t, Leg::Target, ctx),
@@ -1213,7 +1228,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                     ctx.claims[i] = 0;
                 }
                 if v.carrying.is_some() {
-                    let store = drop_point(v.tile, ctx);
+                    let store = drop_point(v, ctx);
                     request_path(v, store, Leg::Camp, ctx);
                 } else {
                     end_task(v, ctx.claims);
@@ -1237,7 +1252,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                     if ctx.claims[t as usize] == v.id + 1 {
                         ctx.claims[t as usize] = 0;
                     }
-                    let store = drop_point(v.tile, ctx);
+                    let store = drop_point(v, ctx);
                     request_path(v, store, Leg::Camp, ctx);
                 }
                 Some(false) => v.task.timer = unit_ticks(v, ctx),
@@ -1247,10 +1262,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
         }
         Action::Sleep => {
             let rest = v.need(NeedKind::Rest);
-            let food_available = ctx.camp.food > 0 || matches!(v.carrying, Some((Good::Food, _)));
-            let wake = rest >= 950_000
-                || (!ctx.night && rest >= 700_000)
-                || (v.deficit(NeedKind::Food) > 850 && food_available);
+            let wake = rest >= 950_000 || (!ctx.night && rest >= 700_000) || kept_awake(v, ctx);
             if wake {
                 end_task(v, ctx.claims);
             }

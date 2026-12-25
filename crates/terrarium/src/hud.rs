@@ -10,12 +10,14 @@ use std::sync::OnceLock;
 use macroquad::prelude::*;
 use terrarium_core::camp::Building;
 use terrarium_core::finds::Loot;
+use terrarium_core::troubles::Need;
 use terrarium_core::villager::{NEED_MAX, NEEDS, NeedKind, Villager};
 use terrarium_core::{SimConfig, SimState};
 
 use crate::art::book::{self, Book, HEAD_ROWS, Pose, Variant, WIDTH};
 use crate::art::canvas::{Canvas, Rgb, hex};
 use crate::art::kit::O;
+use crate::art::trouble;
 use crate::art::ui_kit::{self as ui, Icon, LINE, Press, Skin};
 use crate::art::visitor::hat_icon;
 use crate::naming::NameEntry;
@@ -227,6 +229,7 @@ struct Sign {
     people: usize,
     /// Over for the day.
     visitors: usize,
+    need: Option<Need>,
     tier: &'static str,
     press: Press,
     night: bool,
@@ -239,6 +242,7 @@ impl Sign {
             sprigs: sim.overseer.sprigs(),
             people: sim.villagers.len(),
             visitors: sim.visitors.here().len(),
+            need: sim.needs(),
             tier: sim.settlement.tier.name(),
             press,
             night,
@@ -271,8 +275,16 @@ impl Sign {
         (self.visitors > 0).then(|| (self.people_end() + 12, 26, w, 14))
     }
 
+    /// A small picture of what the town needs, while it needs something.
+    fn need_at(&self) -> Option<Area> {
+        let a = trouble::icon(self.need?);
+        let x = self.hat().map_or(self.people_end(), |a| a.0 + a.2) + 12;
+        Some((x, 32 - a.h / 2, a.w, a.h))
+    }
+
     fn tier_at(&self) -> i32 {
-        self.hat().map_or(self.people_end(), |a| a.0 + a.2) + 12
+        let last = self.need_at().or(self.hat());
+        last.map_or(self.people_end(), |a| a.0 + a.2) + 12
     }
 }
 
@@ -299,6 +311,9 @@ impl Part for Sign {
             c.draw(&hat_icon(), x + a.0, y + 29);
             let n = self.visitors.to_string();
             ui::text(&mut c, x + a.0 + HAT_W, y + 29, &n, k.chalk);
+        }
+        if let (Some(a), Some(n)) = (self.need_at(), self.need) {
+            c.draw(&trouble::icon(n), x + a.0, y + a.1);
         }
         ui::text(&mut c, x + self.tier_at(), y + 29, self.tier, k.button[0]);
         c
@@ -1171,9 +1186,12 @@ fn tip_at(
     (sim, cfg): (&SimState, &SimConfig),
 ) -> Option<(Vec<String>, Frame)> {
     let one = |s: &str| vec![s.to_string()];
-    let hat = Sign::new(sim, Press::Normal, false).hat();
-    if hat.is_some_and(|a| l.sign.sub(a).contains(p)) {
+    let sign = Sign::new(sim, Press::Normal, false);
+    let on = |a: Option<Area>| a.is_some_and(|a| l.sign.sub(a).contains(p));
+    if on(sign.hat()) {
         Some((one("Visitors"), l.sign))
+    } else if let Some(n) = sign.need.filter(|_| on(sign.need_at())) {
+        Some((one(n.name()), l.sign))
     } else if l.sign.contains(p) {
         let c = &sim.camp;
         let housed = sim.villagers.iter().filter(|v| v.home.is_some()).count();

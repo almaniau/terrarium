@@ -10,12 +10,14 @@ use std::f32::consts::FRAC_PI_2;
 
 use macroquad::prelude::*;
 use terrarium_core::neighbors::REQUEST_KINDS;
+use terrarium_core::troubles::Need;
 
 use crate::art::acts::{EMOTES, Emote, Frame, PROPS, Prop};
 use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, LEG_ROWS, Variant, WIDTH};
 use crate::art::gather;
 use crate::art::props::{self, EMOTE_AT, Props};
 use crate::art::sheet::{Sheet, Slot};
+use crate::art::trouble;
 use crate::art::ui_kit::Icon;
 use crate::friend::wish_icon;
 use crate::render::facing::{Facing, Facings};
@@ -120,7 +122,7 @@ enum Key {
     Part(Variant, Part),
     Prop(Prop, u8),
     Emote(Emote),
-    /// What somebody wishes for, over their head.
+    /// What somebody wishes for or lacks, over their head.
     Wish(Icon),
 }
 
@@ -161,10 +163,15 @@ impl Folk {
             f.sheet
                 .insert_with(Key::Emote(e), g.w(), g.h(), |c, x, y| g.draw(c, x, y, &pal));
         }
-        for k in REQUEST_KINDS {
-            let i = wish_icon(k);
+        let lacks = [Icon::Hearth, Icon::Water, Icon::Bed, Icon::Low];
+        for i in REQUEST_KINDS.map(wish_icon).into_iter().chain(lacks) {
             if f.sheet.get(&Key::Wish(i)).is_none() {
-                let g = gather::mark(i);
+                // Low spirits are a cloud, not a thought.
+                let g = if i == Icon::Low {
+                    trouble::icon(Need::Low)
+                } else {
+                    gather::mark(i)
+                };
                 f.sheet
                     .insert_with(Key::Wish(i), g.w, g.h, |c, x, y| c.draw(&g, x, y));
             }
@@ -246,7 +253,8 @@ impl Folk {
         }
     }
 
-    /// What somebody with their feet at `feet` wishes for, over their head.
+    /// What somebody with their feet at `feet` wishes for or lacks, over
+    /// their head.
     pub fn draw_wish(&self, i: Icon, feet: Vec2, (unit, dpi): (f32, f32), up: i32) {
         let (Some(tex), Some(slot)) = (&self.texture, self.sheet.get(&Key::Wish(i))) else {
             return;

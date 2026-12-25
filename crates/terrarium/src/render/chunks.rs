@@ -11,7 +11,9 @@ use terrarium_core::{CHUNK_SIZE, World};
 
 use super::ground::margin_key;
 use super::lod::{self, Level};
-use super::paint::{CHUNK_BYTES, CHUNK_PX, MAP_PX, Painter, map_side, paint_map, paint_map_chunk};
+use super::paint::{
+    CHUNK_BYTES, CHUNK_PX, Field, MAP_PX, Painter, map_side, paint_map, paint_map_chunk,
+};
 use crate::camera::Camera;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -27,6 +29,8 @@ struct BakeKey {
     rev: u32,
     season: Season,
     margin: u64,
+    /// The fields in it that look different this week.
+    fields: u64,
 }
 
 pub struct ChunkCache {
@@ -44,6 +48,8 @@ pub struct ChunkCache {
     painter: Option<Painter>,
     /// The camp, for the fruit trees around it (W2).
     town: Option<u32>,
+    /// What a dry week does to the fields, by tile.
+    fields: Vec<Field>,
     /// Reused for every bake: no per-bake allocation.
     scratch: Vec<u8>,
     /// The same chunk with tree bodies, for the half and quarter sizes.
@@ -65,6 +71,20 @@ pub fn evict(last_used: &[u64], resident: &[bool], keep: &[bool], cap: usize) ->
     held.sort_by_key(|&i| (last_used[i], i));
     held.truncate(over);
     held
+}
+
+/// What the fields in and right around chunk `(cx, cy)` look like: 0 for
+/// the way they always do.
+fn fields_key(fields: &[Field], w: u32, (cx, cy): (u32, u32)) -> u64 {
+    let near = |v: u32, c: u32| (c * CHUNK_SIZE..(c + 1) * CHUNK_SIZE + 2).contains(&(v + 1));
+    let here = |f: &&Field| near(f.tile % w, cx) && near(f.tile / w, cy);
+    let mix = |key: u64, f: &Field| {
+        let one = u64::from(f.tile) << 1 | u64::from(f.dry) | 1 << 40;
+        (key ^ one)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(23)
+    };
+    fields.iter().filter(here).fold(0, mix)
 }
 
 /// Visible chunk range as (x0, y0, x1, y1), half-open.
@@ -100,6 +120,7 @@ impl ChunkCache {
             frame: 0,
             painter: None,
             town: None,
+            fields: Vec::new(),
             scratch: vec![0; CHUNK_BYTES],
             wooded: vec![0; CHUNK_BYTES],
             stats: ChunkStats::default(),
@@ -113,6 +134,17 @@ impl ChunkCache {
             self.town = town;
             // Every chunk was painted for the old town.
             self.baked.fill(None);
+        }
+    }
+
+    /// The fields that look different this week, by tile. The chunks they
+    /// are in are painted again when they change.
+    pub fn set_fields(&mut self, fields: Vec<Field>) {
+        if self.fields != fields {
+            self.fields = fields;
+            if let Some(p) = &mut self.painter {
+                p.set_fields(&self.fields);
+            }
         }
     }
 
@@ -138,7 +170,9 @@ impl ChunkCache {
             .as_ref()
             .is_none_or(|p| p.season() != season || p.town() != self.town)
         {
-            self.painter = Some(Painter::with_town(season, self.town));
+            let mut p = Painter::with_town(season, self.town);
+            p.set_fields(&self.fields);
+            self.painter = Some(p);
         }
         let Some(painter) = &self.painter else {
             return;
@@ -156,6 +190,7 @@ impl ChunkCache {
                     rev: world.chunk_revision(cx, cy),
                     season,
                     margin: margin_key(world, paths, cx, cy),
+                    fields: fields_key(&self.fields, world.width(), (cx, cy)),
                 };
                 let stale = self.baked[i] != Some(key);
                 let wants_full = level == Level::Full && self.fulls[i].is_none();

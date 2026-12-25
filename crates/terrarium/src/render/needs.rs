@@ -2,66 +2,218 @@
 //! ladder against a roof that is being mended, rain, and what the mouse
 //! finds on all of it. Only to look at: it follows from the sim and the time.
 
+use macroquad::prelude::*;
+use terrarium_core::ai::{Action, Stage};
+use terrarium_core::camp::{self, Building, BuildingKind};
+use terrarium_core::troubles::Need;
+use terrarium_core::villager::Villager;
+use terrarium_core::{SimConfig, SimState, Terrain};
+
+pub use crate::art::trouble::drops;
+use crate::art::trouble::{RAIN, RING, splashes};
+use crate::art::ui_kit::Icon;
+use crate::camera::Camera;
+use crate::render::entities::{pick_building, pick_villager, standing};
+use crate::render::folk::{self, ART_PER_TILE};
+use crate::render::lod::{self, Tier};
+use crate::render::paint::{Field, TILE_PX};
+use crate::render::structures;
+
+/// The middle of `tile`, in tiles.
+fn middle(tile: u32, w: u32) -> Vec2 {
+    vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5)
+}
+
+/// What shows over the head of villager `id` for want of something: what
+/// would help them, or a cloud of their own.
+pub fn thought(sim: &SimState, cfg: &SimConfig, id: u32) -> Option<Icon> {
+    let need = sim.needs()?;
+    let t = sim.troubles.now()?;
+    let theirs = t.who.contains(&id);
+    match need {
+        Need::Cold => theirs.then_some(Icon::Hearth),
+        Need::NoBed => theirs.then_some(Icon::Bed),
+        Need::Low => theirs.then_some(Icon::Low),
+        // The hole in the roof says enough.
+        Need::Leak => None,
+        Need::Dry => {
+            // One of them, the same one as long as it lasts.
+            let grown = sim.villagers.iter().filter(|v| !v.is_child(sim.tick, cfg));
+            let mix =
+                |v: &&Villager| (u64::from(v.id) ^ t.since).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let one = grown.min_by_key(mix).map(|v| v.id);
+            (one == Some(id)).then_some(Icon::Water)
+        }
+    }
+}
+
+/// Whether `v` sits by a house for want of a bed.
+pub fn sits(v: &Villager) -> bool {
+    v.task.action == Action::Sit && v.task.stage == Stage::Work && !v.is_moving()
+}
+
+fn tiles_of(sim: &SimState, farm: &Building) -> impl Iterator<Item = u32> {
+    let all = camp::around(&sim.world, BuildingKind::Farm, farm.tile).into_iter();
+    all.filter(|&t| sim.world.terrain_at(t as usize) == Terrain::Farmland)
+}
+
+/// The fields that have dried out, in order. With a well in hand over tile
+/// `well`, those it would water are green.
+pub fn fields(sim: &SimState, cfg: &SimConfig, well: Option<u32>) -> Vec<Field> {
+    if sim.needs() != Some(Need::Dry) {
+        return Vec::new();
+    }
+    let (w, reach) = (sim.world.width(), cfg.buildings.crops.well_radius);
+    let near = |b: &Building| well.is_some_and(|t| camp::chebyshev(w, t, b.tile) <= reach);
+    let dry = sim.dry_farms(cfg);
+    let mut out: Vec<Field> = sim
+        .buildings
+        .iter()
+        .filter(|b| dry.contains(&b.id))
+        .flat_map(|b| {
+            tiles_of(sim, b).map(move |tile| Field {
+                tile,
+                dry: !near(b),
+            })
+        })
+        .collect();
+    out.sort_unstable_by_key(|f| (f.tile, f.dry));
+    out.dedup_by_key(|f| f.tile);
+    out
+}
+
+/// Where the foot of the ladder is while somebody is mending the roof: under
+/// the hole.
+pub fn ladder(sim: &SimState) -> Option<Vec2> {
+    let at_it = |v: &Villager| v.task.action == Action::Mend && v.task.stage == Stage::Work;
+    let v = sim.villagers.iter().find(|v| at_it(v))?;
+    let b = sim
+        .buildings
+        .iter()
+        .find(|b| Some(b.tile) == v.task.target)?;
+    let left = if sim.estate.lot(b.id).big { 17.0 } else { 11.5 };
+    let foot = structures::foot(b.kind, b.tile, sim.world.width());
+    Some(foot + vec2(-left, 2.0) / TILE_PX as f32)
+}
+
+/// How far a thought reaches over a head, in their own pixels.
+const THOUGHT: f32 = 27.0;
+
+/// Where a name goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    /// Under this place, in tiles.
+    Under(Vec2),
+    /// Over the head of a villager.
+    Over(u32),
+}
+
+/// What the mouse found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointed {
+    pub need: Need,
+    pub at: Spot,
+}
+
+impl Pointed {
+    /// Where its name hangs on the screen, and whether over that.
+    pub fn on_screen(
+        self,
+        sim: &SimState,
+        cfg: &SimConfig,
+        alpha: f32,
+        (cam, screen): (&Camera, Vec2),
+    ) -> Option<(Vec2, bool)> {
+        match self.at {
+            Spot::Under(p) => Some((cam.world_to_screen(p, screen), false)),
+            Spot::Over(id) => {
+                let v = sim.villager(id)?;
+                let child = v.is_child(sim.tick, cfg);
+                let w = sim.world.width();
+                let (feet, head) = standing(v, child, w, alpha, (cam, screen));
+                let texel = cam.scale * folk::size(child) / ART_PER_TILE;
+                // Clear of what they think of.
+                Some((vec2(feet.x, head - THOUGHT * texel), true))
+            }
+        }
+    }
+}
+
+/// The need that shows at `p` (in tiles), if one does.
+pub fn pointed(sim: &SimState, cfg: &SimConfig, p: Vec2, alpha: f32) -> Option<Pointed> {
+    let need = sim.needs()?;
+    let w = sim.world.width();
+    // A house and a head are taller than the ground they stand on.
+    let down = p + vec2(0.0, 1.0);
+    let at = match need {
+        Need::Cold | Need::Leak => {
+            let id = sim.troubles.now()?.place?;
+            let on = |p| pick_building(sim, p) == Some(id);
+            let b = sim.buildings.iter().find(|b| b.id == id)?;
+            let foot = structures::foot(b.kind, b.tile, w);
+            (on(p) || on(down)).then_some(Spot::Under(foot))
+        }
+        Need::Dry => {
+            let dry = sim.dry_farms(cfg);
+            let farms = sim.buildings.iter().filter(|b| dry.contains(&b.id));
+            let on = |b: &&Building| {
+                let here = |t| (middle(t, w) - p).abs().max_element() <= 0.5;
+                pick_building(sim, p) == Some(b.id) || tiles_of(sim, b).any(here)
+            };
+            farms.into_iter().find(on).map(|b| {
+                let low = tiles_of(sim, b).map(|t| t / w).max().unwrap_or(b.tile / w);
+                let foot = structures::foot(b.kind, b.tile, w);
+                Spot::Under(vec2(foot.x, foot.y.max((low + 1) as f32)))
+            })
+        }
+        Need::NoBed | Need::Low => {
+            let who = &sim.troubles.now()?.who;
+            let near = |p| pick_villager(sim, p, alpha, 0.8).filter(|id| who.contains(id));
+            near(p).or(near(down)).map(Spot::Over)
+        }
+    };
+    at.map(|at| Pointed { need, at })
+}
+
+/// The fewest pixels a texel of rain is wide: far off it would be all there
+/// is to see.
+const RAIN_PX: f32 = 2.0;
+
+/// The rain before a roof leaks, over all of the screen.
+pub fn draw_rain(sim: &SimState, cfg: &SimConfig, t: f64, cam: &Camera, screen: Vec2) {
+    if lod::tier(cam.scale) == Tier::Far || !sim.raining(cfg) {
+        return;
+    }
+    let z = (cam.scale / TILE_PX as f32).max(RAIN_PX);
+    let size = ((screen.x / z).ceil() as i32, (screen.y / z).ceil() as i32);
+    let ink = |[r, g, b]: [u8; 3], a: f32| {
+        let part = |c: u8| f32::from(c) / 255.0;
+        Color::new(part(r), part(g), part(b), a)
+    };
+    let dot = |x: i32, y: i32, w: i32, h: i32, c: Color| {
+        draw_rectangle(x as f32 * z, y as f32 * z, w as f32 * z, h as f32 * z, c);
+    };
+    let c = ink(RAIN.0, RAIN.1);
+    for d in drops(t, size) {
+        for k in (0..d.len).step_by(3) {
+            dot(d.x - k / 3, d.y + k, 1, (d.len - k).min(3), c);
+        }
+    }
+    let ends = ink(RING.0, RING.2);
+    for (x, y) in splashes(t, size) {
+        dot(x, y, 3, 1, ink(RING.0, RING.1));
+        dot(x - 1, y - 1, 1, 1, ends);
+        dot(x + 3, y - 1, 1, 1, ends);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::art::ui_kit::Icon;
-    use terrarium_core::ai::Action;
-    use terrarium_core::camp::{BuildingKind, chebyshev};
     use terrarium_core::gather::Kind;
     use terrarium_core::homes::Upgrade;
-    use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
-    use terrarium_core::{SimConfig, SimState};
 
-    /// A town that has just come to need `need`, and has enough to eat.
-    pub(crate) fn town(need: Need) -> (SimConfig, SimState) {
-        let mut cfg = SimConfig::embedded().unwrap().with_fast_clock();
-        for d in &mut cfg.troubles.needs {
-            d.daily_pct = if d.need == need { 100 } else { 0 };
-        }
-        for k in &mut cfg.gatherings.kinds {
-            k.daily_pct = 0;
-        }
-        let month = match need {
-            Need::Cold => 1,
-            Need::Dry => 6,
-            Need::Leak | Need::NoBed | Need::Low => 10,
-        };
-        let mut sim = SimState::new(42, &cfg).unwrap();
-        let unix = days_from_civil(2026, month, 2) * 86_400 + 8 * 3600;
-        sim.clock = WorldClock::starting_at(unix, 0, Hemisphere::North);
-        sim.overseer.grant(5_000, &cfg.economy);
-        sim.step(&cfg);
-        let w = sim.world.width();
-        if need == Need::Dry {
-            let fire = sim.camp.tile;
-            let mut near: Vec<u32> = (0..sim.world.len() as u32).collect();
-            near.retain(|&t| (4..=22).contains(&chebyshev(w, t, fire)));
-            near.sort_by_key(|&t| (chebyshev(w, t, fire), t));
-            let put = |&t: &u32| sim.build(BuildingKind::Farm, t, &cfg).is_ok();
-            assert!(near.iter().any(put));
-        }
-        let mut more = false;
-        for _ in 0..40 * cfg.time.ticks_per_day {
-            sim.camp.food = sim.camp.food.max(400);
-            if need == Need::NoBed {
-                let housed = sim.villagers.iter().all(|v| v.home.is_some());
-                if housed && !more && sim.tick > 40_000 {
-                    more = true;
-                    sim.populate(sim.free_beds() + 1, &cfg);
-                }
-                if more {
-                    (sim.camp.wood, sim.camp.stone) = (0, 0);
-                }
-            }
-            sim.step(&cfg);
-            if sim.troubles.now().is_some() {
-                assert_eq!(sim.needs(), Some(need));
-                return (cfg, sim);
-            }
-        }
-        panic!("{need:?} never came up");
-    }
+    pub(crate) use crate::art::need_sample::town;
 
     fn thinking(sim: &SimState, cfg: &SimConfig) -> Vec<(u32, Icon)> {
         let all = sim.villagers.iter();

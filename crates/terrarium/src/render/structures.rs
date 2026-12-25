@@ -16,6 +16,7 @@ use crate::art::assets::{self, Animation};
 use crate::art::buildings::{self, PILE_LEVELS};
 use crate::art::canvas::Canvas;
 use crate::art::homes::{self, Home};
+use crate::art::trouble;
 use crate::camera::Camera;
 use crate::render::paint::TILE_PX;
 
@@ -25,6 +26,8 @@ pub const KINDS: [BuildingKind; 4] = [
     BuildingKind::Storehouse,
     BuildingKind::Well,
 ];
+/// How long the ladder is, in texels: up to the hole in the roof.
+pub const LADDER: i32 = 30;
 const GOODS: [Good; 3] = [Good::Food, Good::Wood, Good::Stone];
 
 /// A texture and the texel in it that stands on the ground.
@@ -94,6 +97,8 @@ pub struct StructureSprites {
     /// The light around a home, each look once it is needed.
     rims: HashMap<Home, Piece>,
     garden: Option<Piece>,
+    /// Against the wall while a roof is mended.
+    ladder: Option<Piece>,
     /// Per good (in `GOODS` order): levels 1 to `PILE_LEVELS`.
     piles: Vec<Vec<Piece>>,
 }
@@ -121,8 +126,10 @@ impl StructureSprites {
         self.homes.clear();
         self.rims.clear();
         let garden = homes::garden(season);
-        self.garden = Some(Piece::new(&garden, (garden.w / 2, garden.h - 1)));
         let bottom = |c: &Canvas| (c.w / 2, c.h - 1);
+        self.garden = Some(Piece::new(&garden, bottom(&garden)));
+        let ladder = trouble::ladder(LADDER);
+        self.ladder = Some(Piece::new(&ladder, bottom(&ladder)));
         let pieces = |a: &Animation| -> Vec<Piece> {
             a.frames.iter().map(|c| Piece::new(c, a.foot)).collect()
         };
@@ -189,6 +196,13 @@ impl StructureSprites {
     pub fn draw_garden(&self, west: u32, w: u32, tint: Color, cam: &Camera, screen: Vec2) {
         if let Some(p) = &self.garden {
             p.tinted(garden_foot(west, w), tint, cam, screen);
+        }
+    }
+
+    /// The ladder with its foot at `at`.
+    pub fn draw_ladder(&self, at: Vec2, cam: &Camera, screen: Vec2) {
+        if let Some(p) = &self.ladder {
+            p.draw(at, cam, screen);
         }
     }
 

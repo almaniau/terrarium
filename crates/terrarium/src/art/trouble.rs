@@ -1,29 +1,26 @@
 //! What a need of the town looks like: small pictures for the sign and the
 //! buttons, a dry field, rain, and a ladder against a wall.
 
+use terrarium_core::troubles::Need;
+
 use super::canvas::{Canvas, Rgb, hex};
 use super::kit::{O, TILE};
+use super::ui_kit::{self, Icon};
 
-/// What the town can be short of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Need {
-    Cold,
-    Dry,
-    Leak,
-    Crowded,
-    Low,
-}
-
-impl Need {
-    /// What the mouse finds on it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Need::Cold => "Cold home",
-            Need::Dry => "Dry field",
-            Need::Leak => "Leaky roof",
-            Need::Crowded => "No bed",
-            Need::Low => "Low spirits",
-        }
+/// What stands for a need, on the sign.
+pub fn icon(n: Need) -> Canvas {
+    let of = |i: Icon| {
+        let (w, h) = ui_kit::icon_size(i);
+        let mut c = Canvas::new(w, h);
+        ui_kit::icon(&mut c, i, 0, 0);
+        c
+    };
+    match n {
+        Need::Cold => frost(),
+        Need::Dry => wilted(),
+        Need::Leak => leak(),
+        Need::NoBed => of(Icon::Bed),
+        Need::Low => of(Icon::Low),
     }
 }
 
@@ -127,10 +124,7 @@ pub fn hammer() -> Canvas {
 /// the ridges, or bent ones where the ground has dried and cracked. Only the
 /// soil changes, so a field keeps its uneven edge.
 pub fn shoots(c: &mut Canvas, (ox, oy): (i32, i32), dry: bool) {
-    let soil = |c: &Canvas, x: i32, y: i32| {
-        let [r, g, _] = c.rgb(x, y);
-        c.get(x, y).is_some() && r > g
-    };
+    let soil = |c: &Canvas, x: i32, y: i32| c.get(x, y).is_some_and(|[r, g, ..]| r > g);
     let at: Vec<(i32, i32)> = (0..TILE * TILE)
         .map(|i| (i % TILE, i / TILE))
         .filter(|&(x, y)| soil(c, ox + x, oy + y))
@@ -196,27 +190,84 @@ pub fn ladder(h: i32) -> Canvas {
     c
 }
 
-/// Rain over all of `c`: slanted streaks, and where they land. One of each
-/// to a patch, so it falls evenly.
-pub fn rain(c: &mut Canvas, z: i32) {
-    let pick = |x: i32, y: i32, salt: u32, n: i32| {
-        let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
-        h = (h ^ salt ^ (h >> 15)).wrapping_mul(0xc2b2_ae3d);
-        h = (h ^ (h >> 13)).wrapping_mul(0x27d4_eb2f);
-        ((h ^ (h >> 16)) >> 1) as i32 % n
+/// A streak of rain: its top, and how long it is. It leans a texel to the
+/// left for every three it falls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Drop {
+    pub x: i32,
+    pub y: i32,
+    pub len: i32,
+}
+
+/// Texels it falls in a second, and how long the ring shows where it lands.
+const FALLS: f64 = 170.0;
+const LANDS: f64 = 0.35;
+/// One of each to a patch this wide, so rain falls evenly.
+const PATCH: i32 = 16;
+
+/// `n` or less, always the same for the same patch.
+fn roll(x: i32, y: i32, salt: u32, n: i32) -> i32 {
+    let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77);
+    h = (h ^ salt ^ (h >> 15)).wrapping_mul(0xc2b2_ae3d);
+    h = (h ^ (h >> 13)).wrapping_mul(0x27d4_eb2f);
+    ((h ^ (h >> 16)) >> 1) as i32 % n
+}
+
+fn patches((w, h): (i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    (0..=h / PATCH).flat_map(move |y| (0..=w / PATCH).map(move |x| (x, y)))
+}
+
+/// The rain over `size` texels, `t` seconds in.
+pub fn drops(t: f64, size: (i32, i32)) -> Vec<Drop> {
+    let whole = |n: i32| (n / PATCH + 1) * PATCH;
+    let (w, h) = (whole(size.0), whole(size.1));
+    let fell = (t * FALLS) as i64;
+    let wrap = |v: i64, n: i32| v.rem_euclid(i64::from(n)) as i32;
+    let one = |(px, py)| {
+        let (x, y) = (
+            px * PATCH + roll(px, py, 1, PATCH),
+            py * PATCH + roll(px, py, 2, PATCH),
+        );
+        Drop {
+            x: wrap(i64::from(x) - fell / 3, w),
+            y: wrap(i64::from(y) + fell, h),
+            len: 5 + roll(px, py, 3, 5),
+        }
     };
-    let (w, h) = (c.w / z, c.h / z);
-    for (px, py) in (0..=h / 16).flat_map(|y| (0..=w / 16).map(move |x| (x, y))) {
-        let (x, y) = (px * 16 + pick(px, py, 1, 16), py * 16 + pick(px, py, 2, 16));
-        for k in 0..5 + pick(px, py, 3, 5) {
-            c.rect_a((x - k / 3) * z, (y + k) * z, z, z, hex(0xc8e0ff), 0.5);
+    patches(size).map(one).collect()
+}
+
+/// Where rain lands on `size` texels, `t` seconds in.
+pub fn splashes(t: f64, size: (i32, i32)) -> Vec<(i32, i32)> {
+    let some = patches(size).filter(|(px, py)| (px + py) % 3 == 0);
+    some.map(|(px, py)| {
+        let late = f64::from(roll(px, py, 6, 100)) / 100.0;
+        let n = (t / LANDS + late).floor() as i64 as u32;
+        let salt = |k: u32| k ^ n.wrapping_mul(0x9e37_79b9);
+        (
+            px * PATCH + roll(px, py, salt(4), PATCH),
+            py * PATCH + roll(px, py, salt(5), PATCH),
+        )
+    })
+    .collect()
+}
+
+/// What rain is drawn as: its color, and how solid a streak, a ring, and the
+/// ends of a ring are.
+pub const RAIN: (Rgb, f32) = (hex(0xc8e0ff), 0.5);
+pub const RING: (Rgb, f32, f32) = (hex(0xdcecff), 0.4, 0.3);
+
+/// Rain over all of `c`: slanted streaks, and where they land.
+pub fn rain(c: &mut Canvas, z: i32, t: f64) {
+    let size = (c.w / z, c.h / z);
+    for d in drops(t, size) {
+        for k in 0..d.len {
+            c.rect_a((d.x - k / 3) * z, (d.y + k) * z, z, z, RAIN.0, RAIN.1);
         }
-        if (px + py) % 3 == 0 {
-            let x = (px * 16 + pick(px, py, 4, 16)) * z;
-            let y = (py * 16 + pick(px, py, 5, 16)) * z;
-            c.rect_a(x, y, 3 * z, z, hex(0xdcecff), 0.4);
-            c.rect_a(x - z, y - z, z, z, hex(0xdcecff), 0.3);
-            c.rect_a(x + 3 * z, y - z, z, z, hex(0xdcecff), 0.3);
-        }
+    }
+    for (x, y) in splashes(t, size) {
+        c.rect_a(x * z, y * z, 3 * z, z, RING.0, RING.1);
+        c.rect_a((x - 1) * z, (y - 1) * z, z, z, RING.0, RING.2);
+        c.rect_a((x + 3) * z, (y - 1) * z, z, z, RING.0, RING.2);
     }
 }

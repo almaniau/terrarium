@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use macroquad::miniquad::conf::Icon;
 use macroquad::prelude::*;
 use terrarium_core::away::CatchUp;
+use terrarium_core::camp::BuildingKind;
 use terrarium_core::place::Refusal;
 use terrarium_core::rng::SplitMix64;
 use terrarium_core::save::{self, LoadOutcome};
@@ -58,6 +59,7 @@ use render::entities::{self, Selection};
 use render::finds;
 use render::fog::FogView;
 use render::gather::{self, GatherSprites};
+use render::needs;
 use render::paint::{icon_rgba, sea};
 use render::visitors::VisitorSprites;
 use render::{ChunkCache, MapView};
@@ -569,7 +571,8 @@ fn modal_view(
 /// Carry out a mode change. True when the game should quit.
 fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f64)>) -> bool {
     match effect {
-        Effect::None => false,
+        // The needs are switched where the settings are.
+        Effect::None | Effect::ToggleNeeds => false,
         Effect::Attach => {
             if platform::attach_to_desktop() {
                 false
@@ -619,7 +622,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut notice = first_notice.map(|n| (n, get_time() + NOTICE_SECONDS));
 
     let settings_path = settings::path_beside(&save_path);
-    let (settings, settings_note) = Settings::load(&settings_path);
+    let (mut settings, settings_note) = Settings::load(&settings_path);
+    sim.set_needs(settings.needs);
     if !settings_path.exists() {
         // Write the defaults so they can be edited by hand.
         if let Err(e) = settings.save(&settings_path) {
@@ -727,6 +731,14 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             match signal {
                 Signal::Desktop(e) => {
                     let effect = desk.handle(e);
+                    if effect == Effect::ToggleNeeds {
+                        settings.needs = !settings.needs;
+                        sim.set_needs(settings.needs);
+                        let kept = Settings::remember_needs(&settings_path, settings.needs);
+                        if let Err(e) = kept {
+                            eprintln!("settings: {}: {e}", settings_path.display());
+                        }
+                    }
                     quit |= apply(effect, &mut desk, &mut notice);
                 }
                 Signal::HotkeyTaken(k) => {
@@ -737,6 +749,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
         }
         link.set_rendering_paused(desk.rendering_paused());
+        link.set_needs(settings.needs);
         let on_desktop = desk.mode() == Mode::Wallpaper;
         if on_desktop && last_cover_check.elapsed() >= COVER_CHECK_EVERY {
             covered = platform::desktop_covered();
@@ -1422,6 +1435,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
             worn.update(&sim.world, sim.camp.tile, &built, ground_rules.path_nodes);
             chunks.set_town(Some(sim.camp.tile));
+            // A well in hand shows what it would water.
+            let well = house.filter(|a| a.kind == BuildingKind::Well && a.can.is_ok());
+            chunks.set_fields(needs::fields(&sim, &cfg, well.map(|a| a.tile)));
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             let t = get_time();
@@ -1538,7 +1554,16 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 lifted: shelf.lifted().filter(|_| house.is_some()),
                 preview,
                 sight,
+                lifts: planned.as_ref().is_some_and(|p| {
+                    let paid = cfg.gatherings.def(p.kind).price > 0;
+                    paid && sim.gather.booked().is_none()
+                }),
             };
+            // What the town needs has a name where it shows.
+            let lack = (free && guest.is_none() && selected_building.is_none())
+                .then_some(near)
+                .filter(|_| selected.is_none() && !layout.contains(mouse_now))
+                .and_then(|p| needs::pointed(&sim, &cfg, p, alpha));
             entities::draw(
                 &sim,
                 &cfg,
@@ -1577,6 +1602,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 entities::draw_home_light(&sim, selection, all, darkness, &view, screen);
                 critters.draw_lights(&view, screen, t);
             }
+            needs::draw_rain(&sim, &cfg, t, &view, screen);
             gathering.draw_sky(&sim, t, &view, screen);
             entities::draw_mailbox(&sim, &view, screen, t);
             if let Some(p) = &planned {
@@ -1676,6 +1702,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     let gifts = render::visitors::gifts(&sim, &cfg);
                     let left = visits::left_at(&gifts, &guests, &placed, &decor_sprites);
                     boards.draw(&left, guest, layout.s, night, (&view, screen));
+                    let spot = lack.and_then(|l| l.on_screen(&sim, &cfg, alpha, (&view, screen)));
+                    if let (Some(l), Some(at)) = (lack, spot) {
+                        boards.name_need(l.need, at, (layout.s, night), screen);
+                    }
                 }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {

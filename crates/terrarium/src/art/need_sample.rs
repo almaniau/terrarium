@@ -1,8 +1,12 @@
-//! What the town needs (S5), drawn without a window for approval before any
-//! of it goes into the game: how each need shows, and what helps.
+//! What the town needs (S5), drawn without a window: how each need shows and
+//! what helps, as it was approved, and in real towns, as the game has it.
 
-use terrarium_core::camp::BuildingKind;
-use terrarium_core::time::Season;
+use macroquad::prelude::{Vec2, vec2};
+use terrarium_core::camp::{BuildingKind, chebyshev};
+use terrarium_core::homes::Upgrade;
+use terrarium_core::time::{Hemisphere, Season, WorldClock, days_from_civil};
+use terrarium_core::troubles::{NEEDS, Need};
+use terrarium_core::{SimConfig, SimState};
 
 use super::acts::{Emote, Prop};
 use super::book::View;
@@ -10,6 +14,7 @@ use super::buildings;
 use super::canvas::Canvas;
 use super::decor::Item;
 use super::gather;
+use super::gather_sample::{VIEW, with_cart};
 use super::homes::{self, Home, Warmth};
 use super::kit::TILE;
 use super::preview::Light;
@@ -17,8 +22,15 @@ use super::sprigs_sample::{
     Folk, SHELF, Stage, ZOOM, bars, folk, ghost, home, models, mouse, name, over, shelf, stands,
     tag, token,
 };
-use super::trouble::{self, Need};
+use super::trouble::{self, icon};
 use super::ui_kit::{self as ui, Icon, Press, Skin};
+use crate::hud::{self, AT};
+use crate::render::entities::villager_pos;
+use crate::render::folk::FEET;
+use crate::render::paths::worn_paths;
+use crate::render::{needs, paint, structures};
+use crate::tend::{self, Button, Tend, Yard};
+use crate::ui::Mouse;
 
 const ROWS: [&str; 12] = [
     "....................",
@@ -50,22 +62,6 @@ const FARM: [&str; 12] = [
     "....................",
     ".....,..........,...",
 ];
-
-fn icon(n: Need) -> Canvas {
-    let of = |i: Icon| {
-        let (w, h) = ui::icon_size(i);
-        let mut c = Canvas::new(w, h);
-        ui::icon(&mut c, i, 0, 0);
-        c
-    };
-    match n {
-        Need::Cold => trouble::frost(),
-        Need::Dry => trouble::wilted(),
-        Need::Leak => trouble::leak(),
-        Need::Crowded => of(Icon::Bed),
-        Need::Low => of(Icon::Low),
-    }
-}
 
 /// The town's sign, with a small picture of what the town needs.
 fn sign(u: &mut Canvas, n: Option<Need>, k: &Skin) {
@@ -270,7 +266,7 @@ fn storm() -> Canvas {
     let mut s = autumn();
     s.home(home(0, 0), (150, 86));
     let mut c = s.render(Light::Night).crop(0, 0, 1280, 720);
-    trouble::rain(&mut c, ZOOM);
+    trouble::rain(&mut c, ZOOM, 0.0);
     let k = ui::skin(true);
     over(&mut c, 0, 0, 640, 360, |u| sign(u, None, &k));
     c
@@ -342,12 +338,12 @@ fn crowded(bigger: bool) -> Canvas {
         });
     }
     shot(s, Light::Day, |u, k| {
-        sign(u, Some(Need::Crowded), k);
+        sign(u, Some(Need::NoBed), k);
         if bigger {
             tended(u, (150, 86), (4, false), ("bigger", "Bigger home", 180), k);
         } else {
             thinks(u, (184, 98), Icon::Bed);
-            name(u, 368, 80, Need::Crowded.name(), k);
+            name(u, 368, 80, Need::NoBed.name(), k);
             mouse(u, 370, 128);
         }
     })
@@ -409,12 +405,277 @@ fn low(feast: bool) -> Canvas {
     })
 }
 
+/// A town that has just come to need `need`, and has enough to eat.
+pub(crate) fn town(need: Need) -> (SimConfig, SimState) {
+    town_when(need, |sim, _| sim.troubles.now().is_some())
+}
+
+/// The same town, as soon as it is as `until` says.
+fn town_when(need: Need, until: impl Fn(&SimState, &SimConfig) -> bool) -> (SimConfig, SimState) {
+    let mut cfg = SimConfig::embedded()
+        .expect("the data is good")
+        .with_fast_clock();
+    for d in &mut cfg.troubles.needs {
+        d.daily_pct = if d.need == need { 100 } else { 0 };
+    }
+    for k in &mut cfg.gatherings.kinds {
+        k.daily_pct = 0;
+    }
+    let month = match need {
+        Need::Cold => 1,
+        Need::Dry => 6,
+        Need::Leak | Need::NoBed | Need::Low => 10,
+    };
+    let mut sim = SimState::new(42, &cfg).expect("a town");
+    let unix = days_from_civil(2026, month, 2) * 86_400 + 8 * 3600;
+    sim.clock = WorldClock::starting_at(unix, 0, Hemisphere::North);
+    sim.overseer.grant(5_000, &cfg.economy);
+    sim.step(&cfg);
+    let w = sim.world.width();
+    if need == Need::Dry {
+        let fire = sim.camp.tile;
+        let mut near: Vec<u32> = (0..sim.world.len() as u32).collect();
+        near.retain(|&t| (4..=22).contains(&chebyshev(w, t, fire)));
+        near.sort_by_key(|&t| (chebyshev(w, t, fire), t));
+        let put = |&t: &u32| sim.build(BuildingKind::Farm, t, &cfg).is_ok();
+        assert!(near.iter().any(put));
+    }
+    let mut more = false;
+    for _ in 0..40 * cfg.time.ticks_per_day {
+        sim.camp.food = sim.camp.food.max(400);
+        if need == Need::NoBed {
+            let housed = sim.villagers.iter().all(|v| v.home.is_some());
+            if housed && !more && sim.tick > 40_000 {
+                more = true;
+                sim.populate(sim.free_beds() + 1, &cfg);
+            }
+            if more {
+                (sim.camp.wood, sim.camp.stone) = (0, 0);
+            }
+        }
+        sim.step(&cfg);
+        if until(&sim, &cfg) {
+            return (cfg, sim);
+        }
+    }
+    panic!("{need:?} never came up");
+}
+/// What the mouse is on in a real town.
+enum On {
+    /// What the town needs, where it shows.
+    Need,
+    /// A button by the home that needs something.
+    Button(Button),
+    /// The best tile for a well, with one in hand.
+    Well,
+    Nothing,
+}
+
+/// A real town, drawn by what draws the game.
+fn real((cfg, sim): (SimConfig, SimState), season: Season, on: On, light: Light) -> Canvas {
+    // Asking where things fit needs one that can change.
+    let mut probe = sim.clone();
+    let w = sim.world.width();
+    let place = sim.troubles.now().and_then(|t| t.place);
+    let foot_of = |id: u32| {
+        let b = sim.buildings.iter().find(|b| b.id == id)?;
+        Some(structures::foot(b.kind, b.tile, w))
+    };
+    let feet = |id: u32| {
+        let v = sim.villager(id)?;
+        Some(villager_pos(v, w, 1.0) + vec2(0.0, FEET))
+    };
+    let who = sim.troubles.now().and_then(|t| t.who.first().copied());
+    let fire = vec2((sim.camp.tile % w) as f32, (sim.camp.tile / w) as f32);
+    let mid = place.and_then(foot_of).or(who.and_then(feet));
+    let dry = sim.dry_farms(&cfg).first().copied().and_then(foot_of);
+    let mid = mid.or(dry).unwrap_or(fire);
+    let from = (mid.x as i32 - VIEW.0 / 2, mid.y as i32 - VIEW.1 / 2 - 1);
+    let well = matches!(on, On::Well).then(|| {
+        let near = |t: &u32| {
+            let p = vec2((t % w) as f32, (t / w) as f32);
+            ((p - mid).length_squared() * 16.0) as u32
+        };
+        let mut all: Vec<u32> = (0..sim.world.len() as u32).collect();
+        all.sort_by_key(near);
+        let mut ok = |t: &u32| probe.can_build(BuildingKind::Well, *t, None, &cfg).is_ok();
+        all.into_iter()
+            .take(900)
+            .find(|t| ok(t))
+            .expect("room for a well")
+    });
+    let mut s = with_cart(&sim, &cfg, season, from, (0.0, false, &[]));
+    let mut painter = paint::Painter::with_town(season, Some(sim.camp.tile));
+    painter.set_fields(&needs::fields(&sim, &cfg, well));
+    let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
+    let worn = worn_paths(&sim.world, sim.camp.tile, &built, 40_000);
+    let (x, y) = (from.0 * TILE, from.1 * TILE);
+    s.ground = painter.paint_window(&sim.world, &worn, x, y, VIEW.0 * TILE, VIEW.1 * TILE);
+    let texel = |p: Vec2| {
+        let at = (p - vec2(from.0 as f32, from.1 as f32)) * TILE as f32;
+        (at.x.round() as i32, at.y.round() as i32)
+    };
+    let shown = match (&on, place) {
+        (On::Button(b), Some(id)) => {
+            let facts = Tend::default().facts(id, &mut probe, &cfg);
+            let look = facts.as_ref().and_then(|f| f.preview(*b)).map(|p| p.home);
+            let foot = texel(mid);
+            if let Some(h) = look {
+                // Over the home as it is.
+                s.dwelling(h, (foot.0, foot.1));
+            }
+            facts
+        }
+        _ => None,
+    };
+    if let Some(t) = well {
+        let a = buildings::bake(BuildingKind::Well, season, true);
+        ghost(
+            &mut s,
+            &a.canvas,
+            a.foot,
+            texel(structures::foot(BuildingKind::Well, t, w)),
+            0.85,
+        );
+    }
+    let night = matches!(light, Light::Night);
+    let mut c = s.render(light).crop(0, 0, 1280, 720);
+    if sim.raining(&cfg) {
+        trouble::rain(&mut c, ZOOM, 0.0);
+    }
+    let k = ui::skin(night);
+    let half = |p: Vec2| {
+        let (x, y) = texel(p);
+        (x * ZOOM / 2, y * ZOOM / 2)
+    };
+    over(&mut c, 0, 0, 640, 360, |u| {
+        u.draw(&hud::sign_picture(&sim), 8 - AT, 8 - AT);
+        for v in sim.villagers.iter().filter(|v| !v.sleeping) {
+            let Some(i) = needs::thought(&sim, &cfg, v.id) else {
+                continue;
+            };
+            let (x, y) = half(villager_pos(v, w, 1.0) + vec2(0.0, FEET));
+            let a = if i == Icon::Low {
+                icon(Need::Low).scaled(2)
+            } else {
+                gather::mark(i).scaled(2)
+            };
+            u.draw(&a, x - a.w / 2, y - 50 - a.h);
+        }
+        let called = sim.needs().map_or("", Need::name);
+        match &on {
+            On::Need => match (who.filter(|_| place.is_none()), place.is_some()) {
+                (Some(id), _) => {
+                    let (x, y) = half(feet(id).unwrap_or(mid));
+                    let high = if sim.needs() == Some(Need::NoBed) {
+                        118
+                    } else {
+                        96
+                    };
+                    name(u, x, y - high, called, &k);
+                    mouse(u, x + 2, y - 30);
+                }
+                (None, _) => {
+                    let (x, y) = half(mid);
+                    name(u, x, y + 4, called, &k);
+                    mouse(u, x + 2, y - 26);
+                }
+            },
+            On::Button(b) => {
+                if let Some(f) = &shown {
+                    let (x, y) = half(mid);
+                    let at = vec2((x * 2) as f32, (y * 2) as f32);
+                    let screen = vec2(1280.0, 720.0);
+                    let yard = Yard::new(f, false, (at, ZOOM as f32), screen, 2.0);
+                    let p = yard.spot(*b).expect("it is there").center();
+                    let (a, f) = tend::picture(&yard, f, Mouse { at: p, down: false });
+                    let to = (f.at / 2.0).round();
+                    u.draw(&a, to.x as i32 - AT, to.y as i32 - AT);
+                    mouse(u, (p.x / 2.0) as i32 + 2, (p.y / 2.0) as i32 + 2);
+                }
+            }
+            On::Well => {
+                let at = well.map(|t| structures::foot(BuildingKind::Well, t, w));
+                let (x, y) = half(at.unwrap_or(mid));
+                mouse(u, x + 4, y - 20);
+            }
+            On::Nothing => {}
+        }
+    });
+    c
+}
+
+/// The needs as the game shows them.
+fn real_towns() -> Vec<(&'static str, Canvas)> {
+    let day = Light::Day;
+    let awake = |sim: &SimState, _: &SimConfig| {
+        let t = sim.troubles.now();
+        t.is_some_and(|t| {
+            t.who
+                .iter()
+                .all(|&id| sim.villager(id).is_some_and(|v| !v.sleeping))
+        }) && t.is_some_and(|t| t.who.len() > 1)
+    };
+    let sits = |sim: &SimState, _: &SimConfig| {
+        sim.troubles.now().is_some() && sim.villagers.iter().any(needs::sits)
+    };
+    let mends = |sim: &SimState, _: &SimConfig| needs::ladder(sim).is_some();
+    let rains = |sim: &SimState, cfg: &SimConfig| sim.raining(cfg);
+    let (summer, winter) = (Season::Summer, Season::Winter);
+    vec![
+        (
+            "town-1-cold",
+            real(town_when(Need::Cold, awake), winter, On::Need, day),
+        ),
+        (
+            "town-2-fireplace",
+            real(
+                town(Need::Cold),
+                winter,
+                On::Button(Button::Do(Upgrade::Hearth)),
+                day,
+            ),
+        ),
+        ("town-3-dry", real(town(Need::Dry), summer, On::Need, day)),
+        ("town-4-well", real(town(Need::Dry), summer, On::Well, day)),
+        (
+            "town-5-rain",
+            real(
+                town_when(Need::Leak, rains),
+                Season::Autumn,
+                On::Nothing,
+                Light::Night,
+            ),
+        ),
+        (
+            "town-6-leak",
+            real(
+                town(Need::Leak),
+                Season::Autumn,
+                On::Button(Button::Mend),
+                day,
+            ),
+        ),
+        (
+            "town-7-mending",
+            real(town_when(Need::Leak, mends), Season::Autumn, On::Need, day),
+        ),
+        (
+            "town-8-no-bed",
+            real(town_when(Need::NoBed, sits), Season::Autumn, On::Need, day),
+        ),
+        (
+            "town-9-low",
+            real(town_when(Need::Low, awake), Season::Autumn, On::Need, day),
+        ),
+    ]
+}
+
 /// The small pictures on the sign, large, and a hammer.
 fn parts() -> Canvas {
     let k = ui::skin(false);
     let mut u = Canvas::filled(320, 180, k.wood[1]);
-    let all = [Need::Cold, Need::Dry, Need::Leak, Need::Crowded, Need::Low];
-    for (i, n) in all.into_iter().enumerate() {
+    for (i, n) in NEEDS.into_iter().enumerate() {
         let x = 34 + i as i32 * 63;
         let a = icon(n).scaled(2);
         u.draw(&a, x - a.w / 2, 60 - a.h / 2);
@@ -441,6 +702,7 @@ pub fn all() -> Vec<(String, Canvas)> {
         ("need-11-feast", low(true)),
     ]
     .into_iter()
+    .chain(real_towns())
     .map(|(name, c)| (name.to_string(), c))
     .collect()
 }

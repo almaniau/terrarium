@@ -78,6 +78,29 @@ nothing. This plan turns that around.
 - What anybody carries is drawn in their arms now, not only what is for the
   cart.
 
+## E3 look (approved 2026-12-24)
+
+- Visitors wear a straw hat, a short cape, and a bag; some have a parasol, and
+  children a pinwheel. In winter they wear knitted hats.
+- In the morning they walk in along the road; before dark they go home. The
+  town sign counts them beside a small straw hat.
+- They stop at what was built or placed, and what they leave shows over it.
+- Pointing at one lights up what they came to see.
+- Something held over the town shows its price, and how many more would come
+  for it. One like many others shows no hat: nobody comes for it.
+- On a market day the most come, up to six.
+
+## E3 as built
+
+- Every different thing brings one visitor a day, a finished project two. Each
+  leaves 2 Sprigs, so the cheapest, an oak for 30, takes 15 days to pay back.
+- At most 20 a day (40 Sprigs), and 4 more for a market or an event. Five at a
+  time, six while something is on.
+- They come into sight 20 to 30 tiles from the fire, on open land, at another
+  place every day. There is not always a road.
+- The hat with the number is over the card that shows the name and the price.
+- A site that is not paid for yet draws nobody.
+
 ## What goes and what stays
 
 | Now | Becomes |

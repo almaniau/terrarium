@@ -27,4 +27,6 @@ pub mod sprigs_sample;
 pub mod sprite;
 pub mod ui_kit;
 pub mod ui_sample;
+pub mod visit_sample;
+pub mod visitor;
 pub mod world_sample;

@@ -181,14 +181,14 @@ pub fn light(sim: &SimState) -> Option<(Vec2, f32)> {
 
 // ----------------------------------------------------------------- pictures
 
-struct Pic {
+pub(crate) struct Pic {
     texture: Texture2D,
     size: Vec2,
     foot: Vec2,
 }
 
 impl Pic {
-    fn new(c: &Canvas, foot: (i32, i32)) -> Pic {
+    pub fn new(c: &Canvas, foot: (i32, i32)) -> Pic {
         let texture = Texture2D::from_rgba8(c.w as u16, c.h as u16, &c.rgba());
         texture.set_filter(FilterMode::Nearest);
         Pic {
@@ -199,7 +199,7 @@ impl Pic {
     }
 
     /// With its foot at `at` on the screen, `unit` pixels to one of its own.
-    fn draw(&self, at: Vec2, unit: f32, mirrored: bool, tint: Color) {
+    pub fn draw(&self, at: Vec2, unit: f32, mirrored: bool, tint: Color) {
         let from = if mirrored {
             vec2(self.size.x - self.foot.x, self.foot.y)
         } else {

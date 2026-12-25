@@ -585,17 +585,17 @@ pub fn plate_w(name: &str) -> i32 {
 
 /// The name of what the mouse is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Plate {
+pub struct Plate {
     name: &'static str,
     night: bool,
 }
 
 impl Plate {
-    fn new(name: &'static str, night: bool) -> Plate {
+    pub fn new(name: &'static str, night: bool) -> Plate {
         Plate { name, night }
     }
 
-    fn w(&self) -> i32 {
+    pub fn w(&self) -> i32 {
         plate_w(self.name)
     }
 

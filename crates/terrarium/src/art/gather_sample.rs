@@ -23,7 +23,7 @@ use crate::render::entities::villager_pos;
 use crate::render::facing::{self, Facing, Facings, Want};
 use crate::render::folk::FEET;
 use crate::render::gather::{self, Laid};
-use crate::render::{paint, structures};
+use crate::render::{paint, structures, visitors};
 use crate::shelf::{self, Shelf, Spot};
 use crate::shop::{self, Tab};
 use crate::tend::home_look;
@@ -188,6 +188,22 @@ pub(super) fn with_cart(
         let a = if t.face.mirrored() { flipped(&a) } else { a };
         let foot = (a.w / 2, a.h - 1);
         s.stand(a, foot, at(t.foot));
+    }
+    let guests = visitors::seen(sim, cfg, 0.0, season);
+    for v in guests.iter().filter(|v| v.solid > 0.5) {
+        let to = at(v.foot);
+        if to.0 < -8 || to.1 < 0 || to.0 > VIEW.0 * TILE + 8 || to.1 > VIEW.1 * TILE + 24 {
+            continue;
+        }
+        s.folk.push(Folk {
+            view: v.face.view(),
+            left: v.face.mirrored(),
+            leg: v.leg,
+            emote: v.happy.then_some(acts::Emote::Heart),
+            child: v.child,
+            guest: Some(v.guest),
+            ..folk(to, v.who.0, v.who.1)
+        });
     }
     for v in &sim.villagers {
         let place = gather::place(sim, v);

@@ -31,6 +31,7 @@ pub mod terrain;
 pub mod time;
 pub mod trade;
 pub mod villager;
+pub mod visitors;
 pub mod world;
 pub mod worldgen;
 

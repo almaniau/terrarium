@@ -78,7 +78,7 @@ pub(super) fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
 
 /// A piece of town: the ground, what stands on it, and who is about.
 pub(super) struct Stage {
-    ground: Canvas,
+    pub ground: Canvas,
     /// Depth, picture, and its top left.
     pub things: Vec<(i32, Canvas, (i32, i32))>,
     pub lights: Vec<(i32, i32, i32)>,
@@ -146,7 +146,7 @@ impl Stage {
         self.stand(a.canvas, a.foot, at);
     }
 
-    fn built(&mut self, kind: BuildingKind, at: (i32, i32)) {
+    pub fn built(&mut self, kind: BuildingKind, at: (i32, i32)) {
         let a = buildings::bake(kind, self.season, true);
         self.stand(a.canvas, a.foot, at);
     }
@@ -796,7 +796,7 @@ const PANELS: [(Play, &str); 8] = [
 ];
 
 /// Where the shelf's boards begin, in interface pixels.
-const SHELF: i32 = 316;
+pub(super) const SHELF: i32 = 316;
 
 /// The town's sign and the round buttons.
 pub(super) fn bars(c: &mut Canvas, k: &Skin) {
@@ -815,7 +815,7 @@ pub(super) fn bars(c: &mut Canvas, k: &Skin) {
 }
 
 /// A wooden shelf on two brackets, `w` wide and centered.
-fn shelf(c: &mut Canvas, w: i32, k: &Skin) {
+pub(super) fn shelf(c: &mut Canvas, w: i32, k: &Skin) {
     let x = (c.w - w) / 2;
     let [lit, mid, dark] = k.wood;
     c.rect_a(x + 3, SHELF + 14, w - 2, 5, O, 0.25);
@@ -863,20 +863,20 @@ pub(super) fn mouse(c: &mut Canvas, x: i32, y: i32) {
 }
 
 /// `a` standing on the shelf at `x`, lifted a little when pointed at.
-fn stands(c: &mut Canvas, a: &Canvas, x: i32, lift: i32) {
+pub(super) fn stands(c: &mut Canvas, a: &Canvas, x: i32, lift: i32) {
     c.oval_a(x, SHELF + 3, a.w / 2 - 3, 2, O, 0.25);
     c.draw(a, x - a.w / 2, SHELF + 4 - lift - a.h);
 }
 
 /// A round token with a picture, its middle at (x, y).
-fn token(c: &mut Canvas, x: i32, y: i32, i: Icon, on: bool, k: &Skin) {
+pub(super) fn token(c: &mut Canvas, x: i32, y: i32, i: Icon, on: bool, k: &Skin) {
     let p = if on { Press::Hover } else { Press::Normal };
     ui::knob(c, x - 13, y - 13, k, p);
     ui::icon_mid(c, i, x, y - 1);
 }
 
 /// See-through, for what is not there yet.
-fn ghost(s: &mut Stage, a: &Canvas, foot: (i32, i32), at: (i32, i32), solid: f32) {
+pub(super) fn ghost(s: &mut Stage, a: &Canvas, foot: (i32, i32), at: (i32, i32), solid: f32) {
     let (x0, y0) = (at.0 - foot.0, at.1 - foot.1);
     let back = s.ground.crop(x0, y0, a.w, a.h);
     let mut g = Canvas::new(a.w, a.h);
@@ -962,7 +962,7 @@ fn passer(at: (i32, i32)) -> Folk {
 }
 
 /// What can be built, as models; the one in hand is gone from the shelf.
-fn models(u: &mut Canvas, held: usize, k: &Skin) {
+pub(super) fn models(u: &mut Canvas, held: usize, k: &Skin) {
     let built = |kind| buildings::bake(kind, Season::Summer, true).canvas;
     let things = [
         (homes::bake(home(0, 0), Season::Summer).canvas, 120),
@@ -1639,16 +1639,21 @@ fn pictures() -> Vec<(String, Canvas)> {
 pub fn shots(path: &Path) -> Result<(), String> {
     let stem = path.with_extension("");
     let stem = stem.to_str().ok_or("the path must be valid UTF-8")?;
-    // `TERRARIUM_ART=cart` or `=visit` draws only those.
+    // `TERRARIUM_ART=cart`, `=visit`, or `=need` draws only those.
     let only = std::env::var("TERRARIUM_ART").unwrap_or_default();
+    let known = ["cart", "visit", "need"].contains(&only.as_str());
+    let wants = |what: &str| !known || only == what;
     let mut all = Vec::new();
-    if only != "cart" {
+    if wants("visit") {
         all.extend(super::visit_sample::all());
     }
-    if only != "visit" {
+    if wants("cart") {
         all.extend(super::cart_sample::all());
     }
-    if only != "cart" && only != "visit" {
+    if wants("need") {
+        all.extend(super::need_sample::all());
+    }
+    if !known {
         all.extend(super::gather_sample::all());
         all.extend(pictures());
     }

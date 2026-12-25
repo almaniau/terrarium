@@ -251,6 +251,25 @@ towns with it and towns without it are simulated and compared:
 - Good spirits make work take two thirds of the time (150%, not 125%: at 125% a
   home went up only a minute sooner).
 
+## S5 look (drawn 2026-12-24, waiting for approval)
+
+- **The town sign** shows a small picture while the town needs something, one at
+  a time: a snowflake, a bent plant, a house with a hole, a bed, or a rain
+  cloud. The mouse on it shows its name. This takes the place of the letter a
+  day ahead, which would have been text to read.
+- **A cold home** has icicles and blue windows, and whoever lives there thinks
+  of a fire. The home is clicked and gets a fireplace, as now (90).
+- **A dry field** is pale and its plants lie down. A well held near it turns it
+  green before it is paid for (100).
+- **A leaky roof** follows a night of rain. The home gets one button more, Mend
+  roof (30). Left alone, somebody mends it in about 3 days.
+- **No bed**: somebody sits by the wall and thinks of a bed. A bigger home (180)
+  or one more home (120) gives them one.
+- **Low spirits**: a small rain cloud over some heads. Any gathering lifts it,
+  also a free one; pointing at a paid one shows them glad already.
+- Rain is new. It is only seen on the night before a roof leaks.
+- The switch that turns needs off goes in the menu of the tray icon.
+
 ## Files to change
 
 | File | Steps |

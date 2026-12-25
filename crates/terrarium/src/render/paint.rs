@@ -15,6 +15,7 @@ use crate::art::assets;
 use crate::art::canvas::{Canvas, hex};
 use crate::art::kit::{self, O, STAGES, Species, Stage, TREE_LOOKS, TreeArt};
 use crate::art::scenery;
+use crate::art::trouble;
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -120,6 +121,8 @@ pub struct Painter {
     trees: Vec<TreeArt>,
     /// The camp, for the fruit trees around it.
     town: Option<u32>,
+    /// What a dry week does to the fields, by tile.
+    fields: Vec<Field>,
     /// Every kind of clutter's look (`clutter::KINDS` order): base, top,
     /// and foot.
     clutter: Vec<(Canvas, Canvas, (i32, i32))>,
@@ -256,6 +259,13 @@ fn stands_for(world: &World, town: Option<u32>, x0: i32, y0: i32, w: i32, h: i32
     stands(world, town, tx0 - 1, ty0, tx1 + 1, ty1 + 3)
 }
 
+/// A field tile in a dry week: cracked, or green with what a well would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Field {
+    pub tile: u32,
+    pub dry: bool,
+}
+
 impl Painter {
     /// How many tree looks there are (`Stand::look` is below this).
     pub const TREE_LOOKS_ALL: usize = GROVE.len() * TREE_LOOKS * STAGES.len();
@@ -327,10 +337,52 @@ impl Painter {
             rules: GroundRules::embedded(),
             trees,
             town,
+            fields: Vec::new(),
             clutter: clutter::KINDS
                 .iter()
                 .map(|&k| clutter::art(k, season))
                 .collect(),
+        }
+    }
+
+    /// The fields that look different this week, by tile.
+    pub fn set_fields(&mut self, fields: &[Field]) {
+        self.fields = fields.to_vec();
+    }
+
+    fn field(&self, tile: usize) -> Option<bool> {
+        let i = self.fields.binary_search_by_key(&(tile as u32), |f| f.tile);
+        i.ok().map(|i| self.fields[i].dry)
+    }
+
+    /// The soil of a dry week, and its uneven edge on the grass around it.
+    fn till(&self, c: &mut Canvas, world: &World, paths: &[bool], x0: i32, y0: i32) {
+        let t = TILE_PX as i32;
+        let (ww, wh) = (world.width() as i32, world.height() as i32);
+        for f in &self.fields {
+            let (x, y) = (f.tile as i32 % ww, f.tile as i32 / ww);
+            for (tx, ty) in (0..9).map(|i| (x + i % 3 - 1, y + i / 3 - 1)) {
+                if tx < 0 || ty < 0 || tx >= ww || ty >= wh {
+                    continue;
+                }
+                let (ox, oy) = (tx * t - x0, ty * t - y0);
+                if ox <= -t || oy <= -t || ox >= c.w || oy >= c.h {
+                    continue;
+                }
+                let i = world.idx(tx as u32, ty as u32);
+                let edge = || {
+                    // Of all the fields it borders, the first sees to it.
+                    let around = (0..9).map(|k| (tx + k % 3 - 1, ty + k / 3 - 1));
+                    let on = |&(x, y): &(i32, i32)| x >= 0 && y >= 0 && x < ww && y < wh;
+                    let mut all = around.filter(on).map(|(x, y)| (y * ww + x) as usize);
+                    let first = all.find(|&n| self.field(n).is_some());
+                    let grass = world.terrain_at(i) == Terrain::Grass && !paths[i];
+                    grass && first == Some(f.tile as usize)
+                };
+                if i == f.tile as usize || edge() {
+                    trouble::shoots(c, (ox, oy), f.dry);
+                }
+            }
         }
     }
 
@@ -412,6 +464,7 @@ impl Painter {
 
         // Quarries stand on their own broken ground.
         self.gravel(&mut c, world, x0, y0);
+        self.till(&mut c, world, paths, x0, y0);
 
         // Big boulders lean a few texels over their tile, so the window's
         // tiles and one around, back to front.
@@ -428,6 +481,10 @@ impl Painter {
                         let (at, h) = ((tx * t - x0, ty * t - y0), hash2(mx as u32, my as u32));
                         boulders(&mut c, self.season, r, around, at, my, h);
                     }
+                    continue;
+                }
+                // What has come up in a dry field hangs its head.
+                if r == Resource::Crop && n < RIPE && self.field(i) == Some(true) {
                     continue;
                 }
                 let (mx, my) = world.map_xy(i);
@@ -710,7 +767,7 @@ fn resource(
         }
         // Rows of shoots on the ridges, golden once ripe.
         Resource::Crop if amount > 0 => {
-            let (stem, head) = if amount >= 4 {
+            let (stem, head) = if amount >= RIPE {
                 (hex(0x9a8a3a), hex(0xe0b85a))
             } else {
                 (hex(0x5f9e4f), hex(0x84c266))
@@ -727,6 +784,9 @@ fn resource(
         Resource::Crop => {}
     }
 }
+
+/// How much a field tile holds once its rows are golden.
+const RIPE: u8 = 4;
 
 /// Map pixels per tile: the far view of the whole world (256 tiles make a
 /// 1024 px map, 4 MiB).
@@ -887,6 +947,54 @@ mod tests {
         let mut buf = vec![0u8; CHUNK_BYTES];
         paint_chunk(&w, Season::Summer, 2, 3, &mut buf);
         assert!(buf.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn a_dry_field_is_paler_and_only_the_field_changes() {
+        let mut w = world();
+        let side = CHUNK_PX as i32;
+        let (cx, cy) = (4u32, 4u32);
+        let mid = w.idx(cx * 32 + 16, cy * 32 + 16);
+        let ww = w.width() as usize;
+        let tiles: Vec<usize> = (0..9).map(|i| mid + i % 3 + i / 3 * ww).collect();
+        let around = (0..81).map(|i| mid + i % 9 + i / 9 * ww - 3 - 3 * ww);
+        for i in around {
+            w.set_terrain(i, Terrain::Grass);
+        }
+        for &i in &tiles {
+            w.set_terrain(i, Terrain::Farmland);
+        }
+        let paint = |fields: &[(usize, bool)]| {
+            let mut p = Painter::new(Season::Summer);
+            let of = |&(t, dry): &(usize, bool)| Field {
+                tile: t as u32,
+                dry,
+            };
+            p.set_fields(&fields.iter().map(of).collect::<Vec<_>>());
+            let at = (cx as i32 * side, cy as i32 * side);
+            p.paint_window(&w, &no_paths(&w), at.0, at.1, side, side)
+        };
+        let plain = paint(&[]);
+        let all = |dry| tiles.iter().map(|&t| (t, dry)).collect::<Vec<_>>();
+        let (dry, wet) = (paint(&all(true)), paint(&all(false)));
+        let light = |c: &Canvas| -> u32 {
+            let t = TILE_PX as i32;
+            let at = |i: i32| (17 * t + i % t, 17 * t + i / t);
+            let sum = |(x, y)| c.rgb(x, y).iter().map(|&v| u32::from(v)).sum::<u32>();
+            (0..t * t).map(|i| sum(at(i))).sum()
+        };
+        assert!(light(&dry) > light(&plain));
+        assert_ne!(wet.rgba(), plain.rgba());
+        assert_ne!(wet.rgba(), dry.rgba());
+        // Nothing two tiles or more away from the field changes.
+        for y in 0..side {
+            for x in 0..side {
+                let far = |v: i32| !(14 * 16..21 * 16).contains(&v);
+                if far(x) || far(y) {
+                    assert_eq!(dry.rgb(x, y), plain.rgb(x, y), "{x} {y}");
+                }
+            }
+        }
     }
 
     #[test]

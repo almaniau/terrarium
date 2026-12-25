@@ -30,6 +30,7 @@ pub mod spatial;
 pub mod terrain;
 pub mod time;
 pub mod trade;
+pub mod troubles;
 pub mod villager;
 pub mod visitors;
 pub mod world;

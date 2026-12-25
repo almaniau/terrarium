@@ -4,10 +4,12 @@
     // A barn on 2 x 2 tiles; tills the 12 tiles around it into crop fields
     // when finished.
     farm: (wood: 15, stone: 0, work_ticks: 800, capacity: 0, price: 150),
-    // A second place to drop off and take goods; the stock is shared.
+    // A second place to drop off and take goods; the stock is shared, and
+    // each lets the town keep `store_food` more in reserve.
     storehouse: (wood: 30, stone: 15, work_ticks: 1200, capacity: 0, price: 200),
     // Waters nearby farms (see crops.well_bonus).
     well: (wood: 5, stone: 20, work_ticks: 900, capacity: 0, price: 100),
+    store_food: 30,
     // Sprigs to move a finished building. `price` above is what one more
     // costs when the player chooses it: the Sprigs pay for the materials.
     move_price: 40,

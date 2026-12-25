@@ -59,6 +59,14 @@ impl DesktopLink {
         #[cfg(not(windows))]
         let _ = paused;
     }
+
+    /// Keeps the tick beside the needs of the town in step.
+    pub fn set_needs(&self, on: bool) {
+        #[cfg(windows)]
+        self.tray.set_needs(on);
+        #[cfg(not(windows))]
+        let _ = on;
+    }
 }
 
 /// Move the game window into the desktop. False where unsupported or when

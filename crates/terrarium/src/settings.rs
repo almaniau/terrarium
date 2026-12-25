@@ -31,6 +31,8 @@ pub struct Settings {
     pub battery_fps: u32,
     /// Start with the computer. Off unless the player turns it on.
     pub autostart: bool,
+    /// Now and then the town needs something. The tray menu switches it.
+    pub needs: bool,
     /// Which defaults the file was written under. Files from before the
     /// field existed read as 0.
     #[serde(default)]
@@ -54,6 +56,7 @@ impl Default for Settings {
             wallpaper_fps: 30,
             battery_fps: 10,
             autostart: false,
+            needs: true,
             version: VERSION,
         }
     }
@@ -131,6 +134,20 @@ impl Settings {
         let tmp = path.with_extension("ron.tmp");
         std::fs::write(&tmp, self.to_ron())?;
         std::fs::rename(&tmp, path)
+    }
+
+    /// Remember in the file at `path` whether the town needs things, and
+    /// change nothing else in it. A file that cannot be read stays as it is.
+    pub fn remember_needs(path: &Path, on: bool) -> std::io::Result<()> {
+        let (settings, note) = Self::load(path);
+        if note.is_some() {
+            return Ok(());
+        }
+        let settings = Self {
+            needs: on,
+            ..settings
+        };
+        settings.save(path)
     }
 
     /// Desktop frame rate, lower on battery.
@@ -317,6 +334,7 @@ mod tests {
             wallpaper_fps: 24,
             battery_fps: 4,
             autostart: true,
+            needs: false,
             version: VERSION,
         };
         assert_eq!(Settings::from_ron(&s.to_ron()).unwrap(), s);
@@ -328,6 +346,26 @@ mod tests {
         assert_eq!(s.start_in, StartMode::Window);
         assert_eq!(s.hotkey, DEFAULT_HOTKEY);
         assert_eq!(s.wallpaper_fps, 30);
+        assert!(s.needs, "the town needs things until it is told not to");
+    }
+
+    #[test]
+    fn switching_the_needs_changes_nothing_else_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("terrarium-needs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.ron");
+        std::fs::write(&path, "(wallpaper_fps: 24, version: 1)").unwrap();
+        Settings::remember_needs(&path, false).unwrap();
+        let (s, note) = Settings::load(&path);
+        assert_eq!((s.needs, s.wallpaper_fps, note), (false, 24, None));
+        Settings::remember_needs(&path, true).unwrap();
+        assert!(Settings::load(&path).0.needs);
+        // A hand edit gone wrong is not written over.
+        std::fs::write(&path, "(wallpaper_fps: oops").unwrap();
+        Settings::remember_needs(&path, false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "(wallpaper_fps: oops");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

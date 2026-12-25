@@ -29,6 +29,8 @@ pub enum Event {
     TrayPlay,
     /// Tray menu: pause or resume drawing (the world keeps living).
     TrayToggleRendering,
+    /// Tray menu: whether the town ever needs anything.
+    TrayToggleNeeds,
     /// Tray menu: Quit.
     TrayQuit,
     /// The window's close button.
@@ -47,6 +49,8 @@ pub enum Effect {
     Detach,
     /// Already a window: bring it to the front.
     Raise,
+    /// Switch the needs of the town, and remember it.
+    ToggleNeeds,
     /// Save and exit.
     Quit,
 }
@@ -95,6 +99,7 @@ impl ModeMachine {
         use Event as E;
         match (self.mode, event) {
             (_, E::TrayQuit) => Effect::Quit,
+            (_, E::TrayToggleNeeds) => Effect::ToggleNeeds,
             (_, E::AttachFailed) => {
                 self.wallpaper_ok = false;
                 self.rendering_paused = false;
@@ -132,17 +137,35 @@ impl ModeMachine {
     }
 }
 
+/// An entry of the tray menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrayItem {
+    pub label: &'static str,
+    pub event: Event,
+    /// A switch that is on.
+    pub ticked: bool,
+}
+
 /// Tray menu entries, top to bottom, for the current state.
-pub fn tray_menu(rendering_paused: bool) -> [(&'static str, Event); 3] {
+pub fn tray_menu(rendering_paused: bool, needs: bool) -> [TrayItem; 4] {
     let pause = if rendering_paused {
         "Resume drawing"
     } else {
         "Pause drawing"
     };
+    let item = |label, event| TrayItem {
+        label,
+        event,
+        ticked: false,
+    };
     [
-        ("Play", Event::TrayPlay),
-        (pause, Event::TrayToggleRendering),
-        ("Quit", Event::TrayQuit),
+        item("Play", Event::TrayPlay),
+        item(pause, Event::TrayToggleRendering),
+        TrayItem {
+            ticked: needs,
+            ..item("Town needs", Event::TrayToggleNeeds)
+        },
+        item("Quit", Event::TrayQuit),
     ]
 }
 
@@ -306,19 +329,34 @@ mod tests {
     }
 
     #[test]
-    fn tray_menu_offers_play_pause_and_quit() {
+    fn tray_menu_offers_play_pause_needs_and_quit() {
+        let item = |label, event, ticked| TrayItem {
+            label,
+            event,
+            ticked,
+        };
         assert_eq!(
-            tray_menu(false),
+            tray_menu(false, true),
             [
-                ("Play", Event::TrayPlay),
-                ("Pause drawing", Event::TrayToggleRendering),
-                ("Quit", Event::TrayQuit),
+                item("Play", Event::TrayPlay, false),
+                item("Pause drawing", Event::TrayToggleRendering, false),
+                item("Town needs", Event::TrayToggleNeeds, true),
+                item("Quit", Event::TrayQuit, false),
             ]
         );
-        assert_eq!(
-            tray_menu(true)[1],
-            ("Resume drawing", Event::TrayToggleRendering)
-        );
+        let other = tray_menu(true, false);
+        assert_eq!(other[1].label, "Resume drawing");
+        assert!(!other[2].ticked);
+    }
+
+    #[test]
+    fn the_needs_of_the_town_are_switched_from_anywhere() {
+        for start in [StartMode::Wallpaper, StartMode::Window] {
+            let (mut m, _) = ModeMachine::new(start);
+            let was = m.mode();
+            assert_eq!(m.handle(Event::TrayToggleNeeds), Effect::ToggleNeeds);
+            assert_eq!(m.mode(), was, "and nothing else changes");
+        }
     }
 
     #[test]

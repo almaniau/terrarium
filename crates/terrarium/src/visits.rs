@@ -1,7 +1,8 @@
-//! What is said about visitors: a name over the one the mouse is on, what
+//! What is said about visitors and needs: a name by what the mouse is on, what
 //! they just left, and how many more would come for something in hand.
 
 use macroquad::prelude::*;
+use terrarium_core::troubles::Need;
 use terrarium_core::visitors::Sees;
 
 use crate::art::canvas::Canvas;
@@ -99,6 +100,7 @@ pub fn left_at(
 #[derive(Default)]
 pub struct Boards {
     name: Painted<Plate>,
+    need: Painted<Plate>,
     left: Vec<Painted<Paid>>,
 }
 
@@ -121,19 +123,51 @@ impl Boards {
             board.draw(paid, f, Vec2::ZERO, 1.0);
         }
         if let Some(v) = on {
-            let plate = Plate::new("Visitor", night);
             let head = v.foot - vec2(0.0, tall(v.child));
             let top = cam.world_to_screen(head, screen);
-            let size = vec2(plate.w() as f32, NAME_H as f32) * s;
-            let at = top - vec2(size.x * 0.5, size.y + 3.0 * s);
-            let f = Frame {
-                at: at.min(screen - size).max(Vec2::ZERO).floor(),
-                w: plate.w(),
-                h: NAME_H,
-                s,
-            };
-            self.name.draw(plate, f, Vec2::ZERO, 1.0);
+            hang(&mut self.name, "Visitor", (top, true), (s, night), screen);
         }
+    }
+
+    /// What the town needs, by where it shows: over `at` or under it, in
+    /// pixels.
+    pub fn name_need(
+        &mut self,
+        need: Need,
+        at: (Vec2, bool),
+        (s, night): (f32, bool),
+        screen: Vec2,
+    ) {
+        hang(&mut self.need, need.name(), at, (s, night), screen);
+    }
+}
+
+/// A name over (`above`) or under `at`, on the screen.
+fn hang(
+    painted: &mut Painted<Plate>,
+    name: &'static str,
+    (at, above): (Vec2, bool),
+    (s, night): (f32, bool),
+    screen: Vec2,
+) {
+    let plate = Plate::new(name, night);
+    let f = beside(&plate, (at, above), s, screen);
+    painted.draw(plate, f, Vec2::ZERO, 1.0);
+}
+
+fn beside(plate: &Plate, (at, above): (Vec2, bool), s: f32, screen: Vec2) -> Frame {
+    let size = vec2(plate.w() as f32, NAME_H as f32) * s;
+    let y = if above {
+        at.y - size.y - 3.0 * s
+    } else {
+        at.y + 3.0 * s
+    };
+    let at = vec2(at.x - size.x * 0.5, y);
+    Frame {
+        at: at.min(screen - size).max(Vec2::ZERO).floor(),
+        w: plate.w(),
+        h: NAME_H,
+        s,
     }
 }
 

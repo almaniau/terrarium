@@ -3,6 +3,7 @@
 //! before changing the format.
 use terrarium_core::away::{AwayReport, Letter, LetterBody};
 use terrarium_core::camp::{BuildingKind, chebyshev};
+use terrarium_core::catalog::Sale;
 use terrarium_core::hash::Fnv64;
 use terrarium_core::player::Command;
 use terrarium_core::save::{self, FORMAT_VERSION};
@@ -99,6 +100,25 @@ fn main() {
         .into_iter()
         .find_map(|t| s.build(BuildingKind::Well, t, &cfg).ok());
     println!("chosen {chosen:?}  lots {:?}", s.estate.lots);
+    // Things to see worth saving (v19+), and somebody over to see them.
+    s.overseer.grant(5_000, &cfg.economy);
+    for t in &mut cfg.catalog.things {
+        if t.sale != Sale::Project {
+            t.sale = Sale::Always;
+        }
+    }
+    for key in ["lamp", "bench", "birdbath"] {
+        let item = cfg.catalog.things.iter().find(|t| t.key == key).unwrap().id;
+        let near = |&t: &u32| (3..20).contains(&chebyshev(s.world.width(), t, s.camp.tile));
+        let spots: Vec<u32> = (0..s.world.len() as u32).filter(near).collect();
+        let put = spots.into_iter().any(|t| s.place(item, t, 0, &cfg).is_ok());
+        assert!(put, "no room for {key}");
+    }
+    while s.visitors.here().is_empty() {
+        s.step(&cfg);
+    }
+    s.step(&cfg);
+    println!("visitors {:?}", s.visitors.here());
     let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
     let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(

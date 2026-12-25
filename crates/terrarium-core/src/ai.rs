@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
-use crate::camp::{self, Building, Camp};
+use crate::camp::{self, Building, BuildingKind, Camp};
 use crate::config::{SimConfig, lookup_pct};
 use crate::finds::Finds;
 use crate::gather::{self, Gatherings, Kind};
@@ -19,6 +19,7 @@ use crate::spatial::SpatialHash;
 use crate::terrain::{Resource, Terrain};
 use crate::time::{Calendar, Season};
 use crate::trade::{self, Trade};
+use crate::troubles::Troubles;
 use crate::villager::{Good, NEED_MAX, NeedKind, STEP, Villager};
 use crate::world::{ResKind, World};
 
@@ -46,6 +47,10 @@ pub enum Action {
     // player picked, from the land or from the store.
     Haul,
     Pack,
+    // Sprigs S5. Never scored: whoever would only wander mends the roof that
+    // leaks, or sits down by a house for want of a bed.
+    Mend,
+    Sit,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -78,6 +83,8 @@ impl Action {
             Action::Dig => "Digging",
             Action::Gather => "With friends",
             Action::Haul | Action::Pack => "Loading the cart",
+            Action::Mend => "Mending a roof",
+            Action::Sit => "Resting",
         }
     }
 
@@ -178,6 +185,7 @@ pub struct Ctx<'a> {
     pub(crate) friends: &'a Neighbors,
     pub(crate) gather: &'a mut Gatherings,
     pub(crate) trade: &'a mut Trade,
+    pub(crate) troubles: &'a mut Troubles,
     /// What those already at it will bring to the cart.
     pub(crate) coming: u32,
 }
@@ -195,6 +203,11 @@ const FEAST_FOOD: u32 = 4_000;
 const LADEN: u32 = 600;
 const SOCIAL_RADIUS: u32 = 24;
 const WANDER_RADIUS: u32 = 8;
+/// How often somebody without a bed sits down before they do the next thing,
+/// for how many slow ticks, and what it takes to call them away.
+const SITS_PCT: u32 = 15;
+const SIT_TICKS: u32 = 90;
+const SITTING: u32 = 400;
 /// Wandering keeps within this many tiles of camp (Chebyshev).
 pub const WANDER_LEASH: u32 = 32;
 const MAX_FAILED: usize = 8;
@@ -345,7 +358,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             if carrying_other {
                 return None;
             }
-            let target = vc.stock.food_per_villager * ctx.population;
+            let target = camp::food_target(ctx.population, ctx.buildings, ctx.cfg);
             let stock = pressure(ctx.camp.food, target) * 6 / 10;
             let starving = if ctx.camp.food == 0 && !carrying_food {
                 sq(food_def)
@@ -404,7 +417,9 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         | Action::Dig
         | Action::Gather
         | Action::Haul
-        | Action::Pack => return None,
+        | Action::Pack
+        | Action::Mend
+        | Action::Sit => return None,
     };
     if base == 0 {
         return None;
@@ -437,7 +452,7 @@ fn join(v: &mut Villager, ctx: &mut Ctx) -> bool {
 /// Re-plan: start the best action if idle, or switch if something is much
 /// better than the current task.
 pub fn decide(v: &mut Villager, ctx: &mut Ctx) {
-    if join(v, ctx) {
+    if join(v, ctx) || sit_down(v, ctx) {
         return;
     }
     let mut options: [(u32, Action); ACTIONS.len()] = [(0, Action::Idle); ACTIONS.len()];
@@ -515,7 +530,12 @@ pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
     leg != Leg::Target
         || matches!(
             action,
-            Action::Eat | Action::Deliver | Action::Sleep | Action::Build | Action::Pack
+            Action::Eat
+                | Action::Deliver
+                | Action::Sleep
+                | Action::Build
+                | Action::Pack
+                | Action::Mend
         )
 }
 
@@ -540,6 +560,7 @@ pub fn approaches(action: Action, leg: Leg) -> bool {
                 | Action::Dig
                 | Action::Haul
                 | Action::Pack
+                | Action::Mend
         )
 }
 
@@ -592,7 +613,7 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     let Some((good, _)) = wants.filter(|w| w.1 > ctx.coming) else {
         return false;
     };
-    let fed = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= NEED_MAX / 2;
+    let fed = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= NEED_MAX / 4;
     if ctx.night || !fed || v.carrying.is_some() || v.is_child(ctx.tick, ctx.cfg) {
         return false;
     }
@@ -616,6 +637,56 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     };
     begin(v, Action::Haul, s, Some(t));
     ctx.coming += brings(v, ctx.cfg);
+    claim(ctx, t, v.id);
+    request_path(v, t, Leg::Target, ctx);
+    true
+}
+
+/// Somebody with nothing better to do mends the roof that has leaked long
+/// enough.
+fn see_to(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
+    let tile_of = |id: u32| ctx.buildings.iter().find(|b| b.id == id).map(|b| b.tile);
+    let roof = ctx.troubles.to_mend(ctx.tick, ctx.cfg).and_then(tile_of);
+    if let Some(t) = roof
+        && !ctx.night
+        && v.carrying.is_none()
+        && !v.is_child(ctx.tick, ctx.cfg)
+        && ctx.claims[t as usize] == 0
+        && !v.failed_targets.contains(&t)
+    {
+        begin(v, Action::Mend, s, Some(t));
+        claim(ctx, t, v.id);
+        request_path(v, t, Leg::Target, ctx);
+        return true;
+    }
+    false
+}
+
+/// Somebody without a bed sits down by a house now and then.
+fn sit_down(v: &mut Villager, ctx: &mut Ctx) -> bool {
+    let fed = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= NEED_MAX / 4;
+    let free = v.task.is_idle() && v.carrying.is_none() && fed && !ctx.night;
+    if !free || !ctx.troubles.has_no_bed(v.id) || ctx.rng.below(100) >= SITS_PCT {
+        return false;
+    }
+    let w = ctx.world.width();
+    let homes = ctx.buildings.iter().filter(|b| b.complete());
+    let homes = homes.filter(|b| b.kind == BuildingKind::Hut);
+    let Some(home) = homes.min_by_key(|b| (chebyshev(w, b.tile, v.tile), b.id)) else {
+        return false;
+    };
+    let mut wall = camp::around(ctx.world, home.kind, home.tile);
+    wall.retain(|&t| {
+        let free = ctx.claims[t as usize] == 0 && !v.failed_targets.contains(&t);
+        free && passable(ctx.world, t) && ctx.world.is_known(t as usize)
+    });
+    let Some(t) = wall
+        .into_iter()
+        .min_by_key(|&t| (chebyshev(w, t, v.tile), t))
+    else {
+        return false;
+    };
+    begin(v, Action::Sit, SITTING, Some(t));
     claim(ctx, t, v.id);
     request_path(v, t, Leg::Target, ctx);
     true
@@ -711,7 +782,7 @@ fn fetch(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     }
     let c = &ctx.cfg.finds;
     let child = v.is_child(ctx.tick, ctx.cfg);
-    let fed = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= NEED_MAX / 2;
+    let fed = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= NEED_MAX / 4;
     if !fed {
         return false;
     }
@@ -751,7 +822,9 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         | Action::Dig
         | Action::Gather
         | Action::Haul
-        | Action::Pack => false,
+        | Action::Pack
+        | Action::Mend
+        | Action::Sit => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -831,6 +904,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             request_path(v, site, Leg::Target, ctx);
             true
         }
+        Action::Wander if ctx.finds.held_by(v.id).is_none() && see_to(v, s, ctx) => true,
         Action::Wander
             if ctx.finds.held_by(v.id).is_none() && load_cart(v, s, ctx) || fetch(v, s, ctx) =>
         {
@@ -867,7 +941,10 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
 /// claims layer be rebuilt exactly after a load.
 pub fn claimed_tile(v: &Villager) -> Option<u32> {
     let takes = v.task.action.gathers().is_some()
-        || matches!(v.task.action, Action::Fetch | Action::Dig | Action::Haul);
+        || matches!(
+            v.task.action,
+            Action::Fetch | Action::Dig | Action::Haul | Action::Mend | Action::Sit
+        );
     let holding = takes
         && matches!(
             v.task.stage,
@@ -1057,6 +1134,14 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             }
         }
         Action::Build => v.task.stage = Stage::Work,
+        Action::Mend => {
+            v.task.stage = Stage::Work;
+            v.task.timer = cfg.troubles.mend_ticks;
+        }
+        Action::Sit => {
+            v.task.stage = Stage::Work;
+            v.task.timer = SIT_TICKS;
+        }
         Action::Deliver => {
             deposit(v, ctx.camp, ctx.tally);
             end_task(v, ctx.claims);
@@ -1209,18 +1294,40 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             None => end_task(v, ctx.claims),
         },
         Action::Pack => pack(v, ctx),
+        Action::Mend => {
+            v.task.timer = v.task.timer.saturating_sub(1);
+            let leaks = ctx.troubles.to_mend(ctx.tick, cfg).is_some();
+            if leaks && v.task.timer > 0 {
+                return;
+            }
+            if leaks {
+                ctx.troubles.over(ctx.cal.day);
+            }
+            end_task(v, ctx.claims);
+        }
+        Action::Sit => {
+            v.task.timer = v.task.timer.saturating_sub(1);
+            if v.task.timer == 0 || !ctx.troubles.has_no_bed(v.id) {
+                end_task(v, ctx.claims);
+            }
+        }
         Action::Explore => {}
         Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }
 }
 
-/// How fast `v` works, in percent: good spirits make them quicker.
+/// How fast `v` works, in percent: good spirits make them quicker, and what
+/// they lack slower, except at gathering food.
 fn work_pct(v: &Villager, ctx: &Ctx) -> u32 {
-    if ctx.gather.cheerful(v.id, ctx.tick) {
+    let pct = if ctx.gather.cheerful(v.id, ctx.tick) {
         ctx.cfg.gatherings.work_pct
     } else {
         100
+    };
+    if v.task.action == Action::Forage {
+        return pct;
     }
+    pct * ctx.troubles.work_pct(v.id, ctx.gather, ctx.cfg) / 100
 }
 
 /// Slow ticks to gather one thing.

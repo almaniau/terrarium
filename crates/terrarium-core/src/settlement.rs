@@ -11,6 +11,7 @@ use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::terrain::Terrain;
 use crate::time::Season;
+use crate::troubles::share;
 
 /// Separate stream for the name, so naming never shifts other random draws.
 const NAME_SALT: u64 = 0x5E77_1E00_0000_0003;
@@ -190,6 +191,8 @@ fn grow_crops(s: &mut SimState, cfg: &SimConfig, season: Season) {
     // Friends who water fields take one farm each, dry ones first.
     farms.sort_by_key(|f| f.0);
     let mut hands = s.people.on(Job::Waters);
+    let dry_week = s.dry_week();
+    let day = s.calendar(cfg).day;
     for (watered, farm) in farms {
         let mut g = crop_growth(season, watered, c);
         if g == 0 {
@@ -198,6 +201,8 @@ fn grow_crops(s: &mut SimState, cfg: &SimConfig, season: Season) {
         if hands > 0 {
             hands -= 1;
             g = g.saturating_add(c.well_bonus);
+        } else if dry_week && !watered {
+            g = share(g.into(), cfg.troubles.dry_pct, day) as u8;
         }
         for t in camp::around(&s.world, BuildingKind::Farm, farm) {
             if s.world.terrain_at(t as usize) == Terrain::Farmland {

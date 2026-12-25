@@ -9,6 +9,7 @@ use crate::chronicle::Event;
 use crate::config::{LifeConfig, SimConfig};
 use crate::neighbors;
 use crate::sim::SimState;
+use crate::troubles::Need;
 use crate::villager::Villager;
 
 /// Chance (parts per million) that a villager of `age` years passes away on
@@ -167,6 +168,10 @@ fn can_bear(v: &Villager, tick: u64, cfg: &SimConfig) -> bool {
 }
 
 fn births(s: &mut SimState, cfg: &SimConfig) {
+    // Nobody has another child while somebody has no bed.
+    if s.needs() == Some(Need::NoBed) {
+        return;
+    }
     let l = &cfg.life;
     let tick = s.tick;
     // Couples, each once (lower id first), in id order.

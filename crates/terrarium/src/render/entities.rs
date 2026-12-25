@@ -8,19 +8,21 @@ use terrarium_core::villager::{Good, STEP, Villager};
 use terrarium_core::visitors::Sees;
 use terrarium_core::{SimConfig, SimState};
 
-use crate::art::acts::{self, Age};
+use crate::art::acts::{self, Age, Emote};
 use crate::art::book::{HEIGHT, WIDTH};
-use crate::art::homes;
+use crate::art::homes::{self, Warmth};
+use crate::art::ui_kit::Icon;
 use crate::camera::Camera;
 use crate::friend::wish_icon;
 use crate::render::cart::{self, CartSprites, Seen};
 use crate::render::critters::Critters;
 use crate::render::decor::{self, DecorSprites, Piece};
-use crate::render::facing::{self, Want};
+use crate::render::facing::{self, Facing, Want};
 use crate::render::finds::{self, FindSprites, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::gather::{self, GatherSprites, Laid};
 use crate::render::lod::{self, Level, Tier};
+use crate::render::needs;
 use crate::render::paint::{self, Stand, TILE_PX};
 use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
@@ -65,6 +67,8 @@ pub struct Selection {
     pub preview: Option<Preview>,
     /// What the visitor with the mouse on them came to see: it lights up.
     pub sight: Option<Sees>,
+    /// The mouse is on something that would lift low spirits.
+    pub lifts: bool,
 }
 
 impl Selection {
@@ -194,6 +198,8 @@ pub enum Thing {
     Trader,
     /// Somebody from elsewhere: an index into this frame's.
     Visitor(usize),
+    /// Against the wall of a home whose roof is being mended.
+    Ladder,
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -363,7 +369,9 @@ pub fn draw(
             .and_then(|id| sim.villagers.iter().find(|o| o.id == id))
             .map(|o| (o.id, o.fp(w)));
         let at = gather::place(sim, v);
-        let want = at.map_or_else(|| facing::want(v, w, partner), |p| Want::Face(p.face));
+        let sits = needs::sits(v);
+        let want = at.map(|p| p.face).or(sits.then_some(Facing::Front));
+        let want = want.map_or_else(|| facing::want(v, w, partner), Want::Face);
         let facing = folk.facings.face(v.id, want, t);
         let p = villager_pos(v, w, alpha) + gathering.shift(v.id);
         if !visible(p, min, max) || indoors(v, &sim.buildings, w) {
@@ -380,7 +388,8 @@ pub fn draw(
         let mut var = folk.variant(who.name(), sim.soul(v.id));
         var.elder = age == Age::Elder;
         if folk.prepare(var) {
-            variants[i] = Some((var, who, age, facing, at.is_some_and(|p| p.seated)));
+            let seated = sits || at.is_some_and(|p| p.seated);
+            variants[i] = Some((var, who, age, facing, seated));
         }
         items.push(Drawn {
             base: p.y + FEET,
@@ -436,6 +445,12 @@ pub fn draw(
             });
         }
     }
+    let ladder = needs::ladder(sim).filter(|&at| visible(at, min, max));
+    items.extend(ladder.map(|at| Drawn {
+        base: at.y,
+        x: at.x,
+        thing: Thing::Ladder,
+    }));
     depth_sort(&mut items);
 
     // An event with nothing set out: the ground it is on.
@@ -462,6 +477,11 @@ pub fn draw(
                 guest_sprites.draw(&guests[i], tier != Tier::Middle, cam, screen);
             }
             Thing::Critter(i) => critters.draw_one(i, cam, screen),
+            Thing::Ladder => {
+                if let Some(at) = ladder {
+                    structures.draw_ladder(at, cam, screen);
+                }
+            }
             Thing::Garden(i) => {
                 let (west, solid) = gardens[i];
                 let tint = Color::new(1.0, 1.0, 1.0, solid);
@@ -506,9 +526,11 @@ pub fn draw(
                         structures.draw_rim(home, foot, WHITE, cam, screen);
                     }
                     structures.draw_home(home, foot, tint, cam, screen);
-                    // Each chimney puffs on its own beat.
-                    let beat = f64::from(b.tile % 7) * 0.37;
-                    structures.draw_smoke(home, foot, t + beat, cam, screen);
+                    // Each chimney puffs on its own beat, unless it is cold.
+                    if home.warmth != Warmth::Cold {
+                        let beat = f64::from(b.tile % 7) * 0.37;
+                        structures.draw_smoke(home, foot, t + beat, cam, screen);
+                    }
                 } else {
                     let top = structures.draw_building(b.kind, b.complete(), foot, cam, screen);
                     // How far along the build is, over the frame.
@@ -552,8 +574,17 @@ pub fn draw(
                         let wish = sim.neighbors.request_of(v.id);
                         let wish = wish.filter(|_| selected.villager != Some(v.id));
                         let wish = wish.map(|r| wish_icon(r.kind));
+                        let lacks = needs::thought(sim, cfg, v.id);
+                        let lacks =
+                            lacks.filter(|_| !v.sleeping && selected.villager != Some(v.id));
+                        // What would help shows what it would do.
+                        let lifted = selected.lifts && lacks == Some(Icon::Low);
+                        let wish = wish.or(lacks.filter(|_| !lifted));
                         if wish.is_some() || selected.villager == Some(v.id) {
                             frame.emote = None;
+                        } else if lifted {
+                            let glad = [Emote::Heart, Emote::Note];
+                            frame.emote = Some(glad[v.id as usize % 2]);
                         }
                         if tier == Tier::Middle {
                             // Under a pixel here: a blink or a bubble only flickers.
@@ -810,6 +841,10 @@ pub fn draw_lights(
         .iter()
         .filter(|b| b.complete() && b.kind == BuildingKind::Hut)
     {
+        // No light is on in a cold home.
+        if home_look(sim, b.id).warmth == Warmth::Cold {
+            continue;
+        }
         let (base, x) = footing(b, &sim.world);
         let (wide, bright) = if sim.estate.lot(b.id).hearth {
             (2.4, 1.2)

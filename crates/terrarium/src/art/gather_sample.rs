@@ -2,7 +2,7 @@
 //! run until the thing is on, with everybody where the sim put them.
 
 use macroquad::prelude::Vec2;
-use terrarium_core::ai::Stage as Doing;
+use terrarium_core::ai::{Action, Stage as Doing};
 use terrarium_core::camp::BuildingKind;
 use terrarium_core::gather::Kind;
 use terrarium_core::time::Season;
@@ -23,7 +23,7 @@ use crate::render::entities::villager_pos;
 use crate::render::facing::{self, Facing, Facings, Want};
 use crate::render::folk::FEET;
 use crate::render::gather::{self, Laid};
-use crate::render::{paint, structures, visitors};
+use crate::render::{needs, paint, structures, visitors};
 use crate::shelf::{self, Shelf, Spot};
 use crate::shop::{self, Tab};
 use crate::tend::home_look;
@@ -168,6 +168,11 @@ pub(super) fn with_cart(
         let (x, y) = at(p);
         s.lights.push((x, y, (reach * TILE as f32 * 0.45) as i32));
     }
+    if let Some(p) = needs::ladder(sim) {
+        let a = super::trouble::ladder(structures::LADDER);
+        let (x, y) = at(p);
+        s.things.push((y, a.clone(), (x - a.w / 2, y + 1 - a.h)));
+    }
     for l in gather::laid(sim) {
         lay(&mut s, &l, at(l.foot), at(Vec2::new(0.0, l.base)).1);
     }
@@ -215,7 +220,9 @@ pub(super) fn with_cart(
             continue;
         }
         let want = facing::want(v, w, None);
-        let want = place.map_or(want, |p| Want::Face(p.face));
+        let sits = needs::sits(v);
+        let face = place.map(|p| p.face).or(sits.then_some(Facing::Front));
+        let want = face.map_or(want, Want::Face);
         let face = Facings::default().face(v.id, want, 0.0);
         let who = sim.personality(v.id);
         let working = v.task.stage == Doing::Work;
@@ -232,8 +239,9 @@ pub(super) fn with_cart(
             view: face.view(),
             left: face.mirrored(),
             leg: f.pose.leg,
-            seated: place.is_some_and(|p| p.seated),
-            emote: f.emote,
+            seated: sits || place.is_some_and(|p| p.seated),
+            tool: f.prop.filter(|_| v.task.action == Action::Mend),
+            emote: f.emote.filter(|_| needs::thought(sim, cfg, v.id).is_none()),
             child: v.is_child(sim.tick, cfg),
             ..folk(to, who.name(), sim.soul(v.id))
         });

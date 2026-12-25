@@ -30,6 +30,7 @@ const ICON_ID: u32 = 1;
 struct Ctx {
     tx: Sender<Signal>,
     paused: Arc<AtomicBool>,
+    needs: Arc<AtomicBool>,
     icon: HICON,
     taskbar_created: u32,
 }
@@ -42,6 +43,7 @@ pub struct Tray {
     rx: Receiver<Signal>,
     hwnd: Arc<AtomicIsize>,
     paused: Arc<AtomicBool>,
+    needs: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -50,15 +52,17 @@ impl Tray {
         let (tx, rx) = channel();
         let hwnd = Arc::new(AtomicIsize::new(0));
         let paused = Arc::new(AtomicBool::new(false));
-        let (h, p) = (hwnd.clone(), paused.clone());
+        let needs = Arc::new(AtomicBool::new(true));
+        let (h, p, n) = (hwnd.clone(), paused.clone(), needs.clone());
         let thread = std::thread::Builder::new()
             .name("tray".into())
-            .spawn(move || run(tx, h, p, hotkey, icon_rgba))
+            .spawn(move || run(tx, h, p, n, hotkey, icon_rgba))
             .ok();
         Self {
             rx,
             hwnd,
             paused,
+            needs,
             thread,
         }
     }
@@ -69,6 +73,10 @@ impl Tray {
 
     pub fn set_rendering_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
+    }
+
+    pub fn set_needs(&self, on: bool) {
+        self.needs.store(on, Ordering::Relaxed);
     }
 }
 
@@ -94,6 +102,7 @@ fn run(
     tx: Sender<Signal>,
     hwnd_out: Arc<AtomicIsize>,
     paused: Arc<AtomicBool>,
+    needs: Arc<AtomicBool>,
     hotkey: Hotkey,
     icon_rgba: Vec<u8>,
 ) {
@@ -134,6 +143,7 @@ fn run(
             *c.borrow_mut() = Some(Ctx {
                 tx: tx.clone(),
                 paused,
+                needs,
                 icon,
                 taskbar_created,
             })
@@ -246,12 +256,13 @@ fn send(event: Event) {
 
 /// SAFETY: `hwnd` is the tray window.
 unsafe fn show_menu(hwnd: HWND) {
-    let paused = CTX.with(|c| {
-        c.borrow()
-            .as_ref()
-            .is_some_and(|x| x.paused.load(Ordering::Relaxed))
+    let (paused, needs) = CTX.with(|c| {
+        c.borrow().as_ref().map_or((false, true), |x| {
+            let on = |b: &AtomicBool| b.load(Ordering::Relaxed);
+            (on(&x.paused), on(&x.needs))
+        })
     });
-    let items = tray_menu(paused);
+    let items = tray_menu(paused, needs);
     // SAFETY: menu handles are created and destroyed here; label buffers
     // outlive the AppendMenuW calls.
     unsafe {
@@ -259,9 +270,10 @@ unsafe fn show_menu(hwnd: HWND) {
         if menu.is_null() {
             return;
         }
-        for (i, (label, _)) in items.iter().enumerate() {
-            let text = wide(label);
-            AppendMenuW(menu, MF_STRING, i + 1, text.as_ptr());
+        for (i, item) in items.iter().enumerate() {
+            let text = wide(item.label);
+            let tick = if item.ticked { MF_CHECKED } else { 0 };
+            AppendMenuW(menu, MF_STRING | tick, i + 1, text.as_ptr());
         }
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -278,12 +290,12 @@ unsafe fn show_menu(hwnd: HWND) {
         );
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
-        if let Some((_, event)) = usize::try_from(cmd)
+        if let Some(item) = usize::try_from(cmd)
             .ok()
             .and_then(|c| c.checked_sub(1))
             .and_then(|i| items.get(i))
         {
-            send(*event);
+            send(item.event);
         }
     }
 }

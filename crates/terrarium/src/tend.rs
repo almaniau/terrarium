@@ -8,11 +8,13 @@ use terrarium_core::build::{Garden, Lot};
 use terrarium_core::camp::{Building, BuildingKind};
 use terrarium_core::config::HomeConfig;
 use terrarium_core::homes::Upgrade;
+use terrarium_core::troubles::Need;
 use terrarium_core::{SimConfig, SimState};
 
 use crate::art::canvas::{Canvas, Rgb, hex};
 use crate::art::homes::{DOORS, Home, ROOFS, Warmth};
 use crate::art::kit::O;
+use crate::art::trouble;
 use crate::art::ui_kit::{self as kit, Icon, Skin};
 use crate::hud::{AT, Painted, Part, sheet};
 use crate::shelf::{NAME_H, TAG_H, hang, plate, plate_w, tag_w};
@@ -34,6 +36,8 @@ pub enum Button {
     Do(Upgrade),
     /// Take out the paint.
     Brush,
+    /// Have the roof mended.
+    Mend,
 }
 
 impl Button {
@@ -60,26 +64,33 @@ impl Button {
             Button::Do(Upgrade::Roof(c)) => ROOF[usize::from(c)],
             Button::Do(Upgrade::Door(c)) => DOOR[usize::from(c)],
             Button::Brush => "Paint",
+            Button::Mend => "Mend roof",
         }
     }
 }
 
 /// How home `id` looks.
 pub fn home_look(sim: &SimState, id: u32) -> Home {
-    look_of(sim.estate.lot(id))
+    look_of(sim.estate.lot(id), need_of(sim, id))
 }
 
-fn look_of(lot: Lot) -> Home {
+/// What home `id` lacks.
+fn need_of(sim: &SimState, id: u32) -> Option<Need> {
+    let t = sim.troubles.now().filter(|t| t.place == Some(id))?;
+    Some(t.need)
+}
+
+fn look_of(lot: Lot, need: Option<Need>) -> Home {
     Home {
         big: lot.big,
-        warmth: if lot.hearth {
-            Warmth::Hearth
-        } else {
-            Warmth::Plain
+        warmth: match need {
+            _ if lot.hearth => Warmth::Hearth,
+            Some(Need::Cold) => Warmth::Cold,
+            _ => Warmth::Plain,
         },
         roof: usize::from(lot.roof),
         door: usize::from(lot.door),
-        leaks: false,
+        leaks: need == Some(Need::Leak),
     }
 }
 
@@ -107,8 +118,11 @@ pub struct Facts {
     beds: Vec<Option<String>>,
     /// Where a garden would go, if there is room for one.
     garden: Option<u32>,
+    need: Option<Need>,
     sprigs: u32,
     cost: HomeConfig,
+    /// What it costs to have the roof mended.
+    mend: u32,
 }
 
 impl Facts {
@@ -130,8 +144,17 @@ impl Facts {
 
     /// The home with `button`'s change made, if it can be.
     pub fn preview(&self, button: Button) -> Option<Preview> {
-        let Button::Do(what) = button else {
-            return None;
+        let what = match button {
+            Button::Do(what) => what,
+            Button::Mend => {
+                let need = self.need.filter(|&n| n != Need::Leak);
+                return Some(Preview {
+                    id: self.id,
+                    home: look_of(self.lot, need),
+                    garden: None,
+                });
+            }
+            Button::Brush => return None,
         };
         if self.has(what) || what == Upgrade::Garden && self.garden.is_none() {
             return None;
@@ -146,7 +169,7 @@ impl Facts {
         }
         Some(Preview {
             id: self.id,
-            home: look_of(lot),
+            home: look_of(lot, self.need),
             garden: self.garden.filter(|_| what == Upgrade::Garden),
         })
     }
@@ -194,8 +217,10 @@ impl Tend {
             lot,
             beds,
             garden,
+            need: need_of(sim, id),
             sprigs: sim.overseer.sprigs(),
             cost: cfg.buildings.homes.clone(),
+            mend: cfg.troubles.mend_price,
         })
     }
 
@@ -218,6 +243,7 @@ impl Tend {
             Button::Brush => self.paint = true,
             // What it cannot be, or what cannot be paid, takes nothing.
             Button::Do(what) => drop(sim.improve(id, what, cfg)),
+            Button::Mend => drop(sim.mend_roof(id, cfg)),
         }
         self.known = None;
     }
@@ -265,6 +291,7 @@ impl Yard {
         let item = |button, area| {
             let price = match button {
                 Button::Do(what) if !facts.has(what) => Some(facts.price(what)),
+                Button::Mend => Some(facts.mend),
                 _ => None,
             };
             let room = button != Button::Do(Upgrade::Garden) || facts.garden.is_some();
@@ -297,8 +324,13 @@ impl Yard {
                 (-x, -6, Button::Do(Upgrade::Hearth)),
                 (x, -40, Button::Do(Upgrade::Garden)),
                 (x, -6, Button::Brush),
+                (-x, -74, Button::Mend),
             ] {
-                let had = matches!(button, Button::Do(what) if facts.has(what));
+                let had = match button {
+                    Button::Do(what) => facts.has(what),
+                    Button::Mend => facts.need != Some(Need::Leak),
+                    Button::Brush => false,
+                };
                 if !had {
                     let half = TOKEN / 2;
                     items.push(item(button, (side - half, y - half, TOKEN, TOKEN)));
@@ -469,6 +501,7 @@ impl Part for Show {
                 Button::Do(Upgrade::Hearth) => token(Icon::Hearth, *on, &k),
                 Button::Do(Upgrade::Garden) => token(Icon::Sprout, *on, &k),
                 Button::Brush => token(Icon::Brush, *on, &k),
+                Button::Mend => mend(*on, &k),
                 Button::Do(Upgrade::Roof(n)) => pot(ROOFS[usize::from(n)][1]).scaled(2),
                 Button::Do(Upgrade::Door(n)) => pot(DOORS[usize::from(n)][0]).scaled(2),
             };
@@ -499,6 +532,20 @@ impl Part for Show {
 
 /// A round token with a picture.
 fn token(i: Icon, on: bool, k: &Skin) -> Canvas {
+    let mut c = blank(on, k);
+    kit::icon_mid(&mut c, i, 13, 12);
+    c
+}
+
+/// A hammer on one.
+fn mend(on: bool, k: &Skin) -> Canvas {
+    let mut c = blank(on, k);
+    let a = trouble::hammer();
+    c.draw(&a, 13 - a.w / 2, 12 - a.h / 2);
+    c
+}
+
+fn blank(on: bool, k: &Skin) -> Canvas {
     let mut c = Canvas::new(TOKEN + 1, TOKEN + 3);
     let p = if on {
         kit::Press::Hover
@@ -506,7 +553,6 @@ fn token(i: Icon, on: bool, k: &Skin) -> Canvas {
         kit::Press::Normal
     };
     kit::knob(&mut c, 0, 0, k, p);
-    kit::icon_mid(&mut c, i, 13, 12);
     c
 }
 
@@ -654,6 +700,52 @@ mod tests {
         assert!(!t.back());
     }
 
+    /// A town with a home that has just come to have `need`.
+    fn needing(need: Need) -> (SimConfig, SimState, u32) {
+        let (cfg, sim) = crate::render::needs::tests::town(need);
+        let id = sim.troubles.now().unwrap().place.unwrap();
+        (cfg, sim, id)
+    }
+
+    #[test]
+    fn a_leaking_roof_shows_and_the_hammer_mends_it() {
+        let (cfg, mut sim, id) = needing(Need::Leak);
+        assert!(home_look(&sim, id).leaks);
+        let mut t = Tend::default();
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        assert_eq!(y.price(Button::Mend), Some((30, true)));
+        let i = y.items.iter().find(|i| i.button == Button::Mend).unwrap();
+        assert_eq!(y.label(i).name, "Mend roof");
+        let f = t.facts(id, &mut sim, &cfg).unwrap();
+        assert!(!f.preview(Button::Mend).unwrap().home.leaks);
+        assert!(f.preview(Button::Do(Upgrade::Bigger)).unwrap().home.leaks);
+        let had = sim.overseer.sprigs();
+        click(&mut t, Button::Mend, id, &mut sim, &cfg);
+        assert_eq!(sim.overseer.sprigs(), had - 30);
+        assert!(!home_look(&sim, id).leaks && sim.needs().is_none());
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        assert!(y.spot(Button::Mend).is_none(), "there is nothing to mend");
+    }
+
+    #[test]
+    fn a_cold_home_looks_cold_until_it_has_a_fire() {
+        let (cfg, mut sim, id) = needing(Need::Cold);
+        assert_eq!(home_look(&sim, id).warmth, Warmth::Cold);
+        let mut t = Tend::default();
+        assert!(
+            yard(&mut t, id, &mut sim, &cfg)
+                .spot(Button::Mend)
+                .is_none()
+        );
+        let f = t.facts(id, &mut sim, &cfg).unwrap();
+        let warm = f.preview(Button::Do(Upgrade::Hearth)).unwrap();
+        assert_eq!(warm.home.warmth, Warmth::Hearth);
+        let big = f.preview(Button::Do(Upgrade::Bigger)).unwrap();
+        assert_eq!(big.home.warmth, Warmth::Cold);
+        click(&mut t, Button::Do(Upgrade::Hearth), id, &mut sim, &cfg);
+        assert_eq!(home_look(&sim, id).warmth, Warmth::Hearth);
+    }
+
     #[test]
     fn what_cannot_be_paid_is_shown_but_not_done() {
         let (cfg, mut sim, id) = town();
@@ -717,7 +809,8 @@ mod tests {
 
     #[test]
     fn everything_stays_on_the_screen_and_apart_wherever_the_home_is() {
-        let (cfg, mut sim, id) = town();
+        // With one button more than usual.
+        let (cfg, mut sim, id) = needing(Need::Leak);
         let mut t = Tend::default();
         for paint in [false, true] {
             if paint {
@@ -791,7 +884,7 @@ mod tests {
 
     #[test]
     fn names_and_prices_stay_on_the_screen_and_off_what_they_name() {
-        let (cfg, mut sim, id) = town();
+        let (cfg, mut sim, id) = needing(Need::Leak);
         let mut t = Tend::default();
         for paint in [false, true] {
             if paint {

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{BuildingConfig, BuildingCost};
+use crate::config::{BuildingConfig, BuildingCost, SimConfig};
 use crate::path::{self, Pathfinder, Reach, passable};
 use crate::rng::SplitMix64;
 use crate::terrain::{Resource, Terrain};
@@ -686,6 +686,14 @@ pub fn material_need(
         let c = k.cost(cfg);
         (c.wood, c.stone)
     })
+}
+
+/// Food the town means to have in store: some for everybody, and more for
+/// each finished storehouse.
+pub(crate) fn food_target(people: u32, buildings: &[Building], cfg: &SimConfig) -> u32 {
+    let is_store = |b: &&Building| b.kind == BuildingKind::Storehouse && b.complete();
+    let stores = buildings.iter().filter(is_store).count() as u32;
+    cfg.villagers.stock.food_per_villager * people + cfg.buildings.store_food * stores
 }
 
 /// Where a villager at `from` drops off or takes goods: the nearer of the

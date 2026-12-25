@@ -200,6 +200,44 @@ fn a_bought_farm_is_one_more_than_the_town_builds_by_itself() {
     );
 }
 
+/// Food in the store with one more storehouse than without, on average over
+/// the last two of `days`, for towns from `seeds`.
+fn kept_more(seeds: std::ops::Range<u64>, away: bool) -> Vec<i64> {
+    let one = move |seed: u64, more: bool| {
+        let (cfg, mut s) = rich(seed);
+        if more {
+            let tile = site(&mut s, BuildingKind::Storehouse, &cfg);
+            let id = s.build(BuildingKind::Storehouse, tile, &cfg).unwrap();
+            raise(&mut s, id, &cfg);
+        }
+        let day = cfg.time.ticks_per_day;
+        if away {
+            (0..6).for_each(|_| s.quiet_day(&cfg));
+            return i64::from(s.camp.food);
+        }
+        steps(&mut s, &cfg, 4 * day);
+        let mut sum = 0;
+        for _ in 0..20 {
+            steps(&mut s, &cfg, day / 10);
+            sum += i64::from(s.camp.food);
+        }
+        sum / 20
+    };
+    let all: Vec<_> = seeds
+        .map(|seed| std::thread::spawn(move || one(seed, true) - one(seed, false)))
+        .collect();
+    all.into_iter().map(|t| t.join().unwrap()).collect()
+}
+
+#[test]
+fn a_storehouse_keeps_more_food_in_reserve() {
+    for away in [false, true] {
+        let more = kept_more(50..58, away);
+        let mean = more.iter().sum::<i64>() / more.len() as i64;
+        assert!(mean >= 12, "away {away}: {more:?}");
+    }
+}
+
 #[test]
 fn nobody_is_walled_in_by_what_is_chosen() {
     for seed in SEEDS {

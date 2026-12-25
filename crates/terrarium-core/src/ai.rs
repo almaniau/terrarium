@@ -167,6 +167,7 @@ pub struct Ctx<'a> {
     pub rng: &'a mut SplitMix64,
     pub claims: &'a mut [u32],
     pub path_queue: &'a mut VecDeque<PathRequest>,
+    pub(crate) pf: &'a mut Pathfinder,
     pub cfg: &'a SimConfig,
     pub tick: u64,
     pub cal: Calendar,
@@ -643,8 +644,7 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     let Some(from) = ctx.trade.visit().map(|c| c.stop) else {
         return false;
     };
-    let (claims, failed) = (&*ctx.claims, &v.failed_targets);
-    let free = |t: u32| claims[t as usize] == 0 && !failed.contains(&t);
+    let free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
     let Some(t) = trade::nearest(ctx.world, good, from, ctx.cfg.trade.farthest, free) else {
         return false;
     };
@@ -653,6 +653,25 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     claim(ctx, t, v.id);
     request_path(v, t, Leg::Target, ctx);
     true
+}
+
+/// What `v` could go and get: nobody else is at it, and they can walk there.
+/// Whoever is shut in goes for anything: failing at it gets them out.
+fn to_be_had<'a>(
+    v: &'a Villager,
+    world: &'a World,
+    fire: u32,
+    claims: &'a [u32],
+    pf: &'a mut Pathfinder,
+) -> impl FnMut(u32) -> bool + 'a {
+    let from = v.path_origin();
+    let shut_in = !pf.reaches(world, from, fire);
+    move |t| {
+        claims[t as usize] == 0
+            && !v.failed_targets.contains(&t)
+            && open_side(world, t)
+            && (shut_in || pf.reaches(world, from, t))
+    }
 }
 
 /// Somebody with nothing better to do mends the roof that has leaked long
@@ -859,13 +878,10 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                 Action::Chop => ResKind::Wood,
                 _ => ResKind::Stone,
             };
-            let claims = &*ctx.claims;
-            let failed = &v.failed_targets;
+            let free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
             let found = ctx
                 .world
-                .nearest_offering(kind, v.tile, vc.search_radius, |t| {
-                    claims[t as usize] == 0 && !failed.contains(&t) && open_side(ctx.world, t)
-                });
+                .nearest_offering(kind, v.tile, vc.search_radius, free);
             let Some(t) = found else { return false };
             begin(v, a, s, Some(t));
             claim(ctx, t, v.id);

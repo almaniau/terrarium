@@ -62,13 +62,6 @@ fn pick(s: &mut SimState, good: Good) -> bool {
     i.is_some_and(|i| s.pick_crate(i))
 }
 
-fn wood_near(s: &SimState) -> u32 {
-    let w = s.world.width();
-    let near = |t: u32| terrarium_core::camp::chebyshev(w, t, s.camp.tile) <= 40;
-    let all = (0..s.world.len() as u32).filter(|&t| near(t));
-    all.map(|t| u32::from(s.world.wood_at(t as usize))).sum()
-}
-
 #[test]
 fn it_comes_every_other_morning_and_leaves_the_next_evening() {
     let cfg = quiet();
@@ -217,13 +210,27 @@ fn wood_comes_from_the_trees_and_stone_from_the_rocks_and_neither_from_the_store
             s.quiet_day(&cfg);
         }
         until_parked(&mut s, &cfg, 3);
-        let mut idle = s.clone();
         assert!(pick(&mut s, good), "{good:?}");
+        let there = |s: &SimState, t: u32| match good {
+            Good::Wood => u32::from(s.world.wood_at(t as usize)),
+            _ => u32::from(s.world.amount_at(t as usize)),
+        };
+        let mut taken = 0;
         let mut hands = std::collections::HashSet::new();
         while visit(&s).paid().is_none() {
             let had = s.camp.wood + s.camp.stone;
             let loaded = visit(&s).loaded();
+            let hauls = s.villagers.iter();
+            let hauls = hauls.filter(|v| v.task.action == Action::Haul);
+            let at: Vec<u32> = hauls.filter_map(|v| v.task.target).collect();
+            let held: Vec<u32> = at.iter().map(|&t| there(&s, t)).collect();
             s.step(&cfg);
+            let now = at.iter().map(|&t| there(&s, t));
+            taken += held
+                .iter()
+                .zip(now)
+                .map(|(h, n)| h.saturating_sub(n))
+                .sum::<u32>();
             let hauls = s.villagers.iter().filter(|v| v.task.action == Action::Haul);
             hands.extend(hauls.map(|v| v.id));
             let v = s.trade.visit().unwrap();
@@ -238,12 +245,7 @@ fn wood_comes_from_the_trees_and_stone_from_the_rocks_and_neither_from_the_store
             v.loaded()
         );
         assert!(v.loaded() <= v.crates[v.picked().unwrap()].count);
-        if good == Good::Wood {
-            while idle.tick < s.tick {
-                idle.step(&cfg);
-            }
-            assert!(wood_near(&s) < wood_near(&idle), "fewer trees");
-        }
+        assert!(taken >= v.loaded(), "{good:?}: {taken} from where it grows");
         let child = |id: &u32| s.villager(*id).is_some_and(|v| v.is_child(s.tick, &cfg));
         assert!(!hands.iter().any(child), "children do not haul");
     }

@@ -34,5 +34,5 @@ fn ticking_changes_state() {
 #[test]
 fn golden_hash_seed_42_after_1000_ticks() {
     let h = run(42, 1_000).hash();
-    assert_eq!(h, 0x3B88_F16D_DFBC_CD98, "got 0x{h:016X}");
+    assert_eq!(h, 0xC931_6C0A_251F_CCCC, "got 0x{h:016X}");
 }

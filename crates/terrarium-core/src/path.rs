@@ -461,6 +461,11 @@ impl Pathfinder {
         None
     }
 
+    /// Somebody at `from` could walk to a tile beside `object`.
+    pub(crate) fn reaches(&mut self, world: &World, from: u32, object: u32) -> bool {
+        !self.apart(world, from, Goal::Beside(object))
+    }
+
     /// `from` stands on open ground and no goal tile shares its walk
     /// component, so no search could get there. Labels are rebuilt the
     /// first time they are asked for after the way changes.

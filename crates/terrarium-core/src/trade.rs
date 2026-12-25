@@ -10,7 +10,6 @@ use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ai::open_side;
 use crate::camp::chebyshev;
 use crate::chronicle::Event;
 use crate::config::SimConfig;
@@ -348,18 +347,16 @@ fn holds(world: &World, good: Good, t: u32) -> u32 {
     })
 }
 
-/// The nearest tile to the cart at `from` that has `good`, that villagers can
-/// get at, and that `free` lets them have.
+/// The nearest tile to the cart at `from` that has `good` and that `free`
+/// lets them have.
 pub(crate) fn nearest(
     world: &World,
     good: Good,
     from: u32,
     farthest: u32,
-    free: impl Fn(u32) -> bool,
+    free: impl FnMut(u32) -> bool,
 ) -> Option<u32> {
-    world.nearest_offering(kind_of(good), from, farthest, |t| {
-        free(t) && open_side(world, t)
-    })
+    world.nearest_offering(kind_of(good), from, farthest, free)
 }
 
 // ----------------------------------------------------------------- the stop

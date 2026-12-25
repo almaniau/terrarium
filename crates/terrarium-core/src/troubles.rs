@@ -63,7 +63,6 @@ pub struct TroublesConfig {
     pub rest_days: u32,
     pub begins: (u32, u32),
     pub rains_from: u32,
-    pub sleep_pct: u32,
     pub cold_work_pct: u32,
     pub low_work_pct: u32,
     pub dry_pct: u32,
@@ -98,12 +97,7 @@ impl TroublesConfig {
         if from < DAWN || to < from || self.rains_from <= to || self.rains_from >= 24 * 60 {
             return Err("needs begin by day, after five, and the rain comes after them".into());
         }
-        let pcts = [
-            self.sleep_pct,
-            self.cold_work_pct,
-            self.low_work_pct,
-            self.dry_pct,
-        ];
+        let pcts = [self.cold_work_pct, self.low_work_pct, self.dry_pct];
         if !pcts.iter().all(|p| (1..=100).contains(p)) {
             return Err("percentages must be 1 to 100: a need slows, it never stops".into());
         }
@@ -180,20 +174,6 @@ impl Troubles {
                 Need::NoBed | Need::Low => c.low_work_pct,
                 Need::Dry => 100,
             },
-            _ => 100,
-        }
-    }
-
-    /// How well `id` sleeps at home, in percent.
-    pub(crate) fn sleep_pct(&self, id: u32, cfg: &SimConfig) -> u32 {
-        match &self.now {
-            Some(t)
-                if !t.short
-                    && matches!(t.need, Need::Cold | Need::Leak)
-                    && t.who.binary_search(&id).is_ok() =>
-            {
-                cfg.troubles.sleep_pct
-            }
             _ => 100,
         }
     }

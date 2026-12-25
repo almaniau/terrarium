@@ -137,7 +137,7 @@ fn the_shipped_settings_match_the_plan() {
 fn broken_settings_are_refused() {
     let good = SimConfig::embedded().unwrap().troubles;
     assert!(good.validate().is_ok());
-    let spoils: [fn(&mut TroublesConfig); 18] = [
+    let spoils: [fn(&mut TroublesConfig); 16] = [
         |c| c.needs.clear(),
         |c| c.needs[1].need = c.needs[0].need,
         |c| c.needs[0].lasts = 0,
@@ -146,8 +146,6 @@ fn broken_settings_are_refused() {
         |c| c.begins = (60, 800),
         |c| c.rains_from = c.begins.1,
         |c| c.rains_from = 24 * 60,
-        |c| c.sleep_pct = 0,
-        |c| c.sleep_pct = 101,
         |c| c.cold_work_pct = 0,
         |c| c.low_work_pct = 101,
         |c| c.dry_pct = 101,

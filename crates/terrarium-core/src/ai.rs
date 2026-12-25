@@ -295,16 +295,7 @@ pub fn update_needs(v: &mut Villager, ctx: &Ctx, nearby_others: bool) {
         .is_some_and(|b| b.tile == v.tile || beside(ctx.world, v.tile, b.tile));
     if v.sleeping {
         let r = if in_hut {
-            // A cold bed is still better than the ground.
-            // Nobody lies in while there is food to be gathered.
-            let want = camp::food_target(ctx.population, ctx.buildings, cfg);
-            let pct = if ctx.camp.food < want {
-                100
-            } else {
-                ctx.troubles.sleep_pct(v.id, cfg)
-            };
-            let r = vc.sleep_restore_hut * pct / 100;
-            r.max(vc.sleep_restore_ground)
+            vc.sleep_restore_hut
         } else {
             vc.sleep_restore_ground
         };

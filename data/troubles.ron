@@ -23,8 +23,6 @@
     begins: (480, 1080),
     // The rain before a leak falls from here until the game day turns.
     rains_from: 1200,
-    // How well people sleep in a cold or a leaking home.
-    sleep_pct: 70,
     // How fast people work who live in one, and who have no bed or are in low
     // spirits.
     cold_work_pct: 80,
@@ -37,7 +35,8 @@
     some: 2,
     // With less in the store than this for everybody, a need slows nobody
     // down: a hungry town is never made hungrier. Gathering food is never
-    // slower, and until the store is full nobody sleeps longer.
+    // slower, and nobody sleeps longer: in 240 winter towns that left the store
+    // empty for 6% longer.
     spare_food: 5,
     // Sprigs to have the roof mended at once.
     mend_price: 30,

@@ -8,13 +8,13 @@
     latest: 930,
     home_by: 1050,
     // How long they are in town, and how long they look at one thing.
-    stay: (60, 120),
+    stay: (45, 90),
     look: (4, 10),
     // Sprigs each leaves at what they came to see.
     leaves: 2,
     most_a_day: 20,
     // At a time: on any day, and while something is on that they come for.
-    most_here: 4,
+    most_here: 5,
     fair_here: 6,
     // Tiles from the fire where they come into sight.
     from: (20, 30),

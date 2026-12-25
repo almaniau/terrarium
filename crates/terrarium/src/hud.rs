@@ -305,6 +305,11 @@ impl Part for Sign {
     }
 }
 
+/// The sign as it is now, for a picture.
+pub fn sign_picture(sim: &SimState) -> Canvas {
+    Sign::new(sim, Press::Normal, false).paint()
+}
+
 /// The time of day; for developers also pause and speeds.
 #[derive(Clone, Debug, PartialEq)]
 struct Clock {

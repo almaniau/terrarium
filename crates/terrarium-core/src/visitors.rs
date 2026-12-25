@@ -402,8 +402,12 @@ fn way_to(
                 .filter(|&t| chebyshev(w, t, g.tile) >= CROWD.0 && standable(world, t))
                 .filter(|t| !covers.contains(t) && g.guests.iter().all(|v| v.tile != *t))
                 .collect();
-            // Nearest first, and not all on one side.
-            all.sort_by_key(|&t| (chebyshev(w, t, g.tile), (t % w).abs_diff(x), t));
+            // Here and there, with room between them.
+            let mut rng = stream(s.seed, u64::from(from), s.tick);
+            for i in (1..all.len()).rev() {
+                all.swap(i, rng.below(i as u32 + 1) as usize);
+            }
+            all.retain(|&t| others.iter().all(|v| chebyshev(w, v.spot(), t) > 1));
             all
         }
     };
@@ -573,7 +577,6 @@ fn look_for_more(s: &mut SimState, cal: &Calendar, pf: &mut Pathfinder, cfg: &Si
     if s.visitors.gate.is_none_or(|g| !passable(&s.world, g)) {
         s.visitors.gate = find_gate(s, cal.day, pf, cfg);
     }
-    let odd = |s: &SimState| stream(s.seed, u64::from(s.visitors.next_id), 0).below(2) == 1;
     if let Some(since) = fair {
         let came = s.visitors.fair.filter(|f| f.0 == since).map_or(0, |f| f.1);
         if came < c.fair && s.visitors.here.len() < c.fair_here as usize {
@@ -589,30 +592,42 @@ fn look_for_more(s: &mut SimState, cal: &Calendar, pf: &mut Pathfinder, cfg: &Si
         .filter(|d| d.0 <= m)
         .collect();
     due.sort_unstable();
-    // Whoever finds no way in now looks again in a while.
-    let first = due.iter().find(|d| (m - d.0).is_multiple_of(WAIT));
-    let Some(&(_, item, n)) = first else {
-        return;
-    };
+    for (from, item, n) in due {
+        // Whoever finds no way in now looks again in a while.
+        if (m - from).is_multiple_of(WAIT) && come_for(s, item, n, pf, cfg) {
+            return;
+        }
+    }
+}
+
+/// Those who come for `item`, if there is room for them and a way in.
+fn come_for(s: &mut SimState, item: u16, n: u32, pf: &mut Pathfinder, cfg: &SimConfig) -> bool {
+    let c = &cfg.visitors;
     let n = n.min(c.most_a_day.saturating_sub(s.visitors.came));
     let room = (c.most_here as usize).saturating_sub(s.visitors.here.len());
     if n == 0 || room < n as usize {
-        return;
+        return false;
     }
     // The newest of its kind.
     let of = |p: &&crate::overseer::Placed| p.item == item && cfg.catalog.missing(p) == 0;
     let Some(id) = s.overseer.placed.iter().filter(of).map(|p| p.id).max() else {
-        return;
+        return false;
     };
+    let mut some = 0;
     for k in 0..n {
         let child = k > 0 && odd(s);
-        if arrive(s, Sees::Thing(id), (k, child), pf, cfg) {
-            s.visitors.came += 1;
-        }
+        some += u32::from(arrive(s, Sees::Thing(id), (k, child), pf, cfg));
     }
-    if s.visitors.here.iter().any(|v| v.sees == Sees::Thing(id)) {
+    if some > 0 {
+        s.visitors.came += some;
         s.visitors.seen.push(item);
     }
+    some > 0
+}
+
+/// Whether the next to come is one of two sorts.
+fn odd(s: &SimState) -> bool {
+    stream(s.seed, u64::from(s.visitors.next_id), 0).below(2) == 1
 }
 
 /// One tick of the visitors' day.

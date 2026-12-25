@@ -4,7 +4,7 @@
 use terrarium_core::camp::chebyshev;
 use terrarium_core::catalog::Sale;
 use terrarium_core::gather::Kind;
-use terrarium_core::overseer::Source;
+use terrarium_core::overseer::{Placed, Source};
 use terrarium_core::path::passable;
 use terrarium_core::villager::STEP;
 use terrarium_core::visitors::{Sees, VisitorsConfig};
@@ -328,6 +328,103 @@ fn an_evening_of_theirs_brings_more_and_they_stay_until_it_is_over() {
         s.step(&cfg);
     }
     assert!(s.visitors.here().is_empty(), "home again");
+}
+
+#[test]
+fn at_the_market_they_stand_here_and_there_and_not_in_a_row() {
+    let mut cfg = quiet();
+    let market = SimConfig::embedded().unwrap().gatherings;
+    cfg.gatherings.kinds = market.kinds;
+    cfg.gatherings
+        .kinds
+        .iter_mut()
+        .filter(|k| k.kind != Kind::Market)
+        .for_each(|k| k.daily_pct = 0);
+    let mut s = town(&cfg, &["fruit_stall", "flower_stall", "craft_stall"]);
+    let on = |s: &SimState| s.gather.now().is_some_and(|g| g.kind == Kind::Market);
+    let mut markets = 0;
+    for _ in 0..3 {
+        for _ in 0..15 * cfg.time.ticks_per_day {
+            if on(&s) {
+                break;
+            }
+            s.step(&cfg);
+        }
+        assert!(on(&s), "no market");
+        let mut spots: Vec<(u32, u32)> = Vec::new();
+        while on(&s) {
+            for v in s.visitors.here() {
+                let at = (v.id, v.tile());
+                if v.sees == Sees::Fair && !v.moving() && !spots.contains(&at) {
+                    spots.push(at);
+                }
+            }
+            s.step(&cfg);
+        }
+        markets += 1;
+        let w = s.world.width();
+        for (i, a) in spots.iter().enumerate() {
+            let near = |b: &&(u32, u32)| a.0 != b.0 && chebyshev(w, a.1, b.1) < 2;
+            assert_eq!(spots[..i].iter().find(near), None, "{a:?} in {spots:?}");
+        }
+        assert!(spots.len() >= 3, "{spots:?}");
+    }
+    assert_eq!(markets, 3);
+}
+
+#[test]
+fn what_nobody_can_get_to_keeps_nobody_else_away() {
+    let cfg = quiet();
+    let mut s = town(&cfg, &["lamp", "bench", "birdbath", "signpost"]);
+    // Two more, out at sea.
+    let (w, h) = (s.world.width(), s.world.height());
+    let sea = |t: u32| {
+        let near = |n: u32| (n % w) as i32 - (t % w) as i32;
+        (0..11).all(|dy| {
+            let row = t + dy * w - 5 * w;
+            (0..11).all(|dx| near(row + dx - 5).abs() <= 5 && !passable(&s.world, row + dx - 5))
+        })
+    };
+    let far = (6 * w + 6..(h - 7) * w).step_by(17).find(|&t| sea(t));
+    let first = s.overseer.placed[0].clone();
+    for (id, key) in [(900, "swing"), (901, "picnic_table")] {
+        s.overseer.placed.push(Placed {
+            id,
+            item: item(&cfg, key),
+            tile: far.expect("there is a sea"),
+            ..first.clone()
+        });
+    }
+    for _ in 0..4 {
+        next_morning(&mut s, &cfg);
+        assert_eq!(a_day(&mut s, &cfg).0.len(), 4);
+    }
+}
+
+#[test]
+fn a_town_with_much_to_see_is_seen_all_of_every_day() {
+    let cfg = quiet();
+    let all = [
+        "flower_bed",
+        "bench",
+        "lamp",
+        "oak",
+        "pine",
+        "birch",
+        "signpost",
+        "fruit_tree",
+        "birdbath",
+        "swing",
+        "picnic_table",
+        "fruit_stall",
+        "flower_stall",
+        "craft_stall",
+        "candle_arch",
+    ];
+    let mut s = town(&cfg, &all);
+    next_morning(&mut s, &cfg);
+    let days: Vec<usize> = (0..4).map(|_| a_day(&mut s, &cfg).0.len()).collect();
+    assert_eq!(days, [15; 4]);
 }
 
 #[test]

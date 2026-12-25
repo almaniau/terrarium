@@ -1,7 +1,11 @@
 //! Visitors (E3), drawn without a window for approval before any of it goes
 //! into the game.
 
+use macroquad::prelude::Vec2;
+use terrarium_core::gather::Kind;
 use terrarium_core::time::Season;
+use terrarium_core::visitors::Sees;
+use terrarium_core::{SimConfig, SimState};
 
 use super::acts::Emote;
 use super::book::{VIEWS, View};
@@ -9,11 +13,19 @@ use super::buildings;
 use super::canvas::{Canvas, hex};
 use super::decor::{self, Dress, Item};
 use super::gather;
+use super::gather_sample::{self, VIEW, with_cart};
 use super::homes;
+use super::kit::TILE;
 use super::preview::Light;
-use super::sprigs_sample::{Folk, Stage, bars, folk, home, mouse, name, over};
+use super::sprigs_sample::{Folk, Stage, ZOOM, bars, folk, home, mouse, name, over};
 use super::ui_kit::{self as ui, Icon, Skin};
 use super::visitor::{self, FOOT, Guest, KITS, Kit, hat_icon};
+use crate::cart::paid_picture;
+use crate::hud::{self, AT, Ink, Note, Part};
+use crate::render::decor::{Piece, held, pieces};
+use crate::render::visitors::{Seen, gifts, seen, tall};
+use crate::shop;
+use crate::visits::More;
 
 /// Everybody from every side, large.
 fn parts() -> Canvas {
@@ -299,6 +311,190 @@ fn winter() -> Canvas {
     })
 }
 
+/// Something in hand over a real town, or the mouse on a visitor.
+enum Doing {
+    Watching,
+    Asking(u32),
+    Holding(u16, u32),
+}
+
+/// A real town as it is now, with `mid` (in tiles) in the middle.
+fn real((cfg, sim): (&SimConfig, &SimState), season: Season, mid: Vec2, doing: Doing) -> Canvas {
+    let from = (mid.x as i32 - VIEW.0 / 2, mid.y as i32 - VIEW.1 / 2);
+    let mut s = with_cart(sim, cfg, season, from, (0.0, false, &[]));
+    let to = |p: Vec2| {
+        let at = (p - Vec2::new(from.0 as f32, from.1 as f32)) * TILE as f32;
+        (at.x.round() as i32, at.y.round() as i32)
+    };
+    let all = pieces(sim, cfg, None, None);
+    let guests = seen(sim, cfg, 0.0, season);
+    let art = |p: &Piece| {
+        let dress = Dress {
+            turn: p.turn,
+            joins: p.joins,
+            ..Dress::new(season)
+        };
+        decor::bake(p.item, dress)
+    };
+    // The middle of the top of something, in interface pixels.
+    let half = |(x, y): (i32, i32)| (x * ZOOM / 2, y * ZOOM / 2);
+    let top = |p: &Piece| {
+        let (x, y) = to(p.foot);
+        half((x, y - art(p).foot.1 - 1))
+    };
+    let head = |v: &Seen| {
+        let (x, y) = to(v.foot);
+        half((x, y - (tall(v.child) * TILE as f32) as i32))
+    };
+    let mut held_up = None;
+    match doing {
+        Doing::Asking(id) => {
+            let v = sim.visitors.here().iter().find(|v| v.id == id);
+            let sees = v.map(|v| v.sees);
+            for p in all.iter().filter(|p| sees == Some(Sees::Thing(p.id))) {
+                let (a, (x, y)) = (art(p), to(p.foot));
+                let corner = (x - a.foot.0 - homes::RIM, y - 1 - a.foot.1 - homes::RIM);
+                s.things.push((y - 2, homes::rim(&a.canvas), corner));
+            }
+        }
+        Doing::Holding(item, tile) => {
+            if let Some(p) = held(sim, cfg, (item, tile, 0), None) {
+                let (a, (x, y)) = (art(&p), to(p.foot));
+                s.stand(a.canvas.clone(), a.foot, (x, y - 1));
+                held_up = Some((p, item, tile));
+            }
+        }
+        Doing::Watching => {}
+    }
+    let mut c = s.render(Light::Day).crop(0, 0, 1280, 720);
+    let k = ui::skin(false);
+    over(&mut c, 0, 0, 640, 360, |u| {
+        let a = hud::sign_picture(sim);
+        u.draw(&a, 8 - AT, 8 - AT);
+        for g in gifts(sim, cfg) {
+            let thing = all.iter().find(|p| g.sees == Sees::Thing(p.id));
+            // Clear of the heart beside their head.
+            let who = guests.iter().find(|v| v.id == g.by).map(head);
+            let who = who.map(|(x, y)| (x, y - TILE * ZOOM * 3 / 10));
+            if let Some((x, y)) = thing.map(top).or(who) {
+                let a = paid_picture(g.n);
+                u.draw(&a, x - a.w / 2, y - 20 - AT);
+            }
+        }
+        if let Doing::Asking(id) = doing
+            && let Some(v) = guests.iter().find(|v| v.id == id)
+        {
+            let (x, y) = head(v);
+            name(u, x, y - 14, "Visitor", &k);
+            mouse(u, x + 3, y + 26);
+        }
+        if let Some((p, item, tile)) = held_up {
+            let aim = shop::Aim {
+                hand: shop::Hand {
+                    item,
+                    turn: 0,
+                    moving: None,
+                },
+                tile,
+                can: Ok(()),
+            };
+            let says = shop::tag(&aim, cfg).into_iter().enumerate();
+            let ink = |i: usize| if i == 0 { Ink::Plain } else { Ink::Soft };
+            let n = Note::new(None, says.map(|(i, t)| (t, ink(i))).collect(), false);
+            let ((x, y), a) = (top(&p), n.paint());
+            let y = y - 4 - n.h();
+            u.draw(&a, x - a.w / 2, y - AT);
+            let more = sim.would_come_for(item, cfg);
+            if more > 0 {
+                let a = More::new(more, false).paint();
+                u.draw(&a, x - a.w / 2, y - 19 - AT);
+            }
+            mouse(u, x + 6, y + n.h() + 20);
+        }
+    });
+    c
+}
+
+/// A day of visitors in a real town.
+fn day_out() -> Vec<(&'static str, Canvas)> {
+    let (cfg, mut sim) = gather_sample::town();
+    let w = sim.world.width();
+    let at = |t: u32| Vec2::new((t % w) as f32 + 0.5, (t / w) as f32 + 0.5);
+    let step = |sim: &mut SimState, until: &dyn Fn(&SimState) -> bool| {
+        for _ in 0..30 * cfg.time.ticks_per_day {
+            if until(sim) {
+                return;
+            }
+            sim.step(&cfg);
+        }
+        panic!("it never came to that");
+    };
+    let mut out = Vec::new();
+    let (all, green) = ((&cfg, Season::Summer), Season::Spring);
+    // Somebody has just left something.
+    step(&mut sim, &|s| {
+        s.visitors.here().len() > 1 && !gifts(s, all.0).is_empty()
+    });
+    for _ in 0..12 {
+        sim.step(&cfg);
+    }
+    let by = gifts(&sim, &cfg)[0].by;
+    let of = |s: &SimState, id: u32| {
+        let v = s.visitors.here().iter().find(|v| v.id == id);
+        at(v.expect("they are here").tile())
+    };
+    out.push((
+        "visit-9-looks",
+        real((&cfg, &sim), all.1, of(&sim, by), Doing::Watching),
+    ));
+    // The mouse on somebody who is on their way through town.
+    let strolls = |s: &SimState| {
+        let near = |v: &&terrarium_core::visitors::Visitor| {
+            let thing = s.sight_tiles(v.sees, all.0);
+            let far = thing.map(|t| at(t[0]).distance(at(v.tile())));
+            v.moving() && far.is_some_and(|d| (3.0..6.0).contains(&d))
+        };
+        s.visitors.here().iter().find(near).map(|v| v.id)
+    };
+    step(&mut sim, &|s| strolls(s).is_some());
+    let id = strolls(&sim).expect("somebody does");
+    out.push((
+        "visit-10-asks",
+        real((&cfg, &sim), all.1, of(&sim, id), Doing::Asking(id)),
+    ));
+    // Something they have not seen here, and one more lamp.
+    for (name, key) in [("visit-11-more", "oak"), ("visit-12-no-more", "lamp")] {
+        let item = cfg.catalog.things.iter().find(|t| t.key == key);
+        let item = item.expect("it is for sale").id;
+        let fire = sim.camp.tile;
+        let mut near: Vec<u32> = (0..8 * w).map(|k| fire + 3 * w - w / 2 + k).collect();
+        near.sort_by_key(|&t| (t % w).abs_diff(fire % w) + (t / w).abs_diff(fire / w));
+        let free = near
+            .into_iter()
+            .find(|&t| sim.can_place(item, t, 0, None, &cfg).is_ok());
+        let tile = free.expect("there is room");
+        out.push((
+            name,
+            real((&cfg, &sim), all.1, at(tile), Doing::Holding(item, tile)),
+        ));
+    }
+    let fair = |s: &SimState| {
+        let on = s.gather.now().is_some_and(|g| g.kind == Kind::Market);
+        let looks = s.visitors.here().iter();
+        let here = looks
+            .filter(|v| v.sees == Sees::Fair && !v.moving())
+            .count();
+        on && here >= 4
+    };
+    step(&mut sim, &fair);
+    let g = sim.gather.now().expect("it is on").tile;
+    out.push((
+        "visit-13-market",
+        real((&cfg, &sim), green, at(g), Doing::Watching),
+    ));
+    out
+}
+
 pub fn all() -> Vec<(String, Canvas)> {
     let lamps = [
         (24, 84),
@@ -323,6 +519,7 @@ pub fn all() -> Vec<(String, Canvas)> {
         ("visit-8-winter", winter()),
     ]
     .into_iter()
+    .chain(day_out())
     .map(|(name, c)| (name.to_string(), c))
     .collect()
 }

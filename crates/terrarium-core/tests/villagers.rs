@@ -113,14 +113,23 @@ fn gather_targets_are_never_shared() {
 }
 
 /// Towns in which a child was born, or somebody stood while a house went up,
-/// where bushes and walls closed every way out: they starved beside a full
-/// store, and left.
+/// or who stood on open ground, where bushes, walls, and ledges closed every
+/// way out: they starved beside a full store, and left.
 #[test]
 fn nobody_goes_hungry_for_long_beside_a_full_store() {
     let cfg = SimConfig::embedded().unwrap().with_fast_clock();
     let day = cfg.time.ticks_per_day;
     std::thread::scope(|sc| {
-        for (seed, month, days) in [(132, 9, 14), (208, 9, 18), (202, 7, 19)] {
+        let towns = [
+            (132, 9, 14),
+            (208, 9, 18),
+            (202, 7, 19),
+            (5048, 1, 3),
+            (5064, 5, 21),
+            (5075, 4, 9),
+            (5108, 1, 3),
+        ];
+        for (seed, month, days) in towns {
             let cfg = &cfg;
             sc.spawn(move || {
                 let mut s = SimState::new(seed, cfg).unwrap();

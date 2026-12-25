@@ -1680,6 +1680,27 @@ mod tests {
     }
 
     #[test]
+    fn whoever_the_bushes_closed_around_pushes_through() {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let x = if cx < 64 { cx + 24 } else { cx - 24 };
+        let y = if cy < 64 { cy + 24 } else { cy - 24 };
+        let spot = s.world.idx(x, y) as u32;
+        for t in crate::camp::neighbors8(&s.world, spot) {
+            let bush = Resource::Berries;
+            s.world.set_resource_for_test(t as usize, bush, 0);
+        }
+        s.world.refresh_passage();
+        let id = strand(&mut s, spot);
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id).unwrap().need(NeedKind::Food) > NEED_MAX / 4
+        });
+        assert!(ate, "still among the bushes");
+        assert!(!passable(&s.world, spot - 1), "the bushes stand");
+    }
+
+    #[test]
     fn nobody_comes_out_of_a_house_across_water() {
         let (cfg, mut s, id, corner) = boxed_in_a_house();
         // A moat one tile from the walls.

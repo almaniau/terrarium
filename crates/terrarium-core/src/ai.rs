@@ -360,7 +360,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
             if carrying_other {
                 return None;
             }
-            let target = vc.stock.food_per_villager * ctx.population;
+            let target = camp::food_target(ctx.population, ctx.buildings, ctx.cfg);
             let stock = pressure(ctx.camp.food, target) * 6 / 10;
             let starving = if ctx.camp.food == 0 && !carrying_food {
                 sq(food_def)

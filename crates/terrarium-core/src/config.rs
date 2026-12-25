@@ -207,6 +207,9 @@ pub struct BuildingConfig {
     pub farm: BuildingCost,
     pub storehouse: BuildingCost,
     pub well: BuildingCost,
+    /// Food the town keeps in reserve for each finished storehouse, on top of
+    /// `food_per_villager`.
+    pub store_food: u32,
     /// Sprigs it costs to move a finished building.
     pub move_price: u32,
     pub homes: HomeConfig,

@@ -435,7 +435,7 @@ pub fn building_lines(sim: &SimState, b: &Building, cfg: &SimConfig) -> Vec<Stri
                 .sum();
             format!("Fields: {}, food ready: {food}", fields.len())
         }
-        BuildingKind::Storehouse => "Villagers drop off and take goods here".to_string(),
+        BuildingKind::Storehouse => format!("Room for {} more food", cfg.buildings.store_food),
         BuildingKind::Well => format!(
             "Waters farms within {} tiles",
             cfg.buildings.crops.well_radius
@@ -661,7 +661,7 @@ mod tests {
             )
         );
         let store = building_lines(&sim, &building(BuildingKind::Storehouse, 200, vec![]), &cfg);
-        assert_eq!(store[1], "Villagers drop off and take goods here");
+        assert_eq!(store[1], "Room for 30 more food");
         let farm = building_lines(&sim, &building(BuildingKind::Farm, 200, vec![]), &cfg);
         assert!(farm[1].starts_with("Fields: "), "{}", farm[1]);
     }

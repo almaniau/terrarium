@@ -833,7 +833,8 @@ impl SimState {
             need_units += decay * slow;
         }
         let meals = need_units.div_ceil(u64::from(vc.food_per_item.max(1))) as u32;
-        let target = vc.stock.food_per_villager * self.villagers.len() as u32;
+        let people = self.villagers.len() as u32;
+        let target = camp::food_target(people, &self.buildings, cfg);
         let want = meals + target.saturating_sub(self.camp.food);
         let got = self.gather_nearest_food(want, vc.search_radius);
         let fed = self.camp.food + got >= meals;

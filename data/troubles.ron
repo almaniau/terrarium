@@ -36,7 +36,8 @@
     quiet_days: 6,
     some: 2,
     // With less in the store than this for everybody, a need slows nobody
-    // down: a hungry town is never made hungrier.
+    // down: a hungry town is never made hungrier. Gathering food is never
+    // slower, and until the store is full nobody sleeps longer.
     spare_food: 5,
     // Sprigs to have the roof mended at once.
     mend_price: 30,

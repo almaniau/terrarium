@@ -296,7 +296,14 @@ pub fn update_needs(v: &mut Villager, ctx: &Ctx, nearby_others: bool) {
     if v.sleeping {
         let r = if in_hut {
             // A cold bed is still better than the ground.
-            let r = vc.sleep_restore_hut * ctx.troubles.sleep_pct(v.id, cfg) / 100;
+            // Nobody lies in while there is food to be gathered.
+            let want = camp::food_target(ctx.population, ctx.buildings, cfg);
+            let pct = if ctx.camp.food < want {
+                100
+            } else {
+                ctx.troubles.sleep_pct(v.id, cfg)
+            };
+            let r = vc.sleep_restore_hut * pct / 100;
             r.max(vc.sleep_restore_ground)
         } else {
             vc.sleep_restore_ground
@@ -1319,13 +1326,16 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
 }
 
 /// How fast `v` works, in percent: good spirits make them quicker, and what
-/// they lack slower.
+/// they lack slower, except at gathering food.
 fn work_pct(v: &Villager, ctx: &Ctx) -> u32 {
     let pct = if ctx.gather.cheerful(v.id, ctx.tick) {
         ctx.cfg.gatherings.work_pct
     } else {
         100
     };
+    if v.task.action == Action::Forage {
+        return pct;
+    }
     pct * ctx.troubles.work_pct(v.id, ctx.gather, ctx.cfg) / 100
 }
 

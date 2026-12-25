@@ -708,8 +708,9 @@ fn a_need_never_slows_the_gathering_of_food() {
 fn one_at_a_time_and_each_passes_by_itself() {
     let cfg = always();
     let mut seen = Vec::new();
-    for (seed, month) in [(42, 1), (7, 6), (64, 10), (5, 3)] {
-        let mut s = town(seed, month, 5, &cfg);
+    let towns = [(42, 1), (7, 6), (64, 10), (5, 3)];
+    let towns = towns.map(|(seed, month)| town(seed, month, 5, &cfg));
+    for mut s in towns.into_iter().chain([without_a_well()]) {
         let mut last: Option<(Need, u64)> = None;
         for _ in 0..30 * cfg.time.ticks_per_day {
             s.step(&cfg);
@@ -732,6 +733,31 @@ fn one_at_a_time_and_each_passes_by_itself() {
     }
 }
 
+/// Counts who leaves for want of food in the store: the only way a need could
+/// drive anybody out. Somebody cut off from a full store is not counted.
+#[derive(Default)]
+struct Hungry {
+    short: Option<u64>,
+    seen: usize,
+    left: usize,
+}
+
+impl Hungry {
+    fn look(&mut self, s: &SimState, cfg: &SimConfig) {
+        if (s.camp.food as usize) < s.villagers.len() {
+            self.short = Some(s.tick);
+        }
+        let gone = |e: &Event| matches!(e, Event::Left { .. });
+        let all = s.chronicle.entries().filter(|e| gone(&e.event)).count();
+        let days = cfg.life.leave_after_hungry_days + 1;
+        let lately = u64::from(days * cfg.time.ticks_per_day);
+        if self.short.is_some_and(|t| s.tick - t <= lately) {
+            self.left += all.saturating_sub(self.seen);
+        }
+        self.seen = all;
+    }
+}
+
 /// However many needs there are and however little is done about them, no
 /// more people leave than from the same towns when they need nothing (a town
 /// begun in the winter can go hungry either way), and nothing is lost.
@@ -740,16 +766,15 @@ fn needs_never_harm_anybody_or_anything() {
     let (all, none) = (always(), quiet());
     let live = |cfg: &SimConfig, seed: u64, month: u32| {
         let mut s = town(seed, month, 5, cfg);
-        let from = s.tick;
+        let mut hungry = Hungry::default();
         let mut n = s.buildings.len();
         for _ in 0..30 * cfg.time.ticks_per_day {
             s.step(cfg);
             assert!(s.buildings.len() >= n, "{seed}: a building is gone");
             n = s.buildings.len();
+            hungry.look(&s, cfg);
         }
-        let lost = |e: &Event| matches!(e, Event::Left { .. });
-        let all = s.chronicle.entries().filter(|e| e.tick > from);
-        all.filter(|e| lost(&e.event)).count()
+        hungry.left
     };
     let left = |cfg: &SimConfig| -> usize {
         std::thread::scope(|sc| {
@@ -775,8 +800,10 @@ fn a_town_that_never_spends_stays_content() {
     let live = |cfg: &SimConfig, seed: u64, month: u32| {
         let mut s = town(seed, month, 0, cfg);
         let (mut fed, mut rested, mut n) = (0u64, 0u64, 0u64);
+        let mut hungry = Hungry::default();
         for i in 0..25 * cfg.time.ticks_per_day {
             s.step(cfg);
+            hungry.look(&s, cfg);
             if i % 500 == 0 {
                 for v in &s.villagers {
                     fed += u64::from(v.need(NeedKind::Food) / 10_000);
@@ -785,9 +812,8 @@ fn a_town_that_never_spends_stays_content() {
                 }
             }
         }
-        let left = |e: &Event| matches!(e, Event::Left { .. });
-        let left = s.chronicle.entries().filter(|e| left(&e.event)).count();
-        [fed / n, rested / n, s.villagers.len() as u64, left as u64]
+        let left = hungry.left as u64;
+        [fed / n, rested / n, s.villagers.len() as u64, left]
     };
     let sum = |cfg: &SimConfig| {
         std::thread::scope(|sc| {

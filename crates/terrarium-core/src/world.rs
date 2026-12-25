@@ -744,15 +744,17 @@ impl World {
         self.passage_rev
     }
 
+    /// Dry land, or a bridge.
+    pub(crate) fn dry_at(&self, i: usize) -> bool {
+        let t = self.terrain[i];
+        crate::path::tile_cost(t).is_some() && (t != Terrain::River || self.bridge_at(i))
+    }
+
     /// The land itself allows a step from `a` to its neighbor `b`: no
     /// water, no river without a bridge, no ledge without a ramp, and never
     /// a diagonal. Things standing on tiles are not counted.
     pub fn step_ok(&self, a: usize, b: usize) -> bool {
-        let open = |i: usize| {
-            let t = self.terrain[i];
-            crate::path::tile_cost(t).is_some() && (t != Terrain::River || self.bridge_at(i))
-        };
-        if !open(b) {
+        if !self.dry_at(b) {
             return false;
         }
         let ((ax, ay), (bx, by)) = (self.xy(a), self.xy(b));

@@ -264,6 +264,9 @@ impl Reach {
     }
 }
 
+/// How far through what is in the way `way_out` looks: a house is two tiles
+/// wide.
+const THROUGH: u32 = 1;
 /// How far out of the way `way_around` looks.
 pub(crate) const DETOUR: u32 = 3;
 
@@ -428,6 +431,34 @@ impl Pathfinder {
             None => self.stats.failures += 1,
         }
         result
+    }
+
+    /// Where somebody with no way at all to the `fire` gets out: the nearest
+    /// open tile around `from` that has one. They come out on another side of
+    /// a house, push through a bush, or climb a ledge, but never cross water.
+    /// None when they can walk to the fire, or no such tile is near.
+    pub(crate) fn way_out(&mut self, world: &World, from: u32, fire: u32) -> Option<u32> {
+        if !self.apart(world, from, Goal::Beside(fire)) {
+            return None;
+        }
+        let w = world.width();
+        let mut through = vec![from];
+        let mut next = 0;
+        while let Some(&t) = through.get(next) {
+            next += 1;
+            for n in steps(world, t) {
+                if !world.is_known(n as usize) || !world.dry_at(n as usize) {
+                    continue;
+                }
+                if passable(world, n) && !self.apart(world, n, Goal::Beside(fire)) {
+                    return Some(n);
+                }
+                if chebyshev(w, from, n) <= THROUGH && !through.contains(&n) {
+                    through.push(n);
+                }
+            }
+        }
+        None
     }
 
     /// `from` stands on open ground and no goal tile shares its walk

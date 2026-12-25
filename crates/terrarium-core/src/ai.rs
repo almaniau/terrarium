@@ -264,9 +264,22 @@ fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     camp::chebyshev(w, a, b)
 }
 
-/// Nearest place to drop off or take goods: the fire or a storehouse.
-fn drop_point(from: u32, ctx: &Ctx) -> u32 {
-    camp::drop_point(ctx.world.width(), ctx.camp.tile, ctx.buildings, from)
+/// Too hungry to sleep while there is something to eat.
+fn kept_awake(v: &Villager, ctx: &Ctx) -> bool {
+    let food = ctx.camp.food > 0 || matches!(v.carrying, Some((Good::Food, _)));
+    food && v.deficit(NeedKind::Food) > 850
+}
+
+/// Where `v` takes goods, and food: the nearest store or the fire, and the
+/// fire when they found no way to that store today.
+fn drop_point(v: &Villager, ctx: &Ctx) -> u32 {
+    let fire = ctx.camp.tile;
+    let near = camp::drop_point(ctx.world.width(), fire, ctx.buildings, v.tile);
+    if v.failed_targets.contains(&near) {
+        fire
+    } else {
+        near
+    }
 }
 
 // ---------------------------------------------------------------- needs
@@ -388,7 +401,7 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         },
         Action::Sleep => {
             let d = v.deficit(NeedKind::Rest);
-            if d < 100 {
+            if d < 100 || kept_awake(v, ctx) {
                 return None;
             }
             sq(d) + if ctx.night { 450 } else { 0 }
@@ -621,7 +634,7 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
         if to_spare(ctx) == 0 {
             return false;
         }
-        let store = drop_point(v.tile, ctx);
+        let store = drop_point(v, ctx);
         begin(v, Action::Pack, s, Some(store));
         ctx.coming += brings(v, ctx.cfg);
         request_path(v, store, Leg::Target, ctx);
@@ -705,7 +718,7 @@ fn to_the_cart(v: &mut Villager, ctx: &mut Ctx) {
             request_path(v, side, Leg::Cart, ctx);
         }
         None => {
-            let store = drop_point(v.tile, ctx);
+            let store = drop_point(v, ctx);
             request_path(v, store, Leg::Camp, ctx);
         }
     }
@@ -772,7 +785,7 @@ fn haul(v: &mut Villager, t: u32, ctx: &mut Ctx) {
 /// off. By day only, and children never go far. False: a wander it is.
 fn fetch(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     if ctx.finds.held_by(v.id).is_some() {
-        let store = drop_point(v.tile, ctx);
+        let store = drop_point(v, ctx);
         begin(v, Action::Fetch, s, Some(store));
         request_path(v, store, Leg::Camp, ctx);
         return true;
@@ -832,7 +845,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                 v.task.timer = EAT_TICKS;
                 true
             } else if ctx.camp.food > 0 {
-                let store = drop_point(v.tile, ctx);
+                let store = drop_point(v, ctx);
                 begin(v, a, s, Some(store));
                 request_path(v, store, Leg::Target, ctx);
                 true
@@ -863,13 +876,15 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             if v.carrying.is_none() {
                 return false;
             }
-            let store = drop_point(v.tile, ctx);
+            let store = drop_point(v, ctx);
             begin(v, a, s, Some(store));
             request_path(v, store, Leg::Camp, ctx);
             true
         }
         Action::Sleep => {
+            // With no way home today they sleep where they are.
             let hut = home_building(v, ctx.buildings).map(|b| b.tile);
+            let hut = hut.filter(|t| !v.failed_targets.contains(t));
             begin(v, a, s, hut);
             match hut {
                 Some(t) => request_path(v, t, Leg::Target, ctx),
@@ -1213,7 +1228,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                     ctx.claims[i] = 0;
                 }
                 if v.carrying.is_some() {
-                    let store = drop_point(v.tile, ctx);
+                    let store = drop_point(v, ctx);
                     request_path(v, store, Leg::Camp, ctx);
                 } else {
                     end_task(v, ctx.claims);
@@ -1237,7 +1252,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                     if ctx.claims[t as usize] == v.id + 1 {
                         ctx.claims[t as usize] = 0;
                     }
-                    let store = drop_point(v.tile, ctx);
+                    let store = drop_point(v, ctx);
                     request_path(v, store, Leg::Camp, ctx);
                 }
                 Some(false) => v.task.timer = unit_ticks(v, ctx),
@@ -1247,10 +1262,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
         }
         Action::Sleep => {
             let rest = v.need(NeedKind::Rest);
-            let food_available = ctx.camp.food > 0 || matches!(v.carrying, Some((Good::Food, _)));
-            let wake = rest >= 950_000
-                || (!ctx.night && rest >= 700_000)
-                || (v.deficit(NeedKind::Food) > 850 && food_available);
+            let wake = rest >= 950_000 || (!ctx.night && rest >= 700_000) || kept_awake(v, ctx);
             if wake {
                 end_task(v, ctx.claims);
             }
@@ -1363,6 +1375,7 @@ pub fn process_paths(
     queue: &mut VecDeque<PathRequest>,
     pf: &mut Pathfinder,
     world: &mut World,
+    fire: u32,
     claims: &mut [u32],
     cfg: &SimConfig,
 ) {
@@ -1407,6 +1420,17 @@ pub fn process_paths(
                     && !trees.is_empty()
                 {
                     world.cut_through(&trees);
+                    end_task(v, claims);
+                    continue;
+                }
+                // Born in a house, standing where one went up, or shut in by
+                // bushes, walls, and ledges.
+                if v.next.is_none()
+                    && let Some(t) = pf.way_out(world, v.tile, fire)
+                {
+                    v.tile = t;
+                    v.progress = 0;
+                    v.failed_targets.clear();
                     end_task(v, claims);
                     continue;
                 }
@@ -1629,6 +1653,136 @@ mod tests {
                 .is_some_and(|v| v.need(NeedKind::Food) > NEED_MAX / 4)
         });
         assert!(ate, "still stuck under the tree");
+    }
+
+    /// A house in the open, with bushes by the two sides of its own corner
+    /// that are not walls, and somebody hungry on that corner.
+    fn boxed_in_a_house() -> (SimConfig, SimState, u32, u32) {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let x = if cx < 64 { cx + 24 } else { cx - 24 };
+        let y = if cy < 64 { cy + 24 } else { cy - 24 };
+        let corner = s.world.idx(x, y) as u32;
+        for t in crate::camp::footprint(&s.world, BuildingKind::Hut, corner) {
+            s.world.set_structure(t as usize, true);
+        }
+        for (x, y) in [(x - 1, y), (x, y + 1)] {
+            let i = s.world.idx(x, y);
+            s.world.set_resource_for_test(i, Resource::Berries, 0);
+        }
+        s.world.refresh_passage();
+        let id = strand(&mut s, corner);
+        (cfg, s, id, corner)
+    }
+
+    #[test]
+    fn whoever_is_boxed_in_a_house_comes_out_on_its_other_side() {
+        let (cfg, mut s, id, corner) = boxed_in_a_house();
+        let w = s.world.width();
+        let mut last = corner;
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            let v = s.villager(id).unwrap();
+            let far = chebyshev(w, last, v.tile);
+            assert!(far <= 2, "{far} tiles at once");
+            last = v.tile;
+            v.need(NeedKind::Food) > NEED_MAX / 4
+        });
+        assert!(ate, "still in the house");
+    }
+
+    #[test]
+    fn whoever_the_bushes_closed_around_pushes_through() {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let x = if cx < 64 { cx + 24 } else { cx - 24 };
+        let y = if cy < 64 { cy + 24 } else { cy - 24 };
+        let spot = s.world.idx(x, y) as u32;
+        for t in crate::camp::neighbors8(&s.world, spot) {
+            let bush = Resource::Berries;
+            s.world.set_resource_for_test(t as usize, bush, 0);
+        }
+        s.world.refresh_passage();
+        let id = strand(&mut s, spot);
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id).unwrap().need(NeedKind::Food) > NEED_MAX / 4
+        });
+        assert!(ate, "still among the bushes");
+        assert!(!passable(&s.world, spot - 1), "the bushes stand");
+    }
+
+    #[test]
+    fn nobody_comes_out_of_a_house_across_water() {
+        let (cfg, mut s, id, corner) = boxed_in_a_house();
+        // A moat one tile from the walls.
+        let (x, y) = s.world.xy(corner as usize);
+        for b in y - 3..=y + 2 {
+            for a in x - 2..=x + 3 {
+                if a == x - 2 || a == x + 3 || b == y - 3 || b == y + 2 {
+                    let i = s.world.idx(a, b);
+                    s.world.set_terrain(i, Terrain::ShallowWater);
+                }
+            }
+        }
+        s.world.refresh_passage();
+        for _ in 0..3_000 {
+            s.step(&cfg);
+            let Some(v) = s.villager(id) else { return };
+            let far = chebyshev(s.world.width(), corner, v.tile);
+            assert!(far <= 2, "over the moat");
+        }
+    }
+
+    /// A finished building nobody can get to, with water all around it, near
+    /// somebody who can walk to the fire.
+    fn behind_a_moat(kind: BuildingKind) -> (SimConfig, SimState, u32) {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let x = if cx < 64 { cx + 24 } else { cx - 24 };
+        let y = if cy < 64 { cy + 24 } else { cy - 24 };
+        for b in y - 3..=y + 2 {
+            for a in x - 2..=x + 3 {
+                if a == x - 2 || a == x + 3 || b == y - 3 || b == y + 2 {
+                    let i = s.world.idx(a, b);
+                    s.world.set_terrain(i, Terrain::ShallowWater);
+                }
+            }
+        }
+        s.world.refresh_passage();
+        let mut house = Building::site(kind, s.world.idx(x, y) as u32);
+        house.id = 900;
+        house.progress = u32::MAX;
+        s.buildings.push(house);
+        assert!(s.buildings.iter().any(|b| b.id == 900 && b.complete()));
+        let near = s.world.idx(x + 5, y) as u32;
+        let id = strand(&mut s, near);
+        (cfg, s, id)
+    }
+
+    #[test]
+    fn whoever_cannot_get_home_sleeps_where_they_are_and_eats() {
+        let (cfg, mut s, id) = behind_a_moat(BuildingKind::Hut);
+        s.villagers[0].home = Some(900);
+        s.villagers[0].needs[NeedKind::Rest as usize] = 0;
+        let (mut slept, mut ate) = (false, false);
+        for _ in 0..12_000 {
+            s.step(&cfg);
+            let v = s.villager(id).unwrap();
+            slept |= v.sleeping;
+            ate |= v.need(NeedKind::Food) > NEED_MAX / 4;
+        }
+        assert!(slept && ate, "slept {slept}, ate {ate}");
+    }
+
+    #[test]
+    fn whoever_cannot_get_to_the_store_eats_at_the_fire() {
+        let (cfg, mut s, id) = behind_a_moat(BuildingKind::Storehouse);
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id).unwrap().need(NeedKind::Food) > NEED_MAX / 4
+        });
+        assert!(ate, "they stand by the water");
     }
 
     #[test]

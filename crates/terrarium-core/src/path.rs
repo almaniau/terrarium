@@ -20,6 +20,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 
 use crate::camp::{chebyshev, neighbors8};
+use crate::passage::Object;
 use crate::terrain::{Resource, Terrain};
 use crate::world::World;
 
@@ -264,6 +265,8 @@ impl Reach {
     }
 }
 
+/// How far through a building `way_out` looks: a house is two tiles wide.
+const THROUGH: u32 = 1;
 /// How far out of the way `way_around` looks.
 pub(crate) const DETOUR: u32 = 3;
 
@@ -428,6 +431,36 @@ impl Pathfinder {
             None => self.stats.failures += 1,
         }
         result
+    }
+
+    /// Where somebody shut in a building can come out: the nearest open tile
+    /// by the walls around `from` from which there is a way to the `fire`.
+    /// None when they are not in a building, can walk to the fire already, or
+    /// no side leads there. Nobody comes out over water or down a ledge.
+    pub(crate) fn way_out(&mut self, world: &World, from: u32, fire: u32) -> Option<u32> {
+        let walls = |t: u32| world.object_at(t as usize) == Some(Object::Structure);
+        if !walls(from) || !self.apart(world, from, Goal::Beside(fire)) {
+            return None;
+        }
+        let w = world.width();
+        let mut inside = vec![from];
+        let mut next = 0;
+        while let Some(&t) = inside.get(next) {
+            next += 1;
+            for n in steps(world, t) {
+                if !world.step_ok(t as usize, n as usize) || !world.is_known(n as usize) {
+                    continue;
+                }
+                if walls(n) {
+                    if chebyshev(w, from, n) <= THROUGH && !inside.contains(&n) {
+                        inside.push(n);
+                    }
+                } else if passable(world, n) && !self.apart(world, n, Goal::Beside(fire)) {
+                    return Some(n);
+                }
+            }
+        }
+        None
     }
 
     /// `from` stands on open ground and no goal tile shares its walk

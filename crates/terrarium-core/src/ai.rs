@@ -1363,6 +1363,7 @@ pub fn process_paths(
     queue: &mut VecDeque<PathRequest>,
     pf: &mut Pathfinder,
     world: &mut World,
+    fire: u32,
     claims: &mut [u32],
     cfg: &SimConfig,
 ) {
@@ -1399,6 +1400,17 @@ pub fn process_paths(
                 v.task.stage = Stage::Walk(leg);
             }
             None => {
+                // Born in a house, or standing where one went up, with
+                // bushes or a ledge by the door: out on another side.
+                if v.next.is_none()
+                    && let Some(t) = pf.way_out(world, v.tile, fire)
+                {
+                    v.tile = t;
+                    v.progress = 0;
+                    v.failed_targets.clear();
+                    end_task(v, claims);
+                    continue;
+                }
                 // The whole way was searched, so something stands in it. If
                 // it is only trees (woods grown shut around the villager),
                 // they clear the fewest and set out again.

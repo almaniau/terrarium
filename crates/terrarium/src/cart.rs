@@ -233,14 +233,29 @@ fn board(c: &mut Canvas, says: &str, x: i32, y: i32, h: i32, k: &kit::Skin) {
 
 /// What it paid, over it as it sets off.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Paid {
+pub struct Paid {
     n: u32,
     night: bool,
 }
 
 impl Paid {
+    pub fn new(n: u32, night: bool) -> Paid {
+        Paid { n, night }
+    }
+
     fn w(self) -> i32 {
         tag_w(self.n) + 6
+    }
+
+    /// Over something whose top is at `top` of the screen.
+    pub fn frame(self, top: Vec2, s: f32) -> Frame {
+        let at = top - vec2(self.w() as f32 * 0.5, 20.0) * s;
+        Frame {
+            at: at.round(),
+            w: self.w(),
+            h: 17,
+            s,
+        }
     }
 }
 
@@ -276,15 +291,8 @@ impl Rack {
 
     /// `n` Sprigs over the cart, whose top is at `top` of the screen.
     pub fn draw_paid(&mut self, n: u32, top: Vec2, s: f32, night: bool) {
-        let paid = Paid { n, night };
-        let at = top - vec2(paid.w() as f32 * 0.5, 20.0) * s;
-        let f = Frame {
-            at: at.round(),
-            w: paid.w(),
-            h: 17,
-            s,
-        };
-        self.paid.draw(paid, f, Vec2::ZERO, 1.0);
+        let paid = Paid::new(n, night);
+        self.paid.draw(paid, paid.frame(top, s), Vec2::ZERO, 1.0);
     }
 }
 

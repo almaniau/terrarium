@@ -5,6 +5,7 @@
 use macroquad::prelude::*;
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::villager::{Good, STEP, Villager};
+use terrarium_core::visitors::Sees;
 use terrarium_core::{SimConfig, SimState};
 
 use crate::art::acts::{self, Age};
@@ -23,6 +24,7 @@ use crate::render::lod::{self, Level, Tier};
 use crate::render::paint::{self, Stand, TILE_PX};
 use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
+use crate::render::visitors::{self, VisitorSprites};
 use crate::tend::{Preview, home_look};
 use terrarium_core::ai::{Action, Stage};
 
@@ -61,6 +63,8 @@ pub struct Selection {
     pub lifted: Option<u32>,
     /// A home as it would be, before it is paid for.
     pub preview: Option<Preview>,
+    /// What the visitor with the mouse on them came to see: it lights up.
+    pub sight: Option<Sees>,
 }
 
 impl Selection {
@@ -188,6 +192,8 @@ pub enum Thing {
     Laid(usize),
     Cart,
     Trader,
+    /// Somebody from elsewhere: an index into this frame's.
+    Visitor(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -263,6 +269,7 @@ pub fn draw(
     things: (&DecorSprites, &[Piece]),
     (laid, gathering): (&[Laid], &GatherSprites),
     (trade, trade_sprites, lit_tiles): (Option<&Seen>, &CartSprites, &[u32]),
+    (guests, guest_sprites): (&[visitors::Seen], &VisitorSprites),
     critters: &Critters,
 ) {
     let w = sim.world.width();
@@ -420,8 +427,22 @@ pub fn draw(
             thing: Thing::Trader,
         });
     }
+    for (i, v) in guests.iter().enumerate() {
+        if visible(v.foot, min, max) {
+            items.push(Drawn {
+                base: v.foot.y,
+                x: v.foot.x,
+                thing: Thing::Visitor(i),
+            });
+        }
+    }
     depth_sort(&mut items);
 
+    // An event with nothing set out: the ground it is on.
+    let fair = selected.sight == Some(Sees::Fair);
+    if let Some(g) = sim.gather.now().filter(|_| fair && laid.is_empty()) {
+        light_up(g.tile, w, cam, screen);
+    }
     for item in &items {
         match item.thing {
             Thing::Camp => {
@@ -431,14 +452,27 @@ pub fn draw(
                 let fire = (!gather::tall(sim)).then_some(t);
                 structures.draw_camp(camp, spots, stock, fire, cam, screen);
             }
-            Thing::Laid(i) => gathering.draw(&laid[i], t, WHITE, cam, screen),
+            Thing::Laid(i) => {
+                if fair {
+                    guest_sprites.draw_rim(&laid[i], cam, screen);
+                }
+                gathering.draw(&laid[i], t, WHITE, cam, screen);
+            }
+            Thing::Visitor(i) => {
+                guest_sprites.draw(&guests[i], tier != Tier::Middle, cam, screen);
+            }
             Thing::Critter(i) => critters.draw_one(i, cam, screen),
             Thing::Garden(i) => {
                 let (west, solid) = gardens[i];
                 let tint = Color::new(1.0, 1.0, 1.0, solid);
                 structures.draw_garden(west, w, tint, cam, screen);
             }
-            Thing::Placed(i) => pictures.draw(&placed[i], WHITE, cam, screen),
+            Thing::Placed(i) => {
+                if selected.sight == Some(Sees::Thing(placed[i].id)) {
+                    pictures.draw_rim(&placed[i], cam, screen);
+                }
+                pictures.draw(&placed[i], WHITE, cam, screen);
+            }
             Thing::Cart => {
                 if let Some(c) = trade {
                     trade_sprites.draw(c, cam, screen);

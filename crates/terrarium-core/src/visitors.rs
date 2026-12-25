@@ -223,6 +223,11 @@ impl Visitors {
         &self.here
     }
 
+    /// Where they come into sight today.
+    pub fn gate(&self) -> Option<u32> {
+        self.gate
+    }
+
     /// Somebody is on `t`, or about to be.
     pub(crate) fn stands_on(&self, t: u32) -> bool {
         let mut all = self.here.iter();

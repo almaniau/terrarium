@@ -59,6 +59,7 @@ use render::finds;
 use render::fog::FogView;
 use render::gather::{self, GatherSprites};
 use render::paint::{icon_rgba, sea};
+use render::visitors::VisitorSprites;
 use render::{ChunkCache, MapView};
 use settings::Settings;
 use shelf::{Rack, Shelf};
@@ -160,6 +161,8 @@ shelf:    4 build: take a building and click where it goes, or click one of
           Esc puts things back
 trader:   every other day a cart stops by the fire: click it to see its
           crates, and one of them to have the town fill it
+visitors: people from elsewhere come for the day to see each different
+          thing that was placed, and leave a little there
 land:     the shop's Land tab raises and lowers land and plants trees; Ctrl+Z
           undoes that and everything above";
 
@@ -665,6 +668,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut find_sprites = finds::FindSprites::default();
     let mut gathering = GatherSprites::default();
     let mut cart_sprites = CartSprites::default();
+    let mut visitor_sprites = VisitorSprites::default();
+    let mut boards = visits::Boards::default();
     let mut critters = render::critters::Critters::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
@@ -1478,6 +1483,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             gathering.prepare(&sim, planned.as_ref());
             gathering.settle(&sim, get_frame_time());
             let laid = gather::laid(&sim);
+            let guests = render::visitors::seen(&sim, &cfg, alpha, cal.season);
             if render::lod::map_alpha(view.scale) < 1.0 {
                 for l in laid.iter().filter(|l| l.bit.flat()) {
                     gathering.draw(l, t, WHITE, &view, screen);
@@ -1495,6 +1501,29 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 Some(sim.trade.visit()?.crates[i])
             });
             let sources = asked.map_or(Vec::new(), |o| sources.of(o, &sim, &cfg));
+            // The visitor the mouse is on, and what they came to see.
+            let free = playing
+                && buying
+                && !shelf.cards()
+                && !shelf.building()
+                && shop.hand().is_none()
+                && targeting.armed().is_none()
+                && !crates.as_ref().is_some_and(|c| c.0.contains(mouse_now));
+            let near = view.screen_to_world(mouse_now, screen);
+            let guest = (free && !layout.contains(mouse_now))
+                .then(|| render::visitors::over(&guests, near))
+                .flatten();
+            let sight = guest.and_then(|v| {
+                let v = sim.visitors.here().iter().find(|x| x.id == v.id)?;
+                Some(v.sees)
+            });
+            for p in placed.iter() {
+                if sight == Some(terrarium_core::visitors::Sees::Thing(p.id)) {
+                    decor_sprites.prepare_rim(p);
+                }
+            }
+            let fair = sight == Some(terrarium_core::visitors::Sees::Fair);
+            visitor_sprites.prepare(&guests, &laid, fair);
             map.update(&sim.world, cal.season, &view);
             map.draw(&view, screen);
             find_sprites.draw(&marks_found, sim.world.width(), &view, screen);
@@ -1508,6 +1537,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 placed: shop.picked(),
                 lifted: shelf.lifted().filter(|_| house.is_some()),
                 preview,
+                sight,
             };
             entities::draw(
                 &sim,
@@ -1525,6 +1555,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 (&decor_sprites, &placed),
                 (&laid, &gathering),
                 (trader.as_ref(), &cart_sprites, &sources),
+                (&guests, &visitor_sprites),
                 &critters,
             );
             critters.draw_air(&view, screen);
@@ -1640,6 +1671,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     if let Some(n) = cart::paying(&sim) {
                         crate_rack.draw_paid(n, *top, layout.s, night);
                     }
+                }
+                if modal.is_none() && render::lod::tier(view.scale) != render::lod::Tier::Far {
+                    let gifts = render::visitors::gifts(&sim, &cfg);
+                    let left = visits::left_at(&gifts, &guests, &placed, &decor_sprites);
+                    boards.draw(&left, guest, layout.s, night, (&view, screen));
                 }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {

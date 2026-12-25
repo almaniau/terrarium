@@ -11,6 +11,7 @@ use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
 use crate::art::decor::{self, BEATS, DONE, Dress, E, FACE, Item, Light, N, S, W};
+use crate::art::homes;
 use crate::art::sheet::{Sheet, Slot};
 use crate::camera::Camera;
 use crate::render::paint::TILE_PX;
@@ -188,11 +189,20 @@ fn on_screen(p: &Piece, foot: (i32, i32), size: Vec2, cam: &Camera, screen: Vec2
     Rect::new(a.x, a.y, b.x - a.x, b.y - a.y)
 }
 
+/// The light around `p`, whose own picture has this `foot` and `size`.
+fn rim_on_screen(p: &Piece, foot: (i32, i32), size: Vec2, cam: &Camera, screen: Vec2) -> Rect {
+    let rim = homes::RIM;
+    let foot = (foot.0 + rim, foot.1 + rim);
+    on_screen(p, foot, size + 2.0 * rim as f32, cam, screen)
+}
+
 pub struct DecorSprites {
     season: Option<Season>,
     sheet: Sheet<Key>,
     extra: HashMap<Key, Extra>,
     texture: Option<Texture2D>,
+    /// The light around what was asked for.
+    rims: HashMap<Key, Texture2D>,
 }
 
 impl Default for DecorSprites {
@@ -202,6 +212,7 @@ impl Default for DecorSprites {
             sheet: Sheet::new(SHEET_SIZE, SHEET_SIZE),
             extra: HashMap::new(),
             texture: None,
+            rims: HashMap::new(),
         }
     }
 }
@@ -212,6 +223,7 @@ impl DecorSprites {
         if self.season != Some(season) {
             self.sheet = Sheet::new(SHEET_SIZE, SHEET_SIZE);
             self.extra.clear();
+            self.rims.clear();
             self.season = Some(season);
         }
         for p in pieces {
@@ -252,6 +264,42 @@ impl DecorSprites {
                 self.extra.insert(p.key(), extra);
             }
         }
+    }
+
+    /// Paint the light around `p`, once a season.
+    pub fn prepare_rim(&mut self, p: &Piece) {
+        let Some(season) = self.season else { return };
+        self.rims.entry(p.key()).or_insert_with(|| {
+            let dress = Dress {
+                turn: p.turn,
+                joins: p.joins,
+                stage: p.stage,
+                beat: p.beat,
+                ..Dress::new(season)
+            };
+            let c = homes::rim(&decor::bake(p.item, dress).canvas);
+            let t = Texture2D::from_rgba8(c.w as u16, c.h as u16, &c.rgba());
+            t.set_filter(FilterMode::Nearest);
+            t
+        });
+    }
+
+    /// The light around `p`, to stand behind it.
+    pub fn draw_rim(&self, p: &Piece, cam: &Camera, screen: Vec2) {
+        let key = p.key();
+        let (Some(tex), Some(slot)) = (self.rims.get(&key), self.sheet.get(&key)) else {
+            return;
+        };
+        let Some(extra) = self.extra.get(&key) else {
+            return;
+        };
+        let size = vec2(slot.w as f32, slot.h as f32);
+        let r = rim_on_screen(p, extra.foot, size, cam, screen);
+        let params = DrawTextureParams {
+            dest_size: Some(r.size()),
+            ..Default::default()
+        };
+        draw_texture_ex(tex, r.x, r.y, WHITE, params);
     }
 
     /// Send new pictures to the GPU.
@@ -485,14 +533,13 @@ mod tests {
         }
     }
 
-    /// Tiles of a path side by side meet on the same pixel at every zoom:
-    /// no line of ground shows between them.
     #[test]
     fn the_light_around_a_thing_stands_right_behind_it() {
         let p = Piece::new(1, Item::Swing, 100, 0, 64);
         let cam = Camera {
             center: p.foot,
-            ..Camera::default()
+            scale: 32.0,
+            dpi: 1.0,
         };
         let screen = vec2(800.0, 600.0);
         let a = decor::bake(p.item, Dress::new(Season::Summer));
@@ -504,6 +551,8 @@ mod tests {
         assert!((rim.w - own.w - 2.0 * homes::RIM as f32 * texel).abs() <= 1.0);
     }
 
+    /// Tiles of a path side by side meet on the same pixel at every zoom:
+    /// no line of ground shows between them.
     #[test]
     fn neighbors_meet_without_a_gap() {
         let screen = vec2(1919.0, 1080.0);

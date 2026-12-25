@@ -17,6 +17,7 @@ use crate::art::book::{self, Book, HEAD_ROWS, Pose, Variant, WIDTH};
 use crate::art::canvas::{Canvas, Rgb, hex};
 use crate::art::kit::O;
 use crate::art::ui_kit::{self as ui, Icon, LINE, Press, Skin};
+use crate::art::visitor::hat_icon;
 use crate::naming::NameEntry;
 use crate::story;
 use crate::ui::{
@@ -215,12 +216,17 @@ fn pressed(m: Mouse, f: &Frame, a: Area) -> Press {
     m.on(f.sub(a))
 }
 
+/// From the straw hat on the sign to the number beside it.
+const HAT_W: i32 = 17;
+
 /// The town's name, its Sprigs, and its people.
 #[derive(Clone, Debug, PartialEq)]
 struct Sign {
     name: String,
     sprigs: u32,
     people: usize,
+    /// Over for the day.
+    visitors: usize,
     tier: &'static str,
     press: Press,
     night: bool,
@@ -232,6 +238,7 @@ impl Sign {
             name: sim.settlement.name.clone(),
             sprigs: sim.overseer.sprigs(),
             people: sim.villagers.len(),
+            visitors: sim.visitors.here().len(),
             tier: sim.settlement.tier.name(),
             press,
             night,
@@ -248,13 +255,24 @@ impl Sign {
         } else {
             ui::width(&self.name)
         };
-        let row = 14
-            + ui::width(&self.sprigs.to_string())
-            + 27
-            + ui::width(&self.people.to_string())
-            + 12
-            + ui::width(self.tier);
+        let row = self.tier_at() + ui::width(self.tier) - 10;
         (name.max(row) + 20).max(126)
+    }
+
+    /// Where the count of its people ends.
+    fn people_end(&self) -> i32 {
+        let sprigs = 24 + ui::width(&self.sprigs.to_string());
+        sprigs + 27 + ui::width(&self.people.to_string())
+    }
+
+    /// The straw hat and how many visitors there are, while there are some.
+    fn hat(&self) -> Option<Area> {
+        let w = HAT_W + ui::width(&self.visitors.to_string());
+        (self.visitors > 0).then(|| (self.people_end() + 12, 26, w, 14))
+    }
+
+    fn tier_at(&self) -> i32 {
+        self.hat().map_or(self.people_end(), |a| a.0 + a.2) + 12
     }
 }
 
@@ -276,8 +294,13 @@ impl Part for Sign {
         ui::icon(&mut c, Icon::Sprig, x + 9, y + 26);
         let end = ui::text(&mut c, x + 24, y + 29, &self.sprigs.to_string(), k.chalk);
         ui::icon(&mut c, Icon::People, end + 12, y + 26);
-        let end = ui::text(&mut c, end + 27, y + 29, &self.people.to_string(), k.chalk);
-        ui::text(&mut c, end + 12, y + 29, self.tier, k.button[0]);
+        ui::text(&mut c, end + 27, y + 29, &self.people.to_string(), k.chalk);
+        if let Some(a) = self.hat() {
+            c.draw(&hat_icon(), x + a.0, y + 29);
+            let n = self.visitors.to_string();
+            ui::text(&mut c, x + a.0 + HAT_W, y + 29, &n, k.chalk);
+        }
+        ui::text(&mut c, x + self.tier_at(), y + 29, self.tier, k.button[0]);
         c
     }
 }
@@ -1143,7 +1166,10 @@ fn tip_at(
     (sim, cfg): (&SimState, &SimConfig),
 ) -> Option<(Vec<String>, Frame)> {
     let one = |s: &str| vec![s.to_string()];
-    if l.sign.contains(p) {
+    let hat = Sign::new(sim, Press::Normal, false).hat();
+    if hat.is_some_and(|a| l.sign.sub(a).contains(p)) {
+        Some((one("Visitors"), l.sign))
+    } else if l.sign.contains(p) {
         let c = &sim.camp;
         let housed = sim.villagers.iter().filter(|v| v.home.is_some()).count();
         let lines = vec![

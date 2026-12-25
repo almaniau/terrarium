@@ -24,6 +24,7 @@ use crate::hud::{
 use crate::render::decor::{DecorSprites, Piece};
 use crate::targeting::{TOOLS, Tool};
 use crate::ui::{Area, BUTTON_H, Frame, Layout, Mouse, button_w};
+use crate::visits::More;
 
 /// A card in the panel, in font pixels, and the gap after it.
 const CARD: (i32, i32) = (74, 86);
@@ -1053,6 +1054,7 @@ pub struct Counter {
     shelf: Painted<Shelf>,
     say: Painted<Say>,
     tag: Painted<Note>,
+    more: Painted<More>,
     opened: Since<bool>,
     picked: Since<u32>,
 }
@@ -1086,6 +1088,14 @@ impl Counter {
             let size = vec2(n.w() as f32, n.h() as f32) * l.s;
             let f = n.frame(above(top - vec2(0.0, 4.0 * l.s), size, l), l.s);
             self.tag.draw(n, f, Vec2::ZERO, 1.0);
+            // How many more visitors would come to see it.
+            let new = !bad && aim.hand.moving.is_none();
+            let more = sim.would_come_for(aim.hand.item, cfg);
+            if new && more > 0 {
+                let more = More::new(more, night);
+                let f = more.frame(f.rect(), l.screen, l.s);
+                self.more.draw(more, f, Vec2::ZERO, 1.0);
+            }
         }
         let age = self.picked.age(bubble.and(shop.picked), now);
         if let Some(b) = bubble {

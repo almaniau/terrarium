@@ -20,7 +20,7 @@ pub const COLORS: [[Rgb; 2]; 5] = [
 ];
 
 /// What a visitor has with them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kit {
     Sunhat,
     Boater,

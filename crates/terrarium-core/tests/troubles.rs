@@ -664,6 +664,46 @@ fn with_little_in_the_store_a_need_slows_nobody() {
     }
 }
 
+/// The longest those in the cold take to gather one thing to eat, and the
+/// most rest a tick of sleep gives them, with `food` in the store.
+fn in_the_cold(cfg: &SimConfig, food: u32) -> (u32, u32) {
+    let mut s = town(42, 1, 4, cfg);
+    until(&mut s, cfg, Need::Cold);
+    let (mut gathers, mut sleeps) = (0, 0);
+    while let Some(t) = s.troubles.now() {
+        let who = t.who.clone();
+        let rest = |s: &SimState, id| s.villager(id).map_or(0, |v| v.need(NeedKind::Rest));
+        let before: Vec<u32> = who.iter().map(|&id| rest(&s, id)).collect();
+        s.camp.food = food;
+        s.step(cfg);
+        for (&id, had) in who.iter().zip(before) {
+            let Some(v) = s.villager(id) else { continue };
+            if v.sleeping {
+                sleeps = sleeps.max(rest(&s, id).saturating_sub(had));
+            } else if v.task.action == Action::Forage && v.task.stage == Stage::Work {
+                gathers = gathers.max(v.task.timer);
+            }
+        }
+    }
+    (gathers, sleeps)
+}
+
+/// What the town eats comes first: nobody is slower at gathering it, and
+/// until the store is as full as it should be nobody sleeps longer.
+#[test]
+fn a_need_never_slows_the_gathering_of_food() {
+    let cfg = only(Need::Cold);
+    let vc = &cfg.villagers;
+    let people = town(42, 1, 4, &cfg).villagers.len() as u32;
+    let some = people * vc.stock.food_per_villager - 1;
+    assert!(some >= people * cfg.troubles.spare_food, "a need is felt");
+    let (gathers, sleeps) = in_the_cold(&cfg, some);
+    assert_eq!(gathers, vc.work_ticks_per_unit);
+    assert!(sleeps >= vc.sleep_restore_hut * 9 / 10, "{sleeps}");
+    let (_, sleeps) = in_the_cold(&cfg, 400);
+    assert!(sleeps < vc.sleep_restore_hut * 9 / 10, "{sleeps}");
+}
+
 #[test]
 fn one_at_a_time_and_each_passes_by_itself() {
     let cfg = always();

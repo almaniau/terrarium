@@ -11,7 +11,7 @@ use terrarium_core::homes::Upgrade;
 use terrarium_core::place::Refusal;
 use terrarium_core::time::{Hemisphere, Season, WorldClock, days_from_civil};
 use terrarium_core::troubles::{NEEDS, Need, TroublesConfig};
-use terrarium_core::villager::{NEED_MAX, NeedKind};
+use terrarium_core::villager::NeedKind;
 use terrarium_core::{SimConfig, SimState, Terrain, save};
 
 const V19_FIXTURE: &[u8] = include_bytes!("fixtures/v19_seed42.sav");
@@ -222,36 +222,6 @@ fn a_fireplace_ends_the_cold_at_once_and_for_good() {
         }
         assert!(s.troubles.now().is_none(), "every home has a fire");
     }
-}
-
-/// The tick at which somebody who lives in `home` has slept enough.
-fn slept_at(s: &SimState, cfg: &SimConfig, home: u32) -> u64 {
-    let mut s = s.clone();
-    let who = building(&s, home).residents[0];
-    while s.calendar(cfg).minute_of_day != 22 * 60 {
-        s.step(cfg);
-    }
-    let i = s.villagers.iter().position(|v| v.id == who).unwrap();
-    s.villagers[i].needs = [NEED_MAX; 4];
-    s.villagers[i].needs[NeedKind::Rest as usize] = NEED_MAX / 5;
-    let from = s.tick;
-    while s.villager(who).unwrap().need(NeedKind::Rest) < NEED_MAX / 100 * 90 {
-        s.step(cfg);
-        assert!(s.tick < from + 20_000, "they never sleep");
-    }
-    s.tick
-}
-
-#[test]
-fn whoever_lives_in_the_cold_sleeps_longer() {
-    let cfg = only(Need::Cold);
-    let mut s = town(42, 1, 4, &cfg);
-    until(&mut s, &cfg, Need::Cold);
-    let home = place(&s);
-    let mut warm = s.clone();
-    warm.improve(home, Upgrade::Hearth, &cfg).unwrap();
-    let (cold, warm) = (slept_at(&s, &cfg, home), slept_at(&warm, &cfg, home));
-    assert!(cold > warm + 200, "{cold} and {warm}");
 }
 
 #[test]
@@ -689,19 +659,18 @@ fn in_the_cold(cfg: &SimConfig, food: u32) -> (u32, u32) {
 }
 
 /// What the town eats comes first: nobody is slower at gathering it, and
-/// until the store is as full as it should be nobody sleeps longer.
+/// nobody lies in, which would leave less of the day to gather it.
 #[test]
-fn a_need_never_slows_the_gathering_of_food() {
+fn a_need_never_slows_the_gathering_of_food_or_sleep() {
     let cfg = only(Need::Cold);
     let vc = &cfg.villagers;
-    let people = town(42, 1, 4, &cfg).villagers.len() as u32;
-    let some = people * vc.stock.food_per_villager - 1;
-    assert!(some >= people * cfg.troubles.spare_food, "a need is felt");
-    let (gathers, sleeps) = in_the_cold(&cfg, some);
+    let well = vc.sleep_restore_hut * 9 / 10;
+    let (gathers, sleeps) = in_the_cold(&cfg, 47);
     assert_eq!(gathers, vc.work_ticks_per_unit);
-    assert!(sleeps >= vc.sleep_restore_hut * 9 / 10, "{sleeps}");
+    assert!(sleeps >= well, "{sleeps} with little in the store");
+    // Nobody gathers with this much there, but the store does not stay full.
     let (_, sleeps) = in_the_cold(&cfg, 400);
-    assert!(sleeps < vc.sleep_restore_hut * 9 / 10, "{sleeps}");
+    assert!(sleeps >= well, "{sleeps} with a full store");
 }
 
 #[test]

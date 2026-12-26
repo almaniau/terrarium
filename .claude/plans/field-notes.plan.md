@@ -2,7 +2,8 @@
 
 **Source**: user request, 2026-12-25: "Plan field notes".
 **Complexity**: Medium (2 steps, each its own PR and yes).
-**Status**: proposed. The look waits for a yes, then N1 for its own.
+**Status**: plan and look approved 2026-12-25. N1 is built on the local branch
+`notes` and waits for a yes to its PR. N2 waits for its own yes.
 
 ## Summary
 

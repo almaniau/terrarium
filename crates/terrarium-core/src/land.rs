@@ -423,7 +423,7 @@ fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
     }
     let fills = ready(s, Job::Fill);
     if !fills.is_empty() {
-        let done = water::fill_in(s, &fills);
+        let done = water::fill_in(s, &fills, cfg);
         for tile in fills {
             if done || gives_up(&mut s.land, tile) {
                 s.land.unmark(tile);

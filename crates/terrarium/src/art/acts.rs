@@ -17,6 +17,7 @@ pub enum Act {
     Chop,
     Mine,
     Hammer,
+    Dig,
     Gather,
     Eat,
     Chat,
@@ -43,9 +44,10 @@ pub enum Prop {
     Book,
     Food,
     Cane,
+    Spade,
 }
 
-pub const PROPS: [Prop; 7] = [
+pub const PROPS: [Prop; 8] = [
     Prop::Axe,
     Prop::Pick,
     Prop::Hammer,
@@ -53,6 +55,7 @@ pub const PROPS: [Prop; 7] = [
     Prop::Book,
     Prop::Food,
     Prop::Cane,
+    Prop::Spade,
 ];
 
 /// A thought bubble.
@@ -101,6 +104,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     match action {
         Action::Chop | Action::Fell => Act::Chop,
         Action::Quarry | Action::Dig | Action::Clear => Act::Mine,
+        Action::DigOut | Action::FillIn => Act::Dig,
         Action::Build | Action::Mend => Act::Hammer,
         Action::Forage | Action::Fetch | Action::Haul | Action::Pack | Action::Plant => Act::Gather,
         Action::Eat => Act::Eat,
@@ -132,7 +136,7 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
     let child = age == Age::Child;
     let act = match act {
         // Children never work; they play instead.
-        Act::Chop | Act::Mine | Act::Hammer if child => Act::Idle,
+        Act::Chop | Act::Mine | Act::Hammer | Act::Dig if child => Act::Idle,
         a => a,
     };
     match act {
@@ -156,10 +160,11 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
                 f.lift = -1;
             }
         }
-        Act::Chop | Act::Mine | Act::Hammer => {
+        Act::Chop | Act::Mine | Act::Hammer | Act::Dig => {
             let tool = match act {
                 Act::Chop => Prop::Axe,
                 Act::Mine => Prop::Pick,
+                Act::Dig => Prop::Spade,
                 _ => Prop::Hammer,
             };
             // Raise slowly, strike quickly; the head dips on the blow.
@@ -335,7 +340,10 @@ mod tests {
         for a in [Act::Chop, Act::Mine, Act::Hammer, Act::Dig, Act::Idle] {
             for f in run(a, Personality::Bookish, Age::Child, 3.0) {
                 assert!(
-                    !matches!(f.prop, Some((Prop::Axe | Prop::Pick | Prop::Hammer | Prop::Spade, _))),
+                    !matches!(
+                        f.prop,
+                        Some((Prop::Axe | Prop::Pick | Prop::Hammer | Prop::Spade, _))
+                    ),
                     "{a:?}"
                 );
             }

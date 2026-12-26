@@ -371,18 +371,16 @@ pub(crate) fn dig_out(s: &mut SimState, tile: u32, cfg: &SimConfig) {
 }
 
 /// Fill in as many of `tiles` as there is earth for. False if somebody is in
-/// the way.
-pub(crate) fn fill_in(s: &mut SimState, tiles: &[u32]) -> bool {
+/// the way, or would be shut in: what is left of a channel can be too short
+/// for its bridge.
+pub(crate) fn fill_in(s: &mut SimState, tiles: &[u32], cfg: &SimConfig) -> bool {
     let wet = |t: &u32| s.world.terrain_at(*t as usize).is_water();
     let had = tiles.len().min(s.digs.earth() as usize);
     let tiles = &tiles[..had];
     if tiles.iter().any(wet) {
-        let mut new = s.world.clone();
-        fill(&mut new, tiles);
-        new.refresh_passage();
-        if s.leaves_in_the_lurch(&new) {
+        let Ok(new) = s.try_water(tiles, |w| fill(w, tiles), cfg) else {
             return false;
-        }
+        };
         s.world = new;
     } else {
         fill(&mut s.world, tiles);
@@ -472,9 +470,15 @@ fn tidy(s: &mut SimState, cfg: &SimConfig) {
     }
 }
 
-/// Let the water into every pit that is all dug and has nobody in it.
+/// Let the water into a pit that is all dug and has nobody in it: one at a
+/// time, as the ways through the land have to be looked at anew for each.
 /// `again` for those it would have shut somebody in.
 fn let_in(s: &mut SimState, again: bool, cfg: &SimConfig) {
+    if again {
+        for d in s.digs.dug.iter_mut().filter(|d| d.hole == Hole::Waits) {
+            d.hole = Hole::Dry;
+        }
+    }
     let dry: Vec<u32> = s.digs.dry().collect();
     for pit in joined(&s.world, &dry) {
         let marked = |t: u32| matches!(s.land.mark_at(t), Some(Job::Dig | Job::Fill));
@@ -487,7 +491,7 @@ fn let_in(s: &mut SimState, again: bool, cfg: &SimConfig) {
                 .slot(*t)
                 .is_ok_and(|i| s.digs.dug[i].hole == Hole::Waits)
         };
-        if !again && pit.iter().any(waits) {
+        if pit.iter().any(waits) {
             continue;
         }
         let busy = |&t: &u32| s.is_stood_on(t) || s.trade.takes_up(t, s.tick);
@@ -504,6 +508,7 @@ fn let_in(s: &mut SimState, again: bool, cfg: &SimConfig) {
         for t in pit {
             s.digs.set(t, hole);
         }
+        return;
     }
 }
 

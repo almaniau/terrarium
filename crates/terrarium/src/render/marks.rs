@@ -1,16 +1,17 @@
 //! What the player asked for on the land, on screen: a ribbon around a tree
-//! that may go, a flag on a rock, a faint sapling where one is to be planted,
-//! and the stake beside one that was. Where they are is plain data, so it is
-//! tested without a window.
+//! that may go, a flag on a rock, a faint sapling where one is to be planted
+//! and the stake beside one that was, a string on pegs around what is to be
+//! dug or filled in, and the heaps of earth. Where they are is plain data, so
+//! it is tested without a window.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use macroquad::prelude::*;
 use terrarium_core::SimState;
 use terrarium_core::land::{Growth, Job};
 use terrarium_core::time::Season;
 
-use crate::art::canvas::Canvas;
+use crate::art::canvas::{Canvas, Rgb};
 use crate::art::kit::{Stage, TREE_LOOKS};
 use crate::art::land;
 use crate::camera::Camera;
@@ -29,6 +30,48 @@ pub enum What {
     Stake,
     /// A sapling to come, by its look.
     ToCome(usize),
+    Peg,
+    /// Earth, by how many tiles it came from.
+    Heap(u32),
+}
+
+/// The biggest heap there is a picture of.
+const FULL_HEAP: u32 = 12;
+
+/// A tile that is to be dug or filled in, and on which of its sides (north,
+/// south, west, and east) the string runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lot {
+    pub tile: (i32, i32),
+    pub sides: [bool; 4],
+}
+
+type Texels = (i32, i32, i32, i32);
+
+impl Lot {
+    /// What to paint on the ground, in texels of the world, and how solid.
+    pub fn parts(&self) -> impl Iterator<Item = (Texels, Rgb, f32)> + '_ {
+        let n = TILE_PX as i32;
+        let (x, y) = (self.tile.0 * n, self.tile.1 * n);
+        let strings = [
+            (x, y, n, 1),
+            (x, y + n, n, 1),
+            (x, y, 1, n),
+            (x + n, y, 1, n),
+        ];
+        let strings = strings.into_iter().zip(self.sides).filter(|s| s.1);
+        std::iter::once(((x, y, n, n), land::EARTH[0], 0.38))
+            .chain(strings.map(|(r, _)| (r, land::STRING, 1.0)))
+    }
+
+    pub fn draw(&self, cam: &Camera, screen: Vec2) {
+        for ((x, y, w, h), [r, g, b], solid) in self.parts() {
+            let at = cam.on_pixel(vec2(x as f32, y as f32) / TILE, screen);
+            let size = vec2(w as f32, h as f32) * cam.scale / TILE;
+            let color = Color::from_rgba(r, g, b, (solid * 255.0) as u8);
+            draw_rectangle(at.x, at.y, size.x, size.y, color);
+        }
+    }
 }
 
 /// One of them, and where it meets the ground: in texels of the world, and
@@ -61,13 +104,62 @@ fn sapling(sim: &SimState, tile: u32) -> Stand {
     tree_on(&sim.world, town, x as i32, y as i32, Stage::Sapling)
 }
 
-/// The marks between `from` and `to` (in tiles), and the stakes there.
+/// What is to be dug or filled in between `from` and `to` (in tiles).
+pub fn lots(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Lot> {
+    let w = sim.world.width();
+    let marks = sim
+        .land
+        .marks()
+        .iter()
+        .filter(|m| is_near(m.tile, w, from, to));
+    let marks = marks.filter(|m| matches!(m.job, Job::Dig | Job::Fill));
+    marks
+        .map(|m| {
+            let tile = ((m.tile % w) as i32, (m.tile / w) as i32);
+            let sides = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+            Lot {
+                tile,
+                sides: sides.map(|(x, y)| asked(sim, tile.0 + x, tile.1 + y) != Some(m.job)),
+            }
+        })
+        .collect()
+}
+
+/// What is asked for on a tile, if it is on the map.
+fn asked(sim: &SimState, x: i32, y: i32) -> Option<Job> {
+    let (w, h) = (sim.world.width() as i32, sim.world.height() as i32);
+    let on = x >= 0 && y >= 0 && x < w && y < h;
+    on.then(|| sim.land.mark_at((y * w + x) as u32)).flatten()
+}
+
+/// The corners of the string around `lots`.
+fn corners(sim: &SimState, lots: &[Lot]) -> BTreeSet<(i32, i32)> {
+    let mut out = BTreeSet::new();
+    for lot in lots {
+        let (x, y) = lot.tile;
+        let job = asked(sim, x, y);
+        for (cx, cy) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
+            // One or three of the tiles around a corner are in.
+            let by = [(0, 0), (-1, 0), (0, -1), (-1, -1)];
+            let by = by.iter().filter(|(a, b)| asked(sim, cx + a, cy + b) == job);
+            if by.count() % 2 == 1 {
+                out.insert((cx, cy));
+            }
+        }
+    }
+    out
+}
+
+fn is_near(tile: u32, w: u32, from: Vec2, to: Vec2) -> bool {
+    let at = vec2((tile % w) as f32, (tile / w) as f32);
+    at.cmpge(from - 2.0).all() && at.cmple(to + 2.0).all()
+}
+
+/// The marks between `from` and `to` (in tiles), the stakes there, and the
+/// earth.
 pub fn seen(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Seen> {
     let w = sim.world.width();
-    let near = |tile: u32| {
-        let at = vec2((tile % w) as f32, (tile / w) as f32);
-        at.cmpge(from - 2.0).all() && at.cmple(to + 2.0).all()
-    };
+    let near = |tile: u32| is_near(tile, w, from, to);
     let marks = sim.land.marks().iter().filter(|m| near(m.tile));
     let marks = marks.filter_map(|m| {
         let (x, y) = ((m.tile % w) as i32, (m.tile / w) as i32);
@@ -91,6 +183,8 @@ pub fn seen(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Seen> {
                 let s = sapling(sim, m.tile);
                 Some(Seen::at(What::ToCome(s.look), &s))
             }
+            // Drawn on the ground (`lots`), with pegs at the corners.
+            Job::Dig | Job::Fill => None,
         }
     });
     let young = sim
@@ -98,7 +192,26 @@ pub fn seen(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Seen> {
         .planted()
         .filter(|&(t, g)| g == Growth::Sapling && near(t) && sim.land.mark_at(t).is_none());
     let stakes = young.map(|(t, _)| Seen::at(What::Stake, &sapling(sim, t)));
-    marks.chain(stakes).collect()
+    let n = TILE_PX as i32;
+    let pegs = corners(sim, &lots(sim, from, to))
+        .into_iter()
+        .map(|(x, y)| {
+            let foot = (x * n, y * n);
+            Seen {
+                what: What::Peg,
+                foot,
+                base: (foot.1 + 2) as f32 / TILE,
+            }
+        });
+    let heaps = sim.digs.heaps().iter().filter(|h| near(h.tile)).map(|h| {
+        let foot = ((h.tile % w) as i32 * n + 8, (h.tile / w) as i32 * n + 14);
+        Seen {
+            what: What::Heap(h.earth.min(FULL_HEAP)),
+            foot,
+            base: foot.1 as f32 / TILE,
+        }
+    });
+    marks.chain(stakes).chain(pegs).chain(heaps).collect()
 }
 
 struct Baked {
@@ -131,6 +244,10 @@ impl MarkSprites {
         self.bake(What::Ribbon, land::ribbon());
         self.bake(What::Flag, land::flag());
         self.bake(What::Stake, land::stake());
+        self.bake(What::Peg, land::peg());
+        for earth in 1..=FULL_HEAP {
+            self.bake(What::Heap(earth), land::heap(earth));
+        }
     }
 
     fn bake(&mut self, what: What, (c, foot): (Canvas, (i32, i32))) {
@@ -203,7 +320,9 @@ mod tests {
             if pond(t).iter().all(|&t| sim.mark(t, Job::Dig, &cfg).is_ok()) {
                 return (cfg, sim, t);
             }
-            pond(t).iter().for_each(|&t| sim.unmark(t));
+            for t in pond(t) {
+                sim.unmark(t);
+            }
         }
         panic!("nowhere for a pond");
     }

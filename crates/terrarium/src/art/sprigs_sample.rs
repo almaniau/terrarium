@@ -1154,7 +1154,7 @@ fn play(p: Play) -> Canvas {
     c
 }
 
-/// The shelf and the shop's tools as the game paints them, with the mouse on
+/// The shelf and the shop as the game paints them, with the mouse on
 /// `at` (in interface pixels).
 fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &mut SimState, &SimConfig)) -> Canvas {
     let cfg = SimConfig::embedded().expect("the data is good");
@@ -1164,12 +1164,12 @@ fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &mut SimState, &SimCo
     let mut shelf = Shelf::default();
     show(&mut shelf, &mut sim, &cfg);
     let s = SCALE as f32;
-    let land = matches!(p, Play::Gather);
+    let open = matches!(p, Play::Gather);
     let parts = Parts {
         sign: 126,
         clock: 78,
         shelf: shelf.spots().len(),
-        shop: land,
+        shop: open,
         ..Parts::default()
     };
     let l = Layout::new(vec2(1280.0, 720.0), s, &parts);
@@ -1177,12 +1177,12 @@ fn real(p: Play, at: (i32, i32), show: impl Fn(&mut Shelf, &mut SimState, &SimCo
         at: vec2(at.0 as f32, at.1 as f32) * s,
         down: false,
     };
-    let mut c = scene(if land { Play::Shelf } else { p });
+    let mut c = scene(if open { Play::Shelf } else { p });
     let k = ui::skin(false);
     over(&mut c, 0, 0, 640, 360, |u| {
         bars(u, &k);
-        let all = if land {
-            vec![shop::panel_picture((Tab::Land, 0), on, &l, (&sim, &cfg))]
+        let all = if open {
+            vec![shop::panel_picture((Tab::Always, 0), on, &l, (&sim, &cfg))]
         } else {
             shelf::picture(&shelf, &l, (&sim, &cfg), on)
         };
@@ -1567,7 +1567,7 @@ fn reals() -> Vec<(String, Canvas)> {
         ("real-2-invite".into(), real(Play::Shelf, (356, 312), front)),
         ("real-3-stock".into(), real(Play::Shelf, (290, 312), stock)),
         ("real-4-well".into(), real(Play::Build, (402, 214), held)),
-        ("real-5-land".into(), real(Play::Gather, (300, 270), front)),
+        ("real-5-shop".into(), real(Play::Gather, (300, 270), front)),
         ("real-6-bigger".into(), tended(&[], false, does(bigger))),
         (
             "real-7-garden".into(),

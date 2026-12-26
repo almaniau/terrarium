@@ -985,6 +985,14 @@ impl SimState {
             .tick
             .is_multiple_of(u64::from(cfg.buildings.plan_every_ticks))
         {
+            // Nor does the town build where a pond is to be.
+            let marks = self.land.marks().iter();
+            let mut wanted: Vec<u32> = marks
+                .filter(|m| m.job == land::Job::Dig)
+                .map(|m| m.tile)
+                .collect();
+            wanted.retain(|&t| !self.world.dug_at(t as usize));
+            self.world.lend_dug(&wanted, true);
             camp::plan_step(
                 &self.world,
                 &mut self.camp,
@@ -996,6 +1004,7 @@ impl SimState {
                 pf,
                 |t| self.trade.takes_up(t, self.tick),
             );
+            self.world.lend_dug(&wanted, false);
         }
         mark_structures(
             &mut self.world,

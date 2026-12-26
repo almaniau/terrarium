@@ -2,6 +2,7 @@
 
 **Source**: `shape-land.plan.md`, approved 2026-12-25; "Yes, start water", 2026-12-26.
 **Status**: the look and the rules below were approved on 2026-12-26 ("Yes build ponds and channels").
+Built on local branch `water`; evidence in `.claude/tdd/shape-water.tdd.md`.
 **Pictures**: `water_sample.rs`, drawn from a copy of the user's town
 (`TERRARIUM_ART=water`).
 
@@ -26,7 +27,8 @@
 - Trees, rocks, and bushes (fell or clear them first), fields, buildings, placed things,
   ramps, bridges, and land nobody has seen or farther than 48 tiles from the fire.
 - The edge of a ledge: water lies level.
-- Where water would shut somebody in, or take the last room the town needs to grow.
+- Where water would shut somebody in, or take the last room the town needs to grow. A fill
+  that would take the only bridge away is refused, too.
 - Deep sea cannot be filled in.
 
 ## Found while drawing

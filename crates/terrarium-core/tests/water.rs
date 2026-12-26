@@ -173,8 +173,8 @@ fn only_open_level_ground_away_from_buildings_is_dug() {
             let i = t as usize;
             let land = s.world.terrain_at(i);
             let said = s.can_mark(t, Job::Dig, &cfg);
-            if said.is_err() {
-                no.insert(format!("{:?}", said.unwrap_err()));
+            if let Err(why) = said {
+                no.insert(format!("{why:?}"));
                 continue;
             }
             yes += 1;
@@ -354,6 +354,20 @@ fn nothing_grows_is_sown_or_built_in_a_pit() {
         for f in s.finds.items() {
             assert!(!s.world.dug_at(f.tile as usize), "nothing lies in a pit");
         }
+    }
+}
+
+#[test]
+fn a_new_town_builds_around_a_pond_that_is_wanted() {
+    let cfg = quiet();
+    for seed in [42, 7, 11] {
+        // Its first homes are still to come, and would go right there.
+        let mut s = town(seed, 0, &cfg);
+        s.step(&cfg);
+        let all = ask(&mut s, &block(3, 2), &cfg);
+        assert!(until_done(&mut s, &cfg, 6), "seed {seed}");
+        assert!(all.iter().all(|&t| wet(&s, t)), "seed {seed}");
+        assert!(!s.buildings.is_empty(), "seed {seed}");
     }
 }
 
@@ -572,6 +586,51 @@ fn a_heap_moves_aside_for_whatever_is_put_there() {
 }
 
 // ------------------------------------------------------------ the ways stay open
+
+#[test]
+fn nothing_is_filled_in_that_would_take_the_only_bridge_away() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    // Earth to fill with, from a hole somewhere.
+    ask(&mut s, &block(1, 1), &cfg);
+    assert!(until_done(&mut s, &cfg, 2));
+    assert_eq!(s.digs.earth(), 1);
+    // Land with water on three sides, a channel across the fourth, and one
+    // tile more, without which that would be too short for a bridge.
+    let all = ask(&mut s, &block(7, 7), &cfg);
+    let at = |x: usize, y: usize| all[y * 7 + x] as usize;
+    all.iter().for_each(|&t| assert!(s.unmark(t)));
+    let sea = (0..7).map(|x| (x, 0));
+    for (x, y) in sea.chain((1..5).flat_map(|y| [(0, y), (6, y)])) {
+        s.world.set_terrain(at(x, y), Terrain::ShallowWater);
+    }
+    let more = at(3, 5) as u32;
+    for i in (1..6).map(|x| at(x, 4)).chain([more as usize]) {
+        s.world.set_dug(i, true);
+        s.world.set_terrain(i, Terrain::River);
+    }
+    s.world.refresh_passage();
+    let bridge = |s: &SimState| (1..6).any(|x| s.world.bridge_at(at(x, 4)));
+    assert!(bridge(&s));
+    let inside = at(3, 2) as u32;
+    let hold = |s: &mut SimState| {
+        let v = &mut s.villagers[0];
+        (v.tile, v.next, v.progress) = (inside, None, 0);
+        v.path.clear();
+    };
+    hold(&mut s);
+    nobody_shut_in(&s, "before");
+    s.mark(more, Job::Fill, &cfg).unwrap();
+    for _ in 0..2 * a_day(&cfg) {
+        hold(&mut s);
+        s.camp.food = 400;
+        s.step(&cfg);
+    }
+    assert!(bridge(&s) && wet(&s, more));
+    assert_eq!(s.digs.earth(), 1, "nothing is used up");
+    assert!(s.land.marks().is_empty(), "it cannot be");
+    nobody_shut_in(&s, "after");
+}
 
 #[test]
 fn nobody_is_ever_shut_in_by_water() {

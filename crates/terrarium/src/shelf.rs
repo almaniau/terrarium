@@ -24,13 +24,13 @@ use crate::art::kit::O;
 use crate::art::land;
 use crate::art::ui_kit::{self as kit, Icon, Skin};
 use crate::camera::Camera;
+use crate::camera::tile_at;
 use crate::friend::{gift_icon, gift_name};
 use crate::hud::{AT, Painted, Part, sheet};
 use crate::render::decor::ground_tint;
 use crate::render::structures::{self, StructureSprites};
 use crate::shop::corner;
 use crate::story::gathering_name;
-use crate::camera::tile_at;
 use crate::tend::home_look;
 use crate::ui::{Frame, Layout, Mouse, PLANK, SHELF_H, slot_area};
 
@@ -73,10 +73,12 @@ const EVENTS: [Spot; 3] = [
     Spot::Hold(Kind::Fireworks),
 ];
 
-const LAND: [Spot; 3] = [
+const LAND: [Spot; 5] = [
     Spot::Shape(Job::Fell),
     Spot::Shape(Job::Clear),
     Spot::Shape(Job::Plant),
+    Spot::Shape(Job::Dig),
+    Spot::Shape(Job::Fill),
 ];
 
 const GIVES: [Spot; 6] = [
@@ -124,6 +126,8 @@ fn spot_name(s: Spot) -> &'static str {
         Spot::Shape(Job::Fell) => "Fell",
         Spot::Shape(Job::Clear) => "Clear",
         Spot::Shape(Job::Plant) => "Plant",
+        Spot::Shape(Job::Dig) => "Dig",
+        Spot::Shape(Job::Fill) => "Fill in",
     }
 }
 
@@ -513,7 +517,7 @@ fn meant(job: Job, tile: u32, sim: &SimState) -> u32 {
     let what = match job {
         Job::Fell => Object::Tree,
         Job::Clear => Object::Boulder,
-        Job::Plant => return tile,
+        Job::Plant | Job::Dig | Job::Fill => return tile,
     };
     let there = |t: u32| {
         let i = t as usize;

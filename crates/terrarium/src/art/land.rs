@@ -1,6 +1,6 @@
 //! What shaping the land looks like: the ribbon around a tree that may go,
-//! the flag on a rock, a sapling tied to its stake, and what stands on the
-//! shelf to ask for each.
+//! the flag on a rock, a sapling tied to its stake, the pegs around a pond to
+//! be, the earth that was in it, and what stands on the shelf to ask for each.
 
 use terrarium_core::land::Job;
 use terrarium_core::time::Season;
@@ -13,6 +13,8 @@ use super::scenery;
 
 const RIBBON: [Rgb; 2] = [hex(0xd8463f), hex(0xa32f38)];
 pub const PEG: [Rgb; 2] = [hex(0xe0b888), hex(0x9a6e4a)];
+/// The string between the pegs.
+pub const STRING: Rgb = hex(0xf6efe0);
 pub const EARTH: [Rgb; 3] = [hex(0xa97850), hex(0x8a5d3e), hex(0x6b4632)];
 const STEEL: [Rgb; 2] = [hex(0xd6dde4), hex(0x8c98a6)];
 
@@ -79,7 +81,51 @@ pub fn spade() -> Canvas {
     c
 }
 
-/// An axe in a stump, a rock, and a sapling: what the town can be asked for,
+/// How wide a heap can get.
+pub const HEAP_MOST: i32 = 36;
+
+/// How wide a heap of what was in `earth` tiles is.
+pub fn heap_w(earth: u32) -> i32 {
+    (12 + 2 * earth.min(99) as i32).min(HEAP_MOST)
+}
+
+/// What was dug out of `earth` tiles, in a heap.
+pub fn heap(earth: u32) -> Footed {
+    let c = mound(heap_w(earth));
+    let foot = (c.w / 2, c.h - 1);
+    (c, foot)
+}
+
+/// A peg at a corner of what is to be dug or filled in.
+pub fn peg() -> Footed {
+    let mut p = Canvas::new(3, 7);
+    p.rect(0, 0, 3, 7, O);
+    p.rect(0, 0, 2, 6, PEG[0]);
+    p.rect(1, 1, 1, 5, PEG[1]);
+    (p, (1, 5))
+}
+
+fn mound(w: i32) -> Canvas {
+    let h = w / 2;
+    let mut c = Canvas::new(w, h + 1);
+    for y in 0..h {
+        // Rounder at the top than a cone.
+        let half = ((w / 2 - 1) as f32 * ((y + 1) as f32 / h as f32).sqrt()) as i32;
+        c.rect(w / 2 - half - 1, y, 2 * half + 2, 2, O);
+    }
+    for y in 1..h {
+        let half = ((w / 2 - 1) as f32 * (y as f32 / h as f32).sqrt()) as i32;
+        c.rect(w / 2 - half, y, 2 * half, 1, EARTH[1]);
+        c.rect(w / 2 - half, y, half, 1, EARTH[0]);
+        c.rect(w / 2 + half - half / 3, y, half / 3, 1, EARTH[2]);
+    }
+    for (i, y) in (2..h - 1).step_by(3).enumerate() {
+        c.rect(w / 2 - 2 + (i as i32 * 5) % 7, y, 2, 1, EARTH[2]);
+    }
+    c
+}
+
+/// An axe in a stump, a rock, a sapling, a spade, and a heap of earth: what the town can be asked for,
 /// as it stands on the shelf.
 pub fn model(job: Job, season: Season) -> Canvas {
     match job {
@@ -97,6 +143,13 @@ pub fn model(job: Job, season: Season) -> Canvas {
             let (c, _) = sapling(Species::Birch, 1, season);
             c.crop(6, 24, 22, 23).scaled(2)
         }
+        Job::Dig => {
+            let mut c = Canvas::new(22, 19);
+            c.draw(&mound(16), 0, 10);
+            c.draw(&spade(), 14, 1);
+            c.scaled(2)
+        }
+        Job::Fill => mound(22).scaled(2),
     }
 }
 

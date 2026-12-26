@@ -13,11 +13,11 @@ use terrarium_core::{SimConfig, SimState};
 
 use super::acts::Prop;
 use super::book::View;
-use super::canvas::{Canvas, hex};
+use super::canvas::Canvas;
 use super::decor::Item;
 use super::gather_sample::{VIEW, corner, with_cart};
-use super::kit::{self, O, Species, TILE};
-use super::land::{self, EARTH, PEG, ribbon, sapling, spade, tree};
+use super::kit::{self, Species, TILE};
+use super::land::{self, ribbon, sapling, tree};
 use super::preview::Light;
 use super::scenery;
 use super::sprigs_sample::{
@@ -46,112 +46,7 @@ const WOODS: [&str; 12] = [
     "....................",
 ];
 
-/// The river on the left, and the pond that is wanted: half of it dug.
-const HALF: [&str; 12] = [
-    "~~..................",
-    "~~~.................",
-    "~~~.........~~......",
-    "~~~........~~~......",
-    "~~~~~~~~~~~~~~......",
-    "~~~........~~~......",
-    "~~..................",
-    "~~~.................",
-    "~~~...,.............",
-    "~~~.............,...",
-    "~~..................",
-    "~~..................",
-];
-const POND: [&str; 12] = [
-    "~~..................",
-    "~~~.................",
-    "~~~.........~~~~....",
-    "~~~........~~~~~~...",
-    "~~~~~~~~~~~~~~~~~...",
-    "~~~........~~~~~~...",
-    "~~..........~~~~....",
-    "~~~.................",
-    "~~~...,.............",
-    "~~~.............,...",
-    "~~..................",
-    "~~..................",
-];
-/// Still to be dug.
-const PEGGED: [(i32, i32); 9] = [
-    (14, 2),
-    (15, 2),
-    (14, 3),
-    (15, 3),
-    (16, 3),
-    (14, 4),
-    (15, 4),
-    (16, 4),
-    (14, 5),
-];
-
-/// What was dug out, in a heap.
-pub(super) fn heap(w: i32) -> Canvas {
-    let h = w / 2;
-    let mut c = Canvas::new(w, h + 1);
-    for y in 0..h {
-        // Rounder at the top than a cone.
-        let half = ((w / 2 - 1) as f32 * ((y + 1) as f32 / h as f32).sqrt()) as i32;
-        c.rect(w / 2 - half - 1, y, 2 * half + 2, 2, O);
-    }
-    for y in 1..h {
-        let half = ((w / 2 - 1) as f32 * (y as f32 / h as f32).sqrt()) as i32;
-        c.rect(w / 2 - half, y, 2 * half, 1, EARTH[1]);
-        c.rect(w / 2 - half, y, half, 1, EARTH[0]);
-        c.rect(w / 2 + half - half / 3, y, half / 3, 1, EARTH[2]);
-    }
-    for (i, y) in (2..h - 1).step_by(3).enumerate() {
-        c.rect(w / 2 - 2 + (i as i32 * 5) % 7, y, 2, 1, EARTH[2]);
-    }
-    c
-}
-
-/// Pegs and string around the tiles still to be dug.
-pub(super) fn pegs(s: &mut Stage, tiles: &[(i32, i32)]) {
-    let has = |x, y| tiles.contains(&(x, y));
-    for &(x, y) in tiles {
-        let (px, py) = (x * TILE, y * TILE);
-        s.ground.rect_a(px, py, TILE, TILE, EARTH[0], 0.38);
-        for (gone, r) in [
-            (!has(x, y - 1), (px, py, TILE, 1)),
-            (!has(x, y + 1), (px, py + TILE, TILE, 1)),
-            (!has(x - 1, y), (px, py, 1, TILE)),
-            (!has(x + 1, y), (px + TILE, py, 1, TILE)),
-        ] {
-            if gone {
-                s.ground.rect(r.0, r.1, r.2, r.3, hex(0xf6efe0));
-            }
-        }
-    }
-    for &(x, y) in tiles {
-        for (cx, cy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-            // A corner of the whole shape: one or three of its tiles are in.
-            let n = [(0, 0), (-1, 0), (0, -1), (-1, -1)]
-                .iter()
-                .filter(|(dx, dy)| has(x + cx + dx, y + cy + dy))
-                .count();
-            if n % 2 == 1 {
-                let (px, py) = ((x + cx) * TILE, (y + cy) * TILE);
-                let mut p = Canvas::new(3, 7);
-                p.rect(0, 0, 3, 7, O);
-                p.rect(0, 0, 2, 6, PEG[0]);
-                p.rect(1, 1, 1, 5, PEG[1]);
-                s.things.push((py + 2, p, (px - 1, py - 5)));
-            }
-        }
-    }
-}
-
-pub(super) fn busy(
-    at: (i32, i32),
-    who: &'static str,
-    id: u32,
-    left: bool,
-    tool: Option<Prop>,
-) -> Folk {
+fn busy(at: (i32, i32), who: &'static str, id: u32, left: bool, tool: Option<Prop>) -> Folk {
     Folk {
         view: View::Side,
         left,
@@ -161,24 +56,11 @@ pub(super) fn busy(
 }
 
 /// What can be asked for, on the shelf: no prices, nobody pays for it.
-pub(super) fn tools(u: &mut Canvas, on: usize, k: &Skin) {
-    let [fell, rock, plant] = Job::ALL.map(|j| land::model(j, Season::Summer));
-    let mut dig = Canvas::new(22, 19);
-    dig.draw(&heap(16), 0, 10);
-    dig.draw(&spade(), 14, 1);
-    let dig = dig.scaled(2);
-    let fill = heap(22).scaled(2);
+fn tools(u: &mut Canvas, on: usize, k: &Skin) {
+    let all = Job::ALL.map(|j| land::model(j, Season::Summer));
+    let names = ["Fell", "Clear", "Plant", "Dig", "Fill in"];
     shelf(u, 316, k);
-    for (i, (a, says)) in [
-        (fell, "Fell"),
-        (rock, "Clear"),
-        (plant, "Plant"),
-        (dig, "Dig"),
-        (fill, "Fill in"),
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (i, (a, says)) in all.iter().zip(names).enumerate() {
         let x = 200 + i as i32 * 60;
         stands(u, a, x, if i == on { 6 } else { 0 });
         if i == on {
@@ -187,7 +69,7 @@ pub(super) fn tools(u: &mut Canvas, on: usize, k: &Skin) {
     }
 }
 
-pub(super) fn shot(s: Stage, paint: impl FnOnce(&mut Canvas, &Skin)) -> Canvas {
+fn shot(s: Stage, paint: impl FnOnce(&mut Canvas, &Skin)) -> Canvas {
     let mut c = s.render(Light::Day).crop(0, 0, 1280, 720);
     let k = ui::skin(false);
     over(&mut c, 0, 0, 640, 360, |u| {
@@ -286,61 +168,6 @@ fn woods(later: bool) -> Canvas {
     })
 }
 
-/// A channel from the river to a pond, half dug and done.
-fn water(later: bool) -> Canvas {
-    let season = Season::Spring;
-    let mut s = Stage::new(if later { &POND } else { &HALF }, season);
-    // The way across comes by itself, as over any stream.
-    crate::render::paint::bridge(&mut s.ground, 7 * TILE, 4 * TILE, true);
-    if !later {
-        pegs(&mut s, &PEGGED);
-        let a = heap(34);
-        s.stand(a, (17, 16), (212, 118));
-        s.stand(heap(22), (11, 10), (238, 124));
-    }
-    for (i, at) in [(300, 34), (76, 40), (300, 150), (94, 160)]
-        .into_iter()
-        .enumerate()
-    {
-        let (a, foot) = tree(
-            [Species::Fruit, Species::Birch, Species::Oak][i % 3],
-            i % 3,
-            season,
-            kit::Stage::Full,
-        );
-        s.stand(a, foot, at);
-    }
-    s.home_at(3, 1, (150, 160));
-    if later {
-        s.decor(Item::Bench, 0, (228, 132));
-        s.decor(Item::Lamp, 0, (184, 126));
-    }
-    s.folk = if later {
-        vec![
-            Folk {
-                view: View::Back,
-                ..folk((206, 122), "bookish", 5)
-            },
-            busy((120, 100), "cheery", 1, false, None),
-        ]
-    } else {
-        for (x, y) in [(226, 90), (253, 104)] {
-            s.things.push((y + 1, spade(), (x, y - 15)));
-        }
-        vec![
-            busy((222, 90), "sporty", 6, false, None),
-            busy((262, 104), "gruff", 2, true, None),
-            busy((120, 100), "cheery", 1, false, None),
-        ]
-    };
-    shot(s, |u, k| {
-        if !later {
-            tools(u, 3, k);
-            mouse(u, 544, 156);
-        }
-    })
-}
-
 impl Stage {
     fn home_at(&mut self, roof: u8, door: u8, at: (i32, i32)) {
         self.dwelling(home(roof.into(), door.into()), at);
@@ -409,11 +236,11 @@ fn town() -> Vec<(String, Canvas)> {
     shelf.shape(center(west), true, true, &mut sim, &cfg);
     shelf.shape(center(west + 11), false, false, &mut sim, &cfg);
     let mut out = Vec::new();
-    let mut shots = |sim: &SimState, name: &str, shelf: Option<&Shelf>| {
+    let mut shots = |sim: &SimState, name: &str, shelf: Option<(&Shelf, usize)>| {
         out.push((format!("land-{name}"), of_town(sim, &cfg, from, shelf)));
     };
-    shots(&sim, "5-shelf", Some(&Shelf::default()));
-    shots(&sim, "6-asked", Some(&shelf));
+    shots(&sim, "5-shelf", Some((&Shelf::default(), 1)));
+    shots(&sim, "6-asked", Some((&shelf, 1)));
     let n = sim.land.marks().len();
     for _ in 0..day {
         sim.camp.food = sim.camp.food.max(200);
@@ -453,30 +280,47 @@ pub(super) fn scene(sim: &SimState, cfg: &SimConfig, from: (i32, i32), dark: f32
     s
 }
 
-fn of_town(sim: &SimState, cfg: &SimConfig, from: (i32, i32), shelf: Option<&Shelf>) -> Canvas {
-    let mut s = scene(sim, cfg, from, 0.0);
+/// The marks and heaps of a real town, on a picture of it from `from`.
+pub(super) fn marked(s: &mut Stage, sim: &SimState, cfg: &SimConfig, from: (i32, i32)) {
     let (x, y) = (from.0 * TILE, from.1 * TILE);
     let season = sim.calendar(cfg).season;
     let view = Vec2::new(VIEW.0 as f32, VIEW.1 as f32);
     let corner = Vec2::new(from.0 as f32, from.1 as f32);
+    for lot in marks::lots(sim, corner, corner + view) {
+        for (r, color, solid) in lot.parts() {
+            s.ground.rect_a(r.0 - x, r.1 - y, r.2, r.3, color, solid);
+        }
+    }
     for m in marks::seen(sim, corner, corner + view) {
         let at = (m.foot.0 - x, m.foot.1 - y);
         let (a, foot) = match m.what {
             What::Ribbon => ribbon(),
             What::Flag => land::flag(),
             What::Stake => land::stake(),
+            What::Peg => land::peg(),
+            What::Heap(earth) => land::heap(earth),
             What::ToCome(k) => {
                 let kind = paint::GROVE[k / kit::TREE_LOOKS];
                 let (a, foot) = sapling(kind, k % kit::TREE_LOOKS, season);
-                ghost(&mut s, &a, foot, at, 0.55);
+                ghost(s, &a, foot, at, 0.55);
                 continue;
             }
         };
         s.stand(a, foot, at);
     }
+}
+
+pub(super) fn of_town(
+    sim: &SimState,
+    cfg: &SimConfig,
+    from: (i32, i32),
+    shelf: Option<(&Shelf, usize)>,
+) -> Canvas {
+    let mut s = scene(sim, cfg, from, 0.0);
+    marked(&mut s, sim, cfg, from);
     let mut c = s.render(Light::Day).crop(0, 0, 1280, 720);
     let k = ui::skin(false);
-    let Some(on) = shelf else {
+    let Some((on, i)) = shelf else {
         over(&mut c, 0, 0, 640, 360, |u| bars(u, &k));
         return c;
     };
@@ -487,7 +331,7 @@ fn of_town(sim: &SimState, cfg: &SimConfig, from: (i32, i32), shelf: Option<&She
         ..Parts::default()
     };
     let l = Layout::new(Vec2::new(1280.0, 720.0), 2.0, &parts);
-    let spot = l.slot(1).expect("the shelf is there").center();
+    let spot = l.slot(i).expect("the shelf is there").center();
     let pointed = Mouse {
         at: spot,
         down: false,
@@ -513,7 +357,5 @@ fn drawn() -> Vec<(String, Canvas)> {
     vec![
         ("land-1-trees".into(), woods(false)),
         ("land-2-trees-later".into(), woods(true)),
-        ("land-3-water".into(), water(false)),
-        ("land-4-water-later".into(), water(true)),
     ]
 }

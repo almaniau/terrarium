@@ -23,7 +23,6 @@ mod settings;
 mod shelf;
 mod shop;
 mod story;
-mod targeting;
 mod tend;
 mod ui;
 mod visits;
@@ -68,7 +67,6 @@ use render::{ChunkCache, MapView};
 use settings::Settings;
 use shelf::{Rack, Shelf};
 use shop::{Bubble, Counter, Panel, Shop};
-use targeting::Targeting;
 use tend::{Tend, Tokens, Yard};
 use ui::{Modal, Mouse, SPEEDS, Side, UiAction, browse};
 
@@ -106,7 +104,6 @@ const NOTICE_SECONDS: f64 = 8.0;
 const THANKS_SECONDS: f64 = 3.0;
 /// Power outcome notices are short-lived.
 const OUTCOME_SECONDS: f64 = 3.5;
-const PAUSED_NOTE: &str = "Paused: the power takes effect when time resumes.";
 const DEFAULT_BENCH_TICKS: u64 = 36_000; // one real hour at 10 Hz
 const DEFAULT_BENCH_VILLAGERS: u32 = 500;
 /// Night tint strength at full darkness.
@@ -164,15 +161,15 @@ shop:     pick a thing, then click where it goes (drag for paths, fences,
 shelf:    4 build: take a building and click where it goes, or click one of
           the town's to pick it up; 5 invite somebody; 6 an event for the
           whole town, and a second click calls it off; 7 the land: take an
-          axe, a rock, or a sapling and drag over the map to mark what the
-          town should fell, clear, or plant when it has time, and drag over
-          marks to take them away; right-click or Esc puts things back
+          axe, a rock, a sapling, a spade, or a heap of earth and drag over
+          the map to mark what the town should fell, clear, plant, dig out
+          for water, or fill in when it has time, and drag over marks to
+          take them away; right-click or Esc puts things back
 trader:   every other day a cart stops by the fire: click it to see its
           crates, and one of them to have the town fill it
 visitors: people from elsewhere come for the day to see each different
           thing that was placed, and leave a little there
-land:     the shop's Land tab raises and lowers land; Ctrl+Z undoes that
-          and what was placed";
+undo:     Ctrl+Z takes back what was placed last";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -469,8 +466,6 @@ fn window_conf() -> Conf {
 /// What a click on the world is for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Clicked {
-    /// Where to use the aimed power.
-    Power,
     /// Where to put the thing in hand.
     Put,
     /// Something placed.
@@ -482,15 +477,14 @@ enum Clicked {
     Ground,
 }
 
-/// What a click at `at` (in tiles) is for: an aimed power first, then the
-/// thing in hand, a villager, something placed, and a building. On the
+/// What a click at `at` (in tiles) is for: the thing in hand first, then
+/// a villager, something placed, and a building. On the
 /// desktop nothing is.
 #[allow(clippy::too_many_arguments)]
 fn clicked_on(
     sim: &SimState,
     cfg: &SimConfig,
     playing: bool,
-    aiming: bool,
     holding: bool,
     at: Vec2,
     scale: f32,
@@ -498,9 +492,6 @@ fn clicked_on(
 ) -> Clicked {
     if !playing {
         return Clicked::Ground;
-    }
-    if aiming {
-        return Clicked::Power;
     }
     if holding {
         return Clicked::Put;
@@ -718,7 +709,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut thanks: Option<(u32, bool, f64)> = None;
     let mut album = Album::default();
     let mut portrait = Portrait::default();
-    let mut targeting = Targeting::default();
     let mut chronicle_open = starts(StartOpen::Chronicle);
     let mut chronicle_scroll = 0usize;
     let mut naming: Option<NameEntry> = None;
@@ -959,8 +949,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         && modal.is_none()
                         && catch_up.is_none()
                         && !shelf.busy()
-                        && shop.hand().is_none()
-                        && targeting.armed().is_none();
+                        && shop.hand().is_none();
                     let id = selected_building.filter(|_| free);
                     let facts = id.and_then(|id| tend.facts(id, &mut sim, &cfg));
                     facts.and_then(|f| {
@@ -981,8 +970,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         && catch_up.is_none()
                         && !shelf.cards()
                         && !shelf.busy()
-                        && shop.hand().is_none()
-                        && targeting.armed().is_none();
+                        && shop.hand().is_none();
                     let v = sim.trade.visit().filter(|_| free);
                     let top = render::cart::top(&sim).map(|p| $cam.world_to_screen(p, screen));
                     v.zip(top)
@@ -1098,8 +1086,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         ui_action = Some(UiAction::CloseModal);
                     } else if buying && shop.back() {
                         // Put away, or closed.
-                    } else if targeting.armed().is_some() {
-                        targeting.cancel();
                     } else if shelf.back() {
                         // Put back.
                     } else if offer.back() || tend.back() {
@@ -1138,7 +1124,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     (KeyCode::Key7, shelf::Spot::Land),
                 ] {
                     if buying && playing && is_key_pressed(key) {
-                        targeting.cancel();
                         shop.open = false;
                         shop.put_away();
                         shelf.put_away();
@@ -1159,7 +1144,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             if is_mouse_button_pressed(MouseButton::Right) {
                 fieldbook.close();
-                targeting.cancel();
                 shelf.back();
                 tend.back();
                 offer.back();
@@ -1209,9 +1193,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         shelf.back();
                     }
                 } else if let Some(p) = pressed {
-                    if let shop::Press::Tool(tool) = p {
-                        targeting.select(tool);
-                    }
                     say = shop.press(p, &mut sim, &cfg).or(say);
                     if let Some(there) = shop.visit(&sim, &cfg) {
                         camera.center = there;
@@ -1261,7 +1242,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     following = false;
                 }
                 Some(UiAction::Slot(i)) => {
-                    targeting.cancel();
                     shop.put_away();
                     let spot = shelf.spots().get(i).copied();
                     if let Some(spot) = spot
@@ -1307,7 +1287,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 Some(UiAction::Shop) => {
                     if catch_up.is_none() {
                         shop.toggle();
-                        targeting.cancel();
                         shelf.put_away();
                         (letter, ledger_open) = (None, false);
                         (selected, selected_building, following) = (None, None, false);
@@ -1316,19 +1295,17 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 Some(UiAction::Nothing) | None => {}
             }
 
-            controller.no_double_click =
-                targeting.armed().is_some() || shop.hand().is_some() || shelf.busy();
+            controller.no_double_click = shop.hand().is_some() || shelf.busy();
             controller.drawing = shop.drawing() || shelf.shaping();
             controller.typing = naming.is_some() || reading;
             let clicked =
                 controller.update(&mut camera, get_frame_time(), screen, world_size, over_ui);
-            let (ww, wh) = (sim.world.width(), sim.world.height());
+            let ww = sim.world.width();
             let under = camera.screen_to_world(mouse_now, screen);
             let begun = is_mouse_button_pressed(MouseButton::Left) && !over_ui(mouse_now);
             let down = is_mouse_button_down(MouseButton::Left) && buying;
             shop.mouse(under, begun && buying, down, &mut sim, &cfg);
             shelf.shape(under, begun && buying, down, &mut sim, &cfg);
-            let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             let clicked = clicked.filter(|&click| {
                 let at = camera.screen_to_world(click, screen);
                 let house = entities::pick_building(&sim, at);
@@ -1342,18 +1319,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             });
             if let Some(click) = clicked {
                 let world_pt = camera.screen_to_world(click, screen);
-                let aiming = targeting.armed().is_some();
                 let holding = shop.hand().is_some();
-                let on = clicked_on(
-                    &sim,
-                    &cfg,
-                    playing,
-                    aiming,
-                    holding,
-                    world_pt,
-                    camera.scale,
-                    alpha,
-                );
+                let on = clicked_on(&sim, &cfg, playing, holding, world_pt, camera.scale, alpha);
                 let shopping = shop.open;
                 if on != Clicked::Put {
                     shop.open = false;
@@ -1363,15 +1330,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     offer.put_away();
                 }
                 match on {
-                    Clicked::Power => {
-                        let tile = targeting::tile_at(world_pt, ww, wh);
-                        if let Some(cmd) = targeting.click(tile, shift) {
-                            sim.command(cmd);
-                            if clock.paused {
-                                notice = Some((PAUSED_NOTE.into(), get_time() + OUTCOME_SECONDS));
-                            }
-                        }
-                    }
                     Clicked::Put => shop.put(world_pt, &mut sim, &cfg),
                     Clicked::Cart => {
                         (selected, selected_building) = (None, None);
@@ -1576,7 +1534,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 && !shelf.cards()
                 && !shelf.busy()
                 && shop.hand().is_none()
-                && targeting.armed().is_none()
                 && !crates.as_ref().is_some_and(|c| c.0.contains(mouse_now));
             let near = view.screen_to_world(mouse_now, screen);
             let guest = (free && !layout.contains(mouse_now))
@@ -1645,7 +1602,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             // Over everything on the ground, and under the night.
             fog.update(&sim.world, get_frame_time());
             fog.draw(&view, screen, t);
-            targeting::draw_effects(&sim, &view, screen);
 
             let far = render::lod::tier(view.scale) == render::lod::Tier::Far;
             let (from, to) = view.visible_world(screen);
@@ -1717,15 +1673,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 None
             };
 
-            let mouse = mouse_now;
-            if playing
-                && !layout.contains(mouse)
-                && let Some(tile) =
-                    targeting::tile_at(camera.screen_to_world(mouse, screen), ww, wh)
-            {
-                targeting::draw_brush(&sim, &cfg, &targeting, &view, screen, tile, shift);
-            }
-
             let (modal, modal_lines, progress) = modal_view(
                 &sim,
                 &cfg,
@@ -1743,7 +1690,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             if playing {
                 let night = hud::by_night(darkness);
                 let mouse = Mouse {
-                    at: mouse,
+                    at: mouse_now,
                     down: is_mouse_button_down(MouseButton::Left),
                 };
                 if let Some(foot) = priced {
@@ -1958,26 +1905,23 @@ mod tests {
     }
 
     #[test]
-    fn a_click_goes_to_the_power_then_villagers_and_never_to_finds() {
+    fn a_click_goes_to_villagers_and_never_to_finds() {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();
         let mut sim = SimState::new(42, &cfg).unwrap();
         sim.step(&cfg);
         let tile = sim.finds.items()[0].tile;
         let w = sim.world.width();
         let at = vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
-        let on = |sim: &SimState, aiming| clicked_on(sim, &cfg, true, aiming, false, at, 24.0, 1.0);
-        assert_eq!(on(&sim, true), Clicked::Power);
-        assert_eq!(on(&sim, false), Clicked::Ground, "it is not yours to take");
+        let on = |sim: &SimState, playing| clicked_on(sim, &cfg, playing, false, at, 24.0, 1.0);
+        assert_eq!(on(&sim, true), Clicked::Ground, "it is not yours to take");
         // A villager stands right on it.
         let v = &mut sim.villagers[0];
         (v.tile, v.next, v.progress) = (tile, None, 0);
         v.prev_fp = v.fp(w);
         let id = v.id;
-        assert_eq!(on(&sim, false), Clicked::Villager(id));
-        for aiming in [false, true] {
-            let on = clicked_on(&sim, &cfg, false, aiming, false, at, 24.0, 1.0);
-            assert_eq!(on, Clicked::Ground, "nothing to click on the desktop");
-        }
+        assert_eq!(on(&sim, true), Clicked::Villager(id));
+        let desktop = on(&sim, false);
+        assert_eq!(desktop, Clicked::Ground, "nothing to click there");
     }
 
     #[test]
@@ -1996,7 +1940,7 @@ mod tests {
         sim.villagers.clear();
         let at = vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5);
         let on = |sim: &SimState, playing, holding| {
-            clicked_on(sim, &cfg, playing, false, holding, at, 24.0, 1.0)
+            clicked_on(sim, &cfg, playing, holding, at, 24.0, 1.0)
         };
         assert_eq!(on(&sim, true, false), Clicked::Placed(path));
         assert_eq!(on(&sim, true, true), Clicked::Put);

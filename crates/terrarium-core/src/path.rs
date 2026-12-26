@@ -108,6 +108,8 @@ pub struct PathStats {
     pub cache_hits: u64,
     pub nodes_expanded: u64,
     pub failures: u64,
+    /// Looks over the land for trees to clear (`trees_in_the_way`).
+    pub tree_searches: u64,
 }
 
 pub struct Pathfinder {
@@ -610,6 +612,7 @@ impl Pathfinder {
     /// through the trees (water, a ledge, a building, or land not yet known
     /// is in the way).
     pub fn trees_in_the_way(&mut self, world: &World, from: u32, object: u32) -> Option<Vec<u32>> {
+        self.stats.tree_searches += 1;
         let tree =
             |t: u32| world.tree_at(t as usize) && world.resource_at(t as usize) == Resource::None;
         let cur = self.fresh();
@@ -843,6 +846,52 @@ mod tests {
         w.set_terrain(gap, Terrain::Grass);
         w.refresh_passage();
         assert!(pf.find(&w, from, w.idx(20, 20) as u32, 1_000_000).is_some());
+    }
+
+    #[test]
+    fn trees_to_clear_are_looked_for_again_only_once_something_changed() {
+        // A goal inside a pond ring, a tree on top of a boulder in the ring's
+        // only gap, and people outside.
+        let mut w = flat(32, 32);
+        let gap = (18..=22)
+            .map(|y| w.idx(17, y))
+            .find(|&i| w.tile_hash_at(i) % 100 < crate::passage::TREE_PCT)
+            .unwrap();
+        for y in 17..=23 {
+            for x in 17..=23 {
+                if (x == 17 || x == 23 || y == 17 || y == 23) && w.idx(x, y) != gap {
+                    let i = w.idx(x, y);
+                    w.set_terrain(i, Terrain::ShallowWater);
+                }
+            }
+        }
+        w.refresh_passage();
+        w.plant_forest(gap, 5);
+        assert!(w.tree_at(gap), "a tree in the gap");
+        w.set_resource_for_test(gap, Resource::Stone, 1);
+        let goal = w.idx(20, 20) as u32;
+        let mut pf = Pathfinder::new(w.len(), 0);
+        // From open ground, and from under something that just went up.
+        let shut = w.idx(5, 5);
+        w.set_structure(shut, true);
+        for _ in 0..50 {
+            for (x, y) in [(2, 2), (30, 30), (9, 20), (5, 5)] {
+                let from = w.idx(x, y) as u32;
+                assert_eq!(pf.trees_in_the_way(&w, from, goal), None);
+            }
+        }
+        let n = pf.stats.tree_searches;
+        assert!(n <= 2, "looked {n} times over land that never changed");
+        // Another goal is another question.
+        let near = w.idx(10, 10) as u32;
+        let from = w.idx(2, 2) as u32;
+        assert_eq!(pf.trees_in_the_way(&w, from, near), Some(Vec::new()));
+        // Once the boulder is gone only the tree is left, and it blocks the
+        // tile as before: that counts as a change.
+        w.set_resource_for_test(gap, Resource::None, 0);
+        assert!(w.tree_at(gap));
+        let way = pf.trees_in_the_way(&w, from, goal);
+        assert_eq!(way, Some(vec![gap as u32]));
     }
 
     #[test]

@@ -1,0 +1,25 @@
+// Shaping the land (L1): what the player marks, and how the villagers see to
+// it. Ticks are slow ticks: 12,000 a day, so 500 an hour. Embedded at build
+// time.
+(
+    // How far from the fire anything can be marked, in tiles, and how much.
+    farthest: 48,
+    most: 300,
+    // At most one in this many of the town is at it at once.
+    share: 3,
+    // They wait while there is less food in store than this much of what the
+    // town means to have, in a hundred.
+    food_pct: 50,
+    // A tree comes down in the time its wood takes (villagers.ron). A rock
+    // takes this many rounds, each for one stone, and the rest is rubble.
+    rock_units: 8,
+    rock_ticks: 31,
+    // A sapling is in the ground in this time, and tall after so many days.
+    plant_ticks: 42,
+    young_days: 3,
+    grown_days: 7,
+    // What one of them gets done on a day away, and what each job takes on
+    // top for the way there.
+    quiet_ticks: 1500,
+    quiet_walk: 40,
+)

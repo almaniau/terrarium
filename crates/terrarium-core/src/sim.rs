@@ -15,6 +15,7 @@ use crate::explore;
 use crate::finds::{self, Finds};
 use crate::gather::{self, Gatherings};
 use crate::hash::Fnv64;
+use crate::land::{self, Land};
 use crate::neighbors::{self, Neighbors, Personality};
 use crate::notes::{self, Notes};
 use crate::overseer::{Edit, Ledger, Overseer};
@@ -127,6 +128,10 @@ pub struct SimState {
     /// its own block (v21).
     #[serde(skip)]
     pub notes: Notes,
+    /// What the player marked on the land, and what became of it: saved as
+    /// its own block (v22).
+    #[serde(skip)]
+    pub land: Land,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -256,6 +261,7 @@ impl SimState {
             visitors: Visitors::default(),
             troubles: Troubles::default(),
             notes: Notes::default(),
+            land: Land::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -356,6 +362,7 @@ impl SimState {
             visitors: Visitors::default(),
             troubles: Troubles::default(),
             notes: Notes::default(),
+            land: Land::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -389,6 +396,7 @@ impl SimState {
             visitors: Visitors::default(),
             troubles: Troubles::default(),
             notes: Notes::default(),
+            land: Land::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -424,6 +432,7 @@ impl SimState {
             visitors: Visitors::default(),
             troubles: Troubles::default(),
             notes: Notes::default(),
+            land: Land::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -461,6 +470,7 @@ impl SimState {
             visitors: Visitors::default(),
             troubles: Troubles::default(),
             notes: Notes::default(),
+            land: Land::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -586,28 +596,17 @@ impl SimState {
                 // land; the path cache drops itself on the change.
                 self.world.refresh_passage();
             }
-            Command::PlantForest { tile } => {
-                let protected = self.protected_tiles(false);
-                was = player::plant_forest(&mut self.world, tile, &protected, cfg);
-                if was.is_empty() {
-                    return Err(Rejection::NothingToChange);
-                }
-            }
-            Command::DropCache | Command::BlessHarvest | Command::SendTraveler => {
+            Command::PlantForest { .. }
+            | Command::DropCache
+            | Command::BlessHarvest
+            | Command::SendTraveler => {
                 return Err(Rejection::Retired);
             }
         }
         self.overseer.spend(cost);
         self.player
             .start_cooldown(kind, self.tick, &cfg.powers, cfg.time.pace);
-        let granted = match cmd {
-            Command::PlantForest { tile } => neighbors::on_trees(self, tile, cfg),
-            _ => 0,
-        };
-        // A wish that was granted is not undone.
-        if granted == 0 {
-            self.note(Edit::Land { paid: cost, was }, cfg);
-        }
+        self.note(Edit::Land { paid: cost, was }, cfg);
         Ok(())
     }
 
@@ -751,6 +750,7 @@ impl SimState {
             neighbors::new_day(self, cfg, cal.day, quiet);
             people::new_day(self, cfg, cal.day, quiet);
             gather::new_day(self);
+            land::new_day(self, cal.day, cfg);
             if quiet {
                 self.quiet_meals(cfg, cal.season);
                 self.quiet_chats(cfg);
@@ -809,6 +809,7 @@ impl SimState {
                     cfg,
                     cal.season,
                     &self.player,
+                    &self.land,
                 );
             }
         }
@@ -820,6 +821,7 @@ impl SimState {
         visitors::quiet_day(self, cfg);
         troubles::quiet_day(self, cfg);
         notes::quiet_day(self, cfg);
+        land::quiet_day(self, cfg);
     }
 
     /// A quiet day's meals: the camp gathers ripe fields and berries nearest
@@ -1001,6 +1003,7 @@ impl SimState {
                 cfg,
                 cal.season,
                 &self.player,
+                &self.land,
             );
         }
 
@@ -1055,6 +1058,12 @@ impl SimState {
         } else {
             0
         };
+        // Nobody is counted while nothing is marked.
+        let hands = if self.land.marks().is_empty() {
+            0
+        } else {
+            self.villagers.iter().filter(|v| ai::shapes(v)).count() as u32
+        };
         let mut ctx = Ctx {
             world: &mut self.world,
             camp: &mut self.camp,
@@ -1080,6 +1089,8 @@ impl SimState {
             trade: &mut self.trade,
             troubles: &mut self.troubles,
             notes: &mut self.notes,
+            land: &mut self.land,
+            hands,
             book,
             coming,
         };
@@ -1139,6 +1150,8 @@ impl SimState {
             trade: &mut self.trade,
             troubles: &mut self.troubles,
             notes: &mut self.notes,
+            land: &mut self.land,
+            hands,
             book,
             coming,
         };
@@ -1159,6 +1172,7 @@ impl SimState {
         visitors::step(self, &cal, cfg);
         troubles::step(self, &cal, cfg);
         notes::step(self, &cal, cfg);
+        land::step(self, cal.day, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1211,6 +1225,11 @@ impl SimState {
         if self.notes != Notes::default() {
             h.bytes(&postcard::to_stdvec(&self.notes).expect("the notes always serialize"));
         }
+        // A town whose land nobody asked to shape is the town it was before
+        // v22.
+        if self.land != Land::default() {
+            h.bytes(&postcard::to_stdvec(&self.land).expect("the land always serializes"));
+        }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());
         // Saved beside the sim from v10, when the world is a grid of islands.
@@ -1241,6 +1260,7 @@ fn ecology_step(
     cfg: &SimConfig,
     season: Season,
     player: &PlayerState,
+    land: &Land,
 ) {
     let berry_max = berry_max(cfg);
     let forest_wood = cfg.worldgen.forest_wood;
@@ -1262,16 +1282,17 @@ fn ecology_step(
             }
             continue;
         }
-        // Nothing grows where the player put something.
+        // Nothing grows where the player put something or had it cleared.
         if world.terrain_at(i) != Terrain::Grass
             || world.moisture_at(i) < cfg.regrow_min_moisture
             || world.decor_at(i)
+            || land.is_cleared(i as u32)
         {
             continue;
         }
-        let near_forest = world
-            .neighbors4(i)
-            .any(|nb| world.terrain_at(nb) == Terrain::Forest);
+        // A tree somebody asked for stays the one tree.
+        let wild = |nb| world.terrain_at(nb) == Terrain::Forest && world.growth_at(nb).is_none();
+        let near_forest = world.neighbors4(i).any(wild);
         if near_forest && rng.chance_ppm(cfg.forest_spread_ppm) {
             world.plant_forest(i, forest_wood);
         }

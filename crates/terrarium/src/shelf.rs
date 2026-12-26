@@ -10,6 +10,8 @@ use std::rc::Rc;
 use macroquad::prelude::*;
 use terrarium_core::camp::{self, BuildingKind};
 use terrarium_core::gather::{Kind, Part as SetOut};
+use terrarium_core::land::Job;
+use terrarium_core::passage::Object;
 use terrarium_core::people::Gift;
 use terrarium_core::place::Refusal;
 use terrarium_core::time::Season;
@@ -19,6 +21,7 @@ use crate::art::assets;
 use crate::art::canvas::Canvas;
 use crate::art::gather;
 use crate::art::kit::O;
+use crate::art::land;
 use crate::art::ui_kit::{self as kit, Icon, Skin};
 use crate::camera::Camera;
 use crate::friend::{gift_icon, gift_name};
@@ -27,6 +30,7 @@ use crate::render::decor::ground_tint;
 use crate::render::structures::{self, StructureSprites};
 use crate::shop::corner;
 use crate::story::gathering_name;
+use crate::targeting::tile_at;
 use crate::tend::home_look;
 use crate::ui::{Frame, Layout, Mouse, PLANK, SHELF_H, slot_area};
 
@@ -48,9 +52,12 @@ pub enum Spot {
     Hold(Kind),
     /// A present for who was clicked.
     Give(Gift),
+    Land,
+    /// Something the town may do to the land.
+    Shape(Job),
 }
 
-const FRONT: [Spot; 3] = [Spot::Build, Spot::Invite, Spot::Gather];
+const FRONT: [Spot; 4] = [Spot::Build, Spot::Land, Spot::Invite, Spot::Gather];
 #[cfg(test)]
 const BUILDINGS: [BuildingKind; 4] = structures::KINDS;
 const STOCK: [Spot; 4] = [
@@ -64,6 +71,12 @@ const EVENTS: [Spot; 3] = [
     Spot::Hold(Kind::Feast),
     Spot::Hold(Kind::PuppetShow),
     Spot::Hold(Kind::Fireworks),
+];
+
+const LAND: [Spot; 3] = [
+    Spot::Shape(Job::Fell),
+    Spot::Shape(Job::Clear),
+    Spot::Shape(Job::Plant),
 ];
 
 const GIVES: [Spot; 6] = [
@@ -107,12 +120,17 @@ fn spot_name(s: Spot) -> &'static str {
         Spot::Give(g) => gift_name(g),
         Spot::Gather => "Gather",
         Spot::Hold(kind) => gathering_name(kind),
+        Spot::Land => "Land",
+        Spot::Shape(Job::Fell) => "Fell",
+        Spot::Shape(Job::Clear) => "Clear",
+        Spot::Shape(Job::Plant) => "Plant",
     }
 }
 
 fn price(s: Spot, cfg: &SimConfig) -> Option<u32> {
     match s {
-        Spot::Build | Spot::Gather => None,
+        // The land is people's time.
+        Spot::Build | Spot::Gather | Spot::Land | Spot::Shape(_) => None,
         Spot::Hold(kind) => Some(cfg.gatherings.def(kind).price),
         Spot::Invite => Some(cfg.people.invite),
         Spot::Kind(k) => Some(k.cost(&cfg.buildings).price),
@@ -167,6 +185,25 @@ pub struct Aim {
     pub can: Result<(), Refusal>,
 }
 
+/// What a click would ask for on the land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    pub job: Job,
+    pub tile: u32,
+    pub can: Result<(), Refusal>,
+    /// It is asked for already, and a click takes that back.
+    pub marked: bool,
+}
+
+/// One drag over the land.
+#[derive(Clone, Debug)]
+struct Stroke {
+    last: u32,
+    /// It takes marks away.
+    takes: bool,
+    put: Vec<u32>,
+}
+
 #[derive(Debug, Default)]
 pub struct Shelf {
     /// The buildings are out.
@@ -178,6 +215,12 @@ pub struct Shelf {
     events: bool,
     /// Where one of them would be, as of when.
     plan: Option<(Kind, u64, Option<Plan>)>,
+    /// What can be done to the land is out.
+    land: bool,
+    job: Option<Job>,
+    stroke: Option<Stroke>,
+    /// What a click would do under the mouse, and since when.
+    shape: Option<(Shape, u64)>,
     /// Who was clicked: the presents are out for them.
     whom: Option<u32>,
     /// What is known about the spot under the mouse, and since when.
@@ -188,6 +231,7 @@ impl Shelf {
     pub fn spots(&self) -> &'static [Spot] {
         match (self.stock, self.whom) {
             (true, _) => &STOCK,
+            _ if self.land => &LAND,
             (false, Some(_)) => &GIVES,
             (false, None) if self.events => &EVENTS,
             (false, None) => &FRONT,
@@ -198,6 +242,9 @@ impl Shelf {
     pub fn meet(&mut self, whom: Option<u32>) {
         self.whom = whom;
         self.events &= whom.is_none();
+        if whom.is_some() {
+            (self.land, self.job) = (false, None);
+        }
     }
 
     /// There is nowhere to hold it, as far as is known.
@@ -241,6 +288,16 @@ impl Shelf {
         self.stock
     }
 
+    /// The mouse draws on the land.
+    pub fn shaping(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// A click on the map is for what is out on the shelf.
+    pub fn busy(&self) -> bool {
+        self.building() || self.shaping()
+    }
+
     /// The building that hangs in the air and not where it stood.
     pub fn lifted(&self) -> Option<u32> {
         match self.held {
@@ -255,11 +312,13 @@ impl Shelf {
 
     /// Esc or a right click. False if there was nothing to put back.
     pub fn back(&mut self) -> bool {
-        self.known = None;
+        (self.known, self.stroke) = (None, None);
         std::mem::take(&mut self.cards)
+            || self.job.take().is_some()
             || self.held.take().is_some()
             || std::mem::take(&mut self.stock)
             || std::mem::take(&mut self.events)
+            || std::mem::take(&mut self.land)
     }
 
     /// A click on something that stands on the shelf. Says whether whoever
@@ -273,6 +332,11 @@ impl Shelf {
             Spot::Build => self.stock = true,
             Spot::Invite => self.cards = true,
             Spot::Gather => self.events = true,
+            Spot::Land => self.land = true,
+            Spot::Shape(job) => {
+                (self.stroke, self.shape) = (None, None);
+                self.job = (self.job != Some(job)).then_some(job);
+            }
             // A second click calls it off.
             Spot::Hold(kind) => {
                 if sim.gather.booked() == Some(kind) {
@@ -351,6 +415,70 @@ impl Shelf {
         }
     }
 
+    /// Ask for the job in hand with the mouse at `at` (in tiles): it was
+    /// pressed just now (`begun`), and is it still down? A drag that starts
+    /// on a mark takes marks away.
+    pub fn shape(
+        &mut self,
+        at: Vec2,
+        begun: bool,
+        down: bool,
+        sim: &mut SimState,
+        cfg: &SimConfig,
+    ) {
+        let Some(job) = self.job else {
+            self.stroke = None;
+            return;
+        };
+        let w = sim.world.width();
+        let Some(tile) = tile_at(at, w, sim.world.height()) else {
+            if !down {
+                self.stroke = None;
+            }
+            return;
+        };
+        if begun {
+            let takes = sim.land.mark_at(meant(job, tile, sim)).is_some();
+            let mut stroke = Stroke {
+                last: tile,
+                takes,
+                put: Vec::new(),
+            };
+            stroke.touch(job, tile, sim, cfg);
+            (self.stroke, self.shape) = (Some(stroke), None);
+        } else if let Some(stroke) = self.stroke.as_mut().filter(|s| s.last != tile) {
+            for t in line(stroke.last, tile, w) {
+                stroke.touch(job, t, sim, cfg);
+            }
+            stroke.last = tile;
+            self.shape = None;
+        }
+        if !down {
+            self.stroke = None;
+        }
+    }
+
+    /// What a click would ask for with the mouse at `at` (in tiles).
+    pub fn aim_shape(&mut self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) -> Option<Shape> {
+        let job = self.job?;
+        let tile = tile_at(at, sim.world.width(), sim.world.height())?;
+        let tile = meant(job, tile, sim);
+        if let Some((s, since)) = self.shape
+            && (s.job, s.tile) == (job, tile)
+            && sim.tick.abs_diff(since) < FRESH_TICKS
+        {
+            return Some(s);
+        }
+        let shape = Shape {
+            job,
+            tile,
+            can: sim.can_mark(tile, job, cfg),
+            marked: sim.land.mark_at(tile).is_some(),
+        };
+        self.shape = Some((shape, sim.tick));
+        Some(shape)
+    }
+
     /// Forget a lifted building that is gone.
     pub fn tidy(&mut self, sim: &SimState) {
         let gone = |id| !sim.buildings.iter().any(|b| b.id == id);
@@ -358,6 +486,55 @@ impl Shelf {
             self.held = None;
         }
     }
+}
+
+impl Stroke {
+    fn touch(&mut self, job: Job, tile: u32, sim: &mut SimState, cfg: &SimConfig) {
+        let w = sim.world.width();
+        let t = meant(job, tile, sim);
+        if self.takes {
+            sim.unmark(t);
+            return;
+        }
+        // A row of trees leaves room to walk through; a click fills a gap.
+        let close = |&p: &u32| camp::chebyshev(w, p, t) < 2;
+        if job == Job::Plant && self.put.iter().any(close) {
+            return;
+        }
+        if sim.mark(t, job, cfg).is_ok() {
+            self.put.push(t);
+        }
+    }
+}
+
+/// The tile somebody means who points at `tile`: a tree or a rock reaches
+/// over the one north of it.
+fn meant(job: Job, tile: u32, sim: &SimState) -> u32 {
+    let what = match job {
+        Job::Fell => Object::Tree,
+        Job::Clear => Object::Boulder,
+        Job::Plant => return tile,
+    };
+    let there = |t: u32| {
+        let i = t as usize;
+        sim.land.mark_at(t).is_some() || i < sim.world.len() && sim.world.object_at(i) == Some(what)
+    };
+    let south = tile + sim.world.width();
+    if !there(tile) && there(south) {
+        south
+    } else {
+        tile
+    }
+}
+
+/// The tiles on the way from `a` to `b`, without `a`.
+fn line(a: u32, b: u32, w: u32) -> impl Iterator<Item = u32> {
+    let xy = |t: u32| (i64::from(t % w), i64::from(t / w));
+    let ((x0, y0), (x1, y1)) = (xy(a), xy(b));
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let n = dx.abs().max(dy.abs()).max(1);
+    let part = move |d: i64, k: i64| (2 * d * k + n).div_euclid(2 * n);
+    (1..=n).map(move |k| ((y0 + part(dy, k)) * i64::from(w) + x0 + part(dx, k)) as u32)
 }
 
 /// The fields a well on `tile` would water, and no well does yet.
@@ -413,6 +590,8 @@ fn paint_model(s: Spot, season: Season) -> Canvas {
         Spot::Hold(_) => gather::feast_table(3),
         Spot::Kind(k) => house(k),
         Spot::Give(g) => big(gift_icon(g)),
+        Spot::Land => trimmed(&land::all(season)),
+        Spot::Shape(job) => trimmed(&land::model(job, season)),
         Spot::Build => {
             let (home, hammer) = (house(BuildingKind::Hut), big(Icon::Build));
             let mut c = Canvas::new(home.w + hammer.w - 4, home.h);
@@ -504,6 +683,7 @@ impl Board {
                 away: match spot {
                     Spot::Kind(k) => shelf.held == Some(Held::New(k)),
                     Spot::Hold(kind) => sim.gather.booked() == Some(kind),
+                    Spot::Shape(job) => shelf.job == Some(job),
                     _ => false,
                 },
             }
@@ -817,7 +997,7 @@ mod tests {
         for kind in BUILDINGS {
             let (cfg, mut sim) = town();
             let mut shelf = Shelf::default();
-            assert_eq!(shelf.spots(), [Spot::Build, Spot::Invite, Spot::Gather]);
+            assert_eq!(shelf.spots(), FRONT);
             shelf.press(Spot::Build, &mut sim, &cfg);
             assert_eq!(shelf.spots().len(), 4);
             shelf.press(Spot::Kind(kind), &mut sim, &cfg);
@@ -973,6 +1153,154 @@ mod tests {
         assert!(!shelf.back());
     }
 
+    /// The middle of `tile`, in tiles.
+    fn mid(sim: &SimState, tile: u32) -> Vec2 {
+        let w = sim.world.width();
+        vec2((tile % w) as f32 + 0.5, (tile / w) as f32 + 0.5)
+    }
+
+    fn with_job(job: Job) -> (SimConfig, SimState, Shelf) {
+        let (cfg, mut sim) = town();
+        let mut shelf = Shelf::default();
+        shelf.press(Spot::Land, &mut sim, &cfg);
+        assert_eq!(shelf.spots(), LAND);
+        assert!(!shelf.busy());
+        shelf.press(Spot::Shape(job), &mut sim, &cfg);
+        assert!(shelf.shaping() && shelf.busy());
+        (cfg, sim, shelf)
+    }
+
+    fn click(shelf: &mut Shelf, at: Vec2, sim: &mut SimState, cfg: &SimConfig) {
+        shelf.shape(at, true, true, sim, cfg);
+        shelf.shape(at, false, false, sim, cfg);
+    }
+
+    #[test]
+    fn a_click_asks_for_it_and_another_takes_that_back() {
+        for job in Job::ALL {
+            let (cfg, mut sim, mut shelf) = with_job(job);
+            let near = camp_ground(&sim, 30);
+            let can = |t: &u32| sim.can_mark(*t, job, &cfg).is_ok();
+            let tile = near.into_iter().find(can).unwrap();
+            let had = sim.overseer.sprigs();
+            let at = mid(&sim, tile);
+            let aim = shelf.aim_shape(at, &mut sim, &cfg).unwrap();
+            assert_eq!((aim.tile, aim.can, aim.marked), (tile, Ok(()), false));
+            click(&mut shelf, at, &mut sim, &cfg);
+            assert_eq!(sim.land.mark_at(tile), Some(job));
+            assert!(shelf.aim_shape(at, &mut sim, &cfg).unwrap().marked);
+            click(&mut shelf, at, &mut sim, &cfg);
+            assert_eq!(sim.land.marks(), []);
+            assert_eq!(sim.overseer.sprigs(), had, "it is only time");
+            assert!(shelf.shaping(), "it stays in hand");
+        }
+    }
+
+    /// The tiles around the fire, nearest first.
+    fn camp_ground(sim: &SimState, r: u32) -> Vec<u32> {
+        let (camp, w) = (sim.camp.tile, sim.world.width());
+        let far = |t: &u32| camp::chebyshev(w, *t, camp);
+        let all = 0..sim.world.len() as u32;
+        let mut near: Vec<u32> = all.filter(|t| far(t) <= r).collect();
+        near.sort_by_key(|t| (far(t), *t));
+        near
+    }
+
+    #[test]
+    fn a_drag_marks_all_it_goes_over_and_the_same_drag_takes_it_away() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Fell);
+        let w = sim.world.width();
+        // Where the woods are thick enough for a line of trees.
+        let trees = |s: &SimState, t: u32| {
+            let on = |x: &u32| s.world.object_at(*x as usize) == Some(Object::Tree);
+            (t..t + 8).filter(on).count()
+        };
+        let near = camp_ground(&sim, 36);
+        let from = near.into_iter().max_by_key(|&t| trees(&sim, t)).unwrap();
+        let n = trees(&sim, from);
+        assert!(n >= 4);
+        let drag = |shelf: &mut Shelf, sim: &mut SimState| {
+            // Two events far apart: the mouse moves fast.
+            shelf.shape(mid(sim, from), true, true, sim, &cfg);
+            shelf.shape(mid(sim, from + 7), false, true, sim, &cfg);
+            shelf.shape(mid(sim, from + 7), false, false, sim, &cfg);
+        };
+        drag(&mut shelf, &mut sim);
+        let marked = sim.land.marks().len();
+        assert!(marked >= n, "{marked} of {n}");
+        assert!(sim.land.marks().iter().all(|m| m.job == Job::Fell));
+        // Moving on with the button up asks for nothing.
+        shelf.shape(mid(&sim, from + 3 * w), false, false, &mut sim, &cfg);
+        assert_eq!(sim.land.marks().len(), marked);
+        drag(&mut shelf, &mut sim);
+        assert!(sim.land.marks().is_empty() || !sim.land.marks().iter().any(|m| m.tile == from));
+    }
+
+    #[test]
+    fn a_row_of_trees_leaves_room_between_them() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Plant);
+        let near = camp_ground(&sim, 30);
+        let mut open = |t: &u32| (*t..t + 9).all(|x| sim.can_mark(x, Job::Plant, &cfg).is_ok());
+        let from = near.into_iter().find(&mut open).unwrap();
+        shelf.shape(mid(&sim, from), true, true, &mut sim, &cfg);
+        for k in 1..9 {
+            shelf.shape(mid(&sim, from + k), false, true, &mut sim, &cfg);
+        }
+        let tiles: Vec<u32> = sim.land.marks().iter().map(|m| m.tile).collect();
+        assert_eq!(tiles, [0, 2, 4, 6, 8].map(|k| from + k));
+    }
+
+    #[test]
+    fn whoever_points_at_a_crown_means_the_tree_under_it() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Fell);
+        let w = sim.world.width();
+        let is = |s: &SimState, t: u32| s.world.object_at(t as usize) == Some(Object::Tree);
+        let near = camp_ground(&sim, 40).into_iter();
+        let tree = |t: &u32| {
+            is(&sim, *t) && !is(&sim, t - w) && sim.world.object_at((t - w) as usize).is_none()
+        };
+        let tree = near.clone().find(tree).unwrap();
+        let aim = shelf.aim_shape(mid(&sim, tree - w), &mut sim, &cfg);
+        assert_eq!(aim.unwrap().tile, tree);
+        // Nothing there and nothing below: it cannot be.
+        let bare = |t: &u32| !is(&sim, *t) && !is(&sim, t + w);
+        let bare = near.clone().find(bare).unwrap();
+        let aim = shelf.aim_shape(mid(&sim, bare), &mut sim, &cfg).unwrap();
+        assert!(aim.can.is_err() && !aim.marked);
+    }
+
+    #[test]
+    fn going_back_from_the_land_goes_one_step_at_a_time() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Clear);
+        assert!(shelf.back());
+        assert!(!shelf.shaping() && shelf.spots() == LAND);
+        assert!(shelf.back() && shelf.spots() == FRONT);
+        assert!(!shelf.back());
+        // A second click puts it back, too.
+        shelf.press(Spot::Land, &mut sim, &cfg);
+        for on in [true, false] {
+            shelf.press(Spot::Shape(Job::Plant), &mut sim, &cfg);
+            assert_eq!(shelf.shaping(), on);
+        }
+        // Somebody was clicked: this is about them now.
+        let id = sim.villagers[0].id;
+        shelf.meet(Some(id));
+        assert_eq!(shelf.spots(), GIVES);
+    }
+
+    #[test]
+    fn a_line_leaves_no_gap() {
+        for (a, b) in [(505, 509), (505, 1905), (505, 1212), (1905, 503), (7, 7)] {
+            let t: Vec<u32> = line(a, b, 100).collect();
+            assert_eq!(t.last(), Some(&b));
+            let mut last = a;
+            for t in t {
+                assert!(camp::chebyshev(100, last, t) <= 1);
+                last = t;
+            }
+        }
+    }
+
     #[test]
     fn inviting_opens_the_days_postcards() {
         let (cfg, mut sim) = town();
@@ -1051,7 +1379,7 @@ mod tests {
     fn everything_on_the_shelf_fits_and_is_told_apart() {
         for season in [Season::Summer, Season::Winter] {
             let mut seen: Vec<Canvas> = Vec::new();
-            for spot in [&FRONT[..], &STOCK[..], &GIVES[..], &EVENTS[..]].concat() {
+            for spot in [&FRONT[..], &STOCK[..], &GIVES[..], &EVENTS[..], &LAND[..]].concat() {
                 let c = model(spot, season);
                 let give = matches!(spot, Spot::Give(_));
                 let w = crate::ui::spot_w(if give { 6 } else { 4 });
@@ -1066,7 +1394,7 @@ mod tests {
     #[test]
     fn a_name_is_a_name_and_stays_on_the_screen() {
         for (screen, s) in WINDOWS {
-            for spots in [&FRONT[..], &STOCK[..], &GIVES[..], &EVENTS[..]] {
+            for spots in [&FRONT[..], &STOCK[..], &GIVES[..], &EVENTS[..], &LAND[..]] {
                 let n = spots.len();
                 let p = Parts {
                     shelf: n,

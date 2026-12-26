@@ -11,6 +11,7 @@ use crate::camp::{self, Building, BuildingKind, Camp};
 use crate::config::{SimConfig, lookup_pct};
 use crate::finds::Finds;
 use crate::gather::{self, Gatherings, Kind};
+use crate::land::{self, Job, Land};
 use crate::neighbors::{Neighbors, hearts};
 use crate::notes::{self, Notes};
 use crate::overseer::DayTally;
@@ -55,6 +56,11 @@ pub enum Action {
     // Field notes. Never scored: whoever would only wander draws what they
     // come across, and whoever is free goes to look for what is circled.
     Sketch,
+    // Shaping the land. Never scored: whoever would only wander sees to what
+    // the player marked.
+    Fell,
+    Clear,
+    Plant,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -90,6 +96,9 @@ impl Action {
             Action::Mend => "Mending a roof",
             Action::Sit => "Resting",
             Action::Sketch => "Drawing",
+            Action::Fell => "Felling a tree",
+            Action::Clear => "Clearing a rock",
+            Action::Plant => "Planting a tree",
         }
     }
 
@@ -193,6 +202,9 @@ pub struct Ctx<'a> {
     pub(crate) trade: &'a mut Trade,
     pub(crate) troubles: &'a mut Troubles,
     pub(crate) notes: &'a mut Notes,
+    pub(crate) land: &'a mut Land,
+    /// How many are seeing to it now.
+    pub(crate) hands: u32,
     /// There is a book for the notes to go into.
     pub(crate) book: bool,
     /// What those already at it will bring to the cart.
@@ -221,6 +233,8 @@ const SITTING: u32 = 400;
 /// rested whoever goes has to be.
 const DRAWING: u32 = 600;
 const FIT_TO_DRAW: u32 = NEED_MAX / 5 * 2;
+/// And whoever goes to work on the land.
+const FIT_TO_WORK: u32 = NEED_MAX / 5 * 2;
 /// Wandering keeps within this many tiles of camp (Chebyshev).
 pub const WANDER_LEASH: u32 = 32;
 const MAX_FAILED: usize = 8;
@@ -446,7 +460,10 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         | Action::Pack
         | Action::Mend
         | Action::Sit
-        | Action::Sketch => return None,
+        | Action::Sketch
+        | Action::Fell
+        | Action::Clear
+        | Action::Plant => return None,
     };
     if base == 0 {
         return None;
@@ -566,6 +583,7 @@ pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
                 | Action::Mend
                 | Action::Sketch
         )
+        || shapes_with(action)
 }
 
 /// The walk ends beside the target rather than on it: trees, rocks,
@@ -591,6 +609,7 @@ pub fn approaches(action: Action, leg: Leg) -> bool {
                 | Action::Pack
                 | Action::Mend
         )
+        || shapes_with(action)
 }
 
 fn request_path(v: &mut Villager, to: u32, leg: Leg, ctx: &mut Ctx) {
@@ -707,6 +726,114 @@ fn see_to(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
         return true;
     }
     false
+}
+
+fn shapes_with(action: Action) -> bool {
+    Job::of(action).is_some()
+}
+
+/// `v` is seeing to something the player marked.
+pub(crate) fn shapes(v: &Villager) -> bool {
+    shapes_with(v.task.action)
+}
+
+/// Somebody with nothing better to do sees to the nearest thing the player
+/// marked: by day only, children never, and nobody while food is short.
+fn shape(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
+    let c = &ctx.cfg.land;
+    if ctx.land.marks().is_empty() || ctx.night || ctx.hands >= c.hands(ctx.population) {
+        return false;
+    }
+    let fit = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= FIT_TO_WORK;
+    let free = fit && v.carrying.is_none() && ctx.finds.held_by(v.id).is_none();
+    if !free
+        || v.is_child(ctx.tick, ctx.cfg)
+        || land::food_is_short(ctx.camp.food, ctx.population, ctx.buildings, ctx.cfg)
+    {
+        return false;
+    }
+    let w = ctx.world.width();
+    let mut near: Vec<(u32, u32, Job)> = {
+        let left = ctx.land.marks().iter().filter(|m| m.left > 0);
+        left.map(|m| (chebyshev(w, v.tile, m.tile), m.tile, m.job))
+            .collect()
+    };
+    near.sort_unstable();
+    let mut can = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
+    let Some((_, t, job)) = near.into_iter().find(|&(_, t, _)| can(t)) else {
+        return false;
+    };
+    drop(can);
+    begin(v, job.action(), s, Some(t));
+    ctx.hands += 1;
+    claim(ctx, t, v.id);
+    request_path(v, t, Leg::Target, ctx);
+    true
+}
+
+/// Slow ticks for one round of `job`.
+fn round_ticks(v: &Villager, job: Job, ctx: &Ctx) -> u32 {
+    let ticks = match job {
+        Job::Fell => ctx.cfg.villagers.work_ticks_per_unit,
+        Job::Clear => ctx.cfg.land.rock_ticks,
+        Job::Plant => ctx.cfg.land.plant_ticks,
+    };
+    (ticks * 100 / work_pct(v, ctx)).max(1)
+}
+
+/// One slow tick of seeing to `job`.
+fn shape_on(v: &mut Villager, job: Job, ctx: &mut Ctx) {
+    let Some(t) = v.task.target else {
+        end_task(v, ctx.claims);
+        return;
+    };
+    let i = t as usize;
+    // The player may have thought better of it.
+    let mut more = ctx.land.mark_at(t) == Some(job);
+    if more {
+        v.task.timer = v.task.timer.saturating_sub(1);
+        if v.task.timer > 0 {
+            return;
+        }
+        let good = match job {
+            Job::Fell => {
+                let got = ctx.world.chop(i);
+                more = got && ctx.world.tree_at(i);
+                got.then_some(Good::Wood)
+            }
+            Job::Clear => {
+                let got = ctx.world.take_resource(i).is_some();
+                if ctx.land.worked(t) == 0 {
+                    ctx.world.clear_resource(i);
+                }
+                more = got && ctx.world.amount_at(i) > 0;
+                got.then_some(Good::Stone)
+            }
+            Job::Plant => {
+                ctx.land.worked(t);
+                more = false;
+                None
+            }
+        };
+        if let Some(good) = good {
+            let n = v.carrying.map_or(0, |(_, n)| n);
+            v.carrying = Some((good, n + 1));
+        }
+        let full = |(_, n): (Good, u8)| n >= ctx.cfg.villagers.carry_capacity;
+        if more && !v.carrying.is_some_and(full) {
+            v.task.timer = round_ticks(v, job, ctx);
+            return;
+        }
+    }
+    if v.carrying.is_none() {
+        end_task(v, ctx.claims);
+        return;
+    }
+    if ctx.claims[i] == v.id + 1 {
+        ctx.claims[i] = 0;
+    }
+    let store = drop_point(v, ctx);
+    request_path(v, store, Leg::Camp, ctx);
 }
 
 /// Somebody without a bed sits down by a house now and then.
@@ -904,7 +1031,10 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         | Action::Pack
         | Action::Mend
         | Action::Sit
-        | Action::Sketch => false,
+        | Action::Sketch
+        | Action::Fell
+        | Action::Clear
+        | Action::Plant => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -984,6 +1114,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             true
         }
         Action::Wander if ctx.finds.held_by(v.id).is_none() && see_to(v, s, ctx) => true,
+        Action::Wander if shape(v, s, ctx) => true,
         Action::Wander if sketch(v, false, ctx) => true,
         Action::Wander
             if ctx.finds.held_by(v.id).is_none() && load_cart(v, s, ctx) || fetch(v, s, ctx) =>
@@ -1029,7 +1160,8 @@ pub fn claimed_tile(v: &Villager) -> Option<u32> {
                 | Action::Mend
                 | Action::Sit
                 | Action::Sketch
-        );
+        )
+        || shapes_with(v.task.action);
     let holding = takes
         && matches!(
             v.task.stage,
@@ -1231,6 +1363,12 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             v.task.stage = Stage::Work;
             v.task.timer = cfg.notes.draw_ticks;
         }
+        Action::Fell | Action::Clear | Action::Plant => {
+            v.task.stage = Stage::Work;
+            if let Some(job) = Job::of(v.task.action) {
+                v.task.timer = round_ticks(v, job, ctx);
+            }
+        }
         Action::Deliver => {
             deposit(v, ctx.camp, ctx.tally);
             end_task(v, ctx.claims);
@@ -1407,6 +1545,9 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
                 end_task(v, ctx.claims);
             }
         }
+        Action::Fell => shape_on(v, Job::Fell, ctx),
+        Action::Clear => shape_on(v, Job::Clear, ctx),
+        Action::Plant => shape_on(v, Job::Plant, ctx),
         Action::Explore => {}
         Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }

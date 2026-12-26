@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::hash::Fnv64;
+use crate::land::Growth;
 use crate::overseer::LandBefore;
 use crate::passage::{self, Object, Passage};
 use crate::terrain::{Resource, Terrain};
@@ -71,6 +72,10 @@ pub struct World {
     /// beside the sim from v10.
     #[serde(skip)]
     known: Vec<bool>,
+    /// Trees planted on request, and how far along they are. Saved with the
+    /// land's own block (v22).
+    #[serde(skip)]
+    planted: Vec<Option<Growth>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -142,6 +147,7 @@ impl World {
             woods_changed: Vec::new(),
             origin,
             known,
+            planted: Vec::new(),
         };
         w.passage.clear = clear;
         w.validate()?;
@@ -177,9 +183,10 @@ impl World {
                 self.known.len()
             )));
         }
+        self.planted.resize(n, None);
         self.structure = vec![false; n];
         self.decor = vec![Decor::None; n];
-        self.decorated = 0;
+        self.decorated = self.planted.iter().flatten().count() as u32;
         self.passage = passage::compute(self);
         self.passage_dirty = false;
         self.woods_changed.clear();
@@ -207,7 +214,8 @@ impl World {
         let r = self.resource[i];
         let a = self.amount[i] > 0;
         u8::from(matches!(r, Resource::Berries | Resource::Crop) && a)
-            | u8::from(self.tree_at(i)) << 1
+            // Nor for wood in a tree somebody asked for.
+            | u8::from(self.tree_at(i) && self.growth_at(i).is_none()) << 1
             | u8::from(r == Resource::Stone && a) << 2
     }
 
@@ -222,6 +230,11 @@ impl World {
         let blocked = self.object_at(i).is_some();
         let land = self.terrain[i];
         f(self);
+        if self.terrain[i] != Terrain::Forest
+            && self.planted.get_mut(i).is_some_and(|p| p.take().is_some())
+        {
+            self.decorated -= 1;
+        }
         let after = self.flags(i);
         if self.object_at(i).is_some() != blocked {
             self.passage_rev = self.passage_rev.wrapping_add(1);
@@ -658,7 +671,78 @@ impl World {
         if self.passage.clear.get(idx).copied().unwrap_or(false) {
             return false;
         }
-        self.tile_hash_at(idx) % 100 < passage::TREE_PCT
+        self.wooded_at(idx)
+    }
+
+    /// A forest tile that shows a tree when there is wood on it and no cut
+    /// goes through: most of them, by a fixed hash, and every one planted on
+    /// request.
+    pub(crate) fn wooded_at(&self, idx: usize) -> bool {
+        self.terrain[idx] == Terrain::Forest
+            && (self.growth_at(idx).is_some() || self.tile_hash_at(idx) % 100 < passage::TREE_PCT)
+    }
+
+    /// How far along the tree is that was planted here on request, if one
+    /// was.
+    pub fn growth_at(&self, idx: usize) -> Option<Growth> {
+        self.planted.get(idx).copied().flatten()
+    }
+
+    /// After loading, before `validate`: this tree was planted on request.
+    pub(crate) fn restore_planted(&mut self, idx: usize, growth: Growth) {
+        self.planted.resize(self.terrain.len(), None);
+        if self.terrain[idx] == Terrain::Forest {
+            self.planted[idx] = Some(growth);
+        }
+    }
+
+    /// Put a tree on the tile, over a cut through the woods if need be.
+    pub(crate) fn plant_tree(&mut self, idx: usize, growth: Growth, wood: u8) {
+        if self.terrain[idx] == Terrain::Forest {
+            // Only its tree is new, which `edit` does not look for.
+            self.woods_changed.push(idx as u32);
+        }
+        // The town builds around it with the same care as around what the
+        // player put down.
+        self.decorated += u32::from(self.planted[idx].is_none());
+        self.edit(idx, |w| {
+            w.passage.clear[idx] = false;
+            w.terrain[idx] = Terrain::Forest;
+            w.wood[idx] = wood;
+            w.planted[idx] = Some(growth);
+        });
+        self.touch(idx);
+    }
+
+    pub(crate) fn grow_tree(&mut self, idx: usize, growth: Growth, wood: u8) {
+        self.edit(idx, |w| {
+            w.wood[idx] = wood;
+            w.planted[idx] = Some(growth);
+        });
+        self.touch(idx);
+    }
+
+    /// A tree on the open tile `idx`, with more on `others`, would leave
+    /// every meadow and crossing joined to the rest. The world is tried out
+    /// with them and left as it was.
+    pub(crate) fn can_wood(&mut self, idx: usize, others: &[u32]) -> bool {
+        if self.passage.cross[idx] != 0 || self.neighbors4(idx).any(|n| self.bridge_at(n)) {
+            return false;
+        }
+        let mut was = Vec::with_capacity(others.len() + 1);
+        for i in others.iter().map(|&t| t as usize).chain([idx]) {
+            was.push((i, self.terrain[i], self.planted[i], self.passage.clear[i]));
+            self.terrain[i] = Terrain::Forest;
+            self.planted[i] = Some(Growth::Sapling);
+            self.passage.clear[i] = false;
+        }
+        let fits = passage::cuts_after(self, idx) == passage::Cuts::Stand;
+        for (i, terrain, planted, clear) in was.into_iter().rev() {
+            self.terrain[i] = terrain;
+            self.planted[i] = planted;
+            self.passage.clear[i] = clear;
+        }
+        fits
     }
 
     /// The tile hash of a tile, from its position relative to the home
@@ -720,7 +804,7 @@ impl World {
         self.decor.get(idx).is_some_and(|&d| d != Decor::None)
     }
 
-    /// The player has placed something somewhere.
+    /// The player has placed something somewhere, or had it planted.
     pub(crate) fn is_decorated(&self) -> bool {
         self.decorated > 0
     }

@@ -730,10 +730,7 @@ fn picture(face: Face, season: Season) -> Rc<Canvas> {
 /// What a tool does to the ground.
 fn tool_card(tool: Tool, season: Season) -> Canvas {
     let mut c = Canvas::filled(decor::CARD.0, decor::CARD.1, palette(season).grass[1]);
-    let icon = match tool {
-        Tool::Forest => Icon::Forest,
-        Tool::Raise | Tool::Lower => Icon::Land,
-    };
+    let icon = Icon::Land;
     let (w, h) = kit::icon_size(icon);
     let mut a = Canvas::new(w, h);
     kit::icon(&mut a, icon, 0, 0);
@@ -1231,7 +1228,7 @@ mod tests {
     }
 
     #[test]
-    fn the_land_tab_has_the_three_tools_with_their_prices() {
+    fn the_land_tab_has_its_tools_with_their_prices() {
         let (cfg, sim) = town();
         let mut shop = Shop::default();
         shop.show(Tab::Land);
@@ -1245,7 +1242,7 @@ mod tests {
             }
         }
         let faces = TOOLS.map(|t| tool_card(t, Season::Summer).rgba());
-        assert!(faces[0] != faces[1] && faces[1] != faces[2]);
+        assert!(faces[0] != faces[1]);
     }
 
     #[test]

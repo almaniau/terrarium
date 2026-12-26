@@ -515,7 +515,6 @@ fn a_v20_save_opens_as_it_was_with_an_empty_book() {
     assert_eq!(s.notes, Notes::default());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();
     assert_eq!(bytes[4..8], save::FORMAT_VERSION.to_le_bytes());
-    assert_eq!(save::FORMAT_VERSION, 21);
     assert_eq!(save::decode(&bytes, &cfg).unwrap().sim.hash(), s.hash());
     give_stand(&mut s, &cfg);
     assert!(until_drawn(&mut s, &cfg, 1, 6), "and it begins to fill");

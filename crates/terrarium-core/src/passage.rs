@@ -337,9 +337,7 @@ fn clearings(world: &World, region: &[u32], cross: &[u8], cleared: &[bool]) -> V
         }
     }
     // Looked up many times below, so worked out once.
-    let wooded: Vec<bool> = (0..n)
-        .map(|i| world.terrain_at(i) == Terrain::Forest && world.tile_hash_at(i) % 100 < TREE_PCT)
-        .collect();
+    let wooded: Vec<bool> = (0..n).map(|i| world.wooded_at(i)).collect();
     let open = |i: usize, clear: &[bool]| region[i] != NONE && (clear[i] || !wooded[i]);
     for i in 0..n {
         if region[i] != NONE && world.terrain_at(i) != Terrain::Forest {
@@ -474,9 +472,7 @@ pub(crate) fn cuts_after(world: &World, i: usize) -> Cuts {
     }
     let forest = |j: usize| world.terrain_at(j) == Terrain::Forest;
     let same = |j: usize| land(world, j) && passage.level[j] == passage.level[i];
-    let open = |j: usize| {
-        same(j) && (passage.clear[j] || !forest(j) || world.tile_hash_at(j) % 100 >= TREE_PCT)
-    };
+    let open = |j: usize| same(j) && (passage.clear[j] || !world.wooded_at(j));
     // What `clearings` joins up: meadows, ramp ends, and bridge banks.
     let bridge = BRIDGE_NS | BRIDGE_EW;
     let key = |j: usize| {

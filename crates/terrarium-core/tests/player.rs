@@ -46,19 +46,20 @@ fn commands_cost_sprigs_and_report_outcomes() {
     let (cfg, mut s) = new_sim(42);
     let before = s.overseer.sprigs();
     let tile = far_grass(&s, 12);
-    let serial = s.command(Command::PlantForest { tile });
+    let height = s.world.elevation_at(tile as usize);
+    let serial = s.command(Command::Terraform { tile, raise: true });
     s.step(&cfg);
 
     let outcomes = s.take_outcomes();
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].serial, serial);
-    assert_eq!(outcomes[0].power, PowerKind::Forest);
+    assert_eq!(outcomes[0].power, PowerKind::Terraform);
     assert_eq!(outcomes[0].result, Ok(()));
     assert!(s.take_outcomes().is_empty(), "outcomes are drained");
 
-    let cost = cfg.powers.cost(PowerKind::Forest);
+    let cost = cfg.powers.cost(PowerKind::Terraform);
     assert_eq!(s.overseer.sprigs(), before - cost);
-    assert_eq!(s.world.terrain_at(tile as usize), Terrain::Forest);
+    assert!(s.world.elevation_at(tile as usize) > height);
 }
 
 #[test]
@@ -91,22 +92,22 @@ fn unaffordable_command_is_rejected_and_free() {
 #[test]
 fn cooldown_blocks_repeat_use() {
     let (mut cfg, mut s) = new_sim(42);
-    let forest = PowerKind::Forest;
+    let shape = PowerKind::Terraform;
     for def in &mut cfg.powers.powers {
         def.cooldown_ticks = 200;
     }
     s.overseer.grant(1_000, &cfg.economy);
     let tile = far_grass(&s, 12);
-    s.command(Command::PlantForest { tile });
-    s.command(Command::PlantForest { tile });
+    s.command(Command::Terraform { tile, raise: true });
+    s.command(Command::Terraform { tile, raise: true });
     s.step(&cfg);
     let o = s.take_outcomes();
     assert_eq!(o[0].result, Ok(()));
     assert_eq!(o[1].result, Err(Rejection::OnCooldown));
 
-    steps(&mut s, &cfg, u64::from(cfg.powers.cooldown_ticks(forest)));
+    steps(&mut s, &cfg, u64::from(cfg.powers.cooldown_ticks(shape)));
     let tile = far_grass(&s, 12);
-    s.command(Command::PlantForest { tile });
+    s.command(Command::Terraform { tile, raise: true });
     s.step(&cfg);
     assert_eq!(s.take_outcomes()[0].result, Ok(()));
 }
@@ -124,13 +125,13 @@ fn nobody_sends_for_travelers_any_more() {
 
 #[test]
 fn same_commands_give_same_hash_and_different_ones_diverge() {
-    let run = |plants: bool| {
+    let run = |shapes: bool| {
         let (cfg, mut s) = new_sim(7);
         steps(&mut s, &cfg, 300);
-        if plants {
+        if shapes {
             s.overseer.grant(1_000, &cfg.economy);
             let tile = far_grass(&s, 12);
-            s.command(Command::PlantForest { tile });
+            s.command(Command::Terraform { tile, raise: true });
         }
         steps(&mut s, &cfg, 2_000);
         s.hash()
@@ -217,47 +218,6 @@ fn terraform_never_strands_villagers_or_touches_the_camp() {
     }
 }
 
-// ---------------------------------------------------------------- forest
-
-#[test]
-fn plant_forest_only_converts_bare_grass() {
-    let (cfg, mut s) = new_sim(42);
-    let before: Vec<(Terrain, Resource)> = (0..s.world.len())
-        .map(|i| (s.world.terrain_at(i), s.world.resource_at(i)))
-        .collect();
-    s.command(Command::PlantForest { tile: s.camp.tile });
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Ok(()));
-
-    let mut changed = 0;
-    for (i, &(t0, r0)) in before.iter().enumerate() {
-        let t1 = s.world.terrain_at(i);
-        if t1 != t0 {
-            assert_eq!((t0, r0), (Terrain::Grass, Resource::None), "tile {i}");
-            assert_eq!(t1, Terrain::Forest);
-            assert_eq!(s.world.wood_at(i), cfg.worldgen.forest_wood);
-            changed += 1;
-        }
-    }
-    assert!(changed > 0, "nothing was planted");
-    assert_ne!(s.world.terrain_at(s.camp.tile as usize), Terrain::Forest);
-    assert!(s.world.availability_consistent());
-}
-
-#[test]
-fn planting_with_nothing_to_plant_is_rejected_and_free() {
-    let (cfg, mut s) = new_sim(42);
-    let sea = (0..s.world.len() as u32)
-        .filter(|&t| s.world.is_known(t as usize))
-        .find(|&t| s.world.terrain_at(t as usize) == Terrain::DeepWater)
-        .unwrap();
-    let before = s.overseer.sprigs();
-    s.command(Command::PlantForest { tile: sea });
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Err(Rejection::NothingToChange));
-    assert_eq!(s.overseer.sprigs(), before);
-}
-
 #[test]
 fn out_of_bounds_target_is_rejected() {
     let (cfg, mut s) = new_sim(42);
@@ -301,7 +261,7 @@ fn queued_command_survives_save_and_load() {
     let (cfg, mut a) = new_sim(42);
     a.overseer.grant(1_000, &cfg.economy);
     let tile = far_grass(&a, 12);
-    a.command(Command::PlantForest { tile });
+    a.command(Command::Terraform { tile, raise: true });
     let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg)
         .unwrap()
         .sim;

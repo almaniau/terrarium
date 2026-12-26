@@ -54,6 +54,8 @@ pub enum Refusal {
     NoShore,
     /// They had a present already.
     Today,
+    /// No tree to fell there, and no rock to clear.
+    Nothing,
 }
 
 impl Refusal {
@@ -81,6 +83,7 @@ impl Refusal {
             Refusal::TownFull => "Full town",
             Refusal::NoShore => "No shore in reach",
             Refusal::Today => "One a day",
+            Refusal::Nothing => "Nothing there",
         }
     }
 }
@@ -159,7 +162,7 @@ fn tiles_of(world: &World, thing: &Thing, tile: u32, turn: u8) -> Option<Vec<u32
     )
 }
 
-fn mark(world: &mut World, tiles: &[u32], flat: Option<bool>) {
+pub(crate) fn mark(world: &mut World, tiles: &[u32], flat: Option<bool>) {
     for &t in tiles {
         world.set_decor(t as usize, flat);
     }
@@ -640,7 +643,10 @@ impl SimState {
         let taken = self.protected_tiles(false);
         let free = |l: &&LandBefore| {
             let i = l.tile as usize;
-            taken.binary_search(&l.tile).is_err() && self.world.terrain_at(i) != Terrain::Farmland
+            taken.binary_search(&l.tile).is_err()
+                && self.world.terrain_at(i) != Terrain::Farmland
+                && self.world.growth_at(i).is_none()
+                && !self.land.is_cleared(l.tile)
         };
         let back: Vec<&LandBefore> = was.iter().filter(free).collect();
         let here = |t: u32| back.iter().any(|l| l.tile == t);

@@ -423,8 +423,10 @@ fn never_more_than_a_third_never_children_and_never_by_night() {
     let cfg = quiet();
     for seed in [3, 7, 42] {
         let mut s = town(seed, 6, &cfg);
-        for job in Job::ALL {
-            mark(&mut s, job, if job == Job::Clear { 3 } else { 30 }, &cfg);
+        mark(&mut s, Job::Fell, 30, &cfg);
+        mark(&mut s, Job::Plant, 30, &cfg);
+        for t in around(&s, 40) {
+            let _ = s.mark(t, Job::Clear, &cfg);
         }
         let mut most = 0;
         for _ in 0..2 * a_day(&cfg) {
@@ -634,6 +636,9 @@ fn it_goes_on_while_the_player_is_away() {
         s.camp.food = 400;
         s.quiet_day(&cfg);
     }
+    // On a quiet day nobody moves, so somebody may be in the way of a tree.
+    assert!(s.land.marks().len() <= 1, "left: {:?}", s.land.marks());
+    steps(&mut s, &cfg, a_day(&cfg) / 4);
     assert!(s.land.marks().is_empty(), "left: {:?}", s.land.marks());
     for t in fell {
         assert_eq!(object(&s, t), None);

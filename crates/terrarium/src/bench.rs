@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use terrarium_core::away::{AwayPlan, CatchUp};
+use terrarium_core::land::Job;
 use terrarium_core::people::GIFTS;
 use terrarium_core::player::Command;
 use terrarium_core::villager::NeedKind;
@@ -41,23 +42,15 @@ fn time_catch_up(sim: &SimState, cfg: &SimConfig) -> (AwayPlan, f64) {
     (plan, t.elapsed().as_secs_f64())
 }
 
-/// What the player does every in-game hour: the land tools in turn, aimed at
-/// land around the camp so terraforming really reshapes walked ground, and
-/// then nothing here (a present: see `run`).
-fn bench_command(sim: &SimState, n: u64) -> Option<Command> {
+/// A tile around the camp, another one every hour.
+fn bench_tile(sim: &SimState, n: u64) -> u32 {
     let w = i64::from(sim.world.width());
     let h = i64::from(sim.world.height());
     let (cx, cy) = (i64::from(sim.camp.tile) % w, i64::from(sim.camp.tile) / w);
     let k = n as i64;
     let x = (cx + (k * 7) % 41 - 20).clamp(0, w - 1);
     let y = (cy + (k * 13) % 41 - 20).clamp(0, h - 1);
-    let tile = (y * w + x) as u32;
-    Some(match n % 4 {
-        0 => Command::Terraform { tile, raise: false },
-        1 => Command::Terraform { tile, raise: true },
-        2 => Command::PlantForest { tile },
-        _ => return None,
-    })
+    (y * w + x) as u32
 }
 
 pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
@@ -83,9 +76,24 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
             // Keep the wallet full so every power is exercised.
             sim.overseer.grant(cfg.economy.cap, &cfg.economy);
             let n = i / every;
-            match bench_command(&sim, n) {
-                Some(cmd) => drop(sim.command(cmd)),
-                None => {
+            // What the player does every in-game hour: raise and lower land that
+            // is walked on, ask for something to be done to it, give a present.
+            let tile = bench_tile(&sim, n);
+            match n % 4 {
+                k @ (0 | 1) => drop(sim.command(Command::Terraform {
+                    tile,
+                    raise: k == 1,
+                })),
+                2 => {
+                    let near = tile..tile + 8;
+                    for (t, job) in near.flat_map(|t| Job::ALL.map(|j| (t, j))) {
+                        match sim.mark(t, job, cfg) {
+                            Ok(()) => applied += 1,
+                            Err(_) => rejected += 1,
+                        }
+                    }
+                }
+                _ => {
                     let who = sim.villagers[n as usize / 4 % sim.villagers.len()].id;
                     let gift = GIFTS[n as usize / 4 % GIFTS.len()];
                     match sim.give(who, gift, cfg) {

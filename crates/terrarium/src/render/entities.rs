@@ -22,6 +22,7 @@ use crate::render::finds::{self, FindSprites, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::gather::{self, GatherSprites, Laid};
 use crate::render::lod::{self, Level, Tier};
+use crate::render::marks::{self, MarkSprites};
 use crate::render::needs;
 use crate::render::paint::{self, Stand, TILE_PX};
 use crate::render::sights::{self, Sights};
@@ -203,6 +204,8 @@ pub enum Thing {
     Ladder,
     /// An animal somebody may draw: its number among this frame's.
     Sight(usize),
+    /// What was asked for on the land: an index into this frame's marks.
+    Mark(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -281,6 +284,7 @@ pub fn draw(
     (guests, guest_sprites): (&[visitors::Seen], &VisitorSprites),
     critters: &Critters,
     sights: &Sights,
+    mark_sprites: &mut MarkSprites,
 ) {
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
@@ -363,6 +367,13 @@ pub fn draw(
         light_up(tile, w, cam, screen);
     }
     items.extend(stands.iter().enumerate().map(|(i, s)| tree_drawn(i, s)));
+    mark_sprites.prepare(season);
+    let asked = marks::seen(sim, min, max);
+    items.extend(asked.iter().enumerate().map(|(i, m)| Drawn {
+        base: m.base,
+        x: m.x(),
+        thing: Thing::Mark(i),
+    }));
     let mut variants = vec![None; sim.villagers.len()];
     for (i, v) in sim.villagers.iter().enumerate() {
         // Everyone keeps turning, seen or not, so no one snaps around on
@@ -489,6 +500,7 @@ pub fn draw(
             }
             Thing::Critter(i) => critters.draw_one(i, cam, screen),
             Thing::Sight(i) => sights.draw_one(i, sim, t, cam, screen),
+            Thing::Mark(i) => mark_sprites.draw(&asked[i], cam, screen),
             Thing::Ladder => {
                 if let Some(at) = ladder {
                     structures.draw_ladder(at, cam, screen);

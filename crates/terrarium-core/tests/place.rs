@@ -679,7 +679,7 @@ fn nothing_is_built_farmed_or_grown_on_a_placed_thing() {
         check(&s, "after two months away");
         // Nor do the player's own powers reshape what is under it.
         for &tile in &tiles[..5] {
-            s.command(Command::PlantForest { tile });
+            s.command(Command::Terraform { tile, raise: false });
             s.command(Command::Terraform { tile, raise: true });
             for _ in 0..12_000 {
                 s.step(&cfg);

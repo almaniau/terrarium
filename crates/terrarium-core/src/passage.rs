@@ -65,7 +65,7 @@ pub struct Passage {
     pub clear: Vec<bool>,
 }
 
-/// The level of every tile: 0 for water, else how many of `LEDGE_CUTS`
+/// The level of every tile: 0 for water nobody dug, else how many of `LEDGE_CUTS`
 /// the mean elevation of its 3 x 3 block reaches.
 fn levels(world: &World) -> Vec<u8> {
     let (w, h) = (world.width() as i64, world.height() as i64);
@@ -73,7 +73,7 @@ fn levels(world: &World) -> Vec<u8> {
     for y in 0..h {
         for x in 0..w {
             let i = (y * w + x) as usize;
-            if world.terrain_at(i).is_water() {
+            if world.terrain_at(i).is_water() && !world.dug_at(i) {
                 continue;
             }
             let mut sum = 0u32;

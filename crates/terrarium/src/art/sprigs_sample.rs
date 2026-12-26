@@ -1639,9 +1639,10 @@ fn pictures() -> Vec<(String, Canvas)> {
 pub fn shots(path: &Path) -> Result<(), String> {
     let stem = path.with_extension("");
     let stem = stem.to_str().ok_or("the path must be valid UTF-8")?;
-    // `TERRARIUM_ART=cart`, `=visit`, `=need`, `=notes`, `=land`, or `=light` draws only those.
+    // `TERRARIUM_ART=cart`, `=visit`, `=need`, `=notes`, `=land`, `=light`, or `=water` draws only those.
     let only = std::env::var("TERRARIUM_ART").unwrap_or_default();
-    let known = ["cart", "visit", "need", "notes", "land", "light"].contains(&only.as_str());
+    let known =
+        ["cart", "visit", "need", "notes", "land", "light", "water"].contains(&only.as_str());
     let wants = |what: &str| !known || only == what;
     let mut all = Vec::new();
     if wants("visit") {
@@ -1655,6 +1656,9 @@ pub fn shots(path: &Path) -> Result<(), String> {
     }
     if wants("land") {
         all.extend(super::land_sample::all());
+    }
+    if wants("water") {
+        all.extend(super::water_sample::all());
     }
     if wants("light") {
         all.extend(super::light_sample::all());

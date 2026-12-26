@@ -76,6 +76,10 @@ pub struct World {
     /// land's own block (v22).
     #[serde(skip)]
     planted: Vec<Option<Growth>>,
+    /// Ground dug out on request: a dry pit while the tile is still land,
+    /// water once it has filled. Saved with the land's own block.
+    #[serde(skip)]
+    dug: Vec<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,6 +152,7 @@ impl World {
             origin,
             known,
             planted: Vec::new(),
+            dug: Vec::new(),
         };
         w.passage.clear = clear;
         w.validate()?;
@@ -184,6 +189,7 @@ impl World {
             )));
         }
         self.planted.resize(n, None);
+        self.dug.resize(n, false);
         self.structure = vec![false; n];
         self.decor = vec![Decor::None; n];
         self.decorated = self.planted.iter().flatten().count() as u32;
@@ -686,6 +692,22 @@ impl World {
     /// was.
     pub fn growth_at(&self, idx: usize) -> Option<Growth> {
         self.planted.get(idx).copied().flatten()
+    }
+
+    /// The tile was dug out on request.
+    pub fn dug_at(&self, idx: usize) -> bool {
+        self.dug.get(idx).copied().unwrap_or(false)
+    }
+
+    /// Dig a pit, or fill one up. Water in it keeps to the level of the
+    /// land it was dug into.
+    pub fn set_dug(&mut self, idx: usize, on: bool) {
+        self.dug.resize(self.terrain.len(), false);
+        if self.dug[idx] != on {
+            self.dug[idx] = on;
+            self.passage_dirty |= self.terrain[idx].is_water();
+            self.touch(idx);
+        }
     }
 
     /// After loading, before `validate`: this tree was planted on request.

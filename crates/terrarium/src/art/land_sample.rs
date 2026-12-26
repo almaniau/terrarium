@@ -89,7 +89,7 @@ const PEGGED: [(i32, i32); 9] = [
 ];
 
 /// What was dug out, in a heap.
-fn heap(w: i32) -> Canvas {
+pub(super) fn heap(w: i32) -> Canvas {
     let h = w / 2;
     let mut c = Canvas::new(w, h + 1);
     for y in 0..h {
@@ -110,7 +110,7 @@ fn heap(w: i32) -> Canvas {
 }
 
 /// Pegs and string around the tiles still to be dug.
-fn pegs(s: &mut Stage, tiles: &[(i32, i32)]) {
+pub(super) fn pegs(s: &mut Stage, tiles: &[(i32, i32)]) {
     let has = |x, y| tiles.contains(&(x, y));
     for &(x, y) in tiles {
         let (px, py) = (x * TILE, y * TILE);
@@ -145,7 +145,13 @@ fn pegs(s: &mut Stage, tiles: &[(i32, i32)]) {
     }
 }
 
-fn busy(at: (i32, i32), who: &'static str, id: u32, left: bool, tool: Option<Prop>) -> Folk {
+pub(super) fn busy(
+    at: (i32, i32),
+    who: &'static str,
+    id: u32,
+    left: bool,
+    tool: Option<Prop>,
+) -> Folk {
     Folk {
         view: View::Side,
         left,
@@ -155,7 +161,7 @@ fn busy(at: (i32, i32), who: &'static str, id: u32, left: bool, tool: Option<Pro
 }
 
 /// What can be asked for, on the shelf: no prices, nobody pays for it.
-fn tools(u: &mut Canvas, on: usize, k: &Skin) {
+pub(super) fn tools(u: &mut Canvas, on: usize, k: &Skin) {
     let [fell, rock, plant] = Job::ALL.map(|j| land::model(j, Season::Summer));
     let mut dig = Canvas::new(22, 19);
     dig.draw(&heap(16), 0, 10);
@@ -181,7 +187,7 @@ fn tools(u: &mut Canvas, on: usize, k: &Skin) {
     }
 }
 
-fn shot(s: Stage, paint: impl FnOnce(&mut Canvas, &Skin)) -> Canvas {
+pub(super) fn shot(s: Stage, paint: impl FnOnce(&mut Canvas, &Skin)) -> Canvas {
     let mut c = s.render(Light::Day).crop(0, 0, 1280, 720);
     let k = ui::skin(false);
     over(&mut c, 0, 0, 640, 360, |u| {

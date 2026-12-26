@@ -292,6 +292,9 @@ fn somebody_goes_up_to_it_draws_it_and_it_is_in_the_book() {
     let mut at_it = None;
     for _ in 0..6 * cfg.time.ticks_per_day {
         s.step(&cfg);
+        if !s.notes.entries().is_empty() {
+            break;
+        }
         let Some(a) = s.notes.artist() else { continue };
         let v = s.villager(a.villager).unwrap();
         assert_eq!(v.task.action, Action::Sketch);
@@ -303,9 +306,6 @@ fn somebody_goes_up_to_it_draws_it_and_it_is_in_the_book() {
         let far = chebyshev(s.world.width(), v.tile, what.tile);
         assert!((1..=3).contains(&far), "{far} tiles off");
         at_it = Some((a, v.name.clone()));
-        if !s.notes.entries().is_empty() {
-            break;
-        }
     }
     let (a, name) = at_it.expect("somebody drew");
     let e = s.notes.entries().first().expect("and it is in the book");

@@ -15,6 +15,7 @@ pub mod hash;
 pub mod homes;
 pub mod life;
 pub mod neighbors;
+pub mod notes;
 pub mod overseer;
 pub mod passage;
 pub mod path;

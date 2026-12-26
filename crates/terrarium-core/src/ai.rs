@@ -12,6 +12,7 @@ use crate::config::{SimConfig, lookup_pct};
 use crate::finds::Finds;
 use crate::gather::{self, Gatherings, Kind};
 use crate::neighbors::{Neighbors, hearts};
+use crate::notes::{self, Notes};
 use crate::overseer::DayTally;
 use crate::path::{Pathfinder, beside, passable, step_cost};
 use crate::rng::SplitMix64;
@@ -51,6 +52,9 @@ pub enum Action {
     // leaks, or sits down by a house for want of a bed.
     Mend,
     Sit,
+    // Field notes. Never scored: whoever would only wander draws what they
+    // come across, and whoever is free goes to look for what is circled.
+    Sketch,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -85,6 +89,7 @@ impl Action {
             Action::Haul | Action::Pack => "Loading the cart",
             Action::Mend => "Mending a roof",
             Action::Sit => "Resting",
+            Action::Sketch => "Drawing",
         }
     }
 
@@ -187,6 +192,9 @@ pub struct Ctx<'a> {
     pub(crate) gather: &'a mut Gatherings,
     pub(crate) trade: &'a mut Trade,
     pub(crate) troubles: &'a mut Troubles,
+    pub(crate) notes: &'a mut Notes,
+    /// There is a book for the notes to go into.
+    pub(crate) book: bool,
     /// What those already at it will bring to the cart.
     pub(crate) coming: u32,
 }
@@ -209,6 +217,10 @@ const WANDER_RADIUS: u32 = 8;
 const SITS_PCT: u32 = 15;
 const SIT_TICKS: u32 = 90;
 const SITTING: u32 = 400;
+/// What it takes to call somebody away from drawing, and how well fed and
+/// rested whoever goes has to be.
+const DRAWING: u32 = 600;
+const FIT_TO_DRAW: u32 = NEED_MAX / 5 * 2;
 /// Wandering keeps within this many tiles of camp (Chebyshev).
 pub const WANDER_LEASH: u32 = 32;
 const MAX_FAILED: usize = 8;
@@ -433,7 +445,8 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         | Action::Haul
         | Action::Pack
         | Action::Mend
-        | Action::Sit => return None,
+        | Action::Sit
+        | Action::Sketch => return None,
     };
     if base == 0 {
         return None;
@@ -466,7 +479,8 @@ fn join(v: &mut Villager, ctx: &mut Ctx) -> bool {
 /// Re-plan: start the best action if idle, or switch if something is much
 /// better than the current task.
 pub fn decide(v: &mut Villager, ctx: &mut Ctx) {
-    if join(v, ctx) || sit_down(v, ctx) {
+    // By night everybody free would be off to bed.
+    if join(v, ctx) || sit_down(v, ctx) || sketch(v, !ctx.night, ctx) {
         return;
     }
     let mut options: [(u32, Action); ACTIONS.len()] = [(0, Action::Idle); ACTIONS.len()];
@@ -550,6 +564,7 @@ pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
                 | Action::Build
                 | Action::Pack
                 | Action::Mend
+                | Action::Sketch
         )
 }
 
@@ -724,6 +739,38 @@ fn sit_down(v: &mut Villager, ctx: &mut Ctx) -> bool {
     true
 }
 
+/// Somebody free goes to draw what the player circled, if it is about, or
+/// (unless `asked_only`) something they notice that is not in the book yet.
+fn sketch(v: &mut Villager, asked_only: bool, ctx: &mut Ctx) -> bool {
+    let fit = v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= FIT_TO_DRAW;
+    let free = ctx.book && v.task.is_idle() && fit && v.carrying.is_none();
+    if !free || ctx.finds.held_by(v.id).is_some() || v.is_child(ctx.tick, ctx.cfg) {
+        return false;
+    }
+    let c = &ctx.cfg.notes;
+    let w = ctx.world.width();
+    let found = ctx.notes.to_draw(v.tile, w, ctx.cal.day, asked_only, c);
+    let Some((what, far)) = found else {
+        return false;
+    };
+    let asked = ctx.notes.wanted() == Some(what.species);
+    if !asked && far > c.notice && ctx.rng.below(100) >= c.outing_pct {
+        return false;
+    }
+    let land = c.def(what.species).land;
+    let free = |t| ctx.claims[t as usize] == 0 && !v.failed_targets.contains(&t);
+    let from = v.path_origin();
+    let place = notes::place_to_draw(ctx.world, ctx.pf, land, what.tile, from, free);
+    let Some(t) = place else {
+        return false;
+    };
+    begin(v, Action::Sketch, DRAWING, Some(t));
+    ctx.notes.begin(v.id, what.species);
+    claim(ctx, t, v.id);
+    request_path(v, t, Leg::Target, ctx);
+    true
+}
+
 /// Take what is in hand to the cart, or home if it is off.
 fn to_the_cart(v: &mut Villager, ctx: &mut Ctx) {
     if v.carrying.is_none() {
@@ -856,7 +903,8 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         | Action::Haul
         | Action::Pack
         | Action::Mend
-        | Action::Sit => false,
+        | Action::Sit
+        | Action::Sketch => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -936,6 +984,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             true
         }
         Action::Wander if ctx.finds.held_by(v.id).is_none() && see_to(v, s, ctx) => true,
+        Action::Wander if sketch(v, false, ctx) => true,
         Action::Wander
             if ctx.finds.held_by(v.id).is_none() && load_cart(v, s, ctx) || fetch(v, s, ctx) =>
         {
@@ -974,7 +1023,12 @@ pub fn claimed_tile(v: &Villager) -> Option<u32> {
     let takes = v.task.action.gathers().is_some()
         || matches!(
             v.task.action,
-            Action::Fetch | Action::Dig | Action::Haul | Action::Mend | Action::Sit
+            Action::Fetch
+                | Action::Dig
+                | Action::Haul
+                | Action::Mend
+                | Action::Sit
+                | Action::Sketch
         );
     let holding = takes
         && matches!(
@@ -1173,6 +1227,10 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             v.task.stage = Stage::Work;
             v.task.timer = SIT_TICKS;
         }
+        Action::Sketch => {
+            v.task.stage = Stage::Work;
+            v.task.timer = cfg.notes.draw_ticks;
+        }
         Action::Deliver => {
             deposit(v, ctx.camp, ctx.tally);
             end_task(v, ctx.claims);
@@ -1336,6 +1394,16 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
         Action::Sit => {
             v.task.timer = v.task.timer.saturating_sub(1);
             if v.task.timer == 0 || !ctx.troubles.has_no_bed(v.id) {
+                end_task(v, ctx.claims);
+            }
+        }
+        Action::Sketch => {
+            v.task.timer = v.task.timer.saturating_sub(1);
+            let there = ctx.notes.drawn_by(v.id).is_some();
+            if there && v.task.timer == 0 {
+                ctx.notes.finish(v.id);
+            }
+            if !there || v.task.timer == 0 {
                 end_task(v, ctx.claims);
             }
         }

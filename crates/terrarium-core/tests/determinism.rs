@@ -33,6 +33,10 @@ fn ticking_changes_state() {
 /// (they store tiles), but new worlds from a given seed will differ.
 #[test]
 fn golden_hash_seed_42_after_1000_ticks() {
-    let h = run(42, 1_000).hash();
-    assert_eq!(h, 0xC931_6C0A_251F_CCCC, "got 0x{h:016X}");
+    let mut s = run(42, 1_000);
+    let h = s.hash();
+    assert_eq!(h, 0x25CD_23A0_1110_9B7D, "got 0x{h:016X}");
+    // What is about around the town (v21) changes nothing else in it.
+    s.notes = Default::default();
+    assert_eq!(s.hash(), 0xC931_6C0A_251F_CCCC, "as before the field notes");
 }

@@ -115,7 +115,7 @@ pub fn place(sim: &SimState, s: &Sight) -> Place {
             let foot = vec2(tree.foot.0 as f32, tree.foot.1 as f32) / TILE;
             let (side, up) = match (s.species, tree.stage) {
                 // Against the trunk, below the crown.
-                (Wild::Woodpecker, Grown::Full) => (6.0, 3.0),
+                (Wild::Woodpecker, Grown::Full) => (-6.0, 3.0),
                 (_, Grown::Full) => (0.0, 14.0),
                 (_, Grown::Young) => (0.0, 9.0),
                 _ => (0.0, 4.0),
@@ -188,7 +188,7 @@ fn moves(s: &Sight, t: f64) -> Move {
         Wild::Woodpecker => Move {
             by: vec2(
                 if turn(3.4) < 0.35 {
-                    -(beat(6.0) as f32)
+                    beat(6.0) as f32
                 } else {
                     0.0
                 },

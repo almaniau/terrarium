@@ -484,7 +484,7 @@ pub fn on_page(p: Page) -> &'static [(Wild, (i32, i32))] {
         Page::Woods => &[
             (Wild::Squirrel, (76, 72)),
             (Wild::Hedgehog, (42, 96)),
-            (Wild::Woodpecker, (150, 46)),
+            (Wild::Woodpecker, (134, 45)),
             (Wild::Snail, (134, 104)),
             (Wild::Fox, (176, 92)),
             (Wild::SnowHare, (90, 106)),
@@ -760,7 +760,8 @@ pub fn open_book(
     }
 }
 
-/// Is in the air or in the water, and casts no shadow on the ground.
+/// Is in the air, in the water, or on a trunk, and casts no shadow on the
+/// ground.
 fn flies(w: Wild) -> bool {
     matches!(
         w,
@@ -771,6 +772,7 @@ fn flies(w: Wild) -> bool {
             | Wild::BlueDragonfly
             | Wild::RedDragonfly
             | Wild::Carp
+            | Wild::Woodpecker
             | Wild::Firefly
             | Wild::Moth
             | Wild::Bat

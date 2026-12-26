@@ -131,7 +131,18 @@ fn view(sim: &SimState, cfg: &SimConfig, from: (i32, i32), old: bool, flame: f32
         });
     }
     let (w, h) = (VIEW.0 * TILE, VIEW.1 * TILE);
-    let mut f = light::field(w, h, &sky, &lamps, &posts);
+    let mut f = light::field(
+        light::Area {
+            x: 0,
+            y: 0,
+            w,
+            h,
+            step: 1,
+        },
+        &sky,
+        &lamps,
+        &posts,
+    );
     water(&mut f, sim, from, &sky, &lamps);
     shine(&mut c, &f, &sky, &panes);
     for &(x, y, r) in &others {

@@ -119,10 +119,22 @@ fn past(lamp: &Lamp, ((px, py), half): Post, x: i32, y: i32) -> f32 {
     1.0 - 0.62 * left.clamp(0.0, 1.0)
 }
 
+/// Which texels of the world to light: from (x, y), `w` x `h` cells of
+/// `step` texels each way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub step: i32,
+}
+
 /// The light on every texel of `w` x `h`: the sky's, giving way to the
 /// lamps' the more of theirs there is, so that a lit place turns warm and
 /// never white.
-pub fn field(w: i32, h: i32, sky: &Sky, lamps: &[Lamp], posts: &[Post]) -> Vec<Lit> {
+pub fn field(a: Area, sky: &Sky, lamps: &[Lamp], posts: &[Post]) -> Vec<Lit> {
+    let (w, h) = (a.w, a.h);
     let dark = sky.dark();
     if dark <= 0.0 {
         return vec![sky.light; (w * h) as usize];
@@ -159,9 +171,98 @@ pub fn field(w: i32, h: i32, sky: &Sky, lamps: &[Lamp], posts: &[Post]) -> Vec<L
     all.into_iter().map(over).collect()
 }
 
+/// What water does with light: lamps by it stand in it as broken streaks,
+/// and the moon glints on it here and there, elsewhere the next second.
+pub fn water(
+    _f: &mut [Lit],
+    _a: Area,
+    _sky: &Sky,
+    _lamps: &[Lamp],
+    _wet: impl Fn(i32, i32) -> bool,
+    _t: f64,
+) {
+}
+
+/// The light as texels, half as bright, so that there is room above 1.
+pub fn bytes(_f: &[Lit]) -> Vec<u8> {
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn all(w: i32, h: i32) -> Area {
+        Area {
+            x: 0,
+            y: 0,
+            w,
+            h,
+            step: 1,
+        }
+    }
+
+    const ONE: Lamp = Lamp {
+        at: (32.0, 32.0),
+        reach: 24.0,
+        power: 1.0,
+        tint: LAMP,
+    };
+
+    #[test]
+    fn a_coarse_or_moved_area_shows_the_same_light() {
+        let sky = Sky::at(0);
+        let post = ((40.0, 32.0), 3.0);
+        let fine = field(all(64, 64), &sky, &[ONE], &[post]);
+        let part = Area {
+            x: 16,
+            y: 8,
+            w: 10,
+            h: 12,
+            step: 4,
+        };
+        let coarse = field(part, &sky, &[ONE], &[post]);
+        for cy in 0..part.h {
+            for cx in 0..part.w {
+                // A cell shows what its middle gets.
+                let (x, y) = (16 + cx * 4 + 2, 8 + cy * 4 + 2);
+                let (a, b) = (coarse[(cy * 10 + cx) as usize], fine[(y * 64 + x) as usize]);
+                assert_eq!(a, b, "cell {cx}, {cy}");
+            }
+        }
+    }
+
+    #[test]
+    fn lamps_stand_in_the_water_below_them_and_the_moon_glints() {
+        let (a, sky) = (all(64, 96), Sky::at(0));
+        let dry = field(a, &sky, &[ONE], &[]);
+        let changed = |wet: &dyn Fn(i32, i32) -> bool, t: f64, minute: u32| -> Vec<usize> {
+            let sky = Sky::at(minute);
+            let was = field(a, &sky, &[ONE], &[]);
+            let mut f = was.clone();
+            water(&mut f, a, &sky, &[ONE], wet, t);
+            (0..f.len()).filter(|&i| f[i] != was[i]).collect()
+        };
+        assert_eq!(dry.len(), 64 * 96);
+        assert!(changed(&|_, _| false, 0.0, 0).is_empty(), "on dry land");
+        assert!(changed(&|_, _| true, 0.0, 720).is_empty(), "by day");
+        let low = changed(&|_, y| y >= 40, 0.0, 0);
+        let streak = low.iter().filter(|&&i| (i as i32 % 64 - 32).abs() < 7);
+        assert!(streak.count() > 40, "no lamp in the water");
+        let far = |all: &[usize]| -> Vec<usize> {
+            let far = all.iter().filter(|&&i| (i as i32 % 64 - 32).abs() > 10);
+            far.copied().collect()
+        };
+        assert!(!far(&low).is_empty(), "no moon in the water");
+        assert!(far(&low).len() < 200, "the moon is everywhere");
+        assert_ne!(far(&low), far(&changed(&|_, y| y >= 40, 5.0, 0)));
+    }
+
+    #[test]
+    fn light_keeps_room_above_full_daylight() {
+        let to = bytes(&[[1.0, 0.0, 1.12], [2.0, 3.0, 0.24]]);
+        assert_eq!(to, [128, 0, 143, 255, 255, 255, 31, 255]);
+    }
 
     #[test]
     fn the_sky_changes_without_a_jump_all_day() {
@@ -180,7 +281,7 @@ mod tests {
     #[test]
     #[ignore = "a measurement, not a check"]
     fn how_long_the_light_takes() {
-        let lamps = |n: i32, w: i32, h: i32| -> Vec<Lamp> {
+        let some = |n: i32, w: i32, h: i32| -> Vec<Lamp> {
             let at = |i: i32| ((i * 97 % w) as f32, (i * 61 % h) as f32);
             let one = |i| Lamp {
                 at: at(i),
@@ -191,13 +292,13 @@ mod tests {
             (0..n).map(one).collect()
         };
         for (w, h, n) in [(352, 208, 12), (480, 270, 24), (960, 540, 60)] {
-            let all = lamps(n, w, h);
+            let lamps = some(n, w, h);
             let posts: Vec<Post> = (0..14)
                 .map(|i| (((i * 53 % w) as f32, (i * 37 % h) as f32), 3.0))
                 .collect();
             let t = std::time::Instant::now();
             for _ in 0..50 {
-                std::hint::black_box(field(w, h, &Sky::at(0), &all, &posts));
+                std::hint::black_box(field(super::tests::all(w, h), &Sky::at(0), &lamps, &posts));
             }
             println!("{w}x{h}, {n} lamps: {:?} each", t.elapsed() / 50);
         }
@@ -211,7 +312,7 @@ mod tests {
             power: 1.0,
             tint: LAMP,
         };
-        let on = |m: u32, posts: &[Post]| field(64, 64, &Sky::at(m), &[lamp], posts);
+        let on = |m: u32, posts: &[Post]| field(all(64, 64), &Sky::at(m), &[lamp], posts);
         let (night, noon) = (on(0, &[]), on(720, &[]));
         assert!(noon.iter().all(|l| *l == DAY.light));
         let at = |f: &[Lit], x: i32, y: i32| f[(y * 64 + x) as usize][0];

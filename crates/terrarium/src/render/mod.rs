@@ -14,6 +14,7 @@ pub mod lod;
 pub mod needs;
 pub mod paint;
 pub mod paths;
+pub mod sights;
 pub mod structures;
 pub mod trees;
 pub mod visitors;

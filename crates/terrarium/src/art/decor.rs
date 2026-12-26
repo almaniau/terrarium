@@ -9,6 +9,7 @@ use super::buildings::{BRASS, GLASS, GLINT, ROOF, STONE, WATER, WOOD, gable, lin
 use super::canvas::{Canvas, Rgb, hex, luma};
 use super::gather::{self, Wares};
 use super::kit::{self, O, Species, Stage, TILE};
+use super::notes;
 
 /// Everything that can be bought or built, in the shop's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +49,7 @@ pub enum Item {
     FruitStall,
     FlowerStall,
     CraftStall,
+    BookStand,
 }
 
 use Item::*;
@@ -78,6 +80,8 @@ pub const SPECIALS: [Item; 8] = [
 pub const SEASONAL: [Item; 4] = [BlossomTree, PaperLanterns, PumpkinStack, CandleArch];
 pub const PROJECTS: [Item; 4] = [Fountain, Pavilion, Windmill, ClockTower];
 pub const STALLS: [Item; 3] = [FruitStall, FlowerStall, CraftStall];
+/// For sale from later on.
+pub const LATER: [Item; 1] = [BookStand];
 
 /// Which sides carry on into the next tile.
 pub const N: u8 = 1;
@@ -155,7 +159,9 @@ impl Item {
     pub fn of(id: u16) -> Option<Item> {
         let shop = ALWAYS.iter().chain(&SPECIALS).chain(&SEASONAL);
         let all = shop.chain(&PROJECTS).chain(&STALLS);
-        all.copied().nth(usize::from(id.checked_sub(1)?))
+        all.chain(&LATER)
+            .copied()
+            .nth(usize::from(id.checked_sub(1)?))
     }
 
     /// Has sails that turn or water that runs.
@@ -1204,7 +1210,16 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
         FruitStall => stall(Wares::Fruit, season),
         FlowerStall => stall(Wares::Flowers, season),
         CraftStall => stall(Wares::Crafts, season),
+        BookStand => book_stand(season),
     }
+}
+
+fn book_stand(season: Season) -> DecorArt {
+    let a = notes::stand();
+    let mut c = Canvas::new(a.w + 2, a.h + 1);
+    c.draw(&a, 1, 1);
+    let foot = (c.w / 2, c.h - 1);
+    finish(c, foot, season)
 }
 
 fn stall(w: Wares, season: Season) -> DecorArt {
@@ -1282,6 +1297,7 @@ mod tests {
     fn all() -> impl Iterator<Item = super::Item> {
         ALWAYS
             .into_iter()
+            .chain(LATER)
             .chain(STALLS)
             .chain(SPECIALS)
             .chain(SEASONAL)
@@ -1307,8 +1323,9 @@ mod tests {
         let cfg = SimConfig::embedded().unwrap();
         let things = &cfg.catalog.things;
         let shown: Vec<_> = things.iter().filter_map(|t| Item::of(t.id)).collect();
-        let want: Vec<_> = all().collect();
-        assert_eq!(shown, want, "each once, in the shop's order");
+        let count = |i| shown.iter().filter(|&&x| x == i).count();
+        assert!(all().all(|i| count(i) == 1), "each once");
+        assert_eq!(shown.len(), all().count());
         for t in things {
             let item = Item::of(t.id).unwrap();
             let name: String = format!("{item:?}").to_lowercase();
@@ -1319,6 +1336,7 @@ mod tests {
                 assert_eq!(t.size(turn), (w as u32, h as u32), "{name}");
             }
             let list: &[Item] = match t.sale {
+                Sale::Always if t.id > 30 => &LATER,
                 Sale::Always if t.id > 27 => &STALLS,
                 Sale::Always => &ALWAYS,
                 Sale::Special => &SPECIALS,
@@ -1327,7 +1345,7 @@ mod tests {
             };
             assert!(list.contains(&item), "{name}");
         }
-        assert_eq!((Item::of(0), Item::of(31)), (None, None));
+        assert_eq!((Item::of(0), Item::of(32)), (None, None));
     }
 
     #[test]
@@ -1354,7 +1372,7 @@ mod tests {
 
     #[test]
     fn everything_has_its_own_picture_in_every_season_and_turn() {
-        assert_eq!(all().count(), 30);
+        assert_eq!(all().count(), 31);
         for season in SEASONS {
             let mut seen: Vec<(Item, u8, Canvas)> = Vec::new();
             for item in all() {

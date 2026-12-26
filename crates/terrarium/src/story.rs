@@ -52,6 +52,10 @@ pub fn event_text(e: &Event) -> String {
             let what = good_name(*good).to_lowercase();
             format!("The trader paid {pays} Sprigs for {count} {what}")
         }
+        Event::Drew { name, species, .. } => {
+            let what = crate::art::notes::name(*species).to_lowercase();
+            format!("{name} drew the {what}")
+        }
     }
 }
 
@@ -1015,6 +1019,16 @@ mod tests {
             pays: 80,
         };
         assert_eq!(event_text(&e), "The trader paid 80 Sprigs for 40 wood");
+    }
+
+    #[test]
+    fn what_somebody_drew_is_told() {
+        let e = Event::Drew {
+            id: 3,
+            name: "Mira".into(),
+            species: terrarium_core::notes::Species::SnowHare,
+        };
+        assert_eq!(event_text(&e), "Mira drew the snow hare");
     }
 
     #[test]

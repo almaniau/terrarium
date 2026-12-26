@@ -428,7 +428,11 @@ fn suits(world: &World, land: Habitat, tile: u32) -> bool {
             let close = (-2..=0).any(|dy| (-2..=2).any(|dx| by(dx, dy)));
             matches!(here, Terrain::Grass | Terrain::Forest) && close && finds::in_sight(world, i)
         }
-        Habitat::Tree => tree(i) && bare(0, 1) && bare(0, 2),
+        Habitat::Tree => {
+            // Neither its trunk nor its crown behind another tree.
+            let open = [(0, 1), (0, 2), (1, 0), (1, 1), (1, 2), (-1, 1)];
+            tree(i) && open.into_iter().all(|(dx, dy)| bare(dx, dy))
+        }
     }
 }
 

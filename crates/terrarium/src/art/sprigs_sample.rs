@@ -1654,7 +1654,7 @@ pub fn shots(path: &Path) -> Result<(), String> {
         all.extend(super::need_sample::all());
     }
     if wants("notes") {
-        all.extend(super::notes_sample::all());
+        all.extend(super::notes_sample::shots());
     }
     if !known {
         all.extend(super::gather_sample::all());

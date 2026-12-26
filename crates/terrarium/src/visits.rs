@@ -101,6 +101,7 @@ pub fn left_at(
 pub struct Boards {
     name: Painted<Plate>,
     need: Painted<Plate>,
+    animal: Painted<Plate>,
     left: Vec<Painted<Paid>>,
 }
 
@@ -127,6 +128,17 @@ impl Boards {
             let top = cam.world_to_screen(head, screen);
             hang(&mut self.name, "Visitor", (top, true), (s, night), screen);
         }
+    }
+
+    /// An animal, the middle of its top at `top` on the screen.
+    pub fn name_animal(
+        &mut self,
+        name: &'static str,
+        top: Vec2,
+        (s, night): (f32, bool),
+        screen: Vec2,
+    ) {
+        hang(&mut self.animal, name, (top, true), (s, night), screen);
     }
 
     /// What the town needs, by where it shows: over `at` or under it, in

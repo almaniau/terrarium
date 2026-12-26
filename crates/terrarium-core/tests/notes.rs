@@ -330,7 +330,8 @@ fn left_to_themselves_they_draw_one_every_few_days_and_none_twice() {
         let mut s = with_stand(seed, 1, &cfg);
         steps(&mut s, &cfg, 14 * cfg.time.ticks_per_day);
         let all = s.notes.entries();
-        assert!((3..=7).contains(&all.len()), "{seed}: {:?}", drawn(&s));
+        // At most one every other day, and the fifteenth has begun.
+        assert!((3..=8).contains(&all.len()), "{seed}: {:?}", drawn(&s));
         let days: Vec<i64> = all.iter().map(|e| e.day).collect();
         let rest = i64::from(cfg.notes.rest_days);
         assert!(days.windows(2).all(|d| d[1] - d[0] >= rest), "{days:?}");

@@ -8,7 +8,7 @@ use terrarium_core::villager::{Good, STEP, Villager};
 use terrarium_core::visitors::Sees;
 use terrarium_core::{SimConfig, SimState};
 
-use crate::art::acts::{self, Age, Emote};
+use crate::art::acts::{self, Act, Age, Emote};
 use crate::art::book::{HEIGHT, WIDTH};
 use crate::art::homes::{self, Warmth};
 use crate::art::ui_kit::Icon;
@@ -24,6 +24,7 @@ use crate::render::gather::{self, GatherSprites, Laid};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::needs;
 use crate::render::paint::{self, Stand, TILE_PX};
+use crate::render::sights::{self, Sights};
 use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
 use crate::render::visitors::{self, VisitorSprites};
@@ -200,6 +201,8 @@ pub enum Thing {
     Visitor(usize),
     /// Against the wall of a home whose roof is being mended.
     Ladder,
+    /// An animal somebody may draw: its number among this frame's.
+    Sight(usize),
 }
 
 /// A thing and where it touches the ground, in tiles.
@@ -277,6 +280,7 @@ pub fn draw(
     (trade, trade_sprites, lit_tiles): (Option<&Seen>, &CartSprites, &[u32]),
     (guests, guest_sprites): (&[visitors::Seen], &VisitorSprites),
     critters: &Critters,
+    sights: &Sights,
 ) {
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
@@ -371,6 +375,7 @@ pub fn draw(
         let at = gather::place(sim, v);
         let sits = needs::sits(v);
         let want = at.map(|p| p.face).or(sits.then_some(Facing::Front));
+        let want = want.or_else(|| sights::looks(sim, v));
         let want = want.map_or_else(|| facing::want(v, w, partner), Want::Face);
         let facing = folk.facings.face(v.id, want, t);
         let p = villager_pos(v, w, alpha) + gathering.shift(v.id);
@@ -417,6 +422,12 @@ pub fn draw(
         base,
         x,
         thing: Thing::Critter(i),
+    }));
+    let about = sights.standing(sim).into_iter();
+    items.extend(about.map(|(i, x, base)| Drawn {
+        base,
+        x,
+        thing: Thing::Sight(i),
     }));
     let standing = laid.iter().enumerate().filter(|(_, l)| !l.bit.flat());
     items.extend(standing.map(|(i, l)| Drawn {
@@ -477,6 +488,7 @@ pub fn draw(
                 guest_sprites.draw(&guests[i], tier != Tier::Middle, cam, screen);
             }
             Thing::Critter(i) => critters.draw_one(i, cam, screen),
+            Thing::Sight(i) => sights.draw_one(i, sim, t, cam, screen),
             Thing::Ladder => {
                 if let Some(at) = ladder {
                     structures.draw_ladder(at, cam, screen);
@@ -629,6 +641,10 @@ pub fn draw(
                         if !behind {
                             draw_load();
                             draw_held();
+                        }
+                        if act == Act::Draw && tier != Tier::Middle {
+                            let lift = vec2(0.0, frame.lift as f32 * unit);
+                            sights.draw_pad(feet + lift, unit, facing.mirrored());
                         }
                         if let Some(i) = wish {
                             let up = (t * 0.7 + f64::from(v.id) * 0.61).rem_euclid(2.0) as i32;

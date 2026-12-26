@@ -12,7 +12,8 @@ use super::buildings;
 use super::canvas::{Canvas, Rgb, hex};
 use super::critter_sample;
 use super::decor::{
-    self, ALWAYS, DONE, DecorArt, Dress, E, Item, N, PROJECTS, S, SEASONAL, SPECIALS, STALLS, W,
+    self, ALWAYS, DONE, DecorArt, Dress, E, Item, LATER, N, PROJECTS, S, SEASONAL, SPECIALS,
+    STALLS, W,
 };
 use super::kit::{self, O, TILE, TileMap};
 use super::preview::{self, Light};
@@ -110,7 +111,7 @@ fn centered(c: &mut Canvas, mid: i32, y: i32, s: &str, col: Rgb) {
 fn sheet(season: Season) -> Canvas {
     const CELL: (i32, i32) = (68, 82);
     const TALL: i32 = 106;
-    let shop = ALWAYS.into_iter().chain(STALLS);
+    let shop = ALWAYS.into_iter().chain(LATER).chain(STALLS);
     let shop: Vec<Item> = shop.chain(SPECIALS).chain(SEASONAL).collect();
     let rows = (shop.len() as i32 + 7) / 8;
     let ground = kit::palette(season).grass[1];

@@ -153,6 +153,32 @@ fn nobody_goes_hungry_for_long_beside_a_full_store() {
     });
 }
 
+/// Towns that never got a house, or a farm: planned from a side of the fire
+/// nobody can walk to, or with no stone anywhere near.
+#[test]
+fn every_town_gets_its_houses_built() {
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+    std::thread::scope(|sc| {
+        for (seed, buildings) in [(19, 4), (84, 5), (147, 4), (152, 4)] {
+            let cfg = &cfg;
+            sc.spawn(move || {
+                let mut s = SimState::new(seed, cfg).unwrap();
+                let from = days_from_civil(2026, 1, 2) * 86_400 + 8 * 3600;
+                s.clock = WorldClock::starting_at(from, 0, Hemisphere::North);
+                for _ in 0..100_000 {
+                    s.step(cfg);
+                }
+                let built = s.buildings.iter().filter(|b| b.complete()).count();
+                let homeless = s.villagers.iter().filter(|v| v.home.is_none()).count();
+                assert!(
+                    built >= buildings && homeless == 0,
+                    "seed {seed}: {built} buildings, {homeless} without a home"
+                );
+            });
+        }
+    });
+}
+
 /// Towns with more ripe bushes nearby on ledges and deep in the woods than
 /// anybody remembers failing at, and plenty they can walk to a little farther
 /// off: everybody went for the near ones again and again, starved, and left.

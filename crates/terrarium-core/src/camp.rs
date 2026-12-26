@@ -835,6 +835,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_town_is_planned_from_the_side_of_the_fire_with_the_most_land() {
+        // Bushes shut in the first side of the fire, and one other.
+        let mut w = flat(64, 64);
+        let camp = Camp::new(w.idx(32, 32) as u32);
+        for (x, y) in [(30, 31), (31, 30), (32, 31), (31, 32)] {
+            let i = w.idx(x, y);
+            w.set_resource_for_test(i, Resource::Berries, 0);
+        }
+        w.refresh_passage();
+        let pocket = w.idx(31, 31) as u32;
+        assert!(passable(&w, pocket), "a side nobody can walk to");
+        assert_eq!(doorstep(&w, &camp), w.idx(33, 31) as u32);
+        let cfg = crate::config::SimConfig::embedded().unwrap().buildings;
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let site = find_site(&w, &camp, &[], BuildingKind::Hut, &cfg, &mut pf);
+        assert!(site.is_some(), "no room for a house on open ground");
+    }
+
     fn sorted(mut v: Vec<u32>) -> Vec<u32> {
         v.sort_unstable();
         v

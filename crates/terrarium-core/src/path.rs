@@ -942,6 +942,28 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_with_trees_on_every_side_takes_one_of_them_away() {
+        // Trees on the sides of the goal, and bushes where none can stand.
+        let mut w = flat(32, 32);
+        let goal = w.idx(16, 16) as u32;
+        let around = neighbors8(&w, goal);
+        for &t in &around {
+            w.plant_forest(t as usize, 5);
+            if !w.tree_at(t as usize) {
+                w.set_resource_for_test(t as usize, Resource::Berries, 0);
+            }
+        }
+        w.refresh_passage();
+        assert!(!around.iter().any(|&t| passable(&w, t)), "a side is open");
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let from = w.idx(2, 2) as u32;
+        let way = pf.trees_in_the_way(&w, from, goal).expect("only trees");
+        assert!(way.len() <= 2, "{} trees for one side", way.len());
+        w.cut_through(&way);
+        assert!(pf.find_beside(&w, from, goal, 1 << 20).is_some());
+    }
+
+    #[test]
     fn a_walled_off_goal_fails_fast_even_from_a_blocked_tile() {
         // Someone standing where a house just went up (a blocked tile) on
         // open ground, and a goal inside a pond ring: no search can get

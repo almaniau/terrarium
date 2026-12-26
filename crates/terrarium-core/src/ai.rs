@@ -1880,6 +1880,72 @@ mod tests {
         assert!(ate, "still stuck under the tree");
     }
 
+    #[test]
+    fn a_fire_the_woods_grew_shut_around_is_opened_again() {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        s.camp.tile = s.world.idx(64, 64) as u32;
+        let around = crate::camp::neighbors8(&s.world, s.camp.tile);
+        for &t in &around {
+            s.world.plant_forest(t as usize, 5);
+            if !s.world.tree_at(t as usize) {
+                let bush = Resource::Berries;
+                s.world.set_resource_for_test(t as usize, bush, 0);
+            }
+        }
+        s.world.refresh_passage();
+        let shut = !around.iter().any(|&t| passable(&s.world, t));
+        assert!(shut, "a side of the fire is open");
+        // Nobody needs to fell one for its wood.
+        s.camp.wood = 1_000;
+        for v in &mut s.villagers {
+            v.tile = s.camp.tile + 6 * s.world.width();
+        }
+        let far = s.camp.tile + 8 * s.world.width();
+        let id = strand(&mut s, far);
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            let v = s.villager(id).unwrap();
+            v.need(NeedKind::Food) > NEED_MAX / 4
+        });
+        assert!(ate, "nobody can get to the fire");
+    }
+
+    /// A town with nothing on its land but one rock, farther off than
+    /// anybody looks for stone.
+    fn one_rock_far_off(wood: u32, stone: u32) -> (SimConfig, SimState) {
+        let (cfg, mut s) = flat_town(256, 20_000);
+        let far = cfg.villagers.search_radius + WANDER_LEASH + 10;
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let x = if cx < 128 { cx + far } else { cx - far };
+        let rock = s.world.idx(x, cy);
+        s.world.set_resource_for_test(rock, Resource::Stone, 12);
+        s.world.refresh_passage();
+        s.camp.food = 1_000;
+        (s.camp.wood, s.camp.stone) = (wood, stone);
+        (cfg, s)
+    }
+
+    #[test]
+    fn stone_a_house_waits_for_is_fetched_from_far_off() {
+        let (cfg, mut s) = one_rock_far_off(40, 8);
+        let built = (0..30_000).any(|_| {
+            s.step(&cfg);
+            !s.buildings.is_empty()
+        });
+        assert!(built, "no house, with {} stone", s.camp.stone);
+    }
+
+    #[test]
+    fn nobody_goes_far_for_stone_no_house_waits_for() {
+        // Enough for the house, which waits for wood.
+        let (cfg, mut s) = one_rock_far_off(0, 12);
+        for _ in 0..20_000 {
+            s.step(&cfg);
+            assert!(s.villagers.iter().all(|v| v.task.action != Action::Quarry));
+        }
+        assert_eq!(s.camp.stone, 12);
+    }
+
     /// A house in the open, with bushes by the two sides of its own corner
     /// that are not walls, and somebody hungry on that corner.
     fn boxed_in_a_house() -> (SimConfig, SimState, u32, u32) {

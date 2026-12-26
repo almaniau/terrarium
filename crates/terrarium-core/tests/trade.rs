@@ -441,7 +441,7 @@ fn the_trader_finds_the_fire_from_another_level_too() {
 fn nothing_is_set_down_where_the_cart_stands_and_it_finds_another_way_out() {
     use terrarium_core::place::Refusal;
     let cfg = quiet();
-    let mut s = SimState::new(42, &cfg).unwrap();
+    let mut s = SimState::new(43, &cfg).unwrap();
     until_parked(&mut s, &cfg, 3);
     s.overseer.owned = vec![4; 40];
     let v = visit(&s).clone();

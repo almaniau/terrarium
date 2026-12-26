@@ -63,9 +63,14 @@ pub fn step_cost(world: &World, from: u32, to: u32) -> Option<u32> {
 /// `tile` is a place to stand and work at `object`: one of the 8 around
 /// it, open, and on the object's level.
 pub fn beside(world: &World, tile: u32, object: u32) -> bool {
+    next_to(world, tile, object) && passable(world, tile)
+}
+
+/// `tile` is one of the 8 around `object` and on its level, whatever stands
+/// there.
+fn next_to(world: &World, tile: u32, object: u32) -> bool {
     let ((tx, ty), (ox, oy)) = (world.xy(tile as usize), world.xy(object as usize));
     tx.abs_diff(ox).max(ty.abs_diff(oy)) == 1
-        && passable(world, tile)
         && world.level_at(tile as usize) == world.level_at(object as usize)
 }
 
@@ -630,7 +635,8 @@ impl Pathfinder {
     }
 
     /// The trees to clear (as few as can be) so that a villager at `from`
-    /// can walk to a tile beside `object`. None when no way exists even
+    /// can walk to an open tile beside `object`, or, with none of those to
+    /// get to, to one that has a tree on it. None when no way exists even
     /// through the trees (water, a ledge, a building, or land not yet known
     /// is in the way).
     ///
@@ -666,20 +672,17 @@ impl Pathfinder {
         self.g[from as usize] = 0;
         self.parent[from as usize] = from;
         self.stamp[from as usize] = cur;
+        // Trees all around it: the first one come to, as fewer trees are in
+        // the way there than at any later one.
+        let mut wooded = None;
+        let mut end = None;
         while let Some(i) = queue.pop_front() {
-            // A tree tile is stood on once cleared, but `beside` wants it open.
             if beside(world, i, object) {
-                let mut way = Vec::new();
-                let mut t = i;
-                loop {
-                    if tree(t) {
-                        way.push(t);
-                    }
-                    if t == from {
-                        return Some(way);
-                    }
-                    t = self.parent[t as usize];
-                }
+                end = Some(i);
+                break;
+            }
+            if wooded.is_none() && tree(i) && next_to(world, i, object) {
+                wooded = Some(i);
             }
             for n in steps(world, i) {
                 if !world.is_known(n as usize) {
@@ -706,7 +709,17 @@ impl Pathfinder {
                 }
             }
         }
-        None
+        let mut t = end.or(wooded)?;
+        let mut way = Vec::new();
+        loop {
+            if tree(t) {
+                way.push(t);
+            }
+            if t == from {
+                return Some(way);
+            }
+            t = self.parent[t as usize];
+        }
     }
 
     fn search(&mut self, world: &World, from: u32, goal: Goal, max_nodes: u32) -> Option<Vec<u32>> {
@@ -939,6 +952,28 @@ mod tests {
         assert!(w.tree_at(gap));
         let way = pf.trees_in_the_way(&w, from, goal);
         assert_eq!(way, Some(vec![gap as u32]));
+    }
+
+    #[test]
+    fn a_goal_with_trees_on_every_side_takes_one_of_them_away() {
+        // Trees on the sides of the goal, and bushes where none can stand.
+        let mut w = flat(32, 32);
+        let goal = w.idx(16, 16) as u32;
+        let around = neighbors8(&w, goal);
+        for &t in &around {
+            w.plant_forest(t as usize, 5);
+            if !w.tree_at(t as usize) {
+                w.set_resource_for_test(t as usize, Resource::Berries, 0);
+            }
+        }
+        w.refresh_passage();
+        assert!(!around.iter().any(|&t| passable(&w, t)), "a side is open");
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let from = w.idx(2, 2) as u32;
+        let way = pf.trees_in_the_way(&w, from, goal).expect("only trees");
+        assert!(way.len() <= 2, "{} trees for one side", way.len());
+        w.cut_through(&way);
+        assert!(pf.find_beside(&w, from, goal, 1 << 20).is_some());
     }
 
     #[test]

@@ -119,6 +119,14 @@ fn main() {
     }
     s.step(&cfg);
     println!("visitors {:?}", s.visitors.here());
+    // Something the town needs worth saving (v20+).
+    for d in &mut cfg.troubles.needs {
+        d.daily_pct = 100;
+    }
+    while s.troubles.now().is_none() {
+        s.step(&cfg);
+    }
+    println!("needs {:?}", s.troubles.now());
     let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
     let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(

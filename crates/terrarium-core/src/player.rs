@@ -26,7 +26,7 @@ pub enum PowerKind {
 }
 
 /// The powers still in use.
-pub const TOOLS: [PowerKind; 2] = [PowerKind::Terraform, PowerKind::Forest];
+pub const TOOLS: [PowerKind; 1] = [PowerKind::Terraform];
 
 /// Every power there ever was, in the order saves count them.
 pub const POWERS: [PowerKind; 5] = [
@@ -62,7 +62,8 @@ impl PowerKind {
 pub enum Command {
     /// Raise or lower land in a brush around `tile`.
     Terraform { tile: u32, raise: bool },
-    /// Turn bare grass around `tile` into forest.
+    /// Retired: only old saves may still hold one. Trees are asked for
+    /// (`land`), not conjured up.
     PlantForest { tile: u32 },
     /// Retired: only old saves may still hold one.
     DropCache,
@@ -353,29 +354,6 @@ pub(crate) fn terraform(
         }
     }
     changed
-}
-
-/// Plant forest on bare grass around `center`. Returns what the planted tiles
-/// were like before.
-pub(crate) fn plant_forest(
-    world: &mut World,
-    center: u32,
-    protected: &[u32],
-    cfg: &SimConfig,
-) -> Vec<LandBefore> {
-    let mut planted = Vec::new();
-    for (t, _) in brush(world, center, cfg.powers.forest.radius) {
-        let i = t as usize;
-        if world.terrain_at(i) == Terrain::Grass
-            && world.resource_at(i) == Resource::None
-            && protected.binary_search(&t).is_err()
-            && world.is_known(i)
-        {
-            planted.push(world.land_at(i));
-            world.plant_forest(i, cfg.worldgen.forest_wood);
-        }
-    }
-    planted
 }
 
 /// Candidate landing tiles to collect before choosing one.

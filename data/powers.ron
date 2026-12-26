@@ -4,9 +4,7 @@
     // (12000 = one day).
     powers: [
         (kind: Terraform, cost: 10, cooldown_ticks: 0),
-        (kind: Forest, cost: 15, cooldown_ticks: 0),
     ],
     // Elevation change at the brush center; falls off to 1 at the edge.
     terraform: (radius: 3, step: 24),
-    forest: (radius: 3),
 )

@@ -1,0 +1,244 @@
+//! What the player asked for on the land, on screen: a ribbon around a tree
+//! that may go, a flag on a rock, a faint sapling where one is to be planted,
+//! and the stake beside one that was. Where they are is plain data, so it is
+//! tested without a window.
+
+use std::collections::HashMap;
+
+use macroquad::prelude::*;
+use terrarium_core::SimState;
+use terrarium_core::land::{Growth, Job};
+use terrarium_core::time::Season;
+
+use crate::art::canvas::Canvas;
+use crate::art::kit::{Stage, TREE_LOOKS};
+use crate::art::land;
+use crate::camera::Camera;
+use crate::render::decor::ground_tint;
+use crate::render::paint::{GROVE, Stand, TILE_PX, stand_at, tree_on};
+use crate::shelf::Shape;
+
+const TILE: f32 = TILE_PX as f32;
+/// How much of a sapling to come there is to see.
+const FAINT: f32 = 0.55;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    Ribbon,
+    Flag,
+    Stake,
+    /// A sapling to come, by its look.
+    ToCome(usize),
+}
+
+/// One of them, and where it meets the ground: in texels of the world, and
+/// in tiles for the depth order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    pub what: What,
+    pub foot: (i32, i32),
+    pub base: f32,
+}
+
+impl Seen {
+    /// Right in front of the tree `s`.
+    fn at(what: What, s: &Stand) -> Seen {
+        Seen {
+            what,
+            foot: s.foot,
+            base: s.foot.1 as f32 / TILE + 0.001,
+        }
+    }
+
+    pub fn x(&self) -> f32 {
+        self.foot.0 as f32 / TILE
+    }
+}
+
+fn sapling(sim: &SimState, tile: u32) -> Stand {
+    let (x, y) = sim.world.xy(tile as usize);
+    let town = Some(sim.camp.tile);
+    tree_on(&sim.world, town, x as i32, y as i32, Stage::Sapling)
+}
+
+/// The marks between `from` and `to` (in tiles), and the stakes there.
+pub fn seen(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Seen> {
+    let w = sim.world.width();
+    let near = |tile: u32| {
+        let at = vec2((tile % w) as f32, (tile / w) as f32);
+        at.cmpge(from - 2.0).all() && at.cmple(to + 2.0).all()
+    };
+    let marks = sim.land.marks().iter().filter(|m| near(m.tile));
+    let marks = marks.filter_map(|m| {
+        let (x, y) = ((m.tile % w) as i32, (m.tile / w) as i32);
+        match m.job {
+            Job::Fell => {
+                let s = stand_at(&sim.world, Some(sim.camp.tile), x, y)?;
+                // It is as good as down.
+                (s.stage != Stage::Stump).then(|| Seen::at(What::Ribbon, &s))
+            }
+            Job::Clear => {
+                let tile = TILE_PX as i32;
+                // Beside the rock, so it is seen what goes.
+                let foot = (x * tile + tile - 4, y * tile + tile - 1);
+                Some(Seen {
+                    what: What::Flag,
+                    foot,
+                    base: foot.1 as f32 / TILE,
+                })
+            }
+            Job::Plant => {
+                let s = sapling(sim, m.tile);
+                Some(Seen::at(What::ToCome(s.look), &s))
+            }
+        }
+    });
+    let young = sim
+        .land
+        .planted()
+        .filter(|&(t, g)| g == Growth::Sapling && near(t) && sim.land.mark_at(t).is_none());
+    let stakes = young.map(|(t, _)| Seen::at(What::Stake, &sapling(sim, t)));
+    marks.chain(stakes).collect()
+}
+
+struct Baked {
+    tex: Texture2D,
+    size: Vec2,
+    foot: (i32, i32),
+}
+
+/// The pictures of all that, for one season.
+#[derive(Default)]
+pub struct MarkSprites {
+    season: Option<Season>,
+    baked: HashMap<What, Baked>,
+}
+
+impl MarkSprites {
+    pub fn prepare(&mut self, season: Season) {
+        if self.season == Some(season) {
+            return;
+        }
+        self.season = Some(season);
+        self.baked.clear();
+        let looks = GROVE.iter().enumerate().flat_map(|(k, &species)| {
+            let one = move |look| (What::ToCome(k * TREE_LOOKS + look), species, look);
+            (0..TREE_LOOKS).map(one)
+        });
+        for (what, species, look) in looks {
+            self.bake(what, land::sapling(species, look, season));
+        }
+        self.bake(What::Ribbon, land::ribbon());
+        self.bake(What::Flag, land::flag());
+        self.bake(What::Stake, land::stake());
+    }
+
+    fn bake(&mut self, what: What, (c, foot): (Canvas, (i32, i32))) {
+        let tex = Texture2D::from_rgba8(c.w as u16, c.h as u16, &c.rgba());
+        tex.set_filter(FilterMode::Nearest);
+        let size = vec2(c.w as f32, c.h as f32);
+        self.baked.insert(what, Baked { tex, size, foot });
+    }
+
+    pub fn draw(&self, s: &Seen, cam: &Camera, screen: Vec2) {
+        let solid = if matches!(s.what, What::ToCome(_)) {
+            FAINT
+        } else {
+            1.0
+        };
+        self.draw_tinted(s, Color::new(1.0, 1.0, 1.0, solid), cam, screen);
+    }
+
+    fn draw_tinted(&self, s: &Seen, tint: Color, cam: &Camera, screen: Vec2) {
+        let Some(b) = self.baked.get(&s.what) else {
+            return;
+        };
+        let at = vec2((s.foot.0 - b.foot.0) as f32, (s.foot.1 - b.foot.1) as f32);
+        let a = cam.on_pixel(at / TILE, screen);
+        let params = DrawTextureParams {
+            dest_size: Some(b.size * cam.scale / TILE),
+            ..Default::default()
+        };
+        draw_texture_ex(&b.tex, a.x, a.y, tint, params);
+    }
+
+    /// What a click would ask for: the ground it is on lights up, red where
+    /// it cannot be, and a sapling shows where it would go.
+    pub fn draw_shape(&self, shape: &Shape, sim: &SimState, cam: &Camera, screen: Vec2) {
+        let w = sim.world.width();
+        let nw = vec2((shape.tile % w) as f32, (shape.tile / w) as f32);
+        let a = cam.world_to_screen(nw, screen);
+        let tint = ground_tint(shape.marked || shape.can.is_ok());
+        let ground = Color { a: 0.45, ..tint };
+        draw_rectangle(a.x, a.y, cam.scale, cam.scale, ground);
+        if shape.job == Job::Plant && !shape.marked {
+            let s = sapling(sim, shape.tile);
+            let ok = shape.can.is_ok();
+            let tint = if ok {
+                Color::new(1.0, 1.0, 1.0, 0.8)
+            } else {
+                Color::new(1.0, 0.6, 0.6, 0.6)
+            };
+            self.draw_tinted(&Seen::at(What::ToCome(s.look), &s), tint, cam, screen);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use terrarium_core::SimConfig;
+    use terrarium_core::passage::Object;
+
+    #[test]
+    fn each_mark_shows_where_it_was_made() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        let all = |sim: &SimState| seen(sim, Vec2::ZERO, Vec2::splat(4096.0));
+        assert!(all(&sim).is_empty());
+        let w = sim.world.width();
+        let camp = sim.camp.tile;
+        let mut one = |job| {
+            let mut near: Vec<u32> = (0..sim.world.len() as u32).collect();
+            near.sort_by_key(|&t| terrarium_core::camp::chebyshev(w, t, camp));
+            let t = near.into_iter().find(|&t| sim.mark(t, job, &cfg).is_ok());
+            t.unwrap()
+        };
+        let (tree, rock, new) = (one(Job::Fell), one(Job::Clear), one(Job::Plant));
+        let shown = all(&sim);
+        assert_eq!(shown.len(), 3);
+        for (tile, what) in [(tree, What::Ribbon), (rock, What::Flag)] {
+            let s = shown.iter().find(|s| s.what == what).unwrap();
+            let x = s.x() - (tile % w) as f32;
+            let y = s.base - (tile / w) as f32;
+            assert!(
+                (0.0..=1.1).contains(&x) && (0.0..=1.1).contains(&y),
+                "{s:?}"
+            );
+        }
+        assert_eq!(sim.world.object_at(tree as usize), Some(Object::Tree));
+        let to_come = |s: &&Seen| matches!(s.what, What::ToCome(_));
+        assert_eq!(shown.iter().filter(to_come).count(), 1);
+        // The ribbon hangs on the very tree, in front of it.
+        let s = stand_at(&sim.world, Some(camp), (tree % w) as i32, (tree / w) as i32);
+        let ribbon = shown.iter().find(|s| s.what == What::Ribbon).unwrap();
+        assert_eq!(ribbon.foot, s.unwrap().foot);
+        assert!(ribbon.base > s.unwrap().foot.1 as f32 / TILE);
+        // Out of view, nothing of it is drawn.
+        assert!(seen(&sim, vec2(-90.0, -90.0), vec2(-80.0, -80.0)).is_empty());
+        // Planted, it is a real sapling by its stake, where the faint one was.
+        let was = shown.iter().find(to_come).unwrap().foot;
+        for _ in 0..3 * cfg.time.ticks_per_day {
+            sim.camp.food = 400;
+            sim.step(&cfg);
+            if sim.land.mark_at(new).is_none() {
+                break;
+            }
+        }
+        let stake = all(&sim).into_iter().find(|s| s.what == What::Stake);
+        assert_eq!(stake.unwrap().foot, was);
+        let stood = stand_at(&sim.world, Some(camp), (new % w) as i32, (new / w) as i32);
+        assert_eq!(stood.unwrap().stage, Stage::Sapling, "not a stump");
+    }
+}

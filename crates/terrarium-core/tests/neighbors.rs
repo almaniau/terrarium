@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 
 use terrarium_core::away::LetterBody;
 use terrarium_core::chronicle::Event;
+use terrarium_core::land::Job;
 use terrarium_core::neighbors::{
     self, PERSONALITIES, Personality, Request, RequestKind, chatter, hearts, personality,
 };
-use terrarium_core::player::{Command, Rejection};
 use terrarium_core::save;
 use terrarium_core::villager::DAYS_PER_YEAR_DEFAULT;
 use terrarium_core::{SimConfig, SimState, Terrain};
@@ -70,15 +70,27 @@ fn rich(s: &mut SimState, cfg: &SimConfig) {
 }
 
 /// Apply `cmd` at the next tick and return its result.
-fn use_power(s: &mut SimState, cfg: &SimConfig, cmd: Command) -> Result<(), Rejection> {
-    s.take_outcomes();
-    let serial = s.command(cmd);
-    s.step(cfg);
-    s.take_outcomes()
+/// Somebody plants a tree on `tile`, or as near to it as one fits.
+fn plant(s: &mut SimState, cfg: &SimConfig, tile: u32) {
+    let w = s.world.width();
+    let mut near: Vec<u32> = (0..s.world.len() as u32)
+        .filter(|&t| chebyshev(w, t, tile) <= 3)
+        .collect();
+    near.sort_by_key(|&t| (chebyshev(w, t, tile), t));
+    let mut cfg = cfg.clone();
+    cfg.land.farthest = 200;
+    let t = near
         .into_iter()
-        .find(|o| o.serial == serial)
-        .expect("the command was applied")
-        .result
+        .find(|&t| s.mark(t, Job::Plant, &cfg).is_ok())
+        .expect("room for a tree");
+    for _ in 0..3 * cfg.time.ticks_per_day {
+        s.camp.food = 400;
+        s.step(&cfg);
+        if s.land.mark_at(t).is_none() {
+            break;
+        }
+    }
+    assert!(s.world.growth_at(t as usize).is_some(), "it was planted");
 }
 
 fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
@@ -331,10 +343,7 @@ fn answering_a_request_brings_thanks_and_friendship() {
     rich(&mut s, &cfg);
     let before = s.neighbors.friendship(r.villager).points;
     let tile = grass_at(&s, r.tile, 1..=cfg.neighbors.request_radius);
-    assert_eq!(
-        use_power(&mut s, &cfg, Command::PlantForest { tile }),
-        Ok(())
-    );
+    plant(&mut s, &cfg, tile);
     assert_eq!(s.neighbors.request_of(r.villager), None);
     assert_eq!(
         s.neighbors.friendship(r.villager).points,
@@ -357,16 +366,10 @@ fn a_targeted_power_must_land_near_home() {
     rich(&mut s, &cfg);
     let reach = cfg.neighbors.request_radius;
     let far = grass_at(&s, r.tile, reach + 10..=reach + 40);
-    assert_eq!(
-        use_power(&mut s, &cfg, Command::PlantForest { tile: far }),
-        Ok(())
-    );
+    plant(&mut s, &cfg, far);
     assert!(s.neighbors.request_of(r.villager).is_some(), "too far away");
     let near = grass_at(&s, r.tile, 1..=reach);
-    assert_eq!(
-        use_power(&mut s, &cfg, Command::PlantForest { tile: near }),
-        Ok(())
-    );
+    plant(&mut s, &cfg, near);
     assert_eq!(s.neighbors.request_of(r.villager), None);
 }
 
@@ -376,10 +379,7 @@ fn the_wrong_power_answers_nothing() {
     let (mut s, r) = with_request(31, &cfg);
     rich(&mut s, &cfg);
     let near = grass_at(&s, r.tile, 1..=cfg.neighbors.request_radius);
-    assert_eq!(
-        use_power(&mut s, &cfg, Command::PlantForest { tile: near }),
-        Ok(())
-    );
+    plant(&mut s, &cfg, near);
     assert!(s.neighbors.request_of(r.villager).is_some());
     assert_eq!(s.neighbors.friendship(r.villager).points, 0);
 }

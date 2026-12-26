@@ -9,7 +9,6 @@ use crate::camera::Camera;
 
 const RAISE: Color = Color::new(0.55, 0.92, 0.45, 0.9);
 const LOWER: Color = Color::new(0.40, 0.70, 1.00, 0.9);
-const PLANT: Color = Color::new(0.30, 0.75, 0.35, 0.9);
 const CANT: Color = Color::new(0.95, 0.35, 0.30, 0.9);
 const BLESSED: Color = Color::new(0.98, 0.84, 0.36, 0.35);
 
@@ -18,25 +17,20 @@ const BLESSED: Color = Color::new(0.98, 0.84, 0.36, 0.35);
 pub enum Tool {
     Raise,
     Lower,
-    Forest,
 }
 
-pub const TOOLS: [Tool; 3] = [Tool::Raise, Tool::Lower, Tool::Forest];
+pub const TOOLS: [Tool; 2] = [Tool::Raise, Tool::Lower];
 
 impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Tool::Raise => "Raise land",
             Tool::Lower => "Lower land",
-            Tool::Forest => "Plant trees",
         }
     }
 
     pub fn power(self) -> PowerKind {
-        match self {
-            Tool::Raise | Tool::Lower => PowerKind::Terraform,
-            Tool::Forest => PowerKind::Forest,
-        }
+        PowerKind::Terraform
     }
 
     /// With Shift, raising and lowering trade places.
@@ -44,7 +38,7 @@ impl Tool {
         match (self, alt) {
             (Tool::Raise, true) => Tool::Lower,
             (Tool::Lower, true) => Tool::Raise,
-            _ => self,
+            (tool, false) => tool,
         }
     }
 }
@@ -75,7 +69,6 @@ impl Targeting {
         Some(match self.armed?.turned(alt) {
             Tool::Raise => Command::Terraform { tile, raise: true },
             Tool::Lower => Command::Terraform { tile, raise: false },
-            Tool::Forest => Command::PlantForest { tile },
         })
     }
 }
@@ -87,14 +80,6 @@ pub fn tile_at(p: Vec2, w: u32, h: u32) -> Option<u32> {
     }
     let (x, y) = (p.x as u32, p.y as u32);
     (x < w && y < h).then(|| y * w + x)
-}
-
-/// Brush radius in tiles.
-pub fn brush_radius(tool: Tool, cfg: &SimConfig) -> u32 {
-    match tool.power() {
-        PowerKind::Forest => cfg.powers.forest.radius,
-        _ => cfg.powers.terraform.radius,
-    }
 }
 
 fn tile_center(tile: u32, w: u32) -> Vec2 {
@@ -115,10 +100,9 @@ pub fn draw_brush(
     let Some(tool) = t.armed() else {
         return;
     };
-    let r = brush_radius(tool, cfg);
+    let r = cfg.powers.terraform.radius;
     let color = match tool.turned(alt) {
         _ if sim.overseer.sprigs() < cfg.powers.cost(tool.power()) => CANT,
-        Tool::Forest => PLANT,
         Tool::Lower => LOWER,
         Tool::Raise => RAISE,
     };
@@ -163,11 +147,7 @@ mod tests {
         t.select(Tool::Lower);
         assert_eq!(t.click(Some(5), false), raise(false));
         assert_eq!(t.click(Some(5), true), raise(true));
-        t.select(Tool::Forest);
-        let plant = Some(Command::PlantForest { tile: 5 });
-        assert_eq!(t.click(Some(5), false), plant);
-        assert_eq!(t.click(Some(5), true), plant);
-        t.select(Tool::Forest);
+        t.select(Tool::Lower);
         assert_eq!(t.armed(), None);
         t.select(Tool::Raise);
         t.cancel();
@@ -183,10 +163,9 @@ mod tests {
     }
 
     #[test]
-    fn every_tool_has_a_brush_and_a_price() {
+    fn every_tool_has_a_price() {
         let cfg = SimConfig::embedded().unwrap();
         for tool in TOOLS {
-            assert!(brush_radius(tool, &cfg) > 0);
             assert!(cfg.powers.cost(tool.power()) > 0);
         }
     }

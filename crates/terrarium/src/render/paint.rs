@@ -5,6 +5,7 @@
 //! ground, organic edges, soft ledges where the land steps, worn paths,
 //! and the woods' trees, baked chunk by chunk as windows of one big bake.
 
+use terrarium_core::land::Growth;
 use terrarium_core::passage;
 use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, Resource, Terrain, World};
@@ -197,7 +198,6 @@ fn fruitful(world: &World, i: usize) -> bool {
 
 /// The tree standing on tile (`tx`, `ty`) of the world, if there is one.
 pub fn stand_at(world: &World, town: Option<u32>, tx: i32, ty: i32) -> Option<Stand> {
-    let t = TILE_PX as i32;
     let i = world.idx(tx as u32, ty as u32);
     // Trees (never where a house stands: only an older save's house
     // can), and saplings on the woods' open ground, off the cuts.
@@ -216,6 +216,21 @@ pub fn stand_at(world: &World, town: Option<u32>, tx: i32, ty: i32) -> Option<St
     if sapling && !(r >> 12).is_multiple_of(3) {
         return None;
     }
+    let stage = match world.growth_at(i) {
+        _ if sapling => Stage::Sapling,
+        // A planted one shows how far it has grown.
+        Some(Growth::Sapling) => Stage::Sapling,
+        Some(Growth::Young) => Stage::Young,
+        _ => tree_stage(world.wood_at(i)),
+    };
+    Some(tree_on(world, town, tx, ty, stage))
+}
+
+/// The tree that stands on tile (`tx`, `ty`), or would.
+pub fn tree_on(world: &World, town: Option<u32>, tx: i32, ty: i32, stage: Stage) -> Stand {
+    let t = TILE_PX as i32;
+    let i = world.idx(tx as u32, ty as u32);
+    let r = world.tile_hash_at(i);
     let near_town = town.is_some_and(|c| {
         let (cx, cy) = world.xy(c as usize);
         (tx as u32).abs_diff(cx).max((ty as u32).abs_diff(cy)) <= FRUIT_RADIUS
@@ -234,20 +249,16 @@ pub fn stand_at(world: &World, town: Option<u32>, tx: i32, ty: i32) -> Option<St
             _ => 2,
         }
     };
-    Some(Stand {
+    Stand {
         tile: i as u32,
         look: species * TREE_LOOKS + ((r >> 16) as usize % TREE_LOOKS),
-        stage: if sapling {
-            Stage::Sapling
-        } else {
-            tree_stage(world.wood_at(i))
-        },
+        stage,
         foot: (
             // Rows half a step apart, so woods show no grid.
             tx * t + t / 2 + stagger(ty) + ((r >> 20) % 5) as i32 - 2,
             ty * t + 10 + ((r >> 24) % 6) as i32,
         ),
-    })
+    }
 }
 
 /// The trees whose look reaches the window of `w` x `h` texels at
@@ -588,7 +599,7 @@ impl Painter {
 
 /// Planks across a river tile at (`ox`, `oy`), with rails; `ns` runs the
 /// deck north to south.
-fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
+pub(crate) fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
     let t = TILE_PX as i32;
     let gap = shade(PLANK, -34);
     for a in 0..t {

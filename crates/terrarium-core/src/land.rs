@@ -1,0 +1,499 @@
+//! Shaping the land (L1): the player marks trees to fell, rocks to clear, and
+//! places for a tree, and whoever has time to spare sees to it (`ai`).
+//!
+//! Marking is an input from the player and costs nothing. Ground that was
+//! cleared on request stays clear: the woods do not creep back over it. What
+//! was planted on request always shows a tree, grows up in about a week, and
+//! is left alone by the town when it wants wood. Where a tree would shut
+//! somebody in or take the town's room to grow, none is planted.
+
+use serde::{Deserialize, Serialize};
+
+use crate::ai::{self, Action};
+use crate::camp::{self, Building, chebyshev};
+use crate::config::SimConfig;
+use crate::neighbors;
+use crate::passage::Object;
+use crate::place::{Refusal, land_allows, mark};
+use crate::sim::SimState;
+use crate::terrain::Terrain;
+use crate::villager::Good;
+use crate::world::World;
+
+/// A sapling that somebody is in the way of waits this many slow ticks (half
+/// an hour), this often.
+const AGAIN: u64 = 250;
+const TRIES: u8 = 48;
+
+/// Append only: what is marked is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Job {
+    /// A tree comes down.
+    Fell,
+    /// A rock goes.
+    Clear,
+    /// A tree goes in.
+    Plant,
+}
+
+impl Job {
+    pub const ALL: [Job; 3] = [Job::Fell, Job::Clear, Job::Plant];
+
+    pub(crate) fn action(self) -> Action {
+        match self {
+            Job::Fell => Action::Fell,
+            Job::Clear => Action::Clear,
+            Job::Plant => Action::Plant,
+        }
+    }
+
+    pub(crate) fn of(action: Action) -> Option<Job> {
+        Job::ALL.into_iter().find(|j| j.action() == action)
+    }
+}
+
+/// How far along a planted tree is. Append only: saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Growth {
+    Sapling,
+    Young,
+    Grown,
+}
+
+impl Growth {
+    /// The wood in a tree this far along, of what a grown one has.
+    fn wood(self, grown: u8) -> u8 {
+        match self {
+            Growth::Sapling => 1,
+            Growth::Young => (grown / 2).max(1),
+            Growth::Grown => grown,
+        }
+    }
+}
+
+/// Tunables from `data/land.ron`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct LandConfig {
+    pub farthest: u32,
+    pub most: u32,
+    pub share: u32,
+    pub food_pct: u32,
+    pub rock_units: u8,
+    pub rock_ticks: u32,
+    pub plant_ticks: u32,
+    pub young_days: u32,
+    pub grown_days: u32,
+    pub quiet_ticks: u32,
+    pub quiet_walk: u32,
+}
+
+impl LandConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        let some = [self.farthest, self.most, self.share];
+        if some.contains(&0) {
+            return Err("farthest, most, and share must be > 0".into());
+        }
+        if self.rock_units == 0 || self.rock_ticks == 0 || self.plant_ticks == 0 {
+            return Err("every job takes some time".into());
+        }
+        if self.young_days == 0 || self.young_days >= self.grown_days {
+            return Err("a tree is young before it is grown".into());
+        }
+        Ok(())
+    }
+
+    /// How many of `people` may be at it at once.
+    pub(crate) fn hands(&self, people: u32) -> u32 {
+        (people / self.share).max(1)
+    }
+}
+
+/// Something the player would like done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub tile: u32,
+    pub job: Job,
+    /// Rounds of work still to go on a rock; for the others, 1 until it is
+    /// done.
+    pub left: u8,
+    /// How often a sapling was ready to go in and somebody was in the way.
+    tries: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Planted {
+    tile: u32,
+    /// The game day it went in.
+    day: i64,
+    growth: Growth,
+}
+
+/// What is marked, and what became of the land (its own block in saves, from
+/// v22). Everything is sorted by tile.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Land {
+    marks: Vec<Mark>,
+    cleared: Vec<u32>,
+    planted: Vec<Planted>,
+}
+
+impl Land {
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    fn slot(&self, tile: u32) -> Result<usize, usize> {
+        self.marks.binary_search_by_key(&tile, |m| m.tile)
+    }
+
+    /// What is to be done on `tile`, if anything.
+    pub fn mark_at(&self, tile: u32) -> Option<Job> {
+        self.slot(tile).ok().map(|i| self.marks[i].job)
+    }
+
+    /// The trees that were planted, and how far along each is.
+    pub fn planted(&self) -> impl Iterator<Item = (u32, Growth)> + '_ {
+        self.planted.iter().map(|p| (p.tile, p.growth))
+    }
+
+    /// The ground was cleared on request, and stays so.
+    pub fn is_cleared(&self, tile: u32) -> bool {
+        self.cleared.binary_search(&tile).is_ok()
+    }
+
+    fn unmark(&mut self, tile: u32) -> bool {
+        self.slot(tile).map(|i| self.marks.remove(i)).is_ok()
+    }
+
+    fn keep_clear(&mut self, tile: u32) {
+        if let Err(i) = self.cleared.binary_search(&tile) {
+            self.cleared.insert(i, tile);
+        }
+    }
+
+    /// One round of work on `tile` is done. How many are left.
+    pub(crate) fn worked(&mut self, tile: u32) -> u8 {
+        let Ok(i) = self.slot(tile) else {
+            return 0;
+        };
+        let left = &mut self.marks[i].left;
+        *left = left.saturating_sub(1);
+        *left
+    }
+
+    /// After loading: forget what is not on the land, and tell the world
+    /// which trees were planted. Before the world is validated.
+    pub(crate) fn settle(&mut self, world: &mut World) {
+        let n = world.len();
+        self.marks.retain(|m| (m.tile as usize) < n);
+        self.marks.sort_by_key(|m| m.tile);
+        self.marks.dedup_by_key(|m| m.tile);
+        self.cleared.retain(|&t| (t as usize) < n);
+        self.cleared.sort_unstable();
+        self.cleared.dedup();
+        self.planted.retain(|p| (p.tile as usize) < n);
+        self.planted.sort_by_key(|p| p.tile);
+        self.planted.dedup_by_key(|p| p.tile);
+        for p in &self.planted {
+            world.restore_planted(p.tile as usize, p.growth);
+        }
+    }
+}
+
+/// Too little is in store to spend time on the land.
+pub(crate) fn food_is_short(
+    food: u32,
+    people: u32,
+    buildings: &[Building],
+    cfg: &SimConfig,
+) -> bool {
+    food * 100 < camp::food_target(people, buildings, cfg) * cfg.land.food_pct
+}
+
+impl SimState {
+    /// Whether `job` could be marked on `tile` now.
+    pub fn can_mark(&mut self, tile: u32, job: Job, cfg: &SimConfig) -> Result<(), Refusal> {
+        let c = &cfg.land;
+        let i = tile as usize;
+        if i >= self.world.len() {
+            return Err(Refusal::OffTheMap);
+        }
+        if !self.world.is_known(i) {
+            return Err(Refusal::Unseen);
+        }
+        if self.land.mark_at(tile).is_some() {
+            return Err(Refusal::Taken);
+        }
+        if chebyshev(self.world.width(), tile, self.camp.tile) > c.farthest {
+            return Err(Refusal::TooFar);
+        }
+        self.sync_structures();
+        match (job, self.world.object_at(i)) {
+            (Job::Fell, Some(Object::Tree)) | (Job::Clear, Some(Object::Boulder)) => {}
+            (Job::Fell | Job::Clear, Some(Object::Structure)) => return Err(Refusal::Taken),
+            (Job::Clear, Some(Object::Bush)) => return Err(Refusal::Wild),
+            (Job::Fell | Job::Clear, _) => return Err(Refusal::Nothing),
+            (Job::Plant, _) => {
+                // As if all that is marked already stood there.
+                let plants = self.land.marks.iter().filter(|m| m.job == Job::Plant);
+                let others: Vec<u32> = plants.map(|m| m.tile).collect();
+                self.may_plant(tile, &others, cfg)?;
+            }
+        }
+        if self.land.marks.len() >= c.most as usize {
+            return Err(Refusal::TooMany);
+        }
+        Ok(())
+    }
+
+    /// Ask for `job` on `tile`. It costs nothing but somebody's time.
+    pub fn mark(&mut self, tile: u32, job: Job, cfg: &SimConfig) -> Result<(), Refusal> {
+        self.can_mark(tile, job, cfg)?;
+        let left = if job == Job::Clear {
+            cfg.land.rock_units
+        } else {
+            1
+        };
+        if let Err(i) = self.land.slot(tile) {
+            let tries = 0;
+            self.land.marks.insert(
+                i,
+                Mark {
+                    tile,
+                    job,
+                    left,
+                    tries,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Take a mark away again. False if there was none.
+    pub fn unmark(&mut self, tile: u32) -> bool {
+        self.land.unmark(tile)
+    }
+
+    /// With trees on `others`, one more can go in on `tile` without shutting
+    /// anybody in or taking the town's room to grow.
+    fn may_plant(&mut self, tile: u32, others: &[u32], cfg: &SimConfig) -> Result<(), Refusal> {
+        let i = tile as usize;
+        land_allows(&self.world, tile)?;
+        if !matches!(self.world.terrain_at(i), Terrain::Grass | Terrain::Forest) {
+            return Err(Refusal::Ground);
+        }
+        if self.trade.takes_up(tile, self.tick) {
+            return Err(Refusal::Taken);
+        }
+        if !self.world.can_wood(i, others) {
+            return Err(Refusal::CutsOff);
+        }
+        let before = self.world.begin_trial();
+        // A mark may lie where something was put since.
+        let free = |t: &&u32| !self.world.decor_at(**t as usize);
+        let mut trees: Vec<u32> = others.iter().filter(free).copied().collect();
+        mark(&mut self.world, &trees, Some(false));
+        let cuts_off = self.cuts_off(&[tile], cfg);
+        mark(&mut self.world, &trees, None);
+        trees.push(tile);
+        let verdict = if cuts_off {
+            Err(Refusal::CutsOff)
+        } else if self.chokes_town(&trees, false, cfg) {
+            Err(Refusal::TownNeedsIt)
+        } else {
+            Ok(())
+        };
+        self.world.end_trial(before);
+        verdict
+    }
+
+    /// Somebody stands on `tile` or is about to.
+    fn is_stood_on(&self, tile: u32) -> bool {
+        let on = |v: &crate::villager::Villager| v.tile == tile || v.next == Some(tile);
+        self.villagers.iter().any(on) || self.visitors.stands_on(tile)
+    }
+}
+
+/// `mark` asks for something that is not there any more.
+fn is_over(world: &World, mark: &Mark) -> bool {
+    let i = mark.tile as usize;
+    match mark.job {
+        Job::Fell => !world.tree_at(i),
+        Job::Clear => world.object_at(i) != Some(Object::Boulder),
+        Job::Plant => land_allows(world, mark.tile).is_err(),
+    }
+}
+
+/// A tree or a rock is gone from `tile` on request: open ground from now on,
+/// and so is the forest floor beside it that no tree is left to stand by.
+fn open_up(s: &mut SimState, tile: u32) {
+    let mut next = vec![tile as usize];
+    while let Some(i) = next.pop() {
+        if s.world.terrain_at(i) == Terrain::Forest {
+            s.world.set_terrain(i, Terrain::Grass);
+            // One at a time, so the ways through the woods are only looked
+            // at close by.
+            s.world.refresh_passage();
+        }
+        s.land.keep_clear(i as u32);
+        let floor = |&n: &usize| {
+            let w = &s.world;
+            let bare = |n: usize| w.terrain_at(n) == Terrain::Forest && !w.tree_at(n);
+            bare(n) && !w.neighbors4(n).any(|m| w.tree_at(m))
+        };
+        let more: Vec<usize> = s.world.neighbors4(i).filter(floor).collect();
+        next.extend(more);
+    }
+}
+
+/// Put the saplings in the ground that are ready, and forget the marks for
+/// what is done or can no longer be. `again` for those that had to wait.
+fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
+    let over: Vec<Mark> = {
+        let all = s.land.marks.iter();
+        all.filter(|m| is_over(&s.world, m)).copied().collect()
+    };
+    for m in over {
+        s.land.unmark(m.tile);
+        let i = m.tile as usize;
+        // Something may have been built over it instead.
+        if m.job != Job::Plant && s.world.object_at(i).is_none() && !s.world.decor_at(i) {
+            open_up(s, m.tile);
+        }
+    }
+    let ready: Vec<u32> = {
+        let all = s.land.marks.iter();
+        all.filter(|m| m.job == Job::Plant && m.left == 0 && (m.tries == 0 || again))
+            .map(|m| m.tile)
+            .collect()
+    };
+    for tile in ready {
+        s.world.refresh_passage();
+        let fits = !s.is_stood_on(tile) && s.may_plant(tile, &[], cfg).is_ok();
+        if !fits && let Ok(k) = s.land.slot(tile) {
+            // Whoever is in the way moves on, or it cannot be.
+            let tries = &mut s.land.marks[k].tries;
+            *tries += 1;
+            if *tries < TRIES {
+                continue;
+            }
+        }
+        s.land.unmark(tile);
+        if !fits {
+            continue;
+        }
+        let growth = Growth::Sapling;
+        let wood = growth.wood(cfg.worldgen.forest_wood);
+        s.world.plant_tree(tile as usize, growth, wood);
+        s.world.refresh_passage();
+        if let Ok(k) = s.land.cleared.binary_search(&tile) {
+            s.land.cleared.remove(k);
+        }
+        let planted = Planted { tile, day, growth };
+        match s.land.planted.binary_search_by_key(&tile, |p| p.tile) {
+            Ok(k) => s.land.planted[k] = planted,
+            Err(k) => s.land.planted.insert(k, planted),
+        }
+        neighbors::on_trees(s, tile, cfg);
+    }
+}
+
+/// See to what became of the marks. On slow ticks only.
+pub(crate) fn step(s: &mut SimState, day: i64, cfg: &SimConfig) {
+    let pace = u64::from(cfg.time.pace.max(1));
+    if s.tick.is_multiple_of(pace) && !s.land.marks.is_empty() {
+        let again = s.tick.is_multiple_of(pace * AGAIN);
+        settle_marks(s, day, again, cfg);
+    }
+}
+
+/// Planted trees grow, and those that are gone are forgotten.
+pub(crate) fn new_day(s: &mut SimState, day: i64, cfg: &SimConfig) {
+    let c = &cfg.land;
+    let world = &mut s.world;
+    s.land.planted.retain_mut(|p| {
+        let i = p.tile as usize;
+        if !world.tree_at(i) || world.growth_at(i).is_none() {
+            return false;
+        }
+        let age = day - p.day;
+        let growth = if age >= i64::from(c.grown_days) {
+            Growth::Grown
+        } else if age >= i64::from(c.young_days) {
+            Growth::Young
+        } else {
+            Growth::Sapling
+        };
+        // The clock may be set back; a tree does not shrink for it.
+        if growth > p.growth {
+            p.growth = growth;
+            world.grow_tree(i, growth, growth.wood(cfg.worldgen.forest_wood));
+        }
+        true
+    });
+}
+
+/// A quiet day: those with time to spare get done what a day has room for,
+/// nearest to the fire first.
+pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
+    let people = s.villagers.len() as u32;
+    if s.land.marks.is_empty() || food_is_short(s.camp.food, people, &s.buildings, cfg) {
+        return;
+    }
+    s.sync_structures();
+    let grown = s.villagers.iter().filter(|v| !v.is_child(s.tick, cfg));
+    let hands = cfg.land.hands(people).min(grown.count() as u32);
+    let mut time = hands * cfg.land.quiet_ticks;
+    let day = s.calendar(cfg).day;
+    let (w, fire) = (s.world.width(), s.camp.tile);
+    // Trees at the edge first, then those behind them.
+    loop {
+        let from = camp::doorstep(&s.world, &s.camp);
+        let mut open: Vec<Mark> = {
+            let (world, pf) = (&s.world, s.rt.pf.as_mut().expect("runtime initialized"));
+            let left = s.land.marks.iter().filter(|m| m.left > 0);
+            left.filter(|m| ai::open_side(world, m.tile) && pf.reaches(world, from, m.tile))
+                .copied()
+                .collect()
+        };
+        open.sort_by_key(|m| (chebyshev(w, m.tile, fire), m.tile));
+        let any = !open.is_empty();
+        for m in open {
+            let i = m.tile as usize;
+            let (rounds, each) = match m.job {
+                Job::Fell => (s.world.wood_at(i), cfg.villagers.work_ticks_per_unit),
+                Job::Clear => (m.left, cfg.land.rock_ticks),
+                Job::Plant => (1, cfg.land.plant_ticks),
+            };
+            let takes = u32::from(rounds) * each + cfg.land.quiet_walk;
+            let Some(rest) = time.checked_sub(takes) else {
+                settle_marks(s, day, true, cfg);
+                return;
+            };
+            time = rest;
+            let mut got = 0;
+            match m.job {
+                Job::Fell => {
+                    while s.world.tree_at(i) && s.world.chop(i) {
+                        got += 1;
+                    }
+                    s.camp.add(Good::Wood, got);
+                }
+                Job::Clear => {
+                    got = u32::from(m.left.min(s.world.amount_at(i)));
+                    s.world.clear_resource(i);
+                    s.camp.add(Good::Stone, got);
+                }
+                Job::Plant => {
+                    s.land.worked(m.tile);
+                }
+            }
+            s.overseer.tally.goods += got;
+            s.world.refresh_passage();
+        }
+        settle_marks(s, day, true, cfg);
+        if !any {
+            return;
+        }
+    }
+}

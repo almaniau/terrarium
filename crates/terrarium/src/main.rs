@@ -163,14 +163,16 @@ shop:     pick a thing, then click where it goes (drag for paths, fences,
           projects take a free site: pay towards them as you like
 shelf:    4 build: take a building and click where it goes, or click one of
           the town's to pick it up; 5 invite somebody; 6 an event for the
-          whole town, and a second click calls it off; right-click or
-          Esc puts things back
+          whole town, and a second click calls it off; 7 the land: take an
+          axe, a rock, or a sapling and drag over the map to mark what the
+          town should fell, clear, or plant when it has time, and drag over
+          marks to take them away; right-click or Esc puts things back
 trader:   every other day a cart stops by the fire: click it to see its
           crates, and one of them to have the town fill it
 visitors: people from elsewhere come for the day to see each different
           thing that was placed, and leave a little there
-land:     the shop's Land tab raises and lowers land and plants trees; Ctrl+Z
-          undoes that and everything above";
+land:     the shop's Land tab raises and lowers land; Ctrl+Z undoes that
+          and what was placed";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
@@ -674,6 +676,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut fog = FogView::new(&sim.world);
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
+    let mut mark_sprites = render::marks::MarkSprites::default();
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
     let mut find_sprites = finds::FindSprites::default();
     let mut gathering = GatherSprites::default();
@@ -915,7 +918,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         } else {
                             shelf.spots().len()
                         },
-                        friend: selected.is_some() && !shelf.building(),
+                        friend: selected.is_some() && !shelf.busy(),
                         dev: args.dev,
                         modal: $modal.map(|kind| (kind, &$lines[..], $progress)),
                     }
@@ -954,7 +957,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     let free = playing
                         && modal.is_none()
                         && catch_up.is_none()
-                        && !shelf.building()
+                        && !shelf.busy()
                         && shop.hand().is_none()
                         && targeting.armed().is_none();
                     let id = selected_building.filter(|_| free);
@@ -976,7 +979,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         && modal.is_none()
                         && catch_up.is_none()
                         && !shelf.cards()
-                        && !shelf.building()
+                        && !shelf.busy()
                         && shop.hand().is_none()
                         && targeting.armed().is_none();
                     let v = sim.trade.visit().filter(|_| free);
@@ -995,7 +998,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             // What is around who was clicked, and the room there is for it.
             macro_rules! met {
                 ($cam:expr, $layout:expr) => {{
-                    let free = playing && !shelf.cards() && !shelf.building();
+                    let free = playing && !shelf.cards() && !shelf.busy();
                     let id = selected.filter(|_| free);
                     let now = get_time();
                     let said = thanks.filter(|t| Some(t.0) == id && now < t.2);
@@ -1131,6 +1134,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     (KeyCode::Key4, shelf::Spot::Build),
                     (KeyCode::Key5, shelf::Spot::Invite),
                     (KeyCode::Key6, shelf::Spot::Gather),
+                    (KeyCode::Key7, shelf::Spot::Land),
                 ] {
                     if buying && playing && is_key_pressed(key) {
                         targeting.cancel();
@@ -1312,8 +1316,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
 
             controller.no_double_click =
-                targeting.armed().is_some() || shop.hand().is_some() || shelf.building();
-            controller.drawing = shop.drawing();
+                targeting.armed().is_some() || shop.hand().is_some() || shelf.busy();
+            controller.drawing = shop.drawing() || shelf.shaping();
             controller.typing = naming.is_some() || reading;
             let clicked =
                 controller.update(&mut camera, get_frame_time(), screen, world_size, over_ui);
@@ -1322,6 +1326,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let begun = is_mouse_button_pressed(MouseButton::Left) && !over_ui(mouse_now);
             let down = is_mouse_button_down(MouseButton::Left) && buying;
             shop.mouse(under, begun && buying, down, &mut sim, &cfg);
+            shelf.shape(under, begun && buying, down, &mut sim, &cfg);
             let shift = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
             let clicked = clicked.filter(|&click| {
                 let at = camera.screen_to_world(click, screen);
@@ -1452,6 +1457,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let house = (playing && buying && !over_ui(mouse_now))
                 .then(|| shelf.aim(camera.screen_to_world(mouse_now, screen), &mut sim, &cfg))
                 .flatten();
+            let shape = (playing && buying && !over_ui(mouse_now))
+                .then(|| shelf.aim_shape(camera.screen_to_world(mouse_now, screen), &mut sim, &cfg))
+                .flatten();
             let fits = aim.filter(|a| a.can.is_ok());
             let fits = fits.map(|a| (a.hand.item, a.tile, a.hand.turn));
             let hidden = aim.and_then(|a| a.hand.moving);
@@ -1565,7 +1573,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let free = playing
                 && buying
                 && !shelf.cards()
-                && !shelf.building()
+                && !shelf.busy()
                 && shop.hand().is_none()
                 && targeting.armed().is_none()
                 && !crates.as_ref().is_some_and(|c| c.0.contains(mouse_now));
@@ -1627,6 +1635,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 (&guests, &visitor_sprites),
                 &critters,
                 &sights,
+                &mut mark_sprites,
             );
             critters.draw_air(&view, screen);
             // Over everything on the ground, and under the night.
@@ -1655,6 +1664,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 gathering.draw_plan(p, &sim, t, &view, screen);
             }
 
+            if let Some(s) = &shape {
+                mark_sprites.draw_shape(s, &sim, &view, screen);
+            }
             if let (Some(p), Some(a)) = (&ghost, aim) {
                 decor_sprites.draw_ghost(p, a.can.is_ok(), &view, screen);
             }

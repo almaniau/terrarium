@@ -312,10 +312,10 @@ fn power_cooldowns_last_real_days() {
     let mut s = SimState::new(42, &cfg).unwrap();
     s.overseer.grant(1_000, &cfg.economy);
     let tile = s.camp.tile;
-    s.command(Command::PlantForest { tile });
+    s.command(Command::Terraform { tile, raise: true });
     s.step(&cfg);
     assert_eq!(s.take_outcomes()[0].result, Ok(()));
-    let left = s.player.cooldown_left(PowerKind::Forest, s.tick);
+    let left = s.player.cooldown_left(PowerKind::Terraform, s.tick);
     assert_eq!(left, u64::from(cfg.time.ticks_per_day), "one real day");
 }
 

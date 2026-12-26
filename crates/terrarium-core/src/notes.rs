@@ -16,6 +16,7 @@ use crate::catalog::CatalogConfig;
 use crate::chronicle::Event;
 use crate::config::SimConfig;
 use crate::finds;
+use crate::land::Growth;
 use crate::passage::Object;
 use crate::path::{Pathfinder, passable};
 use crate::rng::SplitMix64;
@@ -404,7 +405,10 @@ fn suits(world: &World, land: Habitat, tile: u32) -> bool {
     }
     let here = world.terrain_at(i);
     let bare = |dx, dy| off(world, tile, dx, dy).is_none_or(|t| world.object_at(t).is_none());
-    let tree = |t: usize| world.object_at(t) == Some(Object::Tree);
+    // A sapling is no place for a bird.
+    let tree = |t: usize| {
+        world.object_at(t) == Some(Object::Tree) && world.growth_at(t) != Some(Growth::Sapling)
+    };
     let wet = |t: usize| world.terrain_at(t).is_water();
     match land {
         Habitat::Grass => here == Terrain::Grass && finds::in_sight(world, i),

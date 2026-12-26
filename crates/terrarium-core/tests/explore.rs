@@ -232,7 +232,7 @@ fn no_power_reaches_land_nobody_has_seen() {
         let Some(tile) = tile else { continue };
         for cmd in [
             Command::Terraform { tile, raise: true },
-            Command::PlantForest { tile },
+            Command::Terraform { tile, raise: false },
         ] {
             s.overseer.grant(1_000, &c.economy);
             s.command(cmd);

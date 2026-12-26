@@ -458,7 +458,6 @@ fn undo_brings_back_the_land_and_the_sprigs() {
     for cmd in [
         Command::Terraform { tile, raise: true },
         Command::Terraform { tile, raise: false },
-        Command::PlantForest { tile },
     ] {
         let (before, had) = (land(&s), s.overseer.sprigs());
         s.command(cmd);

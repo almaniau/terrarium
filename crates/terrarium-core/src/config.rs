@@ -306,6 +306,7 @@ const CATALOG_RON: &str = include_str!("../../../data/catalog.ron");
 const PEOPLE_RON: &str = include_str!("../../../data/people.ron");
 const GATHERINGS_RON: &str = include_str!("../../../data/gatherings.ron");
 const TRADE_RON: &str = include_str!("../../../data/trade.ron");
+const LAND_RON: &str = include_str!("../../../data/land.ron");
 const NOTES_RON: &str = include_str!("../../../data/notes.ron");
 const TROUBLES_RON: &str = include_str!("../../../data/troubles.ron");
 const VISITORS_RON: &str = include_str!("../../../data/visitors.ron");
@@ -388,15 +389,9 @@ pub struct TerraformConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct ForestPowerConfig {
-    pub radius: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PowersConfig {
     pub powers: Vec<PowerDef>,
     pub terraform: TerraformConfig,
-    pub forest: ForestPowerConfig,
 }
 
 impl PowersConfig {
@@ -426,11 +421,8 @@ impl PowersConfig {
                 ));
             }
         }
-        if self.terraform.radius == 0 || self.terraform.step == 0 || self.forest.radius == 0 {
-            return Err(invalid(
-                f,
-                "terraform and forest radius and step must be > 0",
-            ));
+        if self.terraform.radius == 0 || self.terraform.step == 0 {
+            return Err(invalid(f, "terraform radius and step must be > 0"));
         }
         Ok(())
     }
@@ -527,6 +519,7 @@ pub struct SimConfig {
     pub visitors: crate::visitors::VisitorsConfig,
     pub troubles: crate::troubles::TroublesConfig,
     pub notes: crate::notes::NotesConfig,
+    pub land: crate::land::LandConfig,
 }
 
 impl SimConfig {
@@ -552,6 +545,7 @@ impl SimConfig {
             visitors: parse_ron(VISITORS_RON, "visitors.ron")?,
             troubles: parse_ron(TROUBLES_RON, "troubles.ron")?,
             notes: parse_ron(NOTES_RON, "notes.ron")?,
+            land: parse_ron(LAND_RON, "land.ron")?,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -656,6 +650,9 @@ impl SimConfig {
         self.notes
             .validate(&self.catalog)
             .map_err(|why| invalid("notes.ron", &why))?;
+        self.land
+            .validate()
+            .map_err(|why| invalid("land.ron", &why))?;
         let a = &self.away;
         if !(1..=24).contains(&a.max_simulated_hours)
             || a.catch_up_villager_ticks == 0

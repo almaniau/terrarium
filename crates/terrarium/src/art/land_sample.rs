@@ -434,15 +434,23 @@ fn town() -> Vec<(String, Canvas)> {
     out
 }
 
-fn of_town(sim: &SimState, cfg: &SimConfig, from: (i32, i32), shelf: Option<&Shelf>) -> Canvas {
+/// A real town around `from`, on its own ground, and how `dark` it is.
+pub(super) fn scene(sim: &SimState, cfg: &SimConfig, from: (i32, i32), dark: f32) -> Stage {
     let season = sim.calendar(cfg).season;
-    let mut s = with_cart(sim, cfg, season, from, (0.0, false, &[]));
+    let mut s = with_cart(sim, cfg, season, from, (dark, false, &[]));
     let mut painter = paint::Painter::with_town(season, Some(sim.camp.tile));
     painter.set_fields(&needs::fields(sim, cfg, None));
     let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
     let worn = worn_paths(&sim.world, sim.camp.tile, &built, 40_000);
     let (x, y) = (from.0 * TILE, from.1 * TILE);
     s.ground = painter.paint_window(&sim.world, &worn, x, y, VIEW.0 * TILE, VIEW.1 * TILE);
+    s
+}
+
+fn of_town(sim: &SimState, cfg: &SimConfig, from: (i32, i32), shelf: Option<&Shelf>) -> Canvas {
+    let mut s = scene(sim, cfg, from, 0.0);
+    let (x, y) = (from.0 * TILE, from.1 * TILE);
+    let season = sim.calendar(cfg).season;
     let view = Vec2::new(VIEW.0 as f32, VIEW.1 as f32);
     let corner = Vec2::new(from.0 as f32, from.1 as f32);
     for m in marks::seen(sim, corner, corner + view) {

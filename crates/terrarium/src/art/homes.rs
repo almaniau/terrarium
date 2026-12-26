@@ -99,6 +99,31 @@ pub fn look(h: Home, season: Season) -> HomeArt {
     }
 }
 
+/// Glass in the dark: with nobody up behind it, and with a light on. The
+/// second of each is where it glints.
+pub const DARK: [Rgb; 2] = [GLASS, GLINT];
+pub const BRIGHT: [Rgb; 2] = [hex(0xffc65c), GLOW];
+/// A hearth seen through it by day.
+pub const HEARTH: [Rgb; 2] = [LIT, GLOW];
+
+impl HomeArt {
+    /// The glass of window `i` (as in `lights`): each texel, and whether it
+    /// glints.
+    pub fn glass(&self, i: usize) -> Vec<((i32, i32), bool)> {
+        let (mx, my, _) = self.lights[i];
+        let near = (-3..=3).flat_map(|dy| (-3..=3).map(move |dx| (mx + dx, my + dy)));
+        near.filter_map(|(x, y)| {
+            let Some([r, g, b, 255]) = self.canvas.get(x, y) else {
+                return None;
+            };
+            let is = |all: &[Rgb]| all.contains(&[r, g, b]);
+            let glint = is(&[GLINT, GLOW]);
+            (glint || is(&[GLASS, LIT])).then_some(((x, y), glint))
+        })
+        .collect()
+    }
+}
+
 /// How far the light around a home reaches, in texels.
 pub const RIM: i32 = 3;
 /// The yellow that marks what was clicked.

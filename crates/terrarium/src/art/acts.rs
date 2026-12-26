@@ -17,6 +17,7 @@ pub enum Act {
     Chop,
     Mine,
     Hammer,
+    Dig,
     Gather,
     Eat,
     Chat,
@@ -43,9 +44,10 @@ pub enum Prop {
     Book,
     Food,
     Cane,
+    Spade,
 }
 
-pub const PROPS: [Prop; 7] = [
+pub const PROPS: [Prop; 8] = [
     Prop::Axe,
     Prop::Pick,
     Prop::Hammer,
@@ -53,6 +55,7 @@ pub const PROPS: [Prop; 7] = [
     Prop::Book,
     Prop::Food,
     Prop::Cane,
+    Prop::Spade,
 ];
 
 /// A thought bubble.
@@ -101,6 +104,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     match action {
         Action::Chop | Action::Fell => Act::Chop,
         Action::Quarry | Action::Dig | Action::Clear => Act::Mine,
+        Action::DigOut | Action::FillIn => Act::Dig,
         Action::Build | Action::Mend => Act::Hammer,
         Action::Forage | Action::Fetch | Action::Haul | Action::Pack | Action::Plant => Act::Gather,
         Action::Eat => Act::Eat,
@@ -132,7 +136,7 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
     let child = age == Age::Child;
     let act = match act {
         // Children never work; they play instead.
-        Act::Chop | Act::Mine | Act::Hammer if child => Act::Idle,
+        Act::Chop | Act::Mine | Act::Hammer | Act::Dig if child => Act::Idle,
         a => a,
     };
     match act {
@@ -156,10 +160,11 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
                 f.lift = -1;
             }
         }
-        Act::Chop | Act::Mine | Act::Hammer => {
+        Act::Chop | Act::Mine | Act::Hammer | Act::Dig => {
             let tool = match act {
                 Act::Chop => Prop::Axe,
                 Act::Mine => Prop::Pick,
+                Act::Dig => Prop::Spade,
                 _ => Prop::Hammer,
             };
             // Raise slowly, strike quickly; the head dips on the blow.
@@ -274,6 +279,8 @@ mod tests {
         use Action::*;
         assert_eq!(act(Chop, true, false, false), Act::Chop);
         assert_eq!(act(Quarry, true, false, false), Act::Mine);
+        assert_eq!(act(DigOut, true, false, false), Act::Dig);
+        assert_eq!(act(FillIn, true, false, false), Act::Dig);
         assert_eq!(act(Build, true, false, false), Act::Hammer);
         assert_eq!(act(Mend, true, false, false), Act::Hammer);
         assert_eq!(act(Sit, true, false, false), Act::Idle);
@@ -301,6 +308,7 @@ mod tests {
             (Act::Chop, Prop::Axe),
             (Act::Mine, Prop::Pick),
             (Act::Hammer, Prop::Hammer),
+            (Act::Dig, Prop::Spade),
         ] {
             let f = run(a, Personality::Gruff, Age::Adult, 1.5);
             assert!(f.iter().all(|f| f.prop.map(|p| p.0) == Some(tool)), "{a:?}");
@@ -329,10 +337,13 @@ mod tests {
 
     #[test]
     fn children_play_instead_of_holding_work_tools() {
-        for a in [Act::Chop, Act::Mine, Act::Hammer, Act::Idle] {
+        for a in [Act::Chop, Act::Mine, Act::Hammer, Act::Dig, Act::Idle] {
             for f in run(a, Personality::Bookish, Age::Child, 3.0) {
                 assert!(
-                    !matches!(f.prop, Some((Prop::Axe | Prop::Pick | Prop::Hammer, _))),
+                    !matches!(
+                        f.prop,
+                        Some((Prop::Axe | Prop::Pick | Prop::Hammer | Prop::Spade, _))
+                    ),
                     "{a:?}"
                 );
             }
@@ -458,6 +469,7 @@ mod tests {
             Act::Sleep,
             Act::Chop,
             Act::Mine,
+            Act::Dig,
             Act::Hammer,
             Act::Gather,
             Act::Eat,

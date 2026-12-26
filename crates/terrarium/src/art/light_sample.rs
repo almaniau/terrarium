@@ -18,7 +18,7 @@ use super::sprigs_sample::ZOOM;
 use crate::render::light::{self as game, Panes, Source, Window};
 
 /// Move the clock to `minute` on that day of 2026, and let the town get used to it.
-fn at_hour(sim: &mut SimState, cfg: &SimConfig, (month, day): (u32, u32), minute: u32) {
+pub(super) fn at_hour(sim: &mut SimState, cfg: &SimConfig, (month, day): (u32, u32), minute: u32) {
     let run = u64::from(cfg.time.ticks_per_day / 6);
     let then = days_from_civil(2026, month, day) * 86_400 + i64::from(minute) * 60;
     let zero = WorldClock::starting_at(0, 0, Hemisphere::North);
@@ -31,7 +31,13 @@ fn at_hour(sim: &mut SimState, cfg: &SimConfig, (month, day): (u32, u32), minute
 
 /// The town as it is now, by the plain night (`old`) or in the light of the
 /// hour, worked out in cells of `step` texels.
-fn view(sim: &SimState, cfg: &SimConfig, from: (i32, i32), old: bool, step: i32) -> Canvas {
+pub(super) fn view(
+    sim: &SimState,
+    cfg: &SimConfig,
+    from: (i32, i32),
+    old: bool,
+    step: i32,
+) -> Canvas {
     let now = sim.calendar(cfg);
     let sky = Sky::at(now.minute_of_day);
     let dark = 1.0 - terrarium_core::time::daylight(now.minute_of_day) as f32 / 1000.0;

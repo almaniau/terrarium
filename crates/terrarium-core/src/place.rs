@@ -54,8 +54,22 @@ pub enum Refusal {
     NoShore,
     /// They had a present already.
     Today,
-    /// No tree to fell there, and no rock to clear.
+    /// No tree to fell there, no rock to clear, or no water to fill in.
     Nothing,
+    /// All the earth that was dug out is used, or spoken for.
+    NoEarth,
+    /// The deep sea stays where it is.
+    TooDeep,
+}
+
+/// How something covers the ground it is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cover {
+    Flat,
+    Stands,
+    /// Blocks the way like anything that stands, and nothing is built right
+    /// beside it.
+    Water,
 }
 
 impl Refusal {
@@ -84,6 +98,8 @@ impl Refusal {
             Refusal::NoShore => "No shore in reach",
             Refusal::Today => "One a day",
             Refusal::Nothing => "Nothing there",
+            Refusal::NoEarth => "No earth left",
+            Refusal::TooDeep => "Too deep",
         }
     }
 }
@@ -138,6 +154,15 @@ pub(crate) const KINDS: [BuildingKind; 4] = [
     BuildingKind::Storehouse,
     BuildingKind::Well,
 ];
+
+/// Where buildings would go.
+pub(crate) type Sites = Vec<(BuildingKind, u32)>;
+
+/// Some kind of building has fewer sites in `after` than in `before`.
+pub(crate) fn fewer(after: &Sites, before: &Sites) -> bool {
+    let count = |s: &Sites, k| s.iter().filter(|(kind, _)| *kind == k).count();
+    KINDS.iter().any(|&k| count(after, k) < count(before, k))
+}
 
 /// How far around a spot `most_near` counts.
 const NEAR: u32 = 16;
@@ -196,6 +221,7 @@ pub(crate) fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
         return Err(Refusal::Wild);
     }
     if world.crossing_at(i) != 0
+        || world.dug_at(i)
         || !matches!(
             land,
             Terrain::Grass | Terrain::Sand | Terrain::Forest | Terrain::Hills
@@ -321,7 +347,12 @@ impl SimState {
         if !thing.flat && self.cuts_off(tiles, cfg) {
             return Err(Refusal::CutsOff);
         }
-        if !again && self.chokes_town(tiles, thing.flat, cfg) {
+        let cover = if thing.flat {
+            Cover::Flat
+        } else {
+            Cover::Stands
+        };
+        if !again && self.chokes_town(tiles, cover, cfg) {
             return Err(Refusal::TownNeedsIt);
         }
         Ok(())
@@ -330,10 +361,7 @@ impl SimState {
     /// Blocking `tiles` would keep somebody from the fire, a building, or a
     /// field, or close off more land than a yard.
     pub(crate) fn cuts_off(&mut self, tiles: &[u32], cfg: &SimConfig) -> bool {
-        let fire = self.camp.tile;
-        let places = std::iter::once(fire).chain(self.buildings.iter().map(|b| b.tile));
-        // Where each can be used from, as things are.
-        let used: Vec<(u32, Vec<u32>)> = places.map(|o| (o, sides(&self.world, o))).collect();
+        let used = self.used_from();
         let close = used
             .iter()
             .any(|(_, s)| s.iter().any(|t| tiles.contains(t)));
@@ -352,15 +380,23 @@ impl SimState {
         cut
     }
 
+    /// The fire and every building, and where each can be used from as
+    /// things are.
+    pub(crate) fn used_from(&self) -> Vec<(u32, Vec<u32>)> {
+        let fire = self.camp.tile;
+        let places = std::iter::once(fire).chain(self.buildings.iter().map(|b| b.tile));
+        places.map(|o| (o, sides(&self.world, o))).collect()
+    }
+
     /// Every tile that can be walked to from the fire.
-    fn walked(&self) -> Reach {
+    pub(crate) fn walked(&self) -> Reach {
         let start = camp::doorstep(&self.world, &self.camp);
         Reach::new(&self.world, start, None, &[])
     }
 
     /// Something that could be walked to from the fire `before` cannot be
     /// `after`, with `tiles` blocked.
-    fn shut_out(
+    pub(crate) fn shut_out(
         &self,
         tiles: &[u32],
         used: &[(u32, Vec<u32>)],
@@ -401,15 +437,46 @@ impl SimState {
         false
     }
 
-    /// With `tiles` covered, fewer of the buildings still to come would find
-    /// a site.
-    pub(crate) fn chokes_town(&mut self, tiles: &[u32], flat: bool, cfg: &SimConfig) -> bool {
+    /// None of `tiles` is anywhere the town would build.
+    fn is_out_of_town(&self, tiles: &[u32], cfg: &SimConfig) -> bool {
         let b = &cfg.buildings;
         let reach = b.max_radius.max(b.crowded_radius) + 3;
         let (w, fire) = (self.world.width(), self.camp.tile);
-        if tiles.iter().all(|&t| chebyshev(w, t, fire) > reach) {
+        tiles.iter().all(|&t| chebyshev(w, t, fire) > reach)
+    }
+
+    /// Where the buildings still to come would go, or None if `tiles` make
+    /// no difference to that.
+    pub(crate) fn room_to_grow(&mut self, tiles: &[u32], cfg: &SimConfig) -> Option<Sites> {
+        if self.is_out_of_town(tiles, cfg) {
+            return None;
+        }
+        let b = &cfg.buildings;
+        let people = (self.town_cap(cfg), homes::extra_beds(&self.estate, b));
+        let bought = self.estate.bought();
+        let before = self.world.begin_trial();
+        let sites = camp::town_sites(
+            &mut self.world,
+            &self.camp,
+            &self.buildings,
+            &bought,
+            people,
+            b,
+        );
+        camp::clear_sites(&mut self.world, &sites);
+        self.world.end_trial(before);
+        Some(sites)
+    }
+
+    /// With `tiles` covered, fewer of the buildings still to come would find
+    /// a site.
+    pub(crate) fn chokes_town(&mut self, tiles: &[u32], cover: Cover, cfg: &SimConfig) -> bool {
+        if self.is_out_of_town(tiles, cfg) {
             return false;
         }
+        let b = &cfg.buildings;
+        let (w, fire) = (self.world.width(), self.camp.tile);
+        let flat = cover == Cover::Flat;
         let beds = homes::extra_beds(&self.estate, b);
         let people = (self.town_cap(cfg), beds);
         let (camp, buildings) = (&self.camp, &self.buildings);
@@ -418,6 +485,9 @@ impl SimState {
         let before = sites(&mut self.world);
 
         mark(&mut self.world, tiles, Some(flat));
+        let mut lent = tiles.to_vec();
+        lent.retain(|&t| cover == Cover::Water && !self.world.dug_at(t as usize));
+        self.world.lend_dug(&lent, true);
         // Clear of every one of those sites, the ways around them, and the
         // ways between them, it leaves them all as they are.
         let world = &self.world;
@@ -434,12 +504,9 @@ impl SimState {
             camp::clear_sites(&mut self.world, &after);
             after
         });
+        self.world.lend_dug(&lent, false);
         mark(&mut self.world, tiles, None);
-        let Some(after) = after else {
-            return false;
-        };
-        let count = |s: &[(BuildingKind, u32)], k| s.iter().filter(|(kind, _)| *kind == k).count();
-        KINDS.iter().any(|&k| count(&after, k) < count(&before, k))
+        after.is_some_and(|after| fewer(&after, &before))
     }
 
     pub(crate) fn note(&mut self, edit: Edit, cfg: &SimConfig) {
@@ -640,7 +707,7 @@ impl SimState {
         was: &[LandBefore],
         cfg: &SimConfig,
     ) -> Option<Result<Undone, Refusal>> {
-        let taken = self.protected_tiles(false);
+        let taken = self.protected_tiles();
         let free = |l: &&LandBefore| {
             let i = l.tile as usize;
             taken.binary_search(&l.tile).is_err()

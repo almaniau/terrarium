@@ -60,6 +60,7 @@ pub struct WorldGround {
     h: i32,
     ground: Vec<Ground>,
     level: Vec<u8>,
+    dug: Vec<bool>,
 }
 
 impl WorldGround {
@@ -77,16 +78,26 @@ impl WorldGround {
         let (ww, wh) = (world.width() as i32, world.height() as i32);
         let mut ground = Vec::with_capacity((w * h) as usize);
         let mut level = Vec::with_capacity((w * h) as usize);
+        let mut dug = Vec::with_capacity((w * h) as usize);
         for y in y0..y0 + h {
             for x in x0..x0 + w {
                 let (tx, ty) = (x.clamp(0, ww - 1) as u32, y.clamp(0, wh - 1) as u32);
                 let i = world.idx(tx, ty);
                 let t = world.terrain_at(i);
                 let worn = paths[i] && !t.is_water() && t != Terrain::Farmland;
-                ground.push(if worn { Ground::Path } else { ground_of(t) });
+                let pit = world.dug_at(i) && !t.is_water();
+                ground.push(if pit {
+                    Ground::Pit
+                } else if worn {
+                    Ground::Path
+                } else {
+                    ground_of(t)
+                });
                 // A bridge carries its banks' level, but the river under it
                 // is drawn as water.
-                level.push(if t.is_water() { 0 } else { world.level_at(i) });
+                dug.push(world.dug_at(i));
+                let low = t.is_water() && !world.dug_at(i);
+                level.push(if low { 0 } else { world.level_at(i) });
             }
         }
         WorldGround {
@@ -96,6 +107,7 @@ impl WorldGround {
             h,
             ground,
             level,
+            dug,
         }
     }
 
@@ -123,6 +135,10 @@ impl GroundMap for WorldGround {
     fn level(&self, x: i32, y: i32) -> u8 {
         self.level[self.idx(x, y)]
     }
+
+    fn dug(&self, x: i32, y: i32) -> bool {
+        self.dug[self.idx(x, y)]
+    }
 }
 
 /// A digest of what a chunk's look depends on outside its own revision:
@@ -145,6 +161,7 @@ pub fn margin_key(world: &World, paths: &[bool], cx: u32, cy: u32) -> u64 {
                 mix(u64::from(world.elevation_at(i)));
                 // Quarries spill over the edge: their boulders and gravel.
                 mix(u64::from(rocky(world.resource_at(i))));
+                mix(u64::from(world.dug_at(i)));
             }
             mix(u64::from(paths[i]));
             mix(u64::from(world.crossing_at(i)));

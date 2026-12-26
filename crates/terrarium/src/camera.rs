@@ -20,6 +20,15 @@ const DOUBLE_CLICK_SLOP_PX: f32 = 6.0;
 /// Follow-cam catch-up rate, per second.
 const FOLLOW_RATE: f32 = 6.0;
 
+/// The tile under a world point, if it is on the map.
+pub fn tile_at(p: Vec2, w: u32, h: u32) -> Option<u32> {
+    if p.x < 0.0 || p.y < 0.0 {
+        return None;
+    }
+    let (x, y) = (p.x as u32, p.y as u32);
+    (x < w && y < h).then(|| y * w + x)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     /// World position (in tiles) at the screen center.
@@ -265,6 +274,14 @@ impl CameraController {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tiles_under_points() {
+        assert_eq!(tile_at(vec2(3.5, 2.2), 10, 10), Some(23));
+        assert_eq!(tile_at(vec2(-0.1, 2.0), 10, 10), None);
+        assert_eq!(tile_at(vec2(10.0, 2.0), 10, 10), None);
+        assert_eq!(tile_at(vec2(3.0, 10.0), 10, 10), None);
+    }
+
     #[test]
     fn glide_is_slower_than_follow_and_frame_rate_independent() {
         let target = vec2(100.0, 0.0);

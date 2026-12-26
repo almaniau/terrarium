@@ -33,11 +33,21 @@ pub enum Ground {
     Rock,
     /// Tilled fields: rows of furrows.
     Soil,
+    /// Dug out, and still dry.
+    Pit,
 }
+
+/// The earth in a pit: its near rim, its floor, and where it is deepest.
+const PIT: [Rgb; 3] = [hex(0x9a6b48), hex(0x835840), hex(0x6d4838)];
 
 impl Ground {
     pub fn is_water(self) -> bool {
         matches!(self, Ground::Shallow | Ground::Deep)
+    }
+
+    /// Lower than the land around it.
+    fn sunk(self) -> bool {
+        self.is_water() || self == Ground::Pit
     }
 
     pub fn green(self) -> bool {
@@ -51,6 +61,10 @@ impl Ground {
 pub trait GroundMap {
     fn ground(&self, x: i32, y: i32) -> Ground;
     fn level(&self, x: i32, y: i32) -> u8;
+    /// People dug it out: its corners are round.
+    fn dug(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
 }
 
 /// A small map of ground tiles, each with a height level.
@@ -318,10 +332,25 @@ fn wobbled(map: &impl GroundMap, px: i32, py: i32, na: f32, nb: f32) -> Ground {
     let dx = (na - 0.5) * 2.0 * WOBBLE;
     let dy = (nb - 0.5) * 2.0 * WOBBLE;
     let (x, y) = (px as f32 + 0.5 + dx, py as f32 + 0.5 + dy);
-    map.ground(
+    let (tx, ty) = (
         (x / TILE as f32).floor() as i32,
         (y / TILE as f32).floor() as i32,
-    )
+    );
+    if map.dug(tx, ty) {
+        // How far into the tile's nearest corner this is, both ways.
+        let half = TILE as f32 / 2.0;
+        let (u, v) = (
+            x - tx as f32 * TILE as f32 - half,
+            y - ty as f32 * TILE as f32 - half,
+        );
+        let (sx, sy) = (if u < 0.0 { -1 } else { 1 }, if v < 0.0 { -1 } else { 1 });
+        let (across, down) = (map.ground(tx + sx, ty), map.ground(tx, ty + sy));
+        let round = u * u + v * v > half * half;
+        if round && !across.sunk() && !down.sunk() {
+            return across;
+        }
+    }
+    map.ground(tx, ty)
 }
 
 /// The height level at an art pixel; ledges wobble a little less.
@@ -452,9 +481,9 @@ pub fn bake_window(
         |x: i32, y: i32| ((y - ay).clamp(0, ah - 1) * aw + (x - ax).clamp(0, aw - 1)) as usize;
     let at = |x: i32, y: i32| own[block(x, y)];
     let lv = |x: i32, y: i32| lvl[block(x, y)];
-    // Only water reads the distance to the shore.
-    let shore = if own.iter().any(|g| g.is_water()) {
-        distance(aw, ah, |i| !own[i].is_water())
+    // Only water and pits read the distance to their edge.
+    let shore = if own.iter().any(|g| g.sunk()) {
+        distance(aw, ah, |i| !own[i].sunk())
     } else {
         Vec::new()
     };
@@ -533,6 +562,20 @@ pub fn bake_window(
                         pal.path
                     }
                 }
+                Ground::Pit => {
+                    let d = shore[block(x, y)];
+                    let wall = (1..=5).find(|&k| !ground_calm && !at(x, y - k).sunk());
+                    let clod = hash(x, y, seed ^ 0x3d).is_multiple_of(23);
+                    match wall {
+                        Some(k) => ex.face[((k - 1) as usize + 1).min(4)],
+                        None if near(&|o| o.is_water()) => ex.foam,
+                        None if d <= 1.5 => shade(PIT[0], 14),
+                        None if clod => shade(PIT[1], 18),
+                        None if d < 6.0 => PIT[0],
+                        None if d < 13.0 => PIT[1],
+                        None => PIT[2],
+                    }
+                }
                 Ground::Shallow | Ground::Deep => {
                     let d = shore[block(x, y)];
                     let north = if ground_calm {
@@ -550,7 +593,9 @@ pub fn bake_window(
                     }
                 }
             };
-            if g.green() && near(&|o| matches!(o, Ground::Sand | Ground::Path | Ground::Soil)) {
+            if g.green()
+                && near(&|o| matches!(o, Ground::Sand | Ground::Path | Ground::Soil | Ground::Pit))
+            {
                 col = shade(pal.grass[0], -10);
             }
             let steps = !g.is_water() && !level_calm;

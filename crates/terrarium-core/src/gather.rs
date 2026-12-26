@@ -309,6 +309,7 @@ impl<'a> Ground<'a> {
         self.reach.has(t)
             && w.is_known(i)
             && w.terrain_at(i) != Terrain::Farmland
+            && !w.dug_at(i)
             && w.crossing_at(i) == 0
             && w.resource_at(i) == Resource::None
     }

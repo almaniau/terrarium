@@ -83,6 +83,36 @@
                 "...ooo",
             ]),
         ],
+        // With earth on it, then down in the ground.
+        "spade": [
+            (at: (11, 3), rows: [
+                "ooooo",
+                "owwwo",
+                "ooooo",
+                ".owo.",
+                ".oWo.",
+                ".owo.",
+                ".oWo.",
+                "okkko",
+                "okkko",
+                "ommMo",
+                "ommMo",
+                ".ooo.",
+            ]),
+            (at: (11, 7), rows: [
+                "ooooo",
+                "owwwo",
+                "ooooo",
+                ".owo.",
+                ".oWo.",
+                ".owo.",
+                ".oWo.",
+                "ooooo",
+                "ommMo",
+                "ommMo",
+                "ommMo",
+            ]),
+        ],
         "basket": [
             (at: (10, 14), rows: [
                 ".ooo.",

@@ -240,7 +240,12 @@ pub(super) fn with_cart(
             left: face.mirrored(),
             leg: f.pose.leg,
             seated: sits || place.is_some_and(|p| p.seated),
-            tool: f.prop.filter(|_| v.task.action == Action::Mend),
+            tool: f.prop.filter(|_| {
+                matches!(
+                    v.task.action,
+                    Action::Mend | Action::DigOut | Action::FillIn
+                )
+            }),
             emote: f.emote.filter(|_| needs::thought(sim, cfg, v.id).is_none()),
             child: v.is_child(sim.tick, cfg),
             ..folk(to, who.name(), sim.soul(v.id))

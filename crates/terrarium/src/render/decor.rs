@@ -13,9 +13,8 @@ use terrarium_core::{SimConfig, SimState};
 use crate::art::decor::{self, BEATS, DONE, Dress, E, FACE, Item, Light, N, S, W};
 use crate::art::homes;
 use crate::art::sheet::{Sheet, Slot};
-use crate::camera::Camera;
+use crate::camera::{Camera, tile_at};
 use crate::render::paint::TILE_PX;
-use crate::targeting;
 
 const SHEET_SIZE: i32 = 1024;
 const SHADOW: Color = Color::new(0.157, 0.243, 0.282, 0.2);
@@ -436,7 +435,7 @@ pub fn in_view(p: &Piece, min: Vec2, max: Vec2) -> bool {
 /// or else the nearest one to the south whose picture reaches up that far.
 pub fn pick(sim: &SimState, cfg: &SimConfig, at: Vec2) -> Option<u32> {
     let (w, h) = (sim.world.width(), sim.world.height());
-    let tile = targeting::tile_at(at, w, h)?;
+    let tile = tile_at(at, w, h)?;
     if let Some(p) = sim.placed_at(tile, cfg) {
         return Some(p.id);
     }

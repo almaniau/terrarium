@@ -2000,6 +2000,29 @@ mod tests {
         assert!(slept && ate, "slept {slept}, ate {ate}");
     }
 
+    #[test]
+    fn a_site_nobody_can_get_to_does_not_slow_the_town_down() {
+        let (cfg, mut s, _) = behind_a_moat(BuildingKind::Hut);
+        s.buildings.last_mut().unwrap().progress = 0;
+        s.buildings.last_mut().unwrap().required = 600;
+        s.step(&cfg);
+        let (was, rev) = (s.path_stats().unwrap(), s.world.passage_rev());
+        for _ in 0..3_000 {
+            s.step(&cfg);
+        }
+        let now = s.path_stats().unwrap();
+        let (failed, looked) = (
+            now.failures - was.failures,
+            now.tree_searches - was.tree_searches,
+        );
+        let changes = s.world.passage_rev() - rev;
+        assert!(failed > 500, "only {failed} tries: nobody wants the site");
+        assert!(
+            looked <= 4 * (changes + 1),
+            "{looked} looks over the whole land for {failed} tries and {changes} changes"
+        );
+    }
+
     /// More of a thing than anybody remembers failing at, on an island, and
     /// one farther off that can be walked to.
     fn most_of_it_on_an_island(what: Resource) -> (SimConfig, SimState, u32, u32) {

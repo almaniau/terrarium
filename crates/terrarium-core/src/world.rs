@@ -227,7 +227,7 @@ impl World {
     /// Apply `f` to tile `i`, keeping availability counts in sync.
     fn edit(&mut self, i: usize, f: impl FnOnce(&mut Self)) {
         let before = self.flags(i);
-        let blocked = self.object_at(i).is_some();
+        let blocked = (self.object_at(i).is_some(), self.clearable_at(i));
         let land = self.terrain[i];
         f(self);
         if self.terrain[i] != Terrain::Forest
@@ -236,7 +236,7 @@ impl World {
             self.decorated -= 1;
         }
         let after = self.flags(i);
-        if self.object_at(i).is_some() != blocked {
+        if (self.object_at(i).is_some(), self.clearable_at(i)) != blocked {
             self.passage_rev = self.passage_rev.wrapping_add(1);
         }
         if (land.is_water() != self.terrain[i].is_water())
@@ -745,6 +745,11 @@ impl World {
         fits
     }
 
+    /// A tree stands here and nothing else does: cleared, the way is open.
+    pub(crate) fn clearable_at(&self, idx: usize) -> bool {
+        self.tree_at(idx) && self.resource[idx] == Resource::None
+    }
+
     /// The tile hash of a tile, from its position relative to the home
     /// island, so the home island's trees and crossings stay put wherever
     /// it sits.
@@ -823,7 +828,8 @@ impl World {
         self.decorated -= 1;
     }
 
-    /// Bumped whenever a tile opens or closes to walking.
+    /// Bumped whenever a tile opens or closes to walking, or clearing its
+    /// tree would come to open it or no longer would.
     pub fn passage_rev(&self) -> u64 {
         self.passage_rev
     }

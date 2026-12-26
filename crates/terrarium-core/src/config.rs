@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::ai::Action;
 pub use crate::neighbors::NeighborsConfig;
-use crate::player::{PowerKind, TOOLS};
 use crate::terrain::{Resource, Terrain};
 use crate::time::TimeConfig;
 use crate::villager::{NeedKind, Trait};
@@ -294,7 +293,6 @@ const ECOLOGY_RON: &str = include_str!("../../../data/ecology.ron");
 const TIME_RON: &str = include_str!("../../../data/time.ron");
 const VILLAGERS_RON: &str = include_str!("../../../data/villagers.ron");
 const BUILDINGS_RON: &str = include_str!("../../../data/buildings.ron");
-const POWERS_RON: &str = include_str!("../../../data/powers.ron");
 const LIFE_RON: &str = include_str!("../../../data/life.ron");
 const SETTLEMENT_RON: &str = include_str!("../../../data/settlement.ron");
 const AWAY_RON: &str = include_str!("../../../data/away.ron");
@@ -374,60 +372,6 @@ impl EcologyConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct PowerDef {
-    pub kind: PowerKind,
-    pub cost: u32,
-    /// Slow ticks (12,000 = one day at any tick rate).
-    pub cooldown_ticks: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct TerraformConfig {
-    pub radius: u32,
-    pub step: u8,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct PowersConfig {
-    pub powers: Vec<PowerDef>,
-    pub terraform: TerraformConfig,
-}
-
-impl PowersConfig {
-    fn def(&self, kind: PowerKind) -> &PowerDef {
-        self.powers
-            .iter()
-            .find(|d| d.kind == kind)
-            .expect("validated: every power still in use has a definition")
-    }
-
-    /// Sprigs the power costs.
-    pub fn cost(&self, kind: PowerKind) -> u32 {
-        self.def(kind).cost
-    }
-
-    pub fn cooldown_ticks(&self, kind: PowerKind) -> u32 {
-        self.def(kind).cooldown_ticks
-    }
-
-    fn validate(&self) -> Result<(), ConfigError> {
-        let f = "powers.ron";
-        for k in TOOLS {
-            if self.powers.iter().filter(|d| d.kind == k).count() != 1 {
-                return Err(invalid(
-                    f,
-                    "every power still in use needs exactly one entry",
-                ));
-            }
-        }
-        if self.terraform.radius == 0 || self.terraform.step == 0 {
-            return Err(invalid(f, "terraform radius and step must be > 0"));
-        }
-        Ok(())
-    }
-}
-
 /// Births, partners, aging, and leaving (`data/life.ron`).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct LifeConfig {
@@ -504,7 +448,6 @@ pub struct SimConfig {
     pub time: TimeConfig,
     pub villagers: VillagerConfig,
     pub buildings: BuildingConfig,
-    pub powers: PowersConfig,
     pub life: LifeConfig,
     pub settlement: SettlementConfig,
     pub away: AwayConfig,
@@ -530,7 +473,6 @@ impl SimConfig {
             time: parse_ron(TIME_RON, "time.ron")?,
             villagers: parse_ron(VILLAGERS_RON, "villagers.ron")?,
             buildings: parse_ron(BUILDINGS_RON, "buildings.ron")?,
-            powers: parse_ron(POWERS_RON, "powers.ron")?,
             life: parse_ron(LIFE_RON, "life.ron")?,
             settlement: parse_ron(SETTLEMENT_RON, "settlement.ron")?,
             away: parse_ron(AWAY_RON, "away.ron")?,
@@ -664,7 +606,6 @@ impl SimConfig {
                  mailbox_cap must be > 0",
             ));
         }
-        self.powers.validate()?;
         self.life.validate()?;
         self.settlement.validate()
     }

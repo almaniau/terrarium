@@ -19,7 +19,13 @@ use terrarium_core::{Resource, SimConfig, SimState, Terrain, save};
 
 const V21_FIXTURE: &[u8] = include_bytes!("fixtures/v21_seed42.sav");
 
-const LAND: [Action; 3] = [Action::Fell, Action::Clear, Action::Plant];
+const LAND: [Action; 5] = [
+    Action::Fell,
+    Action::Clear,
+    Action::Plant,
+    Action::DigOut,
+    Action::FillIn,
+];
 
 /// The town needs nothing, nobody gathers, and no cart comes.
 fn quiet() -> SimConfig {
@@ -133,7 +139,7 @@ fn trees_are_felled_rocks_cleared_and_open_ground_planted() {
         }
         let what = object(&s, t);
         tried.insert(what.map(|o| format!("{o:?}")));
-        let can = Job::ALL.map(|j| s.can_mark(t, j, &cfg).is_ok());
+        let can = [Job::Fell, Job::Clear, Job::Plant].map(|j| s.can_mark(t, j, &cfg).is_ok());
         match what {
             Some(Object::Tree) => assert_eq!(can, [true, false, false]),
             Some(Object::Boulder) => assert_eq!(can, [false, true, false]),
@@ -428,6 +434,9 @@ fn never_more_than_a_third_never_children_and_never_by_night() {
         for t in around(&s, 40) {
             let _ = s.mark(t, Job::Clear, &cfg);
         }
+        for t in around(&s, 14) {
+            let _ = s.mark(t, Job::Dig, &cfg);
+        }
         let mut most = 0;
         for _ in 0..2 * a_day(&cfg) {
             let before: BTreeSet<u32> = s.villagers.iter().filter(on_land).map(|v| v.id).collect();
@@ -705,7 +714,7 @@ fn a_v21_save_opens_with_nothing_marked() {
     assert_eq!(s.land, Land::default());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();
     assert_eq!(bytes[4..8], save::FORMAT_VERSION.to_le_bytes());
-    assert_eq!(save::FORMAT_VERSION, 22);
+    const { assert!(save::FORMAT_VERSION > 21) };
     assert_eq!(save::decode(&bytes, &cfg).unwrap().sim.hash(), s.hash());
     s.camp.food = 400;
     mark(&mut s, Job::Fell, 3, &cfg);

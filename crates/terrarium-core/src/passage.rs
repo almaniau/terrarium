@@ -22,6 +22,9 @@ pub const TREE_PCT: u32 = 70;
 pub const SPACING: u32 = 8;
 /// The longest run of river a bridge spans.
 pub const MAX_BRIDGE: u32 = 3;
+/// Water that was dug gets a bridge only where the walk around it is longer
+/// than this.
+pub const WALK_AROUND: u32 = 16;
 /// Crossing bits per tile: a bridge (running north-south or east-west), or
 /// a ramp to the neighbor on that side.
 pub const BRIDGE_NS: u8 = 1;
@@ -65,7 +68,7 @@ pub struct Passage {
     pub clear: Vec<bool>,
 }
 
-/// The level of every tile: 0 for water, else how many of `LEDGE_CUTS`
+/// The level of every tile: 0 for water nobody dug, else how many of `LEDGE_CUTS`
 /// the mean elevation of its 3 x 3 block reaches.
 fn levels(world: &World) -> Vec<u8> {
     let (w, h) = (world.width() as i64, world.height() as i64);
@@ -73,22 +76,50 @@ fn levels(world: &World) -> Vec<u8> {
     for y in 0..h {
         for x in 0..w {
             let i = (y * w + x) as usize;
-            if world.terrain_at(i).is_water() {
-                continue;
+            if !world.terrain_at(i).is_water() || world.dug_at(i) {
+                level[i] = land_level(world, i);
             }
-            let mut sum = 0u32;
-            for k in 0..9i64 {
-                let (a, b) = (
-                    (x + k % 3 - 1).clamp(0, w - 1),
-                    (y + k / 3 - 1).clamp(0, h - 1),
-                );
-                sum += u32::from(world.elevation_at((b * w + a) as usize));
-            }
-            let mean = sum / 9;
-            level[i] = LEDGE_CUTS.iter().filter(|&&c| mean >= u32::from(c)).count() as u8;
         }
     }
     level
+}
+
+/// The level tile `i` has as dry land.
+pub(crate) fn land_level(world: &World, i: usize) -> u8 {
+    let (w, h) = (world.width() as i64, world.height() as i64);
+    let (x, y) = (i as i64 % w, i as i64 / w);
+    let mut sum = 0u32;
+    for k in 0..9i64 {
+        let (a, b) = (
+            (x + k % 3 - 1).clamp(0, w - 1),
+            (y + k / 3 - 1).clamp(0, h - 1),
+        );
+        sum += u32::from(world.elevation_at((b * w + a) as usize));
+    }
+    let mean = sum / 9;
+    LEDGE_CUTS.iter().filter(|&&c| mean >= u32::from(c)).count() as u8
+}
+
+/// Within one stretch of land, from `a` to `b` takes more than `WALK_AROUND`
+/// steps.
+fn is_far(world: &World, region: &[u32], a: usize, b: usize) -> bool {
+    let mut seen = std::collections::HashSet::from([a]);
+    let mut edge = vec![a];
+    for _ in 0..WALK_AROUND {
+        let mut next = Vec::new();
+        for i in edge {
+            for n in world.neighbors4(i) {
+                if region[n] == region[a] && seen.insert(n) {
+                    if n == b {
+                        return false;
+                    }
+                    next.push(n);
+                }
+            }
+        }
+        edge = next;
+    }
+    true
 }
 
 /// Dry land a foot can stand on (rivers are crossed only on bridges).
@@ -217,6 +248,12 @@ pub fn compute(world: &World) -> Passage {
                 }
                 let far = at(cx, cy);
                 if !land(world, far) || level[bank] != level[far] {
+                    continue;
+                }
+                if region[bank] == region[far]
+                    && run.iter().any(|&r| world.dug_at(r))
+                    && !is_far(world, &region, bank, far)
+                {
                     continue;
                 }
                 cands.push(Candidate {

@@ -2,9 +2,10 @@
 //! undoing changes to the land.
 
 use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::overseer::{Edit, LandBefore};
 use terrarium_core::path::beside;
 use terrarium_core::place::{Refusal, Undone};
-use terrarium_core::player::{Command, PowerKind, Rejection};
+use terrarium_core::player::{Command, Rejection};
 use terrarium_core::{SimConfig, SimState, Terrain, save};
 
 const V12_FIXTURE: &[u8] = include_bytes!("fixtures/v12_seed42.sav");
@@ -451,41 +452,43 @@ fn far_grass(s: &SimState) -> u32 {
         .unwrap()
 }
 
-#[test]
-fn undo_brings_back_the_land_and_the_sprigs() {
-    let (cfg, mut s) = rich(42);
-    let tile = far_grass(&s);
-    for cmd in [
-        Command::Terraform { tile, raise: true },
-        Command::Terraform { tile, raise: false },
-    ] {
-        let (before, had) = (land(&s), s.overseer.sprigs());
-        s.command(cmd);
-        s.step(&cfg);
-        assert_ne!(land(&s), before, "{cmd:?}");
-        let back = cfg.powers.cost(cmd.power());
-        assert_eq!(s.undo(&cfg), Ok(Undone::Land { back }));
-        assert_eq!(land(&s), before, "{cmd:?}");
-        assert_eq!(s.overseer.sprigs(), had);
-        assert!(s.world.availability_consistent());
-    }
+/// What raising or lowering land at a click left in an old save's journal.
+fn an_old_stroke(s: &mut SimState, tile: u32, by: i32) {
+    let i = tile as usize;
+    let world = &mut s.world;
+    let was = LandBefore {
+        tile,
+        elevation: world.elevation_at(i),
+        terrain: world.terrain_at(i),
+        resource: world.resource_at(i),
+        amount: world.amount_at(i),
+        wood: world.wood_at(i),
+    };
+    world.set_elevation(i, (i32::from(was.elevation) + by) as u8);
+    world.refresh_passage();
+    let was = vec![was];
+    s.overseer.journal.push(Edit::Land { paid: 10, was });
 }
 
 #[test]
-fn several_strokes_come_back_one_by_one() {
+fn undo_still_brings_back_land_shaped_in_an_old_game() {
     let (cfg, mut s) = rich(42);
     let tile = far_grass(&s);
-    let mut seen = vec![land(&s)];
-    for _ in 0..6 {
-        s.command(Command::Terraform { tile, raise: false });
-        s.step(&cfg);
-        seen.push(land(&s));
+    let mut seen = vec![(land(&s), s.overseer.sprigs())];
+    for by in [20, -20, -20] {
+        an_old_stroke(&mut s, tile, by);
+        seen.push((land(&s), s.overseer.sprigs()));
     }
     while seen.len() > 1 {
-        assert_eq!(Some(&land(&s)), seen.last());
-        seen.pop();
-        s.undo(&cfg).unwrap();
-        assert_eq!(Some(&land(&s)), seen.last());
+        let (now, had) = seen.pop().unwrap();
+        assert_eq!((land(&s), s.overseer.sprigs()), (now, had));
+        assert_eq!(s.undo(&cfg), Ok(Undone::Land { back: 10 }));
+        assert_eq!(land(&s), seen.last().unwrap().0);
+        assert_eq!(s.overseer.sprigs(), had + 10);
+        for one in &mut seen {
+            one.1 = had + 10;
+        }
+        assert!(s.world.availability_consistent());
     }
 }
 
@@ -493,23 +496,8 @@ fn several_strokes_come_back_one_by_one() {
 fn undoing_land_leaves_what_was_built_on_it_since() {
     let (cfg, mut s) = rich(42);
     let tile = site(&mut s, BuildingKind::Well, &cfg);
-    let mut at = tile;
-    // A stroke whose brush reaches the site but not the people on it.
-    for t in camp::neighbors8(&s.world, tile) {
-        s.command(Command::Terraform {
-            tile: t,
-            raise: true,
-        });
-        s.step(&cfg);
-        if s.overseer.journal.len() == 1 {
-            at = t;
-            break;
-        }
-    }
-    assert_ne!(at, tile);
-    let Ok(id) = s.build(BuildingKind::Well, tile, &cfg) else {
-        return;
-    };
+    an_old_stroke(&mut s, tile, 1);
+    let id = s.build(BuildingKind::Well, tile, &cfg).unwrap();
     raise(&mut s, id, &cfg);
     let height = s.world.elevation_at(tile as usize);
     let _ = s.undo(&cfg);
@@ -530,7 +518,6 @@ fn gifts_and_blessings_are_gone_and_take_nothing() {
     assert_eq!(said, [Err(Rejection::Retired); 2]);
     assert_eq!((s.overseer.sprigs(), s.camp.food, s.camp.wood), had);
     assert!(s.player.effects().is_empty());
-    assert!(PowerKind::Terraform.targeted());
 }
 
 // ---------------------------------------------------------------- saves

@@ -58,34 +58,6 @@ fn the_wallet_holds_no_more_than_the_cap() {
     assert_eq!(s.overseer.sprigs(), 99_999);
 }
 
-#[test]
-fn powers_are_paid_in_sprigs_and_refused_without_them() {
-    let (cfg, mut s) = steady(42);
-    let cost = cfg.powers.cost(PowerKind::Terraform);
-    let had = s.overseer.sprigs();
-    let w = s.world.width();
-    let fire = s.camp.tile;
-    let away = |&t: &u32| camp::chebyshev(w, t, fire) > 15 && s.world.is_known(t as usize);
-    let grass = |t: &u32| s.world.terrain_at(*t as usize) == Terrain::Grass;
-    let tile = (0..s.world.len() as u32).find(|t| away(t) && grass(t));
-    let tile = tile.unwrap();
-    s.command(Command::Terraform { tile, raise: true });
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Ok(()));
-    assert_eq!(s.overseer.sprigs(), had - cost);
-    for i in 0..had / cost {
-        let raise = i % 2 == 1;
-        s.command(Command::Terraform { tile, raise });
-    }
-    s.step(&cfg);
-    let left = s.overseer.sprigs();
-    assert!(left < cost);
-    assert_eq!(
-        s.take_outcomes().last().unwrap().result,
-        Err(Rejection::NotEnoughSprigs)
-    );
-}
-
 // ---------------------------------------------------------------- earning
 
 #[test]

@@ -35,6 +35,7 @@ pub mod trade;
 pub mod troubles;
 pub mod villager;
 pub mod visitors;
+pub mod water;
 pub mod world;
 pub mod worldgen;
 

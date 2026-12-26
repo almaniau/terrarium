@@ -61,6 +61,8 @@ pub enum Action {
     Fell,
     Clear,
     Plant,
+    DigOut,
+    FillIn,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -99,6 +101,8 @@ impl Action {
             Action::Fell => "Felling a tree",
             Action::Clear => "Clearing a rock",
             Action::Plant => "Planting a tree",
+            Action::DigOut => "Digging",
+            Action::FillIn => "Filling in",
         }
     }
 
@@ -463,7 +467,9 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         | Action::Sketch
         | Action::Fell
         | Action::Clear
-        | Action::Plant => return None,
+        | Action::Plant
+        | Action::DigOut
+        | Action::FillIn => return None,
     };
     if base == 0 {
         return None;
@@ -773,12 +779,7 @@ fn shape(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
 
 /// Slow ticks for one round of `job`.
 fn round_ticks(v: &Villager, job: Job, ctx: &Ctx) -> u32 {
-    let ticks = match job {
-        Job::Fell => ctx.cfg.villagers.work_ticks_per_unit,
-        Job::Clear => ctx.cfg.land.rock_ticks,
-        Job::Plant => ctx.cfg.land.plant_ticks,
-    };
-    (ticks * 100 / work_pct(v, ctx)).max(1)
+    (job.round_ticks(ctx.cfg) * 100 / work_pct(v, ctx)).max(1)
 }
 
 /// One slow tick of seeing to `job`.
@@ -809,9 +810,8 @@ fn shape_on(v: &mut Villager, job: Job, ctx: &mut Ctx) {
                 more = got && ctx.world.amount_at(i) > 0;
                 got.then_some(Good::Stone)
             }
-            Job::Plant => {
-                ctx.land.worked(t);
-                more = false;
+            Job::Plant | Job::Dig | Job::Fill => {
+                more = ctx.land.worked(t) > 0;
                 None
             }
         };
@@ -1034,7 +1034,9 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         | Action::Sketch
         | Action::Fell
         | Action::Clear
-        | Action::Plant => false,
+        | Action::Plant
+        | Action::DigOut
+        | Action::FillIn => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -1363,7 +1365,7 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
             v.task.stage = Stage::Work;
             v.task.timer = cfg.notes.draw_ticks;
         }
-        Action::Fell | Action::Clear | Action::Plant => {
+        Action::Fell | Action::Clear | Action::Plant | Action::DigOut | Action::FillIn => {
             v.task.stage = Stage::Work;
             if let Some(job) = Job::of(v.task.action) {
                 v.task.timer = round_ticks(v, job, ctx);
@@ -1548,6 +1550,8 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
         Action::Fell => shape_on(v, Job::Fell, ctx),
         Action::Clear => shape_on(v, Job::Clear, ctx),
         Action::Plant => shape_on(v, Job::Plant, ctx),
+        Action::DigOut => shape_on(v, Job::Dig, ctx),
+        Action::FillIn => shape_on(v, Job::Fill, ctx),
         Action::Explore => {}
         Action::Deliver | Action::Wander | Action::Idle => end_task(v, ctx.claims),
     }

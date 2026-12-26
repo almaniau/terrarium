@@ -9,7 +9,7 @@ use crate::camp::{self, Building, BuildingKind};
 use crate::config::{BuildingConfig, HomeConfig, SimConfig};
 use crate::neighbors;
 use crate::overseer::Edit;
-use crate::place::{Refusal, Undone, land_allows, settle};
+use crate::place::{Cover, Refusal, Undone, land_allows, settle};
 use crate::sim::SimState;
 use crate::troubles::Need;
 
@@ -244,7 +244,7 @@ impl SimState {
         plot.into_iter().all(open)
             && !people.any(|v| here(v.tile) || v.next.is_some_and(here))
             && !self.cuts_off(&plot, cfg)
-            && !self.chokes_town(&plot, false, cfg)
+            && !self.chokes_town(&plot, Cover::Stands, cfg)
     }
 
     /// Where the garden of home `id` would go with the home on `tile`. The

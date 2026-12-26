@@ -5,7 +5,7 @@ rivers land and stones and build things, but I dont want to be all powerful
 [...] You would tell the villagers to chop trees mine stones etc just like how
 they have to build the buildings", then "Villagers shape land".
 **Complexity**: Large (2 steps and an optional third, each its own PR and yes).
-**Status**: plan and look approved 2026-12-25 ("Step 1 of land"). L1 is built (`.claude/tdd/shape-land.tdd.md`); L2 and L3 wait for their own yes.
+**Status**: plan and look approved 2026-12-25 ("Step 1 of land"). L1 is built and in the game (`.claude/tdd/shape-land.tdd.md`). L2 started 2026-12-26 ("Yes, start water"): `shape-water.plan.md`. L3 waits for its own yes.
 
 ## Summary
 

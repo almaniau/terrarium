@@ -22,4 +22,12 @@
     // top for the way there.
     quiet_ticks: 1500,
     quiet_walk: 40,
+    // A tile is dug out, or filled in, in this many rounds of this length:
+    // about twenty minutes in all.
+    dig_units: 4,
+    dig_ticks: 42,
+    // The earth of this many tiles goes on one heap, and a new one starts
+    // where none with room lies within this many tiles.
+    heap_most: 12,
+    heap_far: 6,
 )

@@ -11,7 +11,6 @@ use std::time::Instant;
 use terrarium_core::away::{AwayPlan, CatchUp};
 use terrarium_core::land::Job;
 use terrarium_core::people::GIFTS;
-use terrarium_core::player::Command;
 use terrarium_core::villager::NeedKind;
 use terrarium_core::{SimConfig, SimState, save};
 
@@ -73,20 +72,21 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
     let run_start = Instant::now();
     for i in 0..ticks {
         if i % every == 0 {
-            // Keep the wallet full so every power is exercised.
+            // Keep the wallet full for the presents.
             sim.overseer.grant(cfg.economy.cap, &cfg.economy);
             let n = i / every;
-            // What the player does every in-game hour: raise and lower land that
-            // is walked on, ask for something to be done to it, give a present.
+            // What the player does every in-game hour: ask for water, or for
+            // something else to be done to the land, or give a present.
             let tile = bench_tile(&sim, n);
             match n % 4 {
-                k @ (0 | 1) => drop(sim.command(Command::Terraform {
-                    tile,
-                    raise: k == 1,
-                })),
-                2 => {
+                k @ 0..3 => {
+                    // A pond goes in, and a part of it is filled in again.
+                    let of = |j: Job| (j == Job::Dig, j == Job::Fill) == (k == 0, k == 1);
                     let near = tile..tile + 8;
                     for (t, job) in near.flat_map(|t| Job::ALL.map(|j| (t, j))) {
+                        if !of(job) {
+                            continue;
+                        }
                         match sim.mark(t, job, cfg) {
                             Ok(()) => applied += 1,
                             Err(_) => rejected += 1,
@@ -105,13 +105,6 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         }
         let t = Instant::now();
         sim.step(cfg);
-        for o in sim.take_outcomes() {
-            if o.result.is_ok() {
-                applied += 1;
-            } else {
-                rejected += 1;
-            }
-        }
         samples.push(t.elapsed().as_nanos().min(u128::from(u32::MAX)) as u32);
         if i % 100 == 0 {
             for v in &sim.villagers {
@@ -158,7 +151,7 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         .filter(|v| v.need(NeedKind::Food) == 0)
         .count();
     let huts = sim.buildings.iter().filter(|b| b.complete()).count();
-    println!("terrarium bench (M4: villagers, camp, huts, powers; births and deaths off)");
+    println!("terrarium bench (M4: villagers, camp, huts; births and deaths off)");
     println!("  seed               {seed}");
     println!(
         "  world              {}x{}",
@@ -206,7 +199,7 @@ pub fn run(cfg: &SimConfig, seed: u64, ticks: u64, villagers: u32) {
         .map(|(k, v)| format!("{k} {:.0}%", *v as f64 * 100.0 / total as f64))
         .collect();
     println!("  activity           {}", line.join(", "));
-    println!("  powers             {applied} applied, {rejected} rejected");
+    println!("  asked for          {applied} granted, {rejected} rejected");
     println!(
         "  save               {:.1} KiB  encode {encode_ms:.2} ms  decode+validate {decode_ms:.2} ms",
         bytes.len() as f64 / 1024.0

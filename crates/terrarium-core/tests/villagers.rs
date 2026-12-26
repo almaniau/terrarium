@@ -1,6 +1,7 @@
 //! M2: villagers, the camp, huts, and migration of M1 (v1) saves.
 
 use terrarium_core::ai;
+use terrarium_core::chronicle::{Entry, Event};
 use terrarium_core::hash::Fnv64;
 use terrarium_core::save;
 use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
@@ -147,6 +148,37 @@ fn nobody_goes_hungry_for_long_beside_a_full_store() {
                     hungry = if full && some { hungry + 100 } else { 0 };
                     assert!(hungry < day / 2, "seed {seed}, day {}", t / day);
                 }
+            });
+        }
+    });
+}
+
+/// Towns with more ripe bushes nearby on ledges and deep in the woods than
+/// anybody remembers failing at, and plenty they can walk to a little farther
+/// off: everybody went for the near ones again and again, starved, and left.
+#[test]
+fn nobody_leaves_while_there_is_food_they_can_walk_to() {
+    let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+    std::thread::scope(|sc| {
+        let towns = [
+            (5012, 1, 5),
+            (5098, 3, 6),
+            (6035, 12, 6),
+            (6038, 3, 20),
+            (5113, 6, 16),
+            (6108, 1, 20),
+        ];
+        for (seed, month, days) in towns {
+            let cfg = &cfg;
+            sc.spawn(move || {
+                let mut s = SimState::new(seed, cfg).unwrap();
+                let from = days_from_civil(2026, month, 2) * 86_400 + 8 * 3600;
+                s.clock = WorldClock::starting_at(from, 0, Hemisphere::North);
+                for _ in 0..days * cfg.time.ticks_per_day {
+                    s.step(cfg);
+                }
+                let left = |e: &&Entry| matches!(e.event, Event::Left { .. });
+                assert_eq!(s.chronicle.entries().filter(left).count(), 0, "seed {seed}");
             });
         }
     });

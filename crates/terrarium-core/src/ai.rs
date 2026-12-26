@@ -167,6 +167,7 @@ pub struct Ctx<'a> {
     pub rng: &'a mut SplitMix64,
     pub claims: &'a mut [u32],
     pub path_queue: &'a mut VecDeque<PathRequest>,
+    pub(crate) pf: &'a mut Pathfinder,
     pub cfg: &'a SimConfig,
     pub tick: u64,
     pub cal: Calendar,
@@ -643,8 +644,7 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     let Some(from) = ctx.trade.visit().map(|c| c.stop) else {
         return false;
     };
-    let (claims, failed) = (&*ctx.claims, &v.failed_targets);
-    let free = |t: u32| claims[t as usize] == 0 && !failed.contains(&t);
+    let free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
     let Some(t) = trade::nearest(ctx.world, good, from, ctx.cfg.trade.farthest, free) else {
         return false;
     };
@@ -653,6 +653,25 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     claim(ctx, t, v.id);
     request_path(v, t, Leg::Target, ctx);
     true
+}
+
+/// What `v` could go and get: nobody else is at it, and they can walk there.
+/// Whoever is shut in goes for anything: failing at it gets them out.
+fn to_be_had<'a>(
+    v: &'a Villager,
+    world: &'a World,
+    fire: u32,
+    claims: &'a [u32],
+    pf: &'a mut Pathfinder,
+) -> impl FnMut(u32) -> bool + 'a {
+    let from = v.path_origin();
+    let shut_in = !pf.reaches(world, from, fire);
+    move |t| {
+        claims[t as usize] == 0
+            && !v.failed_targets.contains(&t)
+            && open_side(world, t)
+            && (shut_in || pf.reaches(world, from, t))
+    }
 }
 
 /// Somebody with nothing better to do mends the roof that has leaked long
@@ -859,13 +878,10 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                 Action::Chop => ResKind::Wood,
                 _ => ResKind::Stone,
             };
-            let claims = &*ctx.claims;
-            let failed = &v.failed_targets;
+            let free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
             let found = ctx
                 .world
-                .nearest_offering(kind, v.tile, vc.search_radius, |t| {
-                    claims[t as usize] == 0 && !failed.contains(&t) && open_side(ctx.world, t)
-                });
+                .nearest_offering(kind, v.tile, vc.search_radius, free);
             let Some(t) = found else { return false };
             begin(v, a, s, Some(t));
             claim(ctx, t, v.id);
@@ -1773,6 +1789,56 @@ mod tests {
             ate |= v.need(NeedKind::Food) > NEED_MAX / 4;
         }
         assert!(slept && ate, "slept {slept}, ate {ate}");
+    }
+
+    /// More of a thing than anybody remembers failing at, on an island, and
+    /// one farther off that can be walked to.
+    fn most_of_it_on_an_island(what: Resource) -> (SimConfig, SimState, u32, u32) {
+        let (cfg, mut s) = flat_town(128, 20_000);
+        s.villagers.truncate(1);
+        let (cx, cy) = s.world.xy(s.camp.tile as usize);
+        let away = |c: u32, d: u32| if c < 64 { c + d } else { c - d };
+        let (x, y) = (away(cx, 12), away(cy, 12));
+        for b in y - 4..=y + 4 {
+            for a in x - 4..=x + 4 {
+                let i = s.world.idx(a, b);
+                if a.abs_diff(x).max(b.abs_diff(y)) == 4 {
+                    s.world.set_terrain(i, Terrain::ShallowWater);
+                } else if (a + b) % 2 == 0 {
+                    s.world.set_resource_for_test(i, what, 6);
+                }
+            }
+        }
+        let far = s.world.idx(away(cx, 30), cy);
+        s.world.set_resource_for_test(far, what, 6);
+        s.world.refresh_passage();
+        let id = s.villagers[0].id;
+        (cfg, s, id, far as u32)
+    }
+
+    #[test]
+    fn food_nobody_can_walk_to_does_not_keep_them_from_the_food_behind_it() {
+        let (cfg, mut s, id, far) = most_of_it_on_an_island(Resource::Berries);
+        s.camp.food = 0;
+        s.villagers[0].needs[NeedKind::Food as usize] = 0;
+        let ate = (0..6_000).any(|_| {
+            s.step(&cfg);
+            s.villager(id).unwrap().need(NeedKind::Food) > 0
+        });
+        assert!(ate, "they never went to the bush they can walk to");
+        assert!(s.world.amount_at(far as usize) < 6);
+    }
+
+    #[test]
+    fn stone_nobody_can_walk_to_does_not_keep_them_from_the_stone_behind_it() {
+        let (cfg, mut s, _, far) = most_of_it_on_an_island(Resource::Stone);
+        s.camp.food = 500;
+        s.camp.stone = 0;
+        let took = (0..12_000).any(|_| {
+            s.step(&cfg);
+            s.world.amount_at(far as usize) < 6
+        });
+        assert!(took, "they never went to the stone they can walk to");
     }
 
     #[test]

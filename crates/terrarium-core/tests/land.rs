@@ -364,7 +364,7 @@ fn the_town_leaves_planted_trees_standing_until_told() {
     let mut cfg = quiet();
     // Whoever can goes for wood.
     cfg.villagers.stock.wood_reserve = 1_000;
-    let mut s = town(42, 1, &cfg);
+    let mut s = town(43, 1, &cfg);
     let all = mark(&mut s, Job::Plant, 6, &cfg);
     assert!(until_done(&mut s, &cfg, 4));
     for _ in 0..10 {

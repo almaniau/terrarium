@@ -425,7 +425,7 @@ fn what_is_out_of_season_waits_and_the_others_are_drawn_meanwhile() {
 #[test]
 fn it_goes_away_when_its_place_is_built_on() {
     let cfg = quiet();
-    let mut s = town(42, 1, 2, &cfg);
+    let mut s = town(43, 1, 2, &cfg);
     s.overseer.grant(5_000, &cfg.economy);
     let robin = loop {
         s.step(&cfg);

@@ -376,31 +376,49 @@ fn find_free_site(
     let from = doorstep(world, camp);
     let free = |t| !footprint(world, kind, t).into_iter().any(&busy);
     let reached = |t| free(t) && way_in(world, from, kind, t, pf);
-    first_site(world, camp, buildings, kind, cfg, 0, reached).map(|(_, t)| t)
+    // Better a house a walk away than none: woods and water may leave no room
+    // any nearer.
+    let rings = (0, site_reach(world, cfg).max(AROUND_TOWN));
+    first_site(world, camp, buildings, kind, cfg, rings, reached).map(|(_, t)| t)
 }
 
 /// Where searches for a site start, beside the fire: the fire's own tile is
 /// not walkable, and a walkable start lets a site walled off from the camp
 /// fail at once instead of after a long search.
 ///
-/// One side may be shut in by trees. Nobody minds while nothing is placed
-/// (somebody fells one soon), but room has to be kept for a town that can be
-/// walked to: then it is the side with the most land around it.
+/// Trees, bushes, and ledges may shut a side in, and a town planned from
+/// there is one nobody can walk to. So it is a side people can use the fire
+/// from, and the one with the most land around it.
 pub(crate) fn doorstep(world: &World, camp: &Camp) -> u32 {
     let mut sides = neighbors8(world, camp.tile);
     sides.retain(|&n| passable(world, n));
+    if sides.iter().any(|&n| path::beside(world, n, camp.tile)) {
+        sides.retain(|&n| path::beside(world, n, camp.tile));
+    }
     let first = sides.first().copied().unwrap_or(camp.tile);
-    if !world.is_decorated() || path::way_around(world, &[camp.tile]) {
+    if path::way_around(world, &[camp.tile]) {
         return first;
     }
     let around = Some((camp.tile, AROUND_TOWN));
-    let land = |&s: &u32| Reach::new(world, s, around, &[]).tiles().count();
-    // The first of the widest.
-    sides.into_iter().rev().max_by_key(land).unwrap_or(first)
+    let mut best = (0, first);
+    let mut seen: Vec<Reach> = Vec::new();
+    for side in sides {
+        // The same land as an earlier side's.
+        if seen.iter().any(|r| r.has(side)) {
+            continue;
+        }
+        let land = Reach::new(world, side, around, &[]);
+        let wide = land.tiles().count();
+        if wide > best.0 {
+            best = (wide, side);
+        }
+        seen.push(land);
+    }
+    best.1
 }
 
-/// How far from the camp the town builds. What the player placed may fill the
-/// usual ground: it looks further then.
+/// How far from the camp room is kept for the town. What the player placed may
+/// fill the usual ground: it looks further then.
 fn site_reach(world: &World, cfg: &BuildingConfig) -> u32 {
     if world.is_decorated() {
         cfg.max_radius.max(cfg.crowded_radius)
@@ -487,22 +505,23 @@ pub(crate) fn room_for_fields(
             >= cfg.farm_min_fields
 }
 
-/// The first tile, at least `start` from the camp, where `kind` fits among
-/// `buildings` and that can be `reached`; and how far out it is.
+/// The first tile, at least `start` and at most `reach` from the camp, where
+/// `kind` fits among `buildings` and that can be `reached`; and how far out it
+/// is.
 fn first_site(
     world: &World,
     camp: &Camp,
     buildings: &[Building],
     kind: BuildingKind,
     cfg: &BuildingConfig,
-    start: u32,
+    (start, reach): (u32, u32),
     mut reached: impl FnMut(u32) -> bool,
 ) -> Option<(u32, u32)> {
     let w = world.width();
     let spacing = spacing(kind, cfg);
     let around_town = Some((camp.tile, AROUND_TOWN));
     let mut walked = None;
-    for r in spacing.max(1).max(start)..=site_reach(world, cfg) {
+    for r in spacing.max(1).max(start)..=reach {
         let mut candidates = Vec::new();
         ring(w, world.height(), camp.tile, r, |t| {
             // The cheapest question first.
@@ -644,7 +663,8 @@ pub(crate) fn town_sites(
             let mut sides = neighbors8(world, t).into_iter();
             sides.any(|n| open.has(n) && path::beside(world, n, t))
         };
-        let Some((r, tile)) = first_site(world, camp, &standing, kind, cfg, from, reached) else {
+        let rings = (from, site_reach(world, cfg));
+        let Some((r, tile)) = first_site(world, camp, &standing, kind, cfg, rings, reached) else {
             start.push((kind, u32::MAX));
             continue;
         };
@@ -852,6 +872,25 @@ mod tests {
         let mut pf = Pathfinder::new(w.len(), 0);
         let site = find_site(&w, &camp, &[], BuildingKind::Hut, &cfg, &mut pf);
         assert!(site.is_some(), "no room for a house on open ground");
+    }
+
+    #[test]
+    fn with_no_room_near_the_fire_a_house_goes_farther_off() {
+        // Woods as far as the player may build, and grass past them.
+        let mut w = flat(96, 96);
+        let camp = Camp::new(w.idx(48, 48) as u32);
+        let cfg = crate::config::SimConfig::embedded().unwrap().buildings;
+        let far = cfg.max_radius.max(cfg.crowded_radius) + 2;
+        for t in 0..w.len() as u32 {
+            if (2..=far).contains(&chebyshev(96, t, camp.tile)) {
+                w.set_terrain(t as usize, Terrain::Forest);
+            }
+        }
+        w.refresh_passage();
+        let mut pf = Pathfinder::new(w.len(), 0);
+        let site = find_site(&w, &camp, &[], BuildingKind::Hut, &cfg, &mut pf);
+        let off = site.map(|t| chebyshev(96, t, camp.tile));
+        assert!(off.is_some_and(|d| d > far && d <= AROUND_TOWN), "{off:?}");
     }
 
     fn sorted(mut v: Vec<u32>) -> Vec<u32> {

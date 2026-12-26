@@ -1018,6 +1018,18 @@ fn fetch(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     true
 }
 
+/// How far somebody goes for stone when a building waits for it.
+const FAR: u32 = 160;
+
+/// The next building waits for stone, and `v` may go `FAR` for it: by day, fed
+/// and rested, and children never.
+fn goes_far_for_stone(v: &Villager, ctx: &Ctx) -> bool {
+    ctx.camp.stone < ctx.build_need.1
+        && !ctx.night
+        && v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= FIT_TO_WORK
+        && !v.is_child(ctx.tick, ctx.cfg)
+}
+
 fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
@@ -1056,10 +1068,12 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                 Action::Chop => ResKind::Wood,
                 _ => ResKind::Stone,
             };
-            let free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
-            let found = ctx
-                .world
-                .nearest_offering(kind, v.tile, vc.search_radius, free);
+            let far = a == Action::Quarry && goes_far_for_stone(v, ctx);
+            let found = {
+                let mut free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
+                let mut look = |r| ctx.world.nearest_offering(kind, v.tile, r, &mut free);
+                look(vc.search_radius).or_else(|| if far { look(FAR) } else { None })
+            };
             let Some(t) = found else { return false };
             begin(v, a, s, Some(t));
             claim(ctx, t, v.id);

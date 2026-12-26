@@ -5,6 +5,7 @@ use terrarium_core::away::{AwayReport, Letter, LetterBody};
 use terrarium_core::camp::{BuildingKind, chebyshev};
 use terrarium_core::catalog::Sale;
 use terrarium_core::hash::Fnv64;
+use terrarium_core::land::Job;
 use terrarium_core::player::Command;
 use terrarium_core::save::{self, FORMAT_VERSION};
 use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
@@ -127,6 +128,25 @@ fn main() {
         s.step(&cfg);
     }
     println!("needs {:?}", s.troubles.now());
+    // Land worth saving (v22+): some of it shaped, and more marked.
+    s.camp.food = 400;
+    let w = s.world.width();
+    let mut near: Vec<u32> = (0..s.world.len() as u32).collect();
+    near.retain(|&t| chebyshev(w, t, s.camp.tile) <= 20);
+    near.sort_by_key(|&t| (chebyshev(w, t, s.camp.tile), t));
+    for (job, n) in [(Job::Fell, 6), (Job::Plant, 6), (Job::Clear, 1)] {
+        let ok = |t: &&u32| s.mark(**t, job, &cfg).is_ok();
+        let n = near.iter().filter(ok).take(n).count();
+        println!("marked {n} to {job:?}");
+    }
+    while s.land.planted().count() < 2 {
+        s.step(&cfg);
+    }
+    println!(
+        "land: {} marked, {} planted",
+        s.land.marks().len(),
+        s.land.planted().count()
+    );
     let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
     let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(

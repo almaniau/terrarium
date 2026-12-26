@@ -17,10 +17,10 @@
 //! the search takes long straight runs, not a staircase.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use crate::camp::{chebyshev, neighbors8};
-use crate::terrain::{Resource, Terrain};
+use crate::terrain::Terrain;
 use crate::world::World;
 
 /// Cost to enter a tile on a straight step, or None if impassable.
@@ -132,7 +132,20 @@ pub struct Pathfinder {
     label_rev: Option<u64>,
     /// What each label was joined to as land was found (itself until then).
     joined: Vec<u32>,
+    /// Walk component and object pairs with no way between them even through
+    /// the trees, and the `passage_rev` that was found under.
+    hopeless: HashSet<(Start, u32)>,
+    hopeless_rev: u64,
     pub stats: PathStats,
+}
+
+/// Where a look for trees to clear starts: every tile of a walk component
+/// gives the same answer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Start {
+    Component(u32),
+    /// A tile something stands on.
+    Tile(u32),
 }
 
 /// Where a search ends.
@@ -318,6 +331,8 @@ impl Pathfinder {
             label: Vec::new(),
             joined: Vec::new(),
             label_rev: None,
+            hopeless: HashSet::new(),
+            hopeless_rev: 0,
             stats: PathStats::default(),
         }
     }
@@ -472,10 +487,7 @@ impl Pathfinder {
     /// component, so no search could get there. Labels are rebuilt the
     /// first time they are asked for after the way changes.
     fn apart(&mut self, world: &World, from: u32, goal: Goal) -> bool {
-        if self.label_rev != Some(world.passage_rev()) {
-            self.relabel(world);
-            self.label_rev = Some(world.passage_rev());
-        }
+        self.keep_labels(world);
         // Starting off the open ground (where a tree grew or a house went
         // up), the first step is onto an open neighbor: any of theirs is
         // home.
@@ -492,6 +504,14 @@ impl Pathfinder {
         match goal {
             Goal::At(to) => !home(self.home(to)),
             Goal::Beside(o) => !around(world, o).any(|t| home(self.home(t)) && beside(world, t, o)),
+        }
+    }
+
+    /// Label the land again if a way changed since it was labeled.
+    fn keep_labels(&mut self, world: &World) {
+        if self.label_rev != Some(world.passage_rev()) {
+            self.relabel(world);
+            self.label_rev = Some(world.passage_rev());
         }
     }
 
@@ -539,10 +559,7 @@ impl Pathfinder {
     /// Each tile's component as the first tile in it, to compare labels.
     #[cfg(test)]
     pub(crate) fn components(&mut self, world: &World) -> Vec<u32> {
-        if self.label_rev != Some(world.passage_rev()) {
-            self.relabel(world);
-            self.label_rev = Some(world.passage_rev());
-        }
+        self.keep_labels(world);
         let mut first = HashMap::new();
         (0..world.len() as u32)
             .map(|t| match self.home(t) {
@@ -611,10 +628,34 @@ impl Pathfinder {
     /// can walk to a tile beside `object`. None when no way exists even
     /// through the trees (water, a ledge, a building, or land not yet known
     /// is in the way).
+    ///
+    /// Finding that out takes a look at all the land there is, and whoever
+    /// wants to get there asks again within a few ticks, so a None is
+    /// remembered until something changes: this changes speed, never a
+    /// result.
     pub fn trees_in_the_way(&mut self, world: &World, from: u32, object: u32) -> Option<Vec<u32>> {
+        if self.hopeless_rev != world.passage_rev() {
+            self.hopeless.clear();
+            self.hopeless_rev = world.passage_rev();
+        }
+        self.keep_labels(world);
+        let start = match self.home(from) {
+            NO_LABEL => Start::Tile(from),
+            l => Start::Component(l),
+        };
+        if self.hopeless.contains(&(start, object)) {
+            return None;
+        }
+        let way = self.look_for_trees(world, from, object);
+        if way.is_none() {
+            self.hopeless.insert((start, object));
+        }
+        way
+    }
+
+    fn look_for_trees(&mut self, world: &World, from: u32, object: u32) -> Option<Vec<u32>> {
         self.stats.tree_searches += 1;
-        let tree =
-            |t: u32| world.tree_at(t as usize) && world.resource_at(t as usize) == Resource::None;
+        let tree = |t: u32| world.clearable_at(t as usize);
         let cur = self.fresh();
         let mut queue = VecDeque::from([from]);
         self.g[from as usize] = 0;
@@ -741,6 +782,7 @@ impl Pathfinder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terrain::Resource;
     use crate::world::tests::flat;
 
     fn cost_of(world: &World, from: u32, path: &[u32]) -> u32 {

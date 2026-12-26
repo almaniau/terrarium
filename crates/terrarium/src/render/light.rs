@@ -195,7 +195,7 @@ pub fn sources(sim: &SimState, things: impl Iterator<Item = (Vec2, f32)>) -> Vec
 /// What all of them light up. `flame` is how high the fires burn, about 1.
 pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
     let window = |w: &Window| {
-        let (reach, power) = if w.hearth { (40.0, 0.62) } else { (30.0, 0.5) };
+        let (reach, power) = if w.hearth { (80.0, 0.50) } else { (64.0, 0.42) };
         let (x, y) = w.middle();
         Lamp {
             // Light falls out of a window onto the ground before it.
@@ -210,16 +210,16 @@ pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
         if s.fire {
             Lamp {
                 at: (x, y + 4.0),
-                reach: s.size * 1.65 * flame,
-                power: 1.2 * flame,
+                reach: s.size * 3.4 * flame,
+                power: 1.5 * flame,
                 tint: light::FIRE,
             }
         } else {
             // The lamp is up on its post, the light on the ground.
             Lamp {
                 at: (x, y + 14.0),
-                reach: s.size * 1.25,
-                power: 0.95,
+                reach: s.size * 2.6,
+                power: 1.0,
                 tint: light::LAMP,
             }
         }
@@ -231,11 +231,11 @@ pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
 /// The shine of flames and lit windows in the air: where, in texels, how
 /// far, its color, and how strong in the dark.
 pub fn shine(windows: &[Window], sources: &[Source]) -> Vec<((f32, f32), f32, Rgb, f32)> {
-    let window = |w: &Window| (w.middle(), 9.0, [255, 170, 80], 0.20);
+    let window = |w: &Window| (w.middle(), 16.0, [255, 170, 80], 0.24);
     let source = |s: &Source| {
         [
-            (s.at, s.size / 3.0, [255, 180, 90], 0.24),
-            (s.at, s.size, [255, 140, 60], 0.07),
+            (s.at, s.size * 0.55, [255, 180, 90], 0.28),
+            (s.at, s.size * 1.9, [255, 140, 60], 0.09),
         ]
     };
     let windows = windows.iter().filter(|w| w.lit).map(window);
@@ -391,7 +391,7 @@ fn load() -> Result<Tools, macroquad::Error> {
         for x in 0..N {
             let half = N as f32 / 2.0;
             let d = vec2(x as f32 + 0.5 - half, y as f32 + 0.5 - half).length() / half;
-            let v = ((1.0 - d).max(0.0) * 255.0).round() as u8;
+            let v = (light::spot(d) * 255.0).round() as u8;
             bytes.extend([v, v, v, 255]);
         }
     }

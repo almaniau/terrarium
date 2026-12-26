@@ -11,7 +11,7 @@ a window, light in coarse cells, light in water, and light as texels.
 
 ## GREEN
 
-- 640 app and 540 sim tests, clippy, and fmt.
+- 642 app and 540 sim tests, clippy, and fmt.
 - The sim, the data, and the save format (v22) are untouched; the bench's world hash is
   0x83E3F6E51CB66A2F, as on main.
 
@@ -31,9 +31,21 @@ off-screen, in a context whose window is never shown, over random colors.
 
 | A full screen of 1920 x 1080 | Cells | Lamps | Time |
 |---|---|---|---|
-| Closest zoom | 640 x 360 | 8 | 2.5 ms |
-| The usual zoom | 384 x 216 | 24 | 0.8 ms |
-| The far map | 640 x 360 | 60 | 2.1 ms |
+| Closest zoom | 640 x 360 | 8 | 2.8 ms |
+| The usual zoom | 384 x 216 | 24 | 0.9 ms |
+| The far map | 640 x 360 | 60 | 2.2 ms |
+
+## A longer, softer fade
+
+Asked for by the user after the first build: "Give it a little more realism, it should fade
+out in a larger area and not adruptly stop". Two tests failed first
+(`light_fades_a_long_way_and_has_no_edge`, `shadows_have_soft_sides`), then:
+
+- Light drops quickly near its flame and trails off from there, about twice as far as
+  before, down to nothing before it ends.
+- Shadows have soft sides, and fade out as they run on. The shine around flames has no rim.
+- Streaks in water are as long as they were. The test of them uses a lamp with the longer
+  reach that lamps now have.
 
 ## Changed on the way
 

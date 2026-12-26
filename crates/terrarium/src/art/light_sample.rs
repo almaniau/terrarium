@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
 use terrarium_core::{SimConfig, SimState, save};
 
-use super::canvas::Canvas;
+use super::canvas::{Canvas, Rgb};
 use super::gather_sample::{self, VIEW, corner};
 use super::homes;
 use super::kit::TILE;
@@ -121,9 +121,28 @@ fn view(sim: &SimState, cfg: &SimConfig, from: (i32, i32), old: bool, step: i32)
     for ((x, y), reach, color, strong) in game::shine(&windows, &sources) {
         let on = |v: f32, o: i32| ((v - o as f32) * ZOOM as f32) as i32;
         let r = (reach * ZOOM as f32) as i32;
-        c.glow(on(x, ox), on(y, oy), r, color, strong * sky.dark());
+        shine(
+            &mut c,
+            (on(x, ox), on(y, oy)),
+            r,
+            color,
+            strong * sky.dark(),
+        );
     }
     c.crop(0, 0, 1280, 720)
+}
+
+/// A soft round shine on top of what is there.
+fn shine(c: &mut Canvas, (mx, my): (i32, i32), r: i32, color: Rgb, strong: f32) {
+    for y in (my - r).max(0)..(my + r).min(c.h) {
+        for x in (mx - r).max(0)..(mx + r).min(c.w) {
+            let (dx, dy) = ((x - mx) as f32, (y - my) as f32);
+            let k = light::spot((dx * dx + dy * dy).sqrt() / r as f32) * strong;
+            let own = c.rgb(x, y);
+            let part = |i: usize| f32::from(own[i]) + f32::from(color[i]) * k;
+            c.put(x, y, [0, 1, 2].map(|i| part(i).round().min(255.0) as u8));
+        }
+    }
 }
 
 /// The light at texel (x, y): as it is close up, or blended between the

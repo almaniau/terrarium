@@ -1651,7 +1651,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let (from, to) = view.visible_world(screen);
             let own = placed
                 .iter()
-                .filter(|p| !far && decor::in_view(p, from - 6.0, to + 6.0));
+                .filter(|p| !far && decor::in_view(p, from - 12.0, to + 12.0));
             let own = own.flat_map(|p| decor_sprites.lights(p));
             let sources = render::light::sources(&sim, own);
             let others = guests.iter().map(|g| g.foot);

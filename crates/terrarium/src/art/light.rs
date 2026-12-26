@@ -77,8 +77,23 @@ pub const WINDOW: [Lit; 2] = [[1.06, 0.80, 0.48], [0.76, 0.48, 0.32]];
 
 /// Seen from above at a slant, a round pool of light is wider than tall.
 const SQUASH: f32 = 1.35;
-/// Steps from the middle of a light to its edge.
-const STEPS: f32 = 64.0;
+/// How quickly light gives way close to its flame: the more, the longer it
+/// trails off after that.
+const FALL: f32 = 14.0;
+
+/// How strong a light is at `d` of the way to where it ends, squared: as
+/// real light it drops at once near the flame and then trails off, and it
+/// is down to nothing before it ends.
+fn fade(d: f32) -> f32 {
+    let left = 1.0 - d;
+    left * left / (1.0 + FALL * d)
+}
+
+/// From 0 at `from` to 1 at `to`, easing in and out.
+fn ease(from: f32, to: f32, v: f32) -> f32 {
+    let k = ((v - from) / (to - from)).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k)
+}
 
 impl Lamp {
     /// How strongly it falls on texel (x, y), and in what color.
@@ -88,8 +103,8 @@ impl Lamp {
         if d >= 1.0 {
             return None;
         }
-        let f = ((1.0 - d) * (1.0 - d) * STEPS).ceil() / STEPS;
-        Some((f * self.power, mix(self.tint[1], self.tint[0], f)))
+        let f = fade(d);
+        Some((f * self.power, mix(self.tint[1], self.tint[0], f.sqrt())))
     }
 }
 
@@ -110,13 +125,18 @@ fn past(lamp: &Lamp, ((px, py), half): Post, x: i32, y: i32) -> f32 {
         return 1.0;
     }
     let side = (qx * vy - qy * vx).abs() / far;
-    // The shadow widens and fades as it runs on.
+    // The shadow widens and fades as it runs on, and its sides are soft.
     let wide = half * along / far;
-    if side >= wide {
-        return 1.0;
-    }
-    let left = 1.0 - (along - far) / (3.2 * far.min(24.0));
-    1.0 - 0.62 * left.clamp(0.0, 1.0)
+    let within = 1.0 - ease(0.0, 2.0 * wide, side);
+    let left = 1.0 - ease(0.0, 4.0 * far.min(24.0), along - far);
+    // It starts under their feet, not at a line across them.
+    1.0 - 0.62 * within * left * ease(0.0, half, along - far)
+}
+
+/// How bright the shine of a flame is `d` of the way out from it.
+pub fn spot(d: f32) -> f32 {
+    let left = (1.0 - d).max(0.0);
+    left * left
 }
 
 /// Which texels of the world to light: from (x, y), `w` x `h` cells of
@@ -223,7 +243,7 @@ pub fn water(
         }
     }
     for l in lamps {
-        let long = l.reach * 1.5;
+        let long = l.reach * 0.7;
         let (x, top) = (l.at.0 as i32, l.at.1 as i32);
         for y in (top + 1..top + long as i32).step_by(a.step as usize) {
             // Ripples: some rows are missing, the others a little aside.
@@ -293,15 +313,65 @@ mod tests {
         }
     }
 
+    /// The red of the light from the middle of `ONE` straight east.
+    fn eastward(lamp: Lamp, posts: &[Post]) -> Vec<f32> {
+        let f = field(all(160, 64), &Sky::at(0), &[lamp], posts);
+        (32..160).map(|x| f[32 * 160 + x][0]).collect()
+    }
+
+    #[test]
+    fn light_fades_a_long_way_and_has_no_edge() {
+        let far = Lamp {
+            reach: 100.0,
+            ..ONE
+        };
+        let red = eastward(far, &[]);
+        let night = NIGHT.light[0];
+        // Always less further out, quickly near the flame and slowly far off.
+        assert!(red.windows(2).all(|w| w[1] <= w[0]));
+        let drop = |a: usize, b: usize| (red[a] - red[b]) / (b - a) as f32;
+        assert!(drop(10, 30) > 2.0 * drop(50, 70), "it does not trail off");
+        assert!(drop(50, 70) > 3.0 * drop(80, 100), "it stops at an edge");
+        // Half way out there is still some, and at the end nothing to see.
+        assert!(red[50] > night + 0.05, "{} of {night}", red[50]);
+        assert!(red[92] < night + 0.004, "{} of {night}", red[92]);
+    }
+
+    #[test]
+    fn shadows_have_soft_sides() {
+        let post = ((60.0, 32.0), 3.0);
+        let far = Lamp {
+            reach: 100.0,
+            ..ONE
+        };
+        let at = |y: i32| {
+            let part = Area {
+                x: 66,
+                y,
+                w: 1,
+                h: 1,
+                step: 1,
+            };
+            let on = |posts: &[Post]| field(part, &Sky::at(0), &[far], posts)[0][0];
+            on(&[]) - on(&[post])
+        };
+        let sides: Vec<f32> = (32..46).map(at).collect();
+        assert!(sides[0] > 0.02, "no shadow");
+        assert!(sides[13].abs() < 1e-6);
+        let most = sides.windows(2).map(|w| (w[0] - w[1]).abs());
+        assert!(most.fold(0.0, f32::max) < 0.45 * sides[0], "{sides:?}");
+    }
+
     #[test]
     fn lamps_stand_in_the_water_below_them_and_the_moon_glints() {
         let (a, sky) = (all(64, 96), Sky::at(0));
-        let dry = field(a, &sky, &[ONE], &[]);
+        let lamp = Lamp { reach: 52.0, ..ONE };
+        let dry = field(a, &sky, &[lamp], &[]);
         let changed = |wet: &dyn Fn(i32, i32) -> bool, t: f64, minute: u32| -> Vec<usize> {
             let sky = Sky::at(minute);
-            let was = field(a, &sky, &[ONE], &[]);
+            let was = field(a, &sky, &[lamp], &[]);
             let mut f = was.clone();
-            water(&mut f, a, &sky, &[ONE], wet, t);
+            water(&mut f, a, &sky, &[lamp], wet, t);
             (0..f.len()).filter(|&i| f[i] != was[i]).collect()
         };
         assert_eq!(dry.len(), 64 * 96);

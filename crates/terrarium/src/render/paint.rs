@@ -588,7 +588,7 @@ impl Painter {
 
 /// Planks across a river tile at (`ox`, `oy`), with rails; `ns` runs the
 /// deck north to south.
-fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
+pub(crate) fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
     let t = TILE_PX as i32;
     let gap = shade(PLANK, -34);
     for a in 0..t {

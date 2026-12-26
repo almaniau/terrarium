@@ -305,6 +305,7 @@ fn buildable(world: &World, t: u32) -> bool {
         && world.resource_at(i) == Resource::None
         && world.object_at(i).is_none()
         && !world.decor_at(i)
+        && !world.dug_at(i)
         && world.crossing_at(i) == 0
 }
 
@@ -322,7 +323,7 @@ pub(crate) fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
             .all(|&t| buildable(world, t) && world.level_at(t as usize) == level)
         && around(world, kind, tile).into_iter().all(|r| {
             let i = r as usize;
-            !world.terrain_at(i).is_water() && !world.bridge_at(i)
+            !world.terrain_at(i).is_water() && !world.bridge_at(i) && !world.dug_at(i)
         })
         && neighbors8(world, tile).into_iter().any(|n| {
             !covers(world, kind, tile, n)
@@ -337,6 +338,7 @@ pub fn fieldable(world: &World, t: u32) -> bool {
         && world.terrain_at(t as usize) == Terrain::Grass
         && world.resource_at(t as usize) == Resource::None
         && !world.decor_at(t as usize)
+        && !world.dug_at(t as usize)
 }
 
 /// The 8 tiles around `center`, clipped to the map, in a fixed order.

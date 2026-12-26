@@ -46,7 +46,8 @@ pub struct World {
     /// saved or hashed.
     #[serde(skip)]
     decor: Vec<Decor>,
-    /// Tiles something placed is on.
+    /// Tiles something placed is on, or that were planted or dug out on
+    /// request.
     #[serde(skip)]
     decorated: u32,
     /// Bumped whenever a tile opens or closes to walking, so cached paths
@@ -192,7 +193,8 @@ impl World {
         self.dug.resize(n, false);
         self.structure = vec![false; n];
         self.decor = vec![Decor::None; n];
-        self.decorated = self.planted.iter().flatten().count() as u32;
+        let dug = self.dug.iter().filter(|&&d| d).count();
+        self.decorated = (self.planted.iter().flatten().count() + dug) as u32;
         self.passage = passage::compute(self);
         self.passage_dirty = false;
         self.woods_changed.clear();
@@ -514,18 +516,6 @@ impl World {
         counts == self.avail
     }
 
-    /// Everything about a tile that shaping land or planting can change.
-    pub(crate) fn land_at(&self, idx: usize) -> LandBefore {
-        LandBefore {
-            tile: idx as u32,
-            elevation: self.elevation[idx],
-            terrain: self.terrain[idx],
-            resource: self.resource[idx],
-            amount: self.amount[idx],
-            wood: self.wood[idx],
-        }
-    }
-
     /// Put a tile back as it was.
     pub(crate) fn restore_land(&mut self, was: &LandBefore) {
         let idx = was.tile as usize;
@@ -702,12 +692,36 @@ impl World {
     /// Dig a pit, or fill one up. Water in it keeps to the level of the
     /// land it was dug into.
     pub fn set_dug(&mut self, idx: usize, on: bool) {
-        self.dug.resize(self.terrain.len(), false);
         if self.dug[idx] != on {
             self.dug[idx] = on;
+            // The town builds around it with care.
+            self.decorated = self.decorated + u32::from(on) - u32::from(!on);
             self.passage_dirty |= self.terrain[idx].is_water();
             self.touch(idx);
         }
+    }
+
+    /// After loading, before `validate`: this tile was dug out on request.
+    pub(crate) fn restore_dug(&mut self, idx: usize) {
+        self.dug.resize(self.terrain.len(), false);
+        self.dug[idx] = true;
+    }
+
+    /// Have these count as dug (or no longer) while something is tried out.
+    pub(crate) fn lend_dug(&mut self, tiles: &[u32], on: bool) {
+        for &t in tiles {
+            self.dug[t as usize] = on;
+        }
+    }
+
+    /// Put the tile under water, with all that grew or lay on it.
+    pub(crate) fn drown(&mut self, idx: usize) {
+        self.edit(idx, |w| {
+            w.resource[idx] = Resource::None;
+            w.amount[idx] = 0;
+            w.wood[idx] = 0;
+        });
+        self.set_terrain(idx, Terrain::ShallowWater);
     }
 
     /// After loading, before `validate`: this tree was planted on request.
@@ -831,7 +845,7 @@ impl World {
         self.decor.get(idx).is_some_and(|&d| d != Decor::None)
     }
 
-    /// The player has placed something somewhere, or had it planted.
+    /// The player has placed something somewhere, or had it planted or dug.
     pub(crate) fn is_decorated(&self) -> bool {
         self.decorated > 0
     }

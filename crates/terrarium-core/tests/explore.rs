@@ -7,8 +7,6 @@ use terrarium_core::ai::Action;
 use terrarium_core::away::LetterBody;
 use terrarium_core::chronicle::Event;
 use terrarium_core::explore::trips_per_day;
-use terrarium_core::path::passable;
-use terrarium_core::player::{Command, Rejection};
 use terrarium_core::regions::{GRID, Side};
 use terrarium_core::{SimConfig, SimState, Terrain, World, save};
 
@@ -209,44 +207,4 @@ fn a_moved_save_starts_exploring() {
         s.step(&c);
     }
     assert!(known(&s.world) > before, "nobody went exploring");
-}
-
-#[test]
-fn no_power_reaches_land_nobody_has_seen() {
-    let c = fast();
-    let mut s = SimState::new(42, &c).unwrap();
-    s.step(&c);
-    let w = &s.world;
-    let unseen = (0..w.len() as u32)
-        .find(|&t| !w.is_known(t as usize) && passable(w, t))
-        .unwrap();
-    // On the border, half the brush lies over unseen land.
-    let border = (0..w.len())
-        .find(|&t| {
-            let g = |i: usize| w.terrain_at(i) == Terrain::Grass;
-            w.is_known(t) && g(t) && w.neighbors4(t).any(|n| !w.is_known(n))
-        })
-        .map(|t| t as u32);
-    let before = s.world.clone();
-    for (tile, refused) in [(Some(unseen), true), (border, false)] {
-        let Some(tile) = tile else { continue };
-        for cmd in [
-            Command::Terraform { tile, raise: true },
-            Command::Terraform { tile, raise: false },
-        ] {
-            s.overseer.grant(1_000, &c.economy);
-            s.command(cmd);
-            s.step(&c);
-            for o in s.take_outcomes() {
-                if refused {
-                    assert_eq!(o.result, Err(Rejection::Unseen), "{cmd:?}");
-                }
-            }
-        }
-    }
-    let same = |i: usize| {
-        before.terrain_at(i) == s.world.terrain_at(i)
-            && before.elevation_at(i) == s.world.elevation_at(i)
-    };
-    assert!((0..before.len()).all(|i| before.is_known(i) || same(i)));
 }

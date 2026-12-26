@@ -6,7 +6,6 @@
 
 use terrarium_core::chronicle::Event;
 use terrarium_core::config::SimConfig;
-use terrarium_core::player::{Command, PowerKind};
 use terrarium_core::save;
 use terrarium_core::sim::SimState;
 use terrarium_core::time::{
@@ -301,22 +300,6 @@ fn hunger_is_counted_in_real_days() {
         s.villagers.iter().all(|v| v.id != id),
         "left after 3 real days"
     );
-}
-
-#[test]
-fn power_cooldowns_last_real_days() {
-    let mut cfg = real();
-    for def in &mut cfg.powers.powers {
-        def.cooldown_ticks = 12_000;
-    }
-    let mut s = SimState::new(42, &cfg).unwrap();
-    s.overseer.grant(1_000, &cfg.economy);
-    let tile = s.camp.tile;
-    s.command(Command::Terraform { tile, raise: true });
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Ok(()));
-    let left = s.player.cooldown_left(PowerKind::Terraform, s.tick);
-    assert_eq!(left, u64::from(cfg.time.ticks_per_day), "one real day");
 }
 
 #[test]

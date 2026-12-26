@@ -190,6 +190,82 @@ mod tests {
     use terrarium_core::SimConfig;
     use terrarium_core::passage::Object;
 
+    /// A town with a pond of 3 by 2 asked for, and its north-west tile.
+    fn with_pond() -> (SimConfig, SimState, u32) {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        let (w, camp) = (sim.world.width(), sim.camp.tile);
+        let pond = |t: u32| [0, 1, 2, w, w + 1, w + 2].map(|k| t + k);
+        let mut near: Vec<u32> = (0..sim.world.len() as u32 - 2 * w).collect();
+        near.sort_by_key(|&t| terrarium_core::camp::chebyshev(w, t, camp));
+        for t in near {
+            if pond(t).iter().all(|&t| sim.mark(t, Job::Dig, &cfg).is_ok()) {
+                return (cfg, sim, t);
+            }
+            pond(t).iter().for_each(|&t| sim.unmark(t));
+        }
+        panic!("nowhere for a pond");
+    }
+
+    #[test]
+    fn a_string_on_pegs_goes_around_what_is_to_be_dug() {
+        let (_, mut sim, at) = with_pond();
+        let all = (Vec2::ZERO, Vec2::splat(4096.0));
+        let (x, y) = sim.world.xy(at as usize);
+        let lots = lots(&sim, all.0, all.1);
+        assert_eq!(lots.len(), 6);
+        // North, south, west, and east: only the outside has a string.
+        let sides = |k: usize| lots.iter().filter(|l| l.sides[k]).count();
+        assert_eq!([0, 1, 2, 3].map(sides), [3, 3, 2, 2]);
+        assert_eq!(lots[0].tile, (x as i32, y as i32));
+        // A peg at each of the four corners, and nowhere else.
+        let pegs = |sim: &SimState| {
+            let seen = seen(sim, all.0, all.1).into_iter();
+            let mut at: Vec<_> = seen
+                .filter(|s| s.what == What::Peg)
+                .map(|s| (s.foot.0 / TILE_PX as i32, s.foot.1 / TILE_PX as i32))
+                .collect();
+            at.sort_unstable();
+            at
+        };
+        let (x, y) = (x as i32, y as i32);
+        let corners = [(x, y), (x, y + 2), (x + 3, y), (x + 3, y + 2)];
+        assert_eq!(pegs(&sim), corners);
+        // With a corner tile gone there are six, and none of them twice.
+        sim.unmark(at);
+        assert_eq!(pegs(&sim).len(), 6);
+    }
+
+    #[test]
+    fn the_earth_lies_in_a_heap_that_grows() {
+        let (cfg, mut sim, _) = with_pond();
+        let mut wide = 0;
+        for _ in 0..3 * cfg.time.ticks_per_day {
+            sim.camp.food = 400;
+            sim.step(&cfg);
+            let Some(h) = sim.digs.heaps().first() else {
+                continue;
+            };
+            let all = seen(&sim, Vec2::ZERO, Vec2::splat(4096.0));
+            let heap = all.iter().find(|s| matches!(s.what, What::Heap(_)));
+            let heap = heap.unwrap();
+            let (x, y) = sim.world.xy(h.tile as usize);
+            assert_eq!((heap.x() as u32, heap.base as u32), (x, y));
+            let What::Heap(size) = heap.what else {
+                unreachable!()
+            };
+            assert!(size >= wide);
+            wide = size;
+            if sim.digs.earth() == 6 {
+                break;
+            }
+        }
+        assert_eq!(sim.digs.earth(), 6, "all of it is dug");
+        assert!(wide > 2 && land::heap_w(wide) > land::heap_w(1));
+        assert!((1..=99).all(|e| land::heap_w(e) <= land::HEAP_MOST));
+    }
+
     #[test]
     fn each_mark_shows_where_it_was_made() {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();

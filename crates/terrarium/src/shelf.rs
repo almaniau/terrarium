@@ -30,7 +30,7 @@ use crate::render::decor::ground_tint;
 use crate::render::structures::{self, StructureSprites};
 use crate::shop::corner;
 use crate::story::gathering_name;
-use crate::targeting::tile_at;
+use crate::camera::tile_at;
 use crate::tend::home_look;
 use crate::ui::{Frame, Layout, Mouse, PLANK, SHELF_H, slot_area};
 
@@ -1180,6 +1180,15 @@ mod tests {
         for job in Job::ALL {
             let (cfg, mut sim, mut shelf) = with_job(job);
             let near = camp_ground(&sim, 30);
+            if job == Job::Fill {
+                // There has to be a pit first, and the earth that was in it.
+                let dig = |t: &&u32| sim.mark(**t, Job::Dig, &cfg).is_ok();
+                near.iter().find(dig).unwrap();
+                for _ in 0..cfg.time.ticks_per_day {
+                    sim.step(&cfg);
+                }
+                assert_eq!(sim.digs.earth(), 1);
+            }
             let can = |t: &u32| sim.can_mark(*t, job, &cfg).is_ok();
             let tile = near.into_iter().find(can).unwrap();
             let had = sim.overseer.sprigs();
@@ -1248,6 +1257,44 @@ mod tests {
         }
         let tiles: Vec<u32> = sim.land.marks().iter().map(|m| m.tile).collect();
         assert_eq!(tiles, [0, 2, 4, 6, 8].map(|k| from + k));
+    }
+
+    #[test]
+    fn a_pond_is_dug_with_a_drag_and_costs_nothing() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Dig);
+        let had = sim.overseer.sprigs();
+        let near = camp_ground(&sim, 30);
+        let mut open = |t: &u32| (*t..t + 5).all(|x| sim.can_mark(x, Job::Dig, &cfg).is_ok());
+        let from = near.into_iter().find(&mut open).unwrap();
+        let drag = |shelf: &mut Shelf, sim: &mut SimState| {
+            shelf.shape(mid(sim, from), true, true, sim, &cfg);
+            shelf.shape(mid(sim, from + 4), false, true, sim, &cfg);
+            shelf.shape(mid(sim, from + 4), false, false, sim, &cfg);
+        };
+        drag(&mut shelf, &mut sim);
+        let marks = sim.land.marks().iter().map(|m| (m.tile, m.job));
+        let want: Vec<_> = (from..from + 5).map(|t| (t, Job::Dig)).collect();
+        assert_eq!(marks.collect::<Vec<_>>(), want);
+        assert_eq!(sim.overseer.sprigs(), had);
+        // The tile pointed at is the one that is meant, not the one below.
+        let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
+        assert!(aim.tile == from && aim.marked);
+        // The same drag again takes them away.
+        drag(&mut shelf, &mut sim);
+        assert!(sim.land.marks().is_empty());
+    }
+
+    #[test]
+    fn everything_the_land_can_be_asked_for_stands_on_the_shelf() {
+        assert_eq!(LAND, Job::ALL.map(Spot::Shape));
+        let names = LAND.map(spot_name);
+        assert_eq!(names, ["Fell", "Clear", "Plant", "Dig", "Fill in"]);
+        let cfg = SimConfig::embedded().unwrap();
+        assert!(LAND.iter().all(|&s| price(s, &cfg).is_none()));
+        let looks = LAND.map(|s| paint_model(s, Season::Summer).rgba());
+        for (i, a) in looks.iter().enumerate() {
+            assert!(looks[..i].iter().all(|b| a != b), "{:?}", names[i]);
+        }
     }
 
     #[test]

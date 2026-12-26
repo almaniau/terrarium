@@ -328,18 +328,21 @@ fn the_water_waits_for_whoever_stands_in_the_pit() {
 #[test]
 fn nothing_grows_is_sown_or_built_in_a_pit() {
     let mut cfg = quiet();
-    cfg.ecology.forest_spread_ppm = 1_000_000;
-    cfg.ecology.regrow_min_moisture = 0;
     let mut s = town(42, 3, &cfg);
     let all = ask(&mut s, &block(4, 4), &cfg);
+    cfg.ecology.forest_spread_ppm = 1_000_000;
+    cfg.ecology.regrow_min_moisture = 0;
     while all.iter().filter(|&&t| pit(&s, t)).count() < 15 {
         s.camp.food = 400;
         s.step(&cfg);
     }
-    // Nobody finishes it.
+    // Nobody finishes the last of it.
     let last = s.land.marks()[0];
+    cfg.land.dig_ticks = 1_000_000;
+    s.unmark(last.tile);
+    s.mark(last.tile, Job::Dig, &cfg).unwrap();
     for day in 0..12 {
-        s.camp.food = 0;
+        s.camp.food = 400;
         steps(&mut s, &cfg, a_day(&cfg) / 4);
         assert!(s.land.mark_at(last.tile).is_some(), "day {day}");
         for &t in all.iter().filter(|&&t| t != last.tile) {

@@ -1,20 +1,17 @@
-//! The player's powers (Section 5.5), paid in Sprigs (see `overseer`). The
-//! player never controls villagers directly; powers reshape the world or nudge
-//! the settlement.
+//! What was once the player's powers, and where newcomers land.
 //!
-//! Powers arrive as `Command`s, are queued in saved state, and are applied at
-//! the start of the next tick in queue order, so a game is fully determined by
-//! its seed plus the commands issued at each tick.
+//! The player asks and the villagers do (`land`, `place`, `build`): nothing
+//! is changed at a click any more. Powers arrived as `Command`s, queued in
+//! saved state; an old save may still hold one, which is refused, and a
+//! blessing on the harvest, which runs out.
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{PowersConfig, SimConfig};
-use crate::overseer::LandBefore;
+use crate::config::SimConfig;
 use crate::path::{Pathfinder, passable};
 use crate::rng::SplitMix64;
-use crate::terrain::{Resource, Terrain};
+use crate::terrain::Terrain;
 use crate::world::World;
-use crate::worldgen::classify;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PowerKind {
@@ -25,9 +22,6 @@ pub enum PowerKind {
     Traveler,
 }
 
-/// The powers still in use.
-pub const TOOLS: [PowerKind; 1] = [PowerKind::Terraform];
-
 /// Every power there ever was, in the order saves count them.
 pub const POWERS: [PowerKind; 5] = [
     PowerKind::Terraform,
@@ -37,30 +31,10 @@ pub const POWERS: [PowerKind; 5] = [
     PowerKind::Traveler,
 ];
 
-impl PowerKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            PowerKind::Terraform => "Shape land",
-            PowerKind::Forest => "Plant forest",
-            PowerKind::Cache => "Gift supplies",
-            PowerKind::Bless => "Bless harvest",
-            PowerKind::Traveler => "Send traveler",
-        }
-    }
-
-    /// True if the power is aimed at a tile on the map.
-    pub fn targeted(self) -> bool {
-        matches!(self, PowerKind::Terraform | PowerKind::Forest)
-    }
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
-    /// Raise or lower land in a brush around `tile`.
+    /// Retired: only old saves may still hold one. Ground is dug out by the
+    /// villagers (`land`, `water`), not at a click.
     Terraform { tile: u32, raise: bool },
     /// Retired: only old saves may still hold one. Trees are asked for
     /// (`land`), not conjured up.
@@ -83,39 +57,13 @@ impl Command {
             Command::BlessHarvest => PowerKind::Bless,
         }
     }
-
-    pub fn tile(self) -> Option<u32> {
-        match self {
-            Command::Terraform { tile, .. } | Command::PlantForest { tile } => Some(tile),
-            _ => None,
-        }
-    }
 }
 
-/// Why a command did nothing. Rejected commands cost nothing.
+/// Why a command did nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejection {
-    NotEnoughSprigs,
-    OnCooldown,
-    OutOfBounds,
-    NothingToChange,
-    /// Nobody has seen that land yet.
-    Unseen,
     /// The power is gone; an old save still asked for it.
     Retired,
-}
-
-impl Rejection {
-    pub fn message(self) -> &'static str {
-        match self {
-            Rejection::NotEnoughSprigs => "You have not saved up enough for that",
-            Rejection::OnCooldown => "That power is still recovering",
-            Rejection::OutOfBounds => "That is beyond the edge of the world",
-            Rejection::NothingToChange => "Nothing there would change",
-            Rejection::Retired => "Nobody does that any more",
-            Rejection::Unseen => "Nobody has seen that land yet",
-        }
-    }
 }
 
 /// Result of one applied command. Runtime only: not saved.
@@ -203,9 +151,9 @@ impl PlayerState {
         self.pending.iter().map(|&(_, c)| c)
     }
 
-    /// Ticks until `kind` can be used again (0 = ready).
+    /// Ticks an old save still counts down for `kind` (0 = none).
     pub fn cooldown_left(&self, kind: PowerKind, tick: u64) -> u64 {
-        self.ready_at[kind.index()].saturating_sub(tick)
+        self.ready_at[kind as usize].saturating_sub(tick)
     }
 
     /// Queue a command for the next tick; returns its serial.
@@ -218,18 +166,6 @@ impl PlayerState {
 
     pub(crate) fn take_pending(&mut self) -> Vec<(u32, Command)> {
         std::mem::take(&mut self.pending)
-    }
-
-    /// Start the cooldown of a power that took effect. `pace` converts the
-    /// configured slow ticks into ticks.
-    pub(crate) fn start_cooldown(
-        &mut self,
-        kind: PowerKind,
-        tick: u64,
-        cfg: &PowersConfig,
-        pace: u32,
-    ) {
-        self.ready_at[kind.index()] = tick + u64::from(cfg.cooldown_ticks(kind)) * u64::from(pace);
     }
 
     /// Stretch every stored tick by `factor` (moving an old save onto a
@@ -263,99 +199,6 @@ fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
 }
 
-/// Tiles within Euclidean `radius` of `center`, in row-major order, with the
-/// squared distance of each.
-fn brush(world: &World, center: u32, radius: u32) -> impl Iterator<Item = (u32, u32)> + use<> {
-    let (w, h) = (world.width() as i64, world.height() as i64);
-    let (cx, cy) = (i64::from(center) % w, i64::from(center) / w);
-    let r = i64::from(radius);
-    (-r..=r).flat_map(move |dy| {
-        (-r..=r).filter_map(move |dx| {
-            let (x, y) = (cx + dx, cy + dy);
-            let d2 = dx * dx + dy * dy;
-            (x >= 0 && y >= 0 && x < w && y < h && d2 <= r * r)
-                .then(|| ((y * w + x) as u32, d2 as u32))
-        })
-    })
-}
-
-/// Elevation bands that decide when terrain is re-derived: moving within a
-/// band keeps the tile's current terrain (a forest stays a forest, a river
-/// stays a river) instead of resetting it to what worldgen would pick.
-fn band(t: Terrain) -> u8 {
-    match t {
-        Terrain::DeepWater => 0,
-        Terrain::ShallowWater => 1,
-        Terrain::Sand => 2,
-        Terrain::Grass | Terrain::Forest | Terrain::River | Terrain::Farmland => 3,
-        Terrain::Hills => 4,
-        Terrain::Mountain => 5,
-    }
-}
-
-fn reclassify(world: &mut World, idx: usize, cfg: &SimConfig) {
-    let old = world.terrain_at(idx);
-    let new = classify(
-        world.elevation_at(idx),
-        world.moisture_at(idx),
-        &cfg.worldgen,
-    );
-    if band(new) == band(old) {
-        return;
-    }
-    // A deposit stays only where worldgen could have placed it (water
-    // allows none), so stone survives hills becoming mountain but berries
-    // do not survive grass becoming hills.
-    let r = world.resource_at(idx);
-    let allowed = !new.is_water()
-        && cfg
-            .worldgen
-            .resources
-            .iter()
-            .any(|d| d.kind == r && d.terrains.contains(&new));
-    if r != Resource::None && !allowed {
-        world.clear_resource(idx);
-    }
-    if new == Terrain::Forest {
-        world.plant_forest(idx, cfg.worldgen.forest_wood);
-    } else {
-        world.set_terrain(idx, new);
-    }
-}
-
-/// Raise or lower land around `center`. `protected` (sorted) tiles keep their
-/// height. Returns what the changed tiles were like before.
-pub(crate) fn terraform(
-    world: &mut World,
-    center: u32,
-    raise: bool,
-    protected: &[u32],
-    cfg: &SimConfig,
-) -> Vec<LandBefore> {
-    let tc = &cfg.powers.terraform;
-    let r2 = tc.radius * tc.radius;
-    let mut changed = Vec::new();
-    for (t, d2) in brush(world, center, tc.radius) {
-        if protected.binary_search(&t).is_ok() || !world.is_known(t as usize) {
-            continue;
-        }
-        let delta = (u32::from(tc.step) * (r2 + 1 - d2) / (r2 + 1)).max(1) as u8;
-        let i = t as usize;
-        let e = world.elevation_at(i);
-        let ne = if raise {
-            e.saturating_add(delta)
-        } else {
-            e.saturating_sub(delta)
-        };
-        if ne != e {
-            changed.push(world.land_at(i));
-            world.set_elevation(i, ne);
-            reclassify(world, i, cfg);
-        }
-    }
-    changed
-}
-
 /// Candidate landing tiles to collect before choosing one.
 const LANDINGS: usize = 32;
 
@@ -363,11 +206,13 @@ fn coastal(world: &World, t: u32) -> bool {
     let i = t as usize;
     passable(world, t)
         && world.terrain_at(i) != Terrain::River
+        // Nobody comes over the sea into a pond somebody dug.
         && world.neighbors4(i).any(|n| {
-            matches!(
-                world.terrain_at(n),
-                Terrain::ShallowWater | Terrain::DeepWater
-            )
+            !world.dug_at(n)
+                && matches!(
+                    world.terrain_at(n),
+                    Terrain::ShallowWater | Terrain::DeepWater
+                )
         })
 }
 
@@ -422,85 +267,6 @@ mod tests {
 
     fn cfg() -> SimConfig {
         SimConfig::embedded().unwrap()
-    }
-
-    #[test]
-    fn a_used_power_has_to_recover() {
-        let mut c = cfg();
-        c.powers.powers[0].cooldown_ticks = 50;
-        let kind = c.powers.powers[0].kind;
-        let mut p = PlayerState::new();
-        assert_eq!(p.cooldown_left(kind, 10), 0);
-        p.start_cooldown(kind, 10, &c.powers, 2);
-        assert_eq!(p.cooldown_left(kind, 10), 100);
-        assert_eq!(p.cooldown_left(kind, 110), 0);
-    }
-
-    #[test]
-    fn crossing_sea_level_floods_and_drains() {
-        let c = cfg();
-        let mut w = flat(32, 32);
-        let center = w.idx(16, 16) as u32;
-        let sea = c.worldgen.sea_level;
-        w.set_elevation(center as usize, sea);
-        w.set_terrain(center as usize, classify(sea, 128, &c.worldgen));
-        assert!(!w.terrain_at(center as usize).is_water());
-
-        assert!(!terraform(&mut w, center, false, &[], &c).is_empty());
-        assert!(w.terrain_at(center as usize).is_water());
-        terraform(&mut w, center, true, &[], &c);
-        assert!(!w.terrain_at(center as usize).is_water());
-    }
-
-    #[test]
-    fn protected_tiles_keep_their_height() {
-        let c = cfg();
-        let mut w = flat(32, 32);
-        let center = w.idx(10, 10) as u32;
-        let before = w.elevation_at(center as usize);
-        terraform(&mut w, center, true, &[center], &c);
-        assert_eq!(w.elevation_at(center as usize), before);
-        assert!(w.elevation_at(center as usize + 1) > before);
-    }
-
-    /// A 32x32 world at elevation `e` (dry), with `r` at the center.
-    fn one_deposit(e: u8, r: Resource, c: &SimConfig) -> (World, usize) {
-        let n = 32 * 32;
-        let mut resource = vec![Resource::None; n];
-        let mut amount = vec![0; n];
-        let center = 16 * 32 + 16;
-        resource[center] = r;
-        amount[center] = 5;
-        let t = classify(e, 0, &c.worldgen);
-        let layers = crate::world::Layers {
-            elevation: vec![e; n],
-            moisture: vec![0; n],
-            terrain: vec![t; n],
-            resource,
-            amount,
-            wood: vec![0; n],
-        };
-        (World::new(32, 32, layers).unwrap(), center)
-    }
-
-    #[test]
-    fn resources_follow_worldgen_terrain_rules_when_land_moves() {
-        let c = cfg();
-        // Berries on grass just below the hills: raising makes hills, where
-        // berries never grow, so the bush goes.
-        let (mut w, i) = one_deposit(c.worldgen.hill_level - 1, Resource::Berries, &c);
-        assert_eq!(w.terrain_at(i), Terrain::Grass);
-        terraform(&mut w, i as u32, true, &[], &c);
-        assert_eq!(w.terrain_at(i), Terrain::Hills);
-        assert_eq!(w.resource_at(i), Resource::None);
-        assert!(w.availability_consistent());
-
-        // Stone on hills just below the mountains stays: it belongs there.
-        let (mut w, i) = one_deposit(c.worldgen.mountain_level - 1, Resource::Stone, &c);
-        assert_eq!(w.terrain_at(i), Terrain::Hills);
-        terraform(&mut w, i as u32, true, &[], &c);
-        assert_eq!(w.terrain_at(i), Terrain::Mountain);
-        assert_eq!(w.resource_at(i), Resource::Stone);
     }
 
     #[test]

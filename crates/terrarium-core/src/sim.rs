@@ -18,10 +18,10 @@ use crate::hash::Fnv64;
 use crate::land::{self, Land};
 use crate::neighbors::{self, Neighbors, Personality};
 use crate::notes::{self, Notes};
-use crate::overseer::{Edit, Ledger, Overseer};
+use crate::overseer::{Ledger, Overseer};
 use crate::path::{Pathfinder, passable};
 use crate::people::{self, People};
-use crate::player::{self, Command, Outcome, PlayerState, Rejection, TOOLS};
+use crate::player::{Command, Outcome, PlayerState, Rejection};
 use crate::rng::SplitMix64;
 use crate::settlement::{self, NameError, Settlement};
 use crate::spatial::SpatialHash;
@@ -31,6 +31,7 @@ use crate::trade::{self, Trade};
 use crate::troubles::{self, Troubles};
 use crate::villager::{NEED_MAX, NeedKind, Villager};
 use crate::visitors::{self, Visitors};
+use crate::water::Digs;
 use crate::world::{World, WorldError};
 use crate::worldgen;
 use crate::{life, save};
@@ -132,6 +133,9 @@ pub struct SimState {
     /// its own block (v22).
     #[serde(skip)]
     pub land: Land,
+    /// What was dug, and where the earth lies: saved as its own block (v23).
+    #[serde(skip)]
+    pub digs: Digs,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -262,6 +266,7 @@ impl SimState {
             troubles: Troubles::default(),
             notes: Notes::default(),
             land: Land::default(),
+            digs: Digs::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -363,6 +368,7 @@ impl SimState {
             troubles: Troubles::default(),
             notes: Notes::default(),
             land: Land::default(),
+            digs: Digs::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -397,6 +403,7 @@ impl SimState {
             troubles: Troubles::default(),
             notes: Notes::default(),
             land: Land::default(),
+            digs: Digs::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -433,6 +440,7 @@ impl SimState {
             troubles: Troubles::default(),
             notes: Notes::default(),
             land: Land::default(),
+            digs: Digs::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -471,6 +479,7 @@ impl SimState {
             troubles: Troubles::default(),
             notes: Notes::default(),
             land: Land::default(),
+            digs: Digs::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -539,10 +548,9 @@ impl SimState {
         std::mem::take(&mut self.rt.outcomes)
     }
 
-    /// Tiles powers must not reshape: the camp, buildings, what the player
-    /// placed, and every tile a
-    /// villager stands on or is stepping into. Sorted.
-    pub(crate) fn protected_tiles(&self, with_villagers: bool) -> Vec<u32> {
+    /// Tiles no undo may reshape: the camp, buildings, and what the player
+    /// placed. Sorted.
+    pub(crate) fn protected_tiles(&self) -> Vec<u32> {
         let mut t: Vec<u32> = std::iter::once(self.camp.tile)
             .chain(
                 self.buildings
@@ -554,60 +562,9 @@ impl SimState {
             let placed = |&i: &u32| self.world.decor_at(i as usize);
             t.extend((0..self.world.len() as u32).filter(placed));
         }
-        if with_villagers {
-            t.extend(
-                self.villagers
-                    .iter()
-                    .flat_map(|v| std::iter::once(v.tile).chain(v.next)),
-            );
-        }
         t.sort_unstable();
         t.dedup();
         t
-    }
-
-    fn apply_command(&mut self, cmd: Command, cfg: &SimConfig) -> Result<(), Rejection> {
-        let kind = cmd.power();
-        if !TOOLS.contains(&kind) {
-            return Err(Rejection::Retired);
-        }
-        if cmd.tile().is_some_and(|t| t as usize >= self.world.len()) {
-            return Err(Rejection::OutOfBounds);
-        }
-        if cmd.tile().is_some_and(|t| !self.world.is_known(t as usize)) {
-            return Err(Rejection::Unseen);
-        }
-        if self.player.cooldown_left(kind, self.tick) > 0 {
-            return Err(Rejection::OnCooldown);
-        }
-        let cost = cfg.powers.cost(kind);
-        if self.overseer.sprigs() < cost {
-            return Err(Rejection::NotEnoughSprigs);
-        }
-        let was;
-        match cmd {
-            Command::Terraform { tile, raise } => {
-                let protected = self.protected_tiles(true);
-                was = player::terraform(&mut self.world, tile, raise, &protected, cfg);
-                if was.is_empty() {
-                    return Err(Rejection::NothingToChange);
-                }
-                // Ledges, rivers, and the crossings over them follow the new
-                // land; the path cache drops itself on the change.
-                self.world.refresh_passage();
-            }
-            Command::PlantForest { .. }
-            | Command::DropCache
-            | Command::BlessHarvest
-            | Command::SendTraveler => {
-                return Err(Rejection::Retired);
-            }
-        }
-        self.overseer.spend(cost);
-        self.player
-            .start_cooldown(kind, self.tick, &cfg.powers, cfg.time.pace);
-        self.note(Edit::Land { paid: cost, was }, cfg);
-        Ok(())
     }
 
     /// Re-check invariants after deserializing. Derived state is rebuilt
@@ -984,11 +941,11 @@ impl SimState {
         let cal = self.on_time_passed(self.tick - 1, cfg, false);
 
         for (serial, cmd) in self.player.take_pending() {
-            let result = self.apply_command(cmd, cfg);
+            // An old save may still hold one; nothing is done at a click.
             self.rt.outcomes.push(Outcome {
                 serial,
                 power: cmd.power(),
-                result,
+                result: Err(Rejection::Retired),
             });
         }
         self.player.expire(self.tick);
@@ -1230,6 +1187,10 @@ impl SimState {
         if self.land != Land::default() {
             h.bytes(&postcard::to_stdvec(&self.land).expect("the land always serializes"));
         }
+        // A town nobody dug in is the town it was before v23.
+        if self.digs != Digs::default() {
+            h.bytes(&postcard::to_stdvec(&self.digs).expect("the digs always serialize"));
+        }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());
         // Saved beside the sim from v10, when the world is a grid of islands.
@@ -1287,6 +1248,7 @@ fn ecology_step(
             || world.moisture_at(i) < cfg.regrow_min_moisture
             || world.decor_at(i)
             || land.is_cleared(i as u32)
+            || land.mark_at(i as u32) == Some(land::Job::Dig)
         {
             continue;
         }

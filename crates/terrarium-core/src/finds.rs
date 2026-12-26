@@ -300,6 +300,7 @@ fn open(world: &World, tile: usize) -> bool {
         && land_at(world, tile).is_some()
         && world.object_at(tile).is_none()
         && !world.decor_at(tile)
+        && !world.dug_at(tile)
 }
 
 /// Open land in plain sight: no tree or roof beside it, or just south of it,

@@ -274,6 +274,8 @@ mod tests {
         use Action::*;
         assert_eq!(act(Chop, true, false, false), Act::Chop);
         assert_eq!(act(Quarry, true, false, false), Act::Mine);
+        assert_eq!(act(DigOut, true, false, false), Act::Dig);
+        assert_eq!(act(FillIn, true, false, false), Act::Dig);
         assert_eq!(act(Build, true, false, false), Act::Hammer);
         assert_eq!(act(Mend, true, false, false), Act::Hammer);
         assert_eq!(act(Sit, true, false, false), Act::Idle);
@@ -301,6 +303,7 @@ mod tests {
             (Act::Chop, Prop::Axe),
             (Act::Mine, Prop::Pick),
             (Act::Hammer, Prop::Hammer),
+            (Act::Dig, Prop::Spade),
         ] {
             let f = run(a, Personality::Gruff, Age::Adult, 1.5);
             assert!(f.iter().all(|f| f.prop.map(|p| p.0) == Some(tool)), "{a:?}");
@@ -329,10 +332,10 @@ mod tests {
 
     #[test]
     fn children_play_instead_of_holding_work_tools() {
-        for a in [Act::Chop, Act::Mine, Act::Hammer, Act::Idle] {
+        for a in [Act::Chop, Act::Mine, Act::Hammer, Act::Dig, Act::Idle] {
             for f in run(a, Personality::Bookish, Age::Child, 3.0) {
                 assert!(
-                    !matches!(f.prop, Some((Prop::Axe | Prop::Pick | Prop::Hammer, _))),
+                    !matches!(f.prop, Some((Prop::Axe | Prop::Pick | Prop::Hammer | Prop::Spade, _))),
                     "{a:?}"
                 );
             }
@@ -458,6 +461,7 @@ mod tests {
             Act::Sleep,
             Act::Chop,
             Act::Mine,
+            Act::Dig,
             Act::Hammer,
             Act::Gather,
             Act::Eat,

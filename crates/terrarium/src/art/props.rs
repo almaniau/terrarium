@@ -132,7 +132,13 @@ mod tests {
         for prop in PROPS {
             assert!(!p.frames(prop).is_empty(), "{prop:?}");
         }
-        for tool in [Prop::Axe, Prop::Pick, Prop::Hammer, Prop::Food] {
+        for tool in [
+            Prop::Axe,
+            Prop::Pick,
+            Prop::Hammer,
+            Prop::Spade,
+            Prop::Food,
+        ] {
             assert_eq!(p.frames(tool).len(), 2, "{tool:?} needs two frames");
         }
         let (w, h) = (p.emote(Emote::Heart).w(), p.emote(Emote::Heart).h());

@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 
 use terrarium_core::path::passable;
+use terrarium_core::player::Command;
 use terrarium_core::regions::{GRID, region_seed};
 use terrarium_core::save::{self, FORMAT_VERSION};
 use terrarium_core::world::ResKind;
@@ -279,7 +280,10 @@ fn a_v9_save_moves_into_the_middle_with_everything_in_place() {
     let pending = |s: &SimState| {
         s.player
             .pending()
-            .filter_map(|c| c.tile())
+            .filter_map(|c| match c {
+                Command::Terraform { tile, .. } | Command::PlantForest { tile } => Some(tile),
+                _ => None,
+            })
             .collect::<Vec<_>>()
     };
     assert_eq!(pending(&old).len(), pending(&new).len());

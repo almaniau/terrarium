@@ -1,11 +1,9 @@
-//! M3: the first five powers, applied as deterministic
-//! commands at tick boundaries.
+//! What is left of the powers old saves may still hold.
 
 use terrarium_core::hash::Fnv64;
-use terrarium_core::path::passable;
 use terrarium_core::player::{Command, PowerKind, Rejection};
 use terrarium_core::save;
-use terrarium_core::terrain::{Resource, Terrain};
+use terrarium_core::terrain::Resource;
 use terrarium_core::{SimConfig, SimState};
 
 const V2_FIXTURE: &[u8] = include_bytes!("fixtures/v2_seed42.sav");
@@ -23,95 +21,6 @@ fn steps(s: &mut SimState, cfg: &SimConfig, n: u64) {
     }
 }
 
-fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
-    (a % w).abs_diff(b % w).max((a / w).abs_diff(b / w))
-}
-
-/// A grass tile at least `min_dist` from the camp.
-fn far_grass(s: &SimState, min_dist: u32) -> u32 {
-    let w = s.world.width();
-    (0..s.world.len() as u32)
-        .find(|&t| {
-            s.world.is_known(t as usize)
-                && s.world.terrain_at(t as usize) == Terrain::Grass
-                && chebyshev(w, t, s.camp.tile) >= min_dist
-        })
-        .expect("a grass tile far from camp")
-}
-
-// ---------------------------------------------------------------- paying
-
-#[test]
-fn commands_cost_sprigs_and_report_outcomes() {
-    let (cfg, mut s) = new_sim(42);
-    let before = s.overseer.sprigs();
-    let tile = far_grass(&s, 12);
-    let height = s.world.elevation_at(tile as usize);
-    let serial = s.command(Command::Terraform { tile, raise: true });
-    s.step(&cfg);
-
-    let outcomes = s.take_outcomes();
-    assert_eq!(outcomes.len(), 1);
-    assert_eq!(outcomes[0].serial, serial);
-    assert_eq!(outcomes[0].power, PowerKind::Terraform);
-    assert_eq!(outcomes[0].result, Ok(()));
-    assert!(s.take_outcomes().is_empty(), "outcomes are drained");
-
-    let cost = cfg.powers.cost(PowerKind::Terraform);
-    assert_eq!(s.overseer.sprigs(), before - cost);
-    assert!(s.world.elevation_at(tile as usize) > height);
-}
-
-#[test]
-fn unaffordable_command_is_rejected_and_free() {
-    let (cfg, mut s) = new_sim(42);
-    let cost = cfg.powers.cost(PowerKind::Terraform);
-    let affordable = s.overseer.sprigs() / cost;
-    let tile = far_grass(&s, 12);
-    let height = s.world.elevation_at(tile as usize);
-    for i in 0..=affordable {
-        let raise = i % 2 == 0;
-        s.command(Command::Terraform { tile, raise });
-    }
-    s.step(&cfg);
-    let outcomes = s.take_outcomes();
-    assert_eq!(outcomes.len() as u32, affordable + 1);
-    assert!(
-        outcomes[..affordable as usize]
-            .iter()
-            .all(|o| o.result.is_ok())
-    );
-    assert_eq!(
-        outcomes[affordable as usize].result,
-        Err(Rejection::NotEnoughSprigs)
-    );
-    let step = i64::from(s.world.elevation_at(tile as usize)) - i64::from(height);
-    assert_eq!(step != 0, affordable % 2 == 1, "the last one did nothing");
-}
-
-#[test]
-fn cooldown_blocks_repeat_use() {
-    let (mut cfg, mut s) = new_sim(42);
-    let shape = PowerKind::Terraform;
-    for def in &mut cfg.powers.powers {
-        def.cooldown_ticks = 200;
-    }
-    s.overseer.grant(1_000, &cfg.economy);
-    let tile = far_grass(&s, 12);
-    s.command(Command::Terraform { tile, raise: true });
-    s.command(Command::Terraform { tile, raise: true });
-    s.step(&cfg);
-    let o = s.take_outcomes();
-    assert_eq!(o[0].result, Ok(()));
-    assert_eq!(o[1].result, Err(Rejection::OnCooldown));
-
-    steps(&mut s, &cfg, u64::from(cfg.powers.cooldown_ticks(shape)));
-    let tile = far_grass(&s, 12);
-    s.command(Command::Terraform { tile, raise: true });
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Ok(()));
-}
-
 #[test]
 fn nobody_sends_for_travelers_any_more() {
     let (cfg, mut s) = new_sim(42);
@@ -121,112 +30,6 @@ fn nobody_sends_for_travelers_any_more() {
     s.step(&cfg);
     assert_eq!(s.take_outcomes()[0].result, Err(Rejection::Retired));
     assert_eq!((s.overseer.sprigs(), s.villagers.len()), (had, n));
-}
-
-#[test]
-fn same_commands_give_same_hash_and_different_ones_diverge() {
-    let run = |shapes: bool| {
-        let (cfg, mut s) = new_sim(7);
-        steps(&mut s, &cfg, 300);
-        if shapes {
-            s.overseer.grant(1_000, &cfg.economy);
-            let tile = far_grass(&s, 12);
-            s.command(Command::Terraform { tile, raise: true });
-        }
-        steps(&mut s, &cfg, 2_000);
-        s.hash()
-    };
-    assert_eq!(run(true), run(true));
-    assert_ne!(run(true), run(false));
-}
-
-// ---------------------------------------------------------------- terraform
-
-#[test]
-fn lowering_floods_land_and_raising_restores_it() {
-    let (cfg, mut s) = new_sim(42);
-    let t = far_grass(&s, 20);
-    let mut lowered = false;
-    for _ in 0..20 {
-        s.overseer.grant(1_000, &cfg.economy);
-        s.command(Command::Terraform {
-            tile: t,
-            raise: false,
-        });
-        s.step(&cfg);
-        if s.world.terrain_at(t as usize).is_water() {
-            lowered = true;
-            break;
-        }
-    }
-    assert!(lowered, "repeated lowering never reached the sea");
-    assert_eq!(s.world.resource_at(t as usize), Resource::None);
-
-    for _ in 0..20 {
-        s.overseer.grant(1_000, &cfg.economy);
-        s.command(Command::Terraform {
-            tile: t,
-            raise: true,
-        });
-        s.step(&cfg);
-        if !s.world.terrain_at(t as usize).is_water() {
-            return;
-        }
-    }
-    panic!("repeated raising never made land again");
-}
-
-#[test]
-fn terraform_never_strands_villagers_or_touches_the_camp() {
-    let (cfg, mut s) = new_sim(42);
-    let camp_terrain = s.world.terrain_at(s.camp.tile as usize);
-    for i in 0..4_000u64 {
-        if i % 40 == 0 {
-            let v = &s.villagers[(i / 40) as usize % s.villagers.len()];
-            let target = v.next.unwrap_or(v.tile);
-            s.overseer.grant(1_000, &cfg.economy);
-            s.command(Command::Terraform {
-                tile: target,
-                raise: false,
-            });
-        }
-        s.step(&cfg);
-        for v in &s.villagers {
-            assert!(
-                passable(&s.world, v.tile),
-                "villager {} on water at {}",
-                v.id,
-                s.tick
-            );
-            if let Some(n) = v.next {
-                assert!(
-                    passable(&s.world, n),
-                    "villager {} stepping into water",
-                    v.id
-                );
-            }
-        }
-    }
-    assert_eq!(s.world.terrain_at(s.camp.tile as usize), camp_terrain);
-    for b in &s.buildings {
-        // A building now blocks its own tile, so ask only that it is dry.
-        assert!(
-            !s.world.terrain_at(b.tile as usize).is_water(),
-            "building {} flooded",
-            b.id
-        );
-    }
-}
-
-#[test]
-fn out_of_bounds_target_is_rejected() {
-    let (cfg, mut s) = new_sim(42);
-    s.command(Command::Terraform {
-        tile: u32::MAX,
-        raise: true,
-    });
-    s.step(&cfg);
-    assert_eq!(s.take_outcomes()[0].result, Err(Rejection::OutOfBounds));
 }
 
 // ---------------------------------------------------------------- saves
@@ -259,13 +62,21 @@ fn a_blessing_in_an_old_save_runs_out() {
 #[test]
 fn queued_command_survives_save_and_load() {
     let (cfg, mut a) = new_sim(42);
-    a.overseer.grant(1_000, &cfg.economy);
-    let tile = far_grass(&a, 12);
-    a.command(Command::Terraform { tile, raise: true });
+    let tile = a.camp.tile + 12;
+    let serial = a.command(Command::Terraform { tile, raise: true });
     let mut b = save::decode(&save::encode(&a, 0).unwrap(), &cfg)
         .unwrap()
         .sim;
-    assert_eq!(b.overseer.sprigs(), a.overseer.sprigs());
+    assert_eq!(b.player.pending().count(), 1);
+    b.step(&cfg);
+    let said = b.take_outcomes();
+    assert_eq!(
+        (said[0].serial, said[0].power),
+        (serial, PowerKind::Terraform)
+    );
+    assert_eq!(said[0].result, Err(Rejection::Retired));
+    assert!(b.take_outcomes().is_empty(), "outcomes are drained");
+    a.step(&cfg);
     for _ in 0..3_000 {
         a.step(&cfg);
         b.step(&cfg);

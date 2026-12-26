@@ -21,6 +21,7 @@ use crate::render::facing::{self, Facing, Want};
 use crate::render::finds::{self, FindSprites, Mark};
 use crate::render::folk::{self, ART_PER_TILE, FEET, Folk};
 use crate::render::gather::{self, GatherSprites, Laid};
+use crate::render::light::{self, Window};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::marks::{self, MarkSprites};
 use crate::render::needs;
@@ -285,12 +286,13 @@ pub fn draw(
     critters: &Critters,
     sights: &Sights,
     mark_sprites: &mut MarkSprites,
-) {
+    (windows, dark): (&[Window], f32),
+) -> Vec<usize> {
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
     if tier == Tier::Far {
         draw_far(sim, cam, screen, alpha, selected);
-        return;
+        return Vec::new();
     }
     let (min, max) = cam.visible_world(screen);
 
@@ -550,6 +552,9 @@ pub fn draw(
                         structures.draw_rim(home, foot, WHITE, cam, screen);
                     }
                     structures.draw_home(home, foot, tint, cam, screen);
+                    if home == now {
+                        light::draw_glass(windows, b.id, dark, cam, screen);
+                    }
                     // Each chimney puffs on its own beat, unless it is cold.
                     if home.warmth != Warmth::Cold {
                         let beat = f64::from(b.tile % 7) * 0.37;
@@ -704,6 +709,48 @@ pub fn draw(
             );
         }
     }
+    hidden(&items, windows, sim, placed)
+}
+
+/// Which windows somebody or something stands before.
+fn hidden(items: &[Drawn], windows: &[Window], sim: &SimState, placed: &[Piece]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (i, w) in windows.iter().enumerate().filter(|(_, w)| w.lit) {
+        let own = |d: &Drawn| match d.thing {
+            Thing::Building(b) => sim.buildings[b].id == w.home,
+            _ => false,
+        };
+        // A home out of view or in hand shows no windows at all.
+        let Some(at) = items.iter().position(own) else {
+            out.push(i);
+            continue;
+        };
+        let p = w.place();
+        let before = |d: &Drawn| light::hides(vec2(d.x, d.base), bulk(d.thing, placed), p);
+        if items[at + 1..].iter().any(before) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// About how far a thing reaches to each side of its foot, and up, in tiles.
+fn bulk(thing: Thing, placed: &[Piece]) -> (f32, f32) {
+    match thing {
+        Thing::Villager(_) | Thing::Visitor(_) | Thing::Trader => (0.5, 1.4),
+        Thing::Building(_) => (1.4, 2.8),
+        Thing::Tree(_) => (1.1, 2.9),
+        Thing::Placed(i) => (
+            placed[i].item.size(placed[i].turn).0 as f32 * 0.5 + 0.1,
+            2.6,
+        ),
+        Thing::Garden(_) => (1.1, 1.2),
+        Thing::Cart => (2.6, 2.0),
+        Thing::Laid(_) => (1.3, 2.0),
+        Thing::Ladder => (0.4, 1.9),
+        Thing::Camp => (0.5, 0.8),
+        Thing::Critter(_) | Thing::Sight(_) | Thing::Mark(_) => (0.0, 0.0),
+    }
 }
 
 /// Far out: the town as a soft marker under a cluster of roofs, instead of
@@ -829,8 +876,8 @@ pub fn draw_home_light(
     }
 }
 
-/// Warm light from the campfire and huts (not farms, stores, or wells), drawn after the night tint so it
-/// reads as glowing. `darkness` runs from 0 (day) to 1 (deep night).
+/// Warm light from the campfire and huts (not farms, stores, or wells), over the plain night: only where
+/// `render::light` cannot be drawn. `darkness` runs from 0 (day) to 1 (deep night).
 pub fn draw_lights(
     sim: &SimState,
     cam: &Camera,

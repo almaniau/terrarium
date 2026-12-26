@@ -2,12 +2,33 @@
 //! fire with what it reaches, and the light drawn over the world.
 //! `art::light` works out what falls where.
 
-use macroquad::prelude::*;
-use terrarium_core::SimState;
-use terrarium_core::time::Season;
+use std::collections::HashMap;
 
-use crate::art::homes::Home;
-use crate::art::light::{Area, Lamp};
+use macroquad::miniquad::{
+    BlendFactor, BlendState, BlendValue, Equation, PipelineParams, UniformDesc,
+};
+use macroquad::prelude::*;
+use terrarium_core::camp::BuildingKind;
+use terrarium_core::time::Season;
+use terrarium_core::villager::Villager;
+use terrarium_core::{SimState, World};
+
+use crate::art::canvas::Rgb;
+use crate::art::homes::{self, BRIGHT, DARK, Home, Warmth};
+use crate::art::light::{self, Area, Lamp, Post, Sky};
+use crate::camera::Camera;
+use crate::render::entities::{indoors, villager_pos};
+use crate::render::folk::FEET;
+use crate::render::lod::{self, Tier};
+use crate::render::paint::TILE_PX;
+use crate::render::{cart, gather, structures};
+use crate::tend::home_look;
+
+const TILE: f32 = TILE_PX as f32;
+/// How dark it is once lit windows show.
+const SHOWS: f32 = 0.15;
+/// How often the light is worked out, in seconds: fires flicker at this beat.
+const BEAT: f64 = 0.1;
 
 /// A window of a home, and what is behind it now.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,6 +36,8 @@ pub struct Window {
     /// The building, and where it meets the ground, in tiles.
     pub home: u32,
     pub foot: Vec2,
+    /// That foot in the picture of the home, from its top left.
+    pub corner: (i32, i32),
     /// Its middle, in texels from the foot.
     pub at: (i32, i32),
     pub lit: bool,
@@ -23,9 +46,58 @@ pub struct Window {
     pub glass: Vec<((i32, i32), bool)>,
 }
 
-/// Whether window `i` of home `id` is lit at `minute`.
-pub fn lit(_id: u32, _i: usize, _minute: u32, _hearth: bool) -> bool {
-    false
+impl Window {
+    /// Its middle in texels of the world.
+    fn middle(&self) -> (f32, f32) {
+        let foot = self.foot * TILE;
+        (foot.x + self.at.0 as f32, foot.y + self.at.1 as f32)
+    }
+
+    /// Its middle in tiles.
+    pub fn place(&self) -> Vec2 {
+        vec2(self.middle().0, self.middle().1) / TILE
+    }
+
+    /// Its glass, as it is in the dark. `after` the night was drawn only lit
+    /// panes need it.
+    fn draw(&self, after: bool, cam: &Camera, screen: Vec2) {
+        let colors: [Rgb; 2] = match (self.lit, self.hearth) {
+            (true, _) => BRIGHT,
+            // By day a hearth is seen through the windows.
+            (false, true) if !after => DARK,
+            _ => return,
+        };
+        let k = cam.scale / TILE;
+        // From the same corner as the home, so that they never come apart.
+        let (cx, cy) = self.corner;
+        let from = cam.on_pixel(self.foot - vec2(cx as f32, cy as f32) / TILE, screen);
+        for &((x, y), glint) in &self.glass {
+            let (x, y) = (x + cx, y + cy);
+            let a = cam.pixel(from + vec2(x as f32, y as f32) * k);
+            let b = cam.pixel(from + vec2(x as f32 + 1.0, y as f32 + 1.0) * k);
+            let [r, g, bl] = colors[usize::from(glint)];
+            let ink = Color::from_rgba(r, g, bl, 255);
+            draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, ink);
+        }
+    }
+}
+
+/// Whether window `i` of home `id` is lit at `minute`. Every home has hours
+/// of its own: lights come on at dusk one by one, go out between half past
+/// nine and one, and some are up early. A hearth glows on all night.
+pub fn lit(id: u32, i: usize, minute: u32, hearth: bool) -> bool {
+    let own = |salt: u32, span: u32| {
+        let n = id.wrapping_mul(31).wrapping_add(i as u32 * 7 + salt);
+        (n.wrapping_mul(2_654_435_761) >> 16) % span
+    };
+    let (on, off, up) = (1050 + own(1, 60), 1290 + own(2, 210), 310 + own(3, 80));
+    // Counted from noon, so that midnight is in the middle.
+    let since = |m: u32| (m + 1440 - 720) % 1440;
+    let now = since(minute);
+    let evening = (since(on)..since(off)).contains(&now);
+    let morning = (since(up)..since(480)).contains(&now);
+    let glows = hearth && i == 0 && (since(on)..since(480)).contains(&now);
+    evening || morning || glows
 }
 
 /// A fire or a lamp: where, in texels of the world, and how large it is.
@@ -36,55 +108,446 @@ pub struct Source {
     pub fire: bool,
 }
 
+/// A window from the foot of its home: its middle, and its glass.
+type Pane = ((i32, i32), Vec<((i32, i32), bool)>);
+
+/// The windows of one look of a home, and the foot in its picture.
+struct Look {
+    panes: Vec<Pane>,
+    foot: (i32, i32),
+}
+
 /// The windows of homes, each look worked out once.
 #[derive(Default)]
-pub struct Panes;
+pub struct Panes {
+    looks: HashMap<(Home, u8), Look>,
+}
 
 impl Panes {
-    pub fn windows(&mut self, _sim: &SimState, _season: Season, _minute: u32) -> Vec<Window> {
-        Vec::new()
+    fn of(&mut self, home: Home, season: Season) -> &Look {
+        self.looks.entry((home, season as u8)).or_insert_with(|| {
+            let a = homes::look(home, season);
+            let from = |(x, y): (i32, i32)| (x - a.foot.0, y - a.foot.1);
+            let one = |i: usize| {
+                let (x, y, _) = a.lights[i];
+                let glass = a.glass(i).into_iter().map(|(at, g)| (from(at), g));
+                (from((x, y)), glass.collect())
+            };
+            Look {
+                panes: (0..a.lights.len()).map(one).collect(),
+                foot: a.foot,
+            }
+        })
     }
 
-    #[cfg(test)]
-    fn of(&mut self, _home: Home, _season: Season) -> usize {
-        0
+    /// Every window in town at `minute`. A cold home has no light in it.
+    pub fn windows(&mut self, sim: &SimState, season: Season, minute: u32) -> Vec<Window> {
+        let mut out = Vec::new();
+        for b in &sim.buildings {
+            if b.kind != BuildingKind::Hut || !b.complete() {
+                continue;
+            }
+            let look = home_look(sim, b.id);
+            let foot = structures::foot(b.kind, b.tile, sim.world.width());
+            let hearth = look.warmth == Warmth::Hearth;
+            let own = self.of(look, season);
+            for (i, (at, glass)) in own.panes.iter().enumerate() {
+                out.push(Window {
+                    corner: own.foot,
+                    home: b.id,
+                    foot,
+                    at: *at,
+                    lit: look.warmth != Warmth::Cold && lit(b.id, i, minute, hearth),
+                    hearth,
+                    glass: glass.clone(),
+                });
+            }
+        }
+        out
     }
 }
 
+/// Every fire and lamp in town. `things` are the lights of what the player
+/// placed: where, in tiles, and how large.
+pub fn sources(sim: &SimState, things: impl Iterator<Item = (Vec2, f32)>) -> Vec<Source> {
+    let source = |at: Vec2, size: f32, fire: bool| Source {
+        at: (at.x * TILE, at.y * TILE),
+        size,
+        fire,
+    };
+    let mut out = Vec::new();
+    let w = sim.world.width();
+    let (x, y) = (sim.camp.tile % w, sim.camp.tile / w);
+    // On a campfire evening a taller one burns in its place.
+    if !gather::tall(sim) {
+        out.push(source(vec2(x as f32 + 0.5, y as f32 + 0.4), 60.0, true));
+    }
+    for (at, reach) in gather::lights(sim) {
+        out.push(source(at, reach * TILE * 0.45, reach > 7.0));
+    }
+    if let Some((at, reach)) = cart::light(sim) {
+        out.push(source(at, reach * TILE * 0.8, false));
+    }
+    out.extend(things.map(|(at, reach)| source(at, reach * TILE, false)));
+    out
+}
+
 /// What all of them light up. `flame` is how high the fires burn, about 1.
-pub fn lamps(_windows: &[Window], _sources: &[Source], _flame: f32) -> Vec<Lamp> {
-    Vec::new()
+pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
+    let window = |w: &Window| {
+        let (reach, power) = if w.hearth { (40.0, 0.62) } else { (30.0, 0.5) };
+        let (x, y) = w.middle();
+        Lamp {
+            // Light falls out of a window onto the ground before it.
+            at: (x, y + 7.0),
+            reach,
+            power,
+            tint: light::WINDOW,
+        }
+    };
+    let source = |s: &Source| {
+        let (x, y) = s.at;
+        if s.fire {
+            Lamp {
+                at: (x, y + 4.0),
+                reach: s.size * 1.65 * flame,
+                power: 1.2 * flame,
+                tint: light::FIRE,
+            }
+        } else {
+            // The lamp is up on its post, the light on the ground.
+            Lamp {
+                at: (x, y + 14.0),
+                reach: s.size * 1.25,
+                power: 0.95,
+                tint: light::LAMP,
+            }
+        }
+    };
+    let windows = windows.iter().filter(|w| w.lit).map(window);
+    windows.chain(sources.iter().map(source)).collect()
+}
+
+/// The shine of flames and lit windows in the air: where, in texels, how
+/// far, its color, and how strong in the dark.
+pub fn shine(windows: &[Window], sources: &[Source]) -> Vec<((f32, f32), f32, Rgb, f32)> {
+    let window = |w: &Window| (w.middle(), 9.0, [255, 170, 80], 0.20);
+    let source = |s: &Source| {
+        [
+            (s.at, s.size / 3.0, [255, 180, 90], 0.24),
+            (s.at, s.size, [255, 140, 60], 0.07),
+        ]
+    };
+    let windows = windows.iter().filter(|w| w.lit).map(window);
+    windows.chain(sources.iter().flat_map(source)).collect()
+}
+
+/// How high the fires burn at time `t`.
+pub fn flame(t: f64) -> f32 {
+    let (a, b) = ((t * 5.3).sin(), (t * 8.9 + 1.7).sin());
+    1.0 + 0.030 * a as f32 + 0.022 * b as f32
 }
 
 /// Texels to a cell of the light at this zoom: a cell is never smaller than
 /// three pixels.
-pub fn step(_scale: f32) -> i32 {
-    0
+pub fn step(scale: f32) -> i32 {
+    let mut s = 1;
+    while s < 64 && (s as f32) * scale / TILE < 3.0 {
+        s *= 2;
+    }
+    s
 }
+
+/// Tiles worked out past each edge of the view.
+const SPARE: f32 = 2.0;
 
 /// The cells to work out for a view from `min` to `max`, in tiles: some to
 /// spare on every side, so that moving a little needs nothing new.
-pub fn area(_min: Vec2, _max: Vec2, _scale: f32) -> Area {
+pub fn area(min: Vec2, max: Vec2, scale: f32) -> Area {
+    let step = step(scale);
+    let cell = |v: f32| (v * TILE / step as f32).floor() as i32;
+    let (x0, y0) = (cell(min.x - SPARE), cell(min.y - SPARE));
+    let (x1, y1) = (cell(max.x + SPARE) + 1, cell(max.y + SPARE) + 1);
     Area {
-        x: 0,
-        y: 0,
-        w: 0,
-        h: 0,
-        step: 1,
+        x: x0 * step,
+        y: y0 * step,
+        w: x1 - x0,
+        h: y1 - y0,
+        step,
     }
 }
 
 /// Whether what stands with its foot at `foot`, `half` a width to each side
 /// and `tall`, hides point `p` behind it.
-pub fn hides(_foot: Vec2, (_half, _tall): (f32, f32), _p: Vec2) -> bool {
-    false
+pub fn hides(foot: Vec2, (half, tall): (f32, f32), p: Vec2) -> bool {
+    (p.x - foot.x).abs() < half && p.y < foot.y && p.y > foot.y - tall
+}
+
+/// The windows of one home, on the picture of it, under everything that
+/// stands before it. Nothing while it is light.
+pub fn draw_glass(windows: &[Window], home: u32, dark: f32, cam: &Camera, screen: Vec2) {
+    if dark > SHOWS {
+        for w in windows.iter().filter(|w| w.home == home) {
+            w.draw(false, cam, screen);
+        }
+    }
+}
+
+/// Everybody whose shadow falls away from a fire. Whoever lies down throws
+/// none.
+pub fn posts(
+    sim: &SimState,
+    alpha: f32,
+    shift: impl Fn(&Villager) -> Vec2,
+    others: impl Iterator<Item = Vec2>,
+) -> Vec<Post> {
+    let w = sim.world.width();
+    let up = sim.villagers.iter();
+    let up = up.filter(|v| !v.sleeping && !indoors(v, &sim.buildings, w));
+    let feet = up.map(|v| villager_pos(v, w, alpha) + shift(v) + vec2(0.0, FEET));
+    feet.chain(others)
+        .map(|p| ((p.x * TILE, p.y * TILE), 3.0))
+        .collect()
+}
+
+/// Whether texel (x, y) of the world is water.
+pub fn wet(world: &World, x: i32, y: i32) -> bool {
+    let (x, y) = (x.div_euclid(TILE_PX as i32), y.div_euclid(TILE_PX as i32));
+    let on = |v: i32, n: u32| v >= 0 && v < n as i32;
+    on(x, world.width()) && on(y, world.height()) && world.terrain(x as u32, y as u32).is_water()
+}
+
+const VERTEX: &str = r#"#version 100
+attribute vec3 position;
+attribute vec2 texcoord;
+attribute vec4 color0;
+varying highp vec2 uv;
+varying lowp vec4 color;
+uniform mat4 Model;
+uniform mat4 Projection;
+void main() {
+    gl_Position = Projection * Model * vec4(position, 1);
+    uv = texcoord;
+    color = color0 / 255.0;
+}"#;
+
+const FRAGMENT: &str = r#"#version 100
+precision highp float;
+varying highp vec2 uv;
+varying lowp vec4 color;
+uniform sampler2D Texture;
+void main() {
+    gl_FragColor = vec4(texture2D(Texture, uv).rgb * color.rgb * color.a, 1.0);
+}"#;
+
+/// How the two passes go onto what is there: the light times it, twice, as
+/// it is kept half as bright; and what shines on top of it.
+fn times() -> BlendState {
+    let of = BlendFactor::Value;
+    BlendState::new(
+        Equation::Add,
+        of(BlendValue::DestinationColor),
+        of(BlendValue::SourceColor),
+    )
+}
+
+fn plus() -> BlendState {
+    BlendState::new(Equation::Add, BlendFactor::One, BlendFactor::One)
+}
+
+struct Tools {
+    times: Material,
+    plus: Material,
+    /// A soft round spot, brightest in the middle.
+    spot: Texture2D,
+}
+
+fn load() -> Result<Tools, macroquad::Error> {
+    let material = |blend: BlendState| {
+        load_material(
+            ShaderSource::Glsl {
+                vertex: VERTEX,
+                fragment: FRAGMENT,
+            },
+            MaterialParams {
+                pipeline_params: PipelineParams {
+                    color_blend: Some(blend),
+                    // What is there stays as solid as it is.
+                    alpha_blend: Some(BlendState::new(
+                        Equation::Add,
+                        BlendFactor::Zero,
+                        BlendFactor::One,
+                    )),
+                    ..Default::default()
+                },
+                uniforms: Vec::<UniformDesc>::new(),
+                textures: vec![],
+            },
+        )
+    };
+    const N: i32 = 64;
+    let mut bytes = Vec::new();
+    for y in 0..N {
+        for x in 0..N {
+            let half = N as f32 / 2.0;
+            let d = vec2(x as f32 + 0.5 - half, y as f32 + 0.5 - half).length() / half;
+            let v = ((1.0 - d).max(0.0) * 255.0).round() as u8;
+            bytes.extend([v, v, v, 255]);
+        }
+    }
+    let spot = Texture2D::from_rgba8(N as u16, N as u16, &bytes);
+    spot.set_filter(FilterMode::Linear);
+    Ok(Tools {
+        times: material(times())?,
+        plus: material(plus())?,
+        spot,
+    })
+}
+
+/// What throws light and shadow in this frame.
+pub struct Now<'a> {
+    pub sky: Sky,
+    pub windows: &'a [Window],
+    /// Which windows somebody or something stands before.
+    pub hidden: &'a [usize],
+    pub sources: &'a [Source],
+    pub posts: &'a [Post],
+}
+
+/// The light over the world, on a texture that is worked out ten times a
+/// second.
+#[derive(Default)]
+pub struct LightView {
+    pub panes: Panes,
+    /// None until the first dusk; then the shaders, if they work here.
+    tools: Option<Option<Tools>>,
+    texture: Option<Texture2D>,
+    area: Option<Area>,
+    since: f64,
+}
+
+impl LightView {
+    /// Whether the last light still does for this view at time `t`.
+    fn fresh(&self, min: Vec2, max: Vec2, scale: f32, t: f64) -> bool {
+        self.area.is_some_and(|a| {
+            let end = (a.x + a.w * a.step, a.y + a.h * a.step);
+            let (min, max) = (min * TILE, max * TILE);
+            let there = a.x as f32 <= min.x
+                && a.y as f32 <= min.y
+                && end.0 as f32 >= max.x
+                && end.1 as f32 >= max.y;
+            there && a.step == step(scale) && (0.0..BEAT).contains(&(t - self.since))
+        })
+    }
+
+    fn work_out(&mut self, now: &Now, world: &World, a: Area, t: f64) {
+        let lamps = lamps(now.windows, now.sources, flame(t));
+        let mut f = light::field(a, &now.sky, &lamps, now.posts);
+        light::water(&mut f, a, &now.sky, &lamps, |x, y| wet(world, x, y), t);
+        let image = Image {
+            bytes: light::bytes(&f),
+            width: a.w as u16,
+            height: a.h as u16,
+        };
+        let size = vec2(a.w as f32, a.h as f32);
+        let fits = |x: &Texture2D| x.width() >= size.x && x.height() >= size.y;
+        if !self.texture.as_ref().is_some_and(fits) {
+            // Room to grow, as zooming changes the size a little every frame.
+            let up = |v: i32| (v as u32).div_ceil(128) * 128;
+            let blank = Image::gen_image_color(up(a.w) as u16, up(a.h) as u16, WHITE);
+            self.texture = Some(Texture2D::from_image(&blank));
+        }
+        if let Some(texture) = &self.texture {
+            texture.update_part(&image, 0, 0, a.w, a.h);
+            // Close up each cell is an art pixel; further out they blend.
+            texture.set_filter(if a.step == 1 {
+                FilterMode::Nearest
+            } else {
+                FilterMode::Linear
+            });
+        }
+        self.area = Some(a);
+        self.since = t;
+    }
+
+    /// Put the light on everything drawn so far. False if the shaders do not
+    /// work here: then it is up to the plain night.
+    pub fn draw(&mut self, now: &Now, world: &World, cam: &Camera, screen: Vec2, t: f64) -> bool {
+        if now.sky == light::DAY {
+            return true;
+        }
+        let tools = self.tools.get_or_insert_with(|| {
+            load()
+                .inspect_err(|e| eprintln!("light: drawing the plain night, a shader failed: {e}"))
+                .ok()
+        });
+        if tools.is_none() {
+            return false;
+        }
+        let (min, max) = cam.visible_world(screen);
+        if !self.fresh(min, max, cam.scale, t) {
+            self.work_out(now, world, area(min, max, cam.scale), t);
+        }
+        let (Some(Some(tools)), Some(texture), Some(a)) = (&self.tools, &self.texture, self.area)
+        else {
+            return false;
+        };
+        let dark = now.sky.dark();
+        let to_screen = |x: f32, y: f32| cam.world_to_screen(vec2(x, y) / TILE, screen);
+        gl_use_material(&tools.times);
+        let from = cam.on_pixel(vec2(a.x as f32, a.y as f32) / TILE, screen);
+        let size = vec2(a.w as f32, a.h as f32);
+        draw_texture_ex(
+            texture,
+            from.x,
+            from.y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(size * a.step as f32 * cam.scale / TILE),
+                source: Some(Rect::new(0.0, 0.0, size.x, size.y)),
+                ..Default::default()
+            },
+        );
+        gl_use_material(&tools.plus);
+        let [r, g, b] = now.sky.haze;
+        draw_rectangle(0.0, 0.0, screen.x, screen.y, Color::new(r, g, b, 1.0));
+        gl_use_default_material();
+        let far = lod::tier(cam.scale) == Tier::Far;
+        if dark > SHOWS && !far {
+            let windows = now.windows.iter().enumerate();
+            for (_, w) in windows.filter(|(i, _)| !now.hidden.contains(i)) {
+                w.draw(true, cam, screen);
+            }
+        }
+        gl_use_material(&tools.plus);
+        for ((x, y), reach, [r, g, b], strong) in shine(now.windows, now.sources) {
+            let (p, r1) = (to_screen(x, y), reach * cam.scale / TILE);
+            let seen =
+                p.x + r1 > 0.0 && p.y + r1 > 0.0 && p.x - r1 < screen.x && p.y - r1 < screen.y;
+            if !seen {
+                continue;
+            }
+            let part = |c: u8| f32::from(c) / 255.0;
+            let ink = Color::new(part(r), part(g), part(b), strong * dark);
+            draw_texture_ex(
+                &tools.spot,
+                p.x - r1,
+                p.y - r1,
+                ink,
+                DrawTextureParams {
+                    dest_size: Some(vec2(2.0, 2.0) * r1),
+                    ..Default::default()
+                },
+            );
+        }
+        gl_use_default_material();
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::art::homes::Warmth;
-    use terrarium_core::camp::BuildingKind;
 
     #[test]
     fn windows_light_up_at_dusk_and_go_out_one_by_one() {
@@ -116,7 +579,10 @@ mod tests {
                         ..Home::default()
                     };
                     let n = if big { 5 } else { 2 };
-                    assert_eq!(panes.of(home, season), n, "{home:?} {season:?}");
+                    let all = &panes.of(home, season).panes;
+                    let own = |p: &Pane| warmth == Warmth::Cold || p.1.len() >= 4;
+                    assert!(all.iter().all(own), "{home:?} {season:?}");
+                    assert_eq!(all.len(), n, "{home:?} {season:?}");
                 }
             }
         }
@@ -145,6 +611,7 @@ mod tests {
         let window = |lit| Window {
             home: 1,
             foot: vec2(10.0, 10.0),
+            corner: (16, 40),
             at: (-8, -10),
             lit,
             hearth: false,

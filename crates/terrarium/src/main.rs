@@ -674,6 +674,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let ground_rules = render::ground::GroundRules::embedded();
     let mut map = MapView::new(&sim.world);
     let mut fog = FogView::new(&sim.world);
+    let mut lights = render::light::LightView::default();
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
     let mut mark_sprites = render::marks::MarkSprites::default();
@@ -1616,7 +1617,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 .then_some(near)
                 .filter(|_| selected.is_none() && !layout.contains(mouse_now))
                 .and_then(|p| needs::pointed(&sim, &cfg, p, alpha));
-            entities::draw(
+            let sky = art::light::Sky::at(cal.minute_of_day);
+            let windows = lights.panes.windows(&sim, cal.season, cal.minute_of_day);
+            let hidden = entities::draw(
                 &sim,
                 &cfg,
                 &view,
@@ -1636,6 +1639,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &critters,
                 &sights,
                 &mut mark_sprites,
+                (&windows, sky.dark()),
             );
             critters.draw_air(&view, screen);
             // Over everything on the ground, and under the night.
@@ -1643,7 +1647,25 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             fog.draw(&view, screen, t);
             targeting::draw_effects(&sim, &view, screen);
 
-            if darkness > 0.0 {
+            let far = render::lod::tier(view.scale) == render::lod::Tier::Far;
+            let (from, to) = view.visible_world(screen);
+            let own = placed
+                .iter()
+                .filter(|p| !far && decor::in_view(p, from - 6.0, to + 6.0));
+            let own = own.flat_map(|p| decor_sprites.lights(p));
+            let sources = render::light::sources(&sim, own);
+            let others = guests.iter().map(|g| g.foot);
+            let others = others.chain(trader.iter().map(|c| c.trader.foot));
+            let posts = render::light::posts(&sim, alpha, |v| gathering.shift(v.id), others);
+            let now = render::light::Now {
+                sky,
+                windows: &windows,
+                hidden: &hidden,
+                sources: &sources,
+                posts: &posts,
+            };
+            let done = lights.draw(&now, &sim.world, &view, screen, t);
+            if !done && darkness > 0.0 {
                 draw_rectangle(
                     0.0,
                     0.0,
@@ -1652,6 +1674,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     Color::new(0.04, 0.06, 0.18, darkness * NIGHT_ALPHA),
                 );
                 entities::draw_lights(&sim, &view, screen, darkness, (&decor_sprites, &placed));
+            }
+            if darkness > 0.0 {
                 let all = &structure_sprites;
                 entities::draw_home_light(&sim, selection, all, darkness, &view, screen);
                 critters.draw_lights(&view, screen, t);

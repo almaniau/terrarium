@@ -31,7 +31,7 @@ const HOURS: [(u32, Sky); 13] = [
     (1440, NIGHT),
 ];
 
-const DAY: Sky = sky([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
+pub const DAY: Sky = sky([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]);
 const NIGHT: Sky = sky([0.24, 0.32, 0.56], [0.01, 0.015, 0.045]);
 
 const fn sky(light: Lit, haze: Lit) -> Sky {
@@ -136,25 +136,29 @@ pub struct Area {
 pub fn field(a: Area, sky: &Sky, lamps: &[Lamp], posts: &[Post]) -> Vec<Lit> {
     let (w, h) = (a.w, a.h);
     let dark = sky.dark();
-    if dark <= 0.0 {
+    if dark <= 0.0 || lamps.is_empty() {
         return vec![sky.light; (w * h) as usize];
     }
     // How much light there is, and its color times that.
     let mut all = vec![(0.0f32, [0.0f32; 3]); (w * h) as usize];
+    // A cell shows what its middle gets.
+    let mid = |c: i32, from: i32| from + c * a.step + a.step / 2;
+    let cell = |v: f32, from: i32| ((v - from as f32) / a.step as f32).floor() as i32;
     for l in lamps {
         let tall = l.reach / SQUASH;
-        let (x0, x1) = ((l.at.0 - l.reach) as i32, (l.at.0 + l.reach) as i32 + 1);
-        let (y0, y1) = ((l.at.1 - tall) as i32, (l.at.1 + tall) as i32 + 1);
+        let (x0, x1) = (cell(l.at.0 - l.reach, a.x), cell(l.at.0 + l.reach, a.x) + 1);
+        let (y0, y1) = (cell(l.at.1 - tall, a.y), cell(l.at.1 + tall, a.y) + 1);
         let near = |p: &&Post| {
             let (dx, dy) = (p.0.0 - l.at.0, (p.0.1 - l.at.1) * SQUASH);
             dx * dx + dy * dy < l.reach * l.reach
         };
         let near: Vec<Post> = posts.iter().filter(near).copied().collect();
-        for y in y0.max(0)..y1.min(h) {
-            for x in x0.max(0)..x1.min(w) {
+        for cy in y0.max(0)..y1.min(h) {
+            for cx in x0.max(0)..x1.min(w) {
+                let (x, y) = (mid(cx, a.x), mid(cy, a.y));
                 let Some((f, c)) = l.on(x, y) else { continue };
                 let f = f * dark * near.iter().map(|&p| past(l, p, x, y)).product::<f32>();
-                let to = &mut all[(y * w + x) as usize];
+                let to = &mut all[(cy * w + cx) as usize];
                 to.0 += f;
                 for k in 0..3 {
                     to.1[k] += c[k] * f;
@@ -171,21 +175,78 @@ pub fn field(a: Area, sky: &Sky, lamps: &[Lamp], posts: &[Post]) -> Vec<Lit> {
     all.into_iter().map(over).collect()
 }
 
+/// A number from 0 to 255 that is always the same for the same place.
+fn chance(x: i32, y: i32) -> i32 {
+    let n = (x.wrapping_mul(374_761_393)).wrapping_add(y.wrapping_mul(668_265_263));
+    ((n ^ (n >> 13)).wrapping_mul(1_274_126_177) >> 8) & 0xff
+}
+
+/// What the moon and a lamp add to the water they show in.
+const MOON: Lit = [0.55, 0.62, 0.60];
+const IN_WATER: f32 = 0.7;
+
 /// What water does with light: lamps by it stand in it as broken streaks,
 /// and the moon glints on it here and there, elsewhere the next second.
 pub fn water(
-    _f: &mut [Lit],
-    _a: Area,
-    _sky: &Sky,
-    _lamps: &[Lamp],
-    _wet: impl Fn(i32, i32) -> bool,
-    _t: f64,
+    f: &mut [Lit],
+    a: Area,
+    sky: &Sky,
+    lamps: &[Lamp],
+    wet: impl Fn(i32, i32) -> bool,
+    t: f64,
 ) {
+    let dark = sky.dark();
+    if dark <= 0.0 {
+        return;
+    }
+    let mut add = |x: i32, y: i32, c: Lit, k: f32| {
+        let (cx, cy) = ((x - a.x).div_euclid(a.step), (y - a.y).div_euclid(a.step));
+        if (0..a.w).contains(&cx) && (0..a.h).contains(&cy) {
+            let to = &mut f[(cy * a.w + cx) as usize];
+            for (v, c) in to.iter_mut().zip(c) {
+                *v += c * k;
+            }
+        }
+    };
+    // Glints are a texel high: further out they would only be specks.
+    if a.step <= 2 {
+        for y in (a.y..a.y + a.h * a.step).step_by(a.step as usize) {
+            for x in (a.x..a.x + a.w * a.step).step_by(a.step as usize) {
+                let own = chance(x.div_euclid(3), y);
+                if own < 9 && wet(x, y) {
+                    let beat = t * 0.7 + f64::from(chance(y, x.div_euclid(3))) / 85.0;
+                    if beat.rem_euclid(3.0) < 1.0 {
+                        add(x, y, MOON, dark);
+                    }
+                }
+            }
+        }
+    }
+    for l in lamps {
+        let long = l.reach * 1.5;
+        let (x, top) = (l.at.0 as i32, l.at.1 as i32);
+        for y in (top + 1..top + long as i32).step_by(a.step as usize) {
+            // Ripples: some rows are missing, the others a little aside.
+            if chance(0, y.div_euclid(a.step) + (t * 1.5) as i32) <= 90 {
+                continue;
+            }
+            let k = (1.0 - (y - top) as f32 / long) * l.power * dark * IN_WATER;
+            let x = x + (y * 5).rem_euclid(7) / 2 - 1;
+            for x in (x - 3..=x + 3).step_by(a.step as usize) {
+                if wet(x, y) {
+                    add(x, y, l.tint[0], k);
+                }
+            }
+        }
+    }
 }
 
 /// The light as texels, half as bright, so that there is room above 1.
-pub fn bytes(_f: &[Lit]) -> Vec<u8> {
-    Vec::new()
+pub fn bytes(f: &[Lit]) -> Vec<u8> {
+    let part = |v: f32| (v.clamp(0.0, 2.0) * 127.5).round() as u8;
+    f.iter()
+        .flat_map(|l| [part(l[0]), part(l[1]), part(l[2]), 255])
+        .collect()
 }
 
 #[cfg(test)]
@@ -291,16 +352,25 @@ mod tests {
             };
             (0..n).map(one).collect()
         };
-        for (w, h, n) in [(352, 208, 12), (480, 270, 24), (960, 540, 60)] {
-            let lamps = some(n, w, h);
+        // A full screen of 1920 x 1080 close up, at the usual zoom, and far
+        // out: texels to a cell, and lamps in view.
+        for (step, n) in [(1, 8), (4, 24), (16, 60)] {
+            let (w, h) = (
+                if step == 4 { 384 } else { 640 },
+                if step == 4 { 216 } else { 360 },
+            );
+            let lamps = some(n, w * step, h * step);
             let posts: Vec<Post> = (0..14)
                 .map(|i| (((i * 53 % w) as f32, (i * 37 % h) as f32), 3.0))
                 .collect();
+            let area = Area { step, ..all(w, h) };
             let t = std::time::Instant::now();
             for _ in 0..50 {
-                std::hint::black_box(field(super::tests::all(w, h), &Sky::at(0), &lamps, &posts));
+                let mut f = field(area, &Sky::at(0), &lamps, &posts);
+                water(&mut f, area, &Sky::at(0), &lamps, |x, _| x % 3 == 0, 0.0);
+                std::hint::black_box(bytes(&f));
             }
-            println!("{w}x{h}, {n} lamps: {:?} each", t.elapsed() / 50);
+            println!("{w}x{h} of {step}, {n} lamps: {:?}", t.elapsed() / 50);
         }
     }
 

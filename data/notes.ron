@@ -1,0 +1,52 @@
+// Field notes (L1): what lives around the town, when it is about, and how the
+// villagers come to draw it. Hours are minutes of the day and may run past
+// midnight. Embedded at build time.
+(
+    // What the notes are kept on (catalog.ron).
+    stand: "book_stand",
+    // Tiles from which somebody with nothing to do notices an animal nobody
+    // has drawn yet, and how often in a hundred they set out for one farther
+    // off.
+    notice: 14,
+    outing_pct: 6,
+    // Days between two that nobody asked for.
+    rest_days: 2,
+    // Slow ticks a drawing takes.
+    draw_ticks: 80,
+    // A rare one the player asked for comes at least this often in a hundred.
+    asked_pct: 70,
+    // How many in a hundred that could be drawn on a quiet day are.
+    quiet_pct: 80,
+    // `stays` is how many minutes it is in one place, `pct` in how many of a
+    // hundred such stays it comes at all. Those that are `later` are in the
+    // book, but nobody comes across them yet.
+    species: [
+        (species: RoseButterfly, name: "Rose butterfly", page: Meadow, land: Grass, seasons: [Spring, Summer], hours: (540, 1020), stays: 120, pct: 100),
+        (species: HoneyButterfly, name: "Honey butterfly", page: Meadow, land: Grass, seasons: [Spring, Summer], hours: (570, 1050), stays: 120, pct: 100),
+        (species: SkyButterfly, name: "Sky butterfly", page: Meadow, land: Grass, seasons: [Spring, Summer], hours: (600, 1020), stays: 120, pct: 100),
+        (species: CreamButterfly, name: "Cream butterfly", page: Meadow, land: Grass, seasons: [Spring, Summer], hours: (540, 990), stays: 120, pct: 100),
+        (species: Robin, name: "Robin", page: Meadow, land: Grass, seasons: [Spring, Summer, Autumn, Winter], hours: (420, 1050), stays: 90, pct: 100),
+        (species: Bluebird, name: "Bluebird", page: Meadow, land: Grass, seasons: [Spring, Summer, Autumn, Winter], hours: (450, 1020), stays: 90, pct: 100),
+        (species: Goldfinch, name: "Goldfinch", page: Meadow, land: Grass, seasons: [Spring, Summer, Autumn, Winter], hours: (480, 1050), stays: 90, pct: 100),
+
+        (species: BlueDragonfly, name: "Blue dragonfly", page: Water, land: Shore, seasons: [Spring, Summer], hours: (540, 1050), stays: 120, pct: 100),
+        (species: RedDragonfly, name: "Red dragonfly", page: Water, land: Shore, seasons: [Spring, Summer], hours: (600, 1050), stays: 120, pct: 100),
+        (species: Crab, name: "Crab", page: Water, land: Sand, seasons: [Spring, Summer, Autumn], hours: (480, 1080), stays: 120, pct: 100),
+        (species: Carp, name: "Carp", page: Water, land: Water, seasons: [Spring, Summer, Autumn, Winter], hours: (420, 1080), stays: 120, pct: 100),
+        (species: Frog, name: "Frog", page: Water, land: Shore, seasons: [Spring, Summer], hours: (480, 1200), stays: 120, pct: 100, later: true),
+        (species: Heron, name: "Heron", page: Water, land: Shore, seasons: [Spring, Summer, Autumn, Winter], hours: (345, 525), stays: 180, pct: 40),
+
+        (species: Squirrel, name: "Squirrel", page: Woods, land: Edge, seasons: [Spring, Summer, Autumn, Winter], hours: (450, 1050), stays: 90, pct: 100),
+        (species: Hedgehog, name: "Hedgehog", page: Woods, land: Edge, seasons: [Spring, Summer, Autumn], hours: (1140, 1380), stays: 120, pct: 100, later: true),
+        (species: Woodpecker, name: "Woodpecker", page: Woods, land: Tree, seasons: [Spring, Summer, Autumn, Winter], hours: (480, 1020), stays: 120, pct: 80),
+        (species: Snail, name: "Snail", page: Woods, land: Edge, seasons: [Spring, Summer, Autumn], hours: (420, 1140), stays: 120, pct: 100, later: true),
+        (species: Fox, name: "Fox", page: Woods, land: Edge, seasons: [Spring, Summer, Autumn, Winter], hours: (1020, 1200), stays: 180, pct: 30),
+        (species: SnowHare, name: "Snow hare", page: Woods, land: Edge, seasons: [Winter], hours: (390, 600), stays: 210, pct: 40),
+
+        (species: Owl, name: "Owl", page: Night, land: Tree, seasons: [Spring, Summer, Autumn, Winter], hours: (1170, 1680), stays: 180, pct: 100),
+        (species: Firefly, name: "Firefly", page: Night, land: Grass, seasons: [Summer], hours: (1185, 1440), stays: 120, pct: 100),
+        (species: Moth, name: "Moth", page: Night, land: Grass, seasons: [Spring, Summer, Autumn], hours: (1200, 1500), stays: 120, pct: 100, later: true),
+        (species: Bat, name: "Bat", page: Night, land: Grass, seasons: [Spring, Summer, Autumn], hours: (1185, 1560), stays: 120, pct: 100, later: true),
+        (species: NorthernLights, name: "Northern lights", page: Night, land: Sky, seasons: [Winter], hours: (1200, 1620), stays: 420, pct: 20),
+    ],
+)

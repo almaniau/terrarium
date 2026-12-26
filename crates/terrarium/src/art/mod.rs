@@ -20,6 +20,8 @@ pub mod gather_sample;
 pub mod homes;
 pub mod kit;
 pub mod need_sample;
+pub mod notes;
+pub mod notes_sample;
 pub mod preview;
 pub mod props;
 pub mod scenery;

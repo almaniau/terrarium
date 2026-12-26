@@ -1162,7 +1162,7 @@ mod tests {
     #[test]
     fn the_tabs_show_what_is_for_sale() {
         let (cfg, mut sim) = town();
-        assert_eq!(goods(Tab::Always, &sim, &cfg).len(), 14);
+        assert_eq!(goods(Tab::Always, &sim, &cfg).len(), 15);
         let today = goods(Tab::Today, &sim, &cfg);
         assert_eq!(today.len(), 4, "three specials and the season's");
         assert!(today.iter().all(|&i| sim.for_sale(i, &cfg)));

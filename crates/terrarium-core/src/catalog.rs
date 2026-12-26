@@ -171,7 +171,7 @@ mod tests {
         let c = catalog();
         assert!(c.validate().is_ok());
         let of = |f: fn(&Sale) -> bool| c.things.iter().filter(|t| f(&t.sale)).count();
-        assert_eq!(of(|s| *s == Sale::Always), 14);
+        assert_eq!(of(|s| *s == Sale::Always), 15);
         assert_eq!(of(|s| *s == Sale::Special), 8);
         assert_eq!(of(|s| matches!(s, Sale::Season(_))), 4);
         assert_eq!(of(|s| *s == Sale::Project), 4);

@@ -22,6 +22,8 @@ pub enum Act {
     Chat,
     /// At a gathering, among friends.
     Together,
+    /// With a pad and a pencil.
+    Draw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,6 +106,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
         Action::Eat => Act::Eat,
         Action::Socialize => Act::Chat,
         Action::Gather => Act::Together,
+        Action::Sketch => Act::Draw,
         Action::Sleep => Act::Sleep,
         Action::Idle | Action::Deliver | Action::Wander | Action::Explore | Action::Sit => {
             Act::Idle
@@ -186,6 +189,13 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
             if tt.rem_euclid(6.0) < 1.8 {
                 f.emote =
                     Some([Emote::Heart, Emote::Note, Emote::Star][cycle.rem_euclid(3) as usize]);
+            }
+        }
+        Act::Draw => {
+            // Looks up, looks down, and is pleased with it now and then.
+            f.pose.breath = i32::from((tt * 0.4).fract() < 0.5);
+            if tt.rem_euclid(5.0) < 1.4 {
+                f.emote = Some(Emote::Heart);
             }
         }
         Act::Idle if child => f.lift = hop(tt * 0.83),
@@ -271,6 +281,7 @@ mod tests {
         assert_eq!(act(Eat, true, false, false), Act::Eat);
         assert_eq!(act(Socialize, true, false, false), Act::Chat);
         assert_eq!(act(Gather, true, false, false), Act::Together);
+        assert_eq!(act(Sketch, true, false, false), Act::Draw);
         assert_eq!(act(Haul, true, false, false), Act::Gather);
         assert_eq!(act(Chop, false, true, false), Act::Walk, "on the way");
         assert_eq!(

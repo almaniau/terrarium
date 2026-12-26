@@ -916,7 +916,6 @@ fn a_v19_save_opens_as_it_was_and_the_town_begins_to_need_things() {
     assert!(s.troubles.now().is_none());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();
     assert_eq!(bytes[4..8], save::FORMAT_VERSION.to_le_bytes());
-    assert_eq!(save::FORMAT_VERSION, 20);
     assert_eq!(save::decode(&bytes, &cfg).unwrap().sim.hash(), s.hash());
     let cfg = always();
     for _ in 0..5 * cfg.time.ticks_per_day {

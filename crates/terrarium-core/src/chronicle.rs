@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::camp::BuildingKind;
 use crate::gather::Kind;
 use crate::neighbors::RequestKind;
+use crate::notes::Species;
 use crate::regions::Side;
 use crate::settlement::Tier;
 use crate::villager::Good;
@@ -116,6 +117,13 @@ pub enum Event {
         good: Good,
         count: u32,
         pays: u32,
+    },
+    // Field notes. Appended so v20 chronicles still decode.
+    /// A villager drew an animal nobody had drawn yet.
+    Drew {
+        id: u32,
+        name: String,
+        species: Species,
     },
 }
 

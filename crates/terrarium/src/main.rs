@@ -12,6 +12,7 @@ mod clock;
 mod debug;
 mod desktop;
 mod diorama;
+mod fieldbook;
 mod friend;
 mod hud;
 mod naming;
@@ -48,6 +49,7 @@ use clock::SimClock;
 use debug::DebugOverlay;
 use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
 use diorama::Diorama;
+use fieldbook::FieldBook;
 use friend::{Friend, Portrait};
 use hud::{Hud, Plan, View};
 use naming::{NameEntry, NameTarget};
@@ -109,6 +111,8 @@ const DEFAULT_BENCH_TICKS: u64 = 36_000; // one real hour at 10 Hz
 const DEFAULT_BENCH_VILLAGERS: u32 = 500;
 /// Night tint strength at full darkness.
 pub(crate) const NIGHT_ALPHA: f32 = 0.55;
+/// Where the mouse is for all the rest while the open book has it.
+const OFF_SCREEN: Vec2 = Vec2::new(-1e4, -1e4);
 /// Initial zoom in screen pixels per tile.
 const START_SCALE: f32 = 20.0;
 
@@ -515,6 +519,7 @@ enum StartOpen {
     Building,
     Chronicle,
     Mail,
+    Book,
 }
 
 impl StartOpen {
@@ -524,6 +529,7 @@ impl StartOpen {
             "building" => StartOpen::Building,
             "chronicle" => StartOpen::Chronicle,
             "mail" => StartOpen::Mail,
+            "book" => StartOpen::Book,
             _ => return None,
         })
     }
@@ -674,6 +680,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut cart_sprites = CartSprites::default();
     let mut visitor_sprites = VisitorSprites::default();
     let mut boards = visits::Boards::default();
+    let mut sights = render::sights::Sights::default();
+    let mut fieldbook = FieldBook::default();
     let mut critters = render::critters::Critters::default();
     let mut structure_sprites = render::structures::StructureSprites::new();
     let mut pacer = FramePacer::new();
@@ -717,6 +725,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     } else {
         None
     };
+    if starts(StartOpen::Book) && sim.has_book(&cfg) {
+        fieldbook.open(&sim);
+    }
     let mut ledger_open = args.ledger;
     let mut shop = Shop::default();
     shop.open = args.shop;
@@ -919,6 +930,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 shelf.put_away();
                 offer.put_away();
             }
+            if !playing || modal.is_some() || catch_up.is_some() || !sim.has_book(&cfg) {
+                fieldbook.close();
+            }
+            // The open book has the mouse and the keys until it closes.
+            let reading = fieldbook.is_open();
             offer.tidy(&sim);
             shop.tidy(&sim);
             shelf.tidy(&sim);
@@ -1009,7 +1025,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 tend.put_away();
             }
             let over_ui = |p: Vec2| {
-                layout.contains(p)
+                reading
+                    || layout.contains(p)
                     || around.as_ref().is_some_and(|(y, _)| y.contains(p))
                     || postcards.as_ref().is_some_and(|c| c.contains(p))
                     || crates.as_ref().is_some_and(|c| c.contains(p))
@@ -1047,6 +1064,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     };
                     notice = Some((text.into(), get_time() + OUTCOME_SECONDS));
                 }
+            } else if reading {
+                if is_key_pressed(KeyCode::Escape) {
+                    fieldbook.close();
+                }
+                while get_char_pressed().is_some() {}
             } else {
                 if is_key_pressed(KeyCode::F3) {
                     overlay.visible = !overlay.visible;
@@ -1131,6 +1153,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 while get_char_pressed().is_some() {}
             }
             if is_mouse_button_pressed(MouseButton::Right) {
+                fieldbook.close();
                 targeting.cancel();
                 shelf.back();
                 tend.back();
@@ -1139,7 +1162,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     shop.back();
                 }
             }
-            let mouse_now = Vec2::from(mouse_position());
+            // Nothing under the open book is pointed at.
+            let mouse_now = if reading {
+                OFF_SCREEN
+            } else {
+                Vec2::from(mouse_position())
+            };
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && layout.over_chronicle(mouse_now) {
                 let len = sim.chronicle.len();
@@ -1150,7 +1178,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     chronicle_scroll.min(most).saturating_sub(3)
                 };
             }
-            if is_mouse_button_pressed(MouseButton::Left) {
+            if reading {
+                if is_mouse_button_pressed(MouseButton::Left) {
+                    let at = Vec2::from(mouse_position());
+                    fieldbook.press(at, (screen, s), &mut sim, &cfg);
+                }
+            } else if is_mouse_button_pressed(MouseButton::Left) {
                 let pressed = panel.as_ref().and_then(|x| x.press(mouse_now));
                 let pressed = pressed.or(bubble.as_ref().and_then(|x| x.press(mouse_now)));
                 if let Some(c) = &postcards
@@ -1281,7 +1314,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             controller.no_double_click =
                 targeting.armed().is_some() || shop.hand().is_some() || shelf.building();
             controller.drawing = shop.drawing();
-            controller.typing = naming.is_some();
+            controller.typing = naming.is_some() || reading;
             let clicked =
                 controller.update(&mut camera, get_frame_time(), screen, world_size, over_ui);
             let (ww, wh) = (sim.world.width(), sim.world.height());
@@ -1315,6 +1348,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     camera.scale,
                     alpha,
                 );
+                let shopping = shop.open;
                 if on != Clicked::Put {
                     shop.open = false;
                     shop.put_away();
@@ -1339,8 +1373,15 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         offer.click(&sim);
                     }
                     Clicked::Placed(id) => {
-                        shop.pick(id);
                         (selected, selected_building) = (None, None);
+                        // With the shop open the stand is a thing like any
+                        // other, to move or to take back.
+                        if fieldbook::is_stand(&sim, &cfg, id) && !shopping {
+                            shelf.put_away();
+                            fieldbook.open(&sim);
+                        } else {
+                            shop.pick(id);
+                        }
                     }
                     Clicked::Villager(_) | Clicked::Building(_) | Clicked::Ground => {
                         selected = match on {
@@ -1462,6 +1503,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             } else {
                 critters.clear();
             }
+            sights.update(&sim, get_frame_time());
+            sights.prepare(cal.season);
+            sights.draw_water(&sim, t, &view, screen);
             // Close up, tufts, reeds, and flowers sway as sprites.
             if render::lod::chunk_level(view.scale) == render::lod::Level::Full
                 && render::lod::tier(view.scale) != render::lod::Tier::Far
@@ -1582,6 +1626,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 (trader.as_ref(), &cart_sprites, &sources),
                 (&guests, &visitor_sprites),
                 &critters,
+                &sights,
             );
             critters.draw_air(&view, screen);
             // Over everything on the ground, and under the night.
@@ -1601,6 +1646,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 let all = &structure_sprites;
                 entities::draw_home_light(&sim, selection, all, darkness, &view, screen);
                 critters.draw_lights(&view, screen, t);
+                sights.draw_lights(&sim, t, darkness, &view, screen);
             }
             needs::draw_rain(&sim, &cfg, t, &view, screen);
             gathering.draw_sky(&sim, t, &view, screen);
@@ -1635,7 +1681,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 None
             };
 
-            let mouse = Vec2::from(mouse_position());
+            let mouse = mouse_now;
             if playing
                 && !layout.contains(mouse)
                 && let Some(tile) =
@@ -1707,6 +1753,15 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         boards.name_need(l.need, at, (layout.s, night), screen);
                     }
                 }
+                // An animal, where nothing else has the mouse.
+                let animal = (free && guest.is_none() && lack.is_none() && !over_ui(mouse.at))
+                    .then(|| sights.over(&sim, t, near))
+                    .flatten()
+                    .filter(|_| render::critters::presence(view.scale) > 0.5);
+                if let Some((w, top)) = animal {
+                    let top = view.world_to_screen(top, screen);
+                    boards.name_animal(art::notes::name(w), top, (layout.s, night), screen);
+                }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {
                     let panel = shop.open.then(|| Panel::new(&shop, &layout, &sim, &cfg));
@@ -1727,6 +1782,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 if let Some(text) = overlay.text(&sim, chunks.stats, window, &camera) {
                     hud.debug(&layout, text);
                 }
+                fieldbook.draw(&sim, mouse_position().into(), screen, s, t);
                 match &notice {
                     Some((text, until)) if t < *until => {
                         hud.note(&layout, (text, *until), &cfg.economy.name, night, t);

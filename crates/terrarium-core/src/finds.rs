@@ -304,7 +304,7 @@ fn open(world: &World, tile: usize) -> bool {
 
 /// Open land in plain sight: no tree or roof beside it, or just south of it,
 /// stands in front.
-fn in_sight(world: &World, tile: usize) -> bool {
+pub(crate) fn in_sight(world: &World, tile: usize) -> bool {
     const FRONT: [(i32, u32); 6] = [(-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1), (0, 2)];
     let (x, y) = world.xy(tile);
     open(world, tile)

@@ -16,6 +16,7 @@ use crate::finds::{self, Finds};
 use crate::gather::{self, Gatherings};
 use crate::hash::Fnv64;
 use crate::neighbors::{self, Neighbors, Personality};
+use crate::notes::{self, Notes};
 use crate::overseer::{Edit, Ledger, Overseer};
 use crate::path::{Pathfinder, passable};
 use crate::people::{self, People};
@@ -122,6 +123,10 @@ pub struct SimState {
     /// What the town needs: saved as its own block (v20).
     #[serde(skip)]
     pub troubles: Troubles,
+    /// The book of what lives around the town, and what is about: saved as
+    /// its own block (v21).
+    #[serde(skip)]
+    pub notes: Notes,
     /// The tick the next exploring trip is due (saved beside the sim from
     /// v10).
     #[serde(skip)]
@@ -250,6 +255,7 @@ impl SimState {
             trade: Trade::default(),
             visitors: Visitors::default(),
             troubles: Troubles::default(),
+            notes: Notes::default(),
             next_trip: 0,
             rt: Runtime::default(),
         };
@@ -349,6 +355,7 @@ impl SimState {
             trade: Trade::default(),
             visitors: Visitors::default(),
             troubles: Troubles::default(),
+            notes: Notes::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -381,6 +388,7 @@ impl SimState {
             trade: Trade::default(),
             visitors: Visitors::default(),
             troubles: Troubles::default(),
+            notes: Notes::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -415,6 +423,7 @@ impl SimState {
             trade: Trade::default(),
             visitors: Visitors::default(),
             troubles: Troubles::default(),
+            notes: Notes::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -451,6 +460,7 @@ impl SimState {
             trade: Trade::default(),
             visitors: Visitors::default(),
             troubles: Troubles::default(),
+            notes: Notes::default(),
             next_trip: 0,
             rt: Runtime::default(),
         }
@@ -809,6 +819,7 @@ impl SimState {
         finds::quiet_day(self, cfg);
         visitors::quiet_day(self, cfg);
         troubles::quiet_day(self, cfg);
+        notes::quiet_day(self, cfg);
     }
 
     /// A quiet day's meals: the camp gathers ripe fields and berries nearest
@@ -994,6 +1005,7 @@ impl SimState {
         }
 
         let w = self.world.width();
+        let book = self.has_book(cfg);
         let rt = &mut self.rt;
         rt.seen.clear();
         rt.seen.extend(self.villagers.iter().map(|v| Seen {
@@ -1067,6 +1079,8 @@ impl SimState {
             gather: &mut self.gather,
             trade: &mut self.trade,
             troubles: &mut self.troubles,
+            notes: &mut self.notes,
+            book,
             coming,
         };
         for v in &mut self.villagers {
@@ -1124,6 +1138,8 @@ impl SimState {
             gather: &mut self.gather,
             trade: &mut self.trade,
             troubles: &mut self.troubles,
+            notes: &mut self.notes,
+            book,
             coming,
         };
         for v in &mut self.villagers {
@@ -1142,6 +1158,7 @@ impl SimState {
         trade::step(self, &cal, cfg);
         visitors::step(self, &cal, cfg);
         troubles::step(self, &cal, cfg);
+        notes::step(self, &cal, cfg);
     }
 
     pub fn path_stats(&self) -> Option<crate::path::PathStats> {
@@ -1189,6 +1206,10 @@ impl SimState {
         // A town that never needed anything is the town it was before v20.
         if self.troubles != Troubles::default() {
             h.bytes(&postcard::to_stdvec(&self.troubles).expect("troubles always serialize"));
+        }
+        // A town nothing was seen in is the town it was before v21.
+        if self.notes != Notes::default() {
+            h.bytes(&postcard::to_stdvec(&self.notes).expect("the notes always serialize"));
         }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());

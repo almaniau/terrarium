@@ -353,5 +353,6 @@ fn is_notable(e: &Event) -> bool {
             | Event::BecameElder { .. }
             | Event::Retired { .. }
             | Event::Sighted { .. }
+            | Event::Drew { .. }
     )
 }

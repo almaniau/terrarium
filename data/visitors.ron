@@ -32,6 +32,7 @@
         (thing: "flower_stall", draws: 1),
         (thing: "craft_stall", draws: 1),
         (thing: "signpost", draws: 1),
+        (thing: "book_stand", draws: 1),
         (thing: "fruit_tree", draws: 1),
         (thing: "birdbath", draws: 1),
         (thing: "swing", draws: 1),

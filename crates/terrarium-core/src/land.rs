@@ -6,7 +6,8 @@
 //! cleared on request stays clear: the woods do not creep back over it. What
 //! was planted on request always shows a tree, grows up in about a week, and
 //! is left alone by the town when it wants wood. Where a tree would shut
-//! somebody in or take the town's room to grow, none is planted.
+//! somebody in or take the town's room to grow, none is planted. One that
+//! would only shut off what else is marked waits until that is done.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ use crate::camp::{self, Building, chebyshev};
 use crate::config::SimConfig;
 use crate::neighbors;
 use crate::passage::Object;
+use crate::path::{self, Reach, beside, passable};
 use crate::place::{Cover, Refusal, land_allows, mark};
 use crate::sim::SimState;
 use crate::terrain::Terrain;
@@ -153,7 +155,8 @@ pub struct Mark {
     pub job: Job,
     /// Rounds of work still to go; for a tree, 1 until it is done.
     pub left: u8,
-    /// How often it was ready and somebody was in the way.
+    /// How often it was ready and somebody was in the way. At least 1 once
+    /// it had to wait.
     tries: u8,
 }
 
@@ -342,6 +345,58 @@ impl SimState {
         verdict
     }
 
+    /// What each of the grown-ups could walk to from where they are, with
+    /// `blocked` in the way: those who share their ways share a `Reach`.
+    fn ways(&self, blocked: &[u32], cfg: &SimConfig) -> Vec<Reach> {
+        let world = &self.world;
+        let mut out: Vec<Reach> = Vec::new();
+        for v in self
+            .villagers
+            .iter()
+            .filter(|v| !v.is_child(self.tick, cfg))
+        {
+            let at = v.path_origin();
+            // Somebody at home steps out to any side.
+            let from = if passable(world, at) {
+                vec![at]
+            } else {
+                camp::neighbors8(world, at)
+            };
+            for t in from {
+                let open = passable(world, t) && !blocked.contains(&t);
+                if open && !out.iter().any(|r| r.has(t)) {
+                    out.push(Reach::new(world, t, None, blocked));
+                }
+            }
+        }
+        out
+    }
+
+    /// A tree on `tile` would close somebody's way to something marked that
+    /// still needs work. The land it closes off may be too little for
+    /// `may_plant` to mind.
+    fn shuts_off_work(&self, tile: u32, cfg: &SimConfig) -> bool {
+        let world = &self.world;
+        let marks = self.land.marks.iter();
+        let mut left = marks.filter(|m| m.left > 0 && m.tile != tile).peekable();
+        if left.peek().is_none() || path::way_around(world, &[tile]) {
+            return false;
+        }
+        let (before, after) = (self.ways(&[], cfg), self.ways(&[tile], cfg));
+        // Ways only ever split up: one that got to a mark and has a part
+        // that does not any more leaves somebody outside.
+        left.any(|m| {
+            let mut sides = camp::neighbors8(world, m.tile);
+            sides.retain(|&n| beside(world, n, m.tile));
+            let gets_to = |r: &Reach| sides.iter().any(|&n| r.has(n));
+            let had = |part: &Reach| {
+                let whole = |b: &&Reach| part.tiles().next().is_some_and(|t| b.has(t));
+                before.iter().find(whole).is_some_and(gets_to)
+            };
+            after.iter().any(|part| !gets_to(part) && had(part))
+        })
+    }
+
     /// Somebody stands on `tile` or is about to.
     pub(crate) fn is_stood_on(&self, tile: u32) -> bool {
         let on = |v: &crate::villager::Villager| v.tile == tile || v.next == Some(tile);
@@ -432,6 +487,14 @@ fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
     }
     for tile in ready(s, Job::Plant) {
         s.world.refresh_passage();
+        if s.shuts_off_work(tile, cfg) {
+            // Not a try: it goes in once that work is done.
+            if let Ok(k) = s.land.slot(tile) {
+                let tries = &mut s.land.marks[k].tries;
+                *tries = (*tries).max(1);
+            }
+            continue;
+        }
         let fits = !s.is_stood_on(tile) && s.may_plant(tile, &[], cfg).is_ok();
         if !fits && !gives_up(&mut s.land, tile) {
             continue;

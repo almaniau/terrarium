@@ -1,4 +1,4 @@
-//! With the Dig tool in hand: the ground that cannot be dug, the line where
+//! With the Dig or the Level tool in hand: the ground it is no use on, the line where
 //! the land steps, and in a few words why not here. Plain data, so it is
 //! tested without a window.
 
@@ -30,10 +30,18 @@ pub struct Step {
     pub across: bool,
 }
 
+/// What somebody is about to do with a spade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spade {
+    Dig,
+    /// Bring ground to this height, or to one still to be picked.
+    Level(Option<u8>),
+}
+
 /// Some ground, as somebody with a spade sees it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ground {
-    /// What cannot be dug: runs of tiles from west to east, each its first
+    /// Where it is no use: runs of tiles from west to east, each its first
     /// tile and how many.
     pub red: Vec<(i32, i32, i32)>,
     pub steps: Vec<Step>,
@@ -43,7 +51,7 @@ impl Ground {
     /// The ground between `from` and `to` (in tiles). Whether a hole would
     /// block somebody's way takes a search, so that is told under the mouse
     /// only (`why`).
-    pub fn of(sim: &SimState, cfg: &SimConfig, from: Vec2, to: Vec2) -> Ground {
+    pub fn of(sim: &SimState, cfg: &SimConfig, spade: Spade, from: Vec2, to: Vec2) -> Ground {
         let world = &sim.world;
         let (w, h) = (world.width() as i32, world.height() as i32);
         let (x0, y0) = ((from.x as i32).max(0), (from.y as i32).max(0));
@@ -52,13 +60,20 @@ impl Ground {
         let land = |x: i32, y: i32| {
             x < w && y < h && world.is_known(at(x, y)) && !world.terrain_at(at(x, y)).is_water()
         };
+        let refused = |i: usize| match spade {
+            Spade::Dig => sim.ground_for_digging(i as u32, cfg).is_err(),
+            // What is that high already is as it should be.
+            Spade::Level(to) => {
+                to != Some(world.level_at(i)) && sim.ground_for_leveling(i as u32, to, cfg).is_err()
+            }
+        };
         let mut out = Ground::default();
         for y in y0..y1 {
             let mut run = 0;
             for x in x0..x1 {
                 let i = at(x, y);
                 let asked = || sim.land.mark_at(i as u32).is_some() || world.dug_at(i);
-                let no = land(x, y) && sim.ground_for_digging(i as u32, cfg).is_err() && !asked();
+                let no = land(x, y) && refused(i) && !asked();
                 if no {
                     run += 1;
                 } else if run > 0 {
@@ -119,8 +134,8 @@ impl Step {
     }
 }
 
-/// Why `tile` cannot be dug, in a few words.
-pub fn why(sim: &SimState, tile: u32, refusal: Refusal) -> &'static str {
+/// Why it cannot be done on `tile`, in a few words.
+pub fn why(sim: &SimState, tile: u32, refusal: Refusal, spade: Spade) -> &'static str {
     let world = &sim.world;
     let i = tile as usize;
     match refusal {
@@ -129,6 +144,8 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal) -> &'static str {
             let level = |t: &u32| world.level_at(*t as usize) == world.level_at(i);
             if world.bridge_at(i) || world.neighbors4(i).any(|n| world.bridge_at(n)) {
                 "Too close to a bridge"
+            } else if matches!(spade, Spade::Level(_)) {
+                "Too close to water"
             } else if camp::neighbors8(world, tile).iter().all(level) {
                 "Not open ground"
             } else {
@@ -136,7 +153,8 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal) -> &'static str {
             }
         }
         Refusal::Taken => beside(sim, tile),
-        Refusal::Water => "Already water",
+        Refusal::Water if spade == Spade::Dig => "Already water",
+        Refusal::Water => "Water is here",
         Refusal::Field => "Food grows here",
         Refusal::Wild => match world.object_at(i) {
             Some(Object::Tree) => "A tree is here",
@@ -174,36 +192,43 @@ fn beside(sim: &SimState, tile: u32) -> &'static str {
 /// The ground on the screen, looked at again only now and then.
 #[derive(Default)]
 pub struct Digging {
-    kept: Option<([i32; 4], f64)>,
+    kept: Option<([i32; 4], Spade, f64)>,
     ground: Ground,
 }
 
 impl Digging {
     /// Look at the ground of `view` (in tiles) at time `t`, if it is not the
     /// ground last seen or that was a while ago. True if it was looked at.
-    fn look(&mut self, sim: &SimState, cfg: &SimConfig, view: (Vec2, Vec2), t: f64) -> bool {
+    fn look(
+        &mut self,
+        sim: &SimState,
+        cfg: &SimConfig,
+        spade: Spade,
+        view: (Vec2, Vec2),
+        t: f64,
+    ) -> bool {
         let (from, to) = (view.0.floor(), view.1.floor());
         let tiles = [from.x, from.y, to.x, to.y].map(|v| v as i32);
         if self
             .kept
-            .is_some_and(|(k, at)| k == tiles && (0.0..FRESH).contains(&(t - at)))
+            .is_some_and(|(k, s, at)| (k, s) == (tiles, spade) && (0.0..FRESH).contains(&(t - at)))
         {
             return false;
         }
-        self.kept = Some((tiles, t));
-        self.ground = Ground::of(sim, cfg, from, to);
+        self.kept = Some((tiles, spade, t));
+        self.ground = Ground::of(sim, cfg, spade, from, to);
         true
     }
 
-    /// Red over what cannot be dug, and a line where the land steps.
+    /// Red over where it is no use, and a line where the land steps.
     pub fn draw(
         &mut self,
-        (sim, cfg): (&SimState, &SimConfig),
+        (sim, cfg, spade): (&SimState, &SimConfig, Spade),
         cam: &Camera,
         screen: Vec2,
         t: f64,
     ) {
-        self.look(sim, cfg, cam.visible_world(screen), t);
+        self.look(sim, cfg, spade, cam.visible_world(screen), t);
         let rect = |(x, y, w, h): (f32, f32, f32, f32), color| {
             let a = cam.on_pixel(vec2(x, y), screen);
             let b = cam.on_pixel(vec2(x + w, y + h), screen);
@@ -250,7 +275,7 @@ mod tests {
     fn what_is_red_cannot_be_dug_and_the_rest_of_the_ground_mostly_can() {
         let (cfg, mut sim) = town();
         let (from, to) = around(&sim, 30);
-        let g = Ground::of(&sim, &cfg, from, to);
+        let g = Ground::of(&sim, &cfg, Spade::Dig, from, to);
         let w = sim.world.width();
         let red = |t: u32| {
             let (x, y) = ((t % w) as i32, (t / w) as i32);
@@ -286,7 +311,7 @@ mod tests {
     fn a_line_runs_wherever_the_land_steps_and_nowhere_else() {
         let (cfg, sim) = town();
         let (from, to) = around(&sim, 40);
-        let g = Ground::of(&sim, &cfg, from, to);
+        let g = Ground::of(&sim, &cfg, Spade::Dig, from, to);
         assert!(g.steps.len() > 20, "{}", g.steps.len());
         let level = |x: i32, y: i32| {
             let i = sim.world.idx(x as u32, y as u32);
@@ -322,7 +347,7 @@ mod tests {
         let near = |t: &u32| chebyshev(w, *t, sim.camp.tile) <= 40;
         for t in (0..sim.world.len() as u32).filter(near).collect::<Vec<_>>() {
             if let Err(r) = sim.can_mark(t, Job::Dig, &cfg) {
-                said.entry(why(&sim, t, r)).or_insert(t);
+                said.entry(why(&sim, t, r, Spade::Dig)).or_insert(t);
             }
         }
         for words in said.keys() {
@@ -345,7 +370,7 @@ mod tests {
             Refusal::TownNeedsIt,
             Refusal::TooMany,
         ] {
-            assert!(!why(&sim, 0, r).is_empty());
+            assert!(!why(&sim, 0, r, Spade::Dig).is_empty());
         }
     }
 
@@ -354,19 +379,68 @@ mod tests {
         let (cfg, sim) = town();
         let (from, to) = around(&sim, 20);
         let mut kept = Digging::default();
-        assert!(kept.look(&sim, &cfg, (from, to), 1.0));
-        assert!(!kept.look(&sim, &cfg, (from, to), 1.1));
+        let dig = Spade::Dig;
+        assert!(kept.look(&sim, &cfg, dig, (from, to), 1.0));
+        assert!(!kept.look(&sim, &cfg, dig, (from, to), 1.1));
         assert!(
-            !kept.look(&sim, &cfg, (from + 0.2, to + 0.2), 1.2),
+            !kept.look(&sim, &cfg, dig, (from + 0.2, to + 0.2), 1.2),
             "within a tile"
         );
         assert!(
-            kept.look(&sim, &cfg, (from + 3.0, to + 3.0), 1.3),
+            kept.look(&sim, &cfg, dig, (from + 3.0, to + 3.0), 1.3),
             "the view moved"
         );
         assert!(
-            kept.look(&sim, &cfg, (from + 3.0, to + 3.0), 2.5),
+            kept.look(&sim, &cfg, dig, (from + 3.0, to + 3.0), 2.5),
             "time went by"
         );
+        let other = Spade::Level(None);
+        assert!(kept.look(&sim, &cfg, other, (from + 3.0, to + 3.0), 2.6));
+    }
+
+    #[test]
+    fn with_level_only_what_cannot_be_leveled_is_red_and_says_why() {
+        let (cfg, mut sim) = town();
+        let (from, to) = around(&sim, 30);
+        let w = sim.world.width();
+        let mut said = std::collections::BTreeSet::new();
+        let mut open = 0;
+        for height in [None, Some(0), Some(1)] {
+            let spade = Spade::Level(height);
+            let g = Ground::of(&sim, &cfg, spade, from, to);
+            let near = |t: &u32| chebyshev(w, *t, sim.camp.tile) <= 28;
+            for t in (0..sim.world.len() as u32).filter(near).collect::<Vec<_>>() {
+                let i = t as usize;
+                if !sim.world.is_known(i) || sim.world.terrain_at(i).is_water() {
+                    continue;
+                }
+                let (x, y) = ((t % w) as i32, (t / w) as i32);
+                let on = |r: &(i32, i32, i32)| r.1 == y && (r.0..r.0 + r.2).contains(&x);
+                let red = g.red.iter().any(on);
+                let Some(height) = height else {
+                    open += u32::from(!red);
+                    continue;
+                };
+                if sim.world.level_at(i) == height {
+                    assert!(!red, "{t} is as it should be");
+                    continue;
+                }
+                let can = sim.can_level(t, height, &cfg);
+                if let Err(r) = can {
+                    said.insert(why(&sim, t, r, spade));
+                }
+                // That there is no earth is said, not painted all over.
+                let earth = can == Err(Refusal::NoEarth);
+                assert_eq!(red, can.is_err() && !earth, "{t}: {can:?}");
+            }
+        }
+        assert!(open > 100, "{open}");
+        for words in &said {
+            assert!(words.split(' ').count() <= 5, "{words}");
+        }
+        for expected in ["No earth left", "A tree is here", "Too close to a house"] {
+            assert!(said.contains(expected), "{expected}: {said:?}");
+        }
+        assert!(!said.contains("Not level"), "that is what it is for");
     }
 }

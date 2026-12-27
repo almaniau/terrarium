@@ -3,6 +3,7 @@
 //! be, the earth that was in it, and what stands on the shelf to ask for each.
 
 use terrarium_core::land::Job;
+use terrarium_core::passage::tile_hash;
 use terrarium_core::time::Season;
 
 use super::acts::Prop;
@@ -105,6 +106,34 @@ pub fn peg() -> Footed {
     (p, (1, 5))
 }
 
+/// How many looks bare earth has for the same edges.
+pub const BARE_LOOKS: usize = 4;
+
+/// A tile somebody has been at with a spade, with a soft edge on those of
+/// its sides (north, south, west, and east) where no other lies bare.
+pub fn bare(open: [bool; 4], look: usize) -> Footed {
+    let n = kit::TILE;
+    let mut c = Canvas::new(n, n);
+    for k in 0..n * n {
+        let (x, y) = (k % n, k / n);
+        let hash = |x: i32, y: i32| tile_hash((x + look as i32 * 31) as u32, y as u32);
+        let near = [y, n - 1 - y, x, n - 1 - x];
+        let edge = near.into_iter().zip(open).filter(|e| e.1).map(|e| e.0);
+        let wave = (x / 3 + y / 3) % 2 + 1;
+        if edge.min().is_some_and(|e| e < wave) {
+            continue;
+        }
+        let color = match (hash(x / 3, y / 2 + 40) % 9, hash(x, y) % 40) {
+            (0, _) => EARTH[1],
+            (_, 0) => PEG[0],
+            (_, 1) => EARTH[2],
+            _ => EARTH[0],
+        };
+        c.put(x, y, color);
+    }
+    (c, (0, 0))
+}
+
 fn mound(w: i32) -> Canvas {
     let h = w / 2;
     let mut c = Canvas::new(w, h + 1);
@@ -125,7 +154,7 @@ fn mound(w: i32) -> Canvas {
     c
 }
 
-/// An axe in a stump, a rock, a sapling, a spade, and a heap of earth: what the town can be asked for,
+/// An axe in a stump, a rock, a sapling, a spade, a heap of earth, and a step in the land: what the town can be asked for,
 /// as it stands on the shelf.
 pub fn model(job: Job, season: Season) -> Canvas {
     match job {
@@ -150,6 +179,27 @@ pub fn model(job: Job, season: Season) -> Canvas {
             c.scaled(2)
         }
         Job::Fill => mound(22).scaled(2),
+        // High ground, low ground, and the spade that makes them one.
+        Job::Level => {
+            let grass = kit::palette(season).grass;
+            let mut c = Canvas::new(26, 19);
+            // The low side runs under all of it.
+            c.rect(0, 12, 26, 7, O);
+            c.rect(1, 13, 24, 2, grass[2]);
+            c.rect(1, 15, 24, 3, EARTH[1]);
+            c.rect(1, 17, 24, 1, EARTH[2]);
+            // The high side, its face to us.
+            c.rect(0, 5, 13, 13, O);
+            c.rect(1, 6, 11, 3, grass[2]);
+            c.rect(1, 9, 11, 1, grass[0]);
+            c.rect(1, 10, 11, 8, EARTH[0]);
+            c.rect(1, 14, 11, 1, EARTH[1]);
+            c.rect(1, 17, 11, 1, EARTH[2]);
+            c.rect(4, 12, 2, 1, EARTH[2]);
+            c.rect(8, 15, 2, 1, EARTH[2]);
+            c.draw(&spade(), 16, -1);
+            c.scaled(2)
+        }
     }
 }
 

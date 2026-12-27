@@ -28,6 +28,7 @@ use crate::camera::tile_at;
 use crate::friend::{gift_icon, gift_name};
 use crate::hud::{AT, Painted, Part, sheet};
 use crate::render::decor::ground_tint;
+use crate::render::digging::Spade;
 use crate::render::structures::{self, StructureSprites};
 use crate::shop::corner;
 use crate::story::gathering_name;
@@ -73,12 +74,13 @@ const EVENTS: [Spot; 3] = [
     Spot::Hold(Kind::Fireworks),
 ];
 
-const LAND: [Spot; 5] = [
+const LAND: [Spot; 6] = [
     Spot::Shape(Job::Fell),
     Spot::Shape(Job::Clear),
     Spot::Shape(Job::Plant),
     Spot::Shape(Job::Dig),
     Spot::Shape(Job::Fill),
+    Spot::Shape(Job::Level),
 ];
 
 const GIVES: [Spot; 6] = [
@@ -128,6 +130,7 @@ fn spot_name(s: Spot) -> &'static str {
         Spot::Shape(Job::Plant) => "Plant",
         Spot::Shape(Job::Dig) => "Dig",
         Spot::Shape(Job::Fill) => "Fill in",
+        Spot::Shape(Job::Level) => "Level",
     }
 }
 
@@ -205,6 +208,8 @@ struct Stroke {
     last: u32,
     /// It takes marks away.
     takes: bool,
+    /// The height it started on, which all of it is to be brought to.
+    height: u8,
     put: Vec<u32>,
 }
 
@@ -297,9 +302,19 @@ impl Shelf {
         self.job.is_some()
     }
 
-    /// It is the Dig tool.
-    pub fn digging(&self) -> bool {
-        self.job == Some(Job::Dig)
+    /// What the ground is to be looked at for, with a spade in hand.
+    pub fn spade(&self) -> Option<Spade> {
+        match self.job? {
+            Job::Dig => Some(Spade::Dig),
+            Job::Level => Some(Spade::Level(self.height())),
+            _ => None,
+        }
+    }
+
+    /// The height a drag is bringing ground to.
+    fn height(&self) -> Option<u8> {
+        let stroke = self.stroke.as_ref().filter(|s| !s.takes)?;
+        Some(stroke.height)
     }
 
     /// A click on the map is for what is out on the shelf.
@@ -451,6 +466,7 @@ impl Shelf {
             let mut stroke = Stroke {
                 last: tile,
                 takes,
+                height: sim.world.level_at(tile as usize),
                 put: Vec::new(),
             };
             stroke.touch(job, tile, sim, cfg);
@@ -462,8 +478,8 @@ impl Shelf {
             stroke.last = tile;
             self.shape = None;
         }
-        if !down {
-            self.stroke = None;
+        if !down && self.stroke.take().is_some() {
+            self.shape = None;
         }
     }
 
@@ -478,10 +494,17 @@ impl Shelf {
         {
             return Some(s);
         }
+        let is = sim.world.level_at(tile as usize);
+        let can = match (job, self.height()) {
+            (Job::Level, None) => sim.ground_for_leveling(tile, None, cfg),
+            (Job::Level, Some(to)) if to == is => Ok(()),
+            (Job::Level, Some(to)) => sim.can_level(tile, to, cfg),
+            _ => sim.can_mark(tile, job, cfg),
+        };
         let shape = Shape {
             job,
             tile,
-            can: sim.can_mark(tile, job, cfg),
+            can,
             marked: sim.land.mark_at(tile).is_some(),
         };
         self.shape = Some((shape, sim.tick));
@@ -510,7 +533,11 @@ impl Stroke {
         if job == Job::Plant && self.put.iter().any(close) {
             return;
         }
-        if sim.mark(t, job, cfg).is_ok() {
+        let done = match job {
+            Job::Level => sim.mark_level(t, self.height, cfg),
+            _ => sim.mark(t, job, cfg),
+        };
+        if done.is_ok() {
             self.put.push(t);
         }
     }
@@ -522,7 +549,7 @@ fn meant(job: Job, tile: u32, sim: &SimState) -> u32 {
     let what = match job {
         Job::Fell => Object::Tree,
         Job::Clear => Object::Boulder,
-        Job::Plant | Job::Dig | Job::Fill => return tile,
+        Job::Plant | Job::Dig | Job::Fill | Job::Level => return tile,
     };
     let there = |t: u32| {
         let i = t as usize;
@@ -1198,6 +1225,10 @@ mod tests {
                 }
                 assert_eq!(sim.digs.earth(), 1);
             }
+            if job == Job::Level {
+                // It takes a height, which a drag brings with it.
+                continue;
+            }
             let can = |t: &u32| sim.can_mark(*t, job, &cfg).is_ok();
             let tile = near.into_iter().find(can).unwrap();
             let had = sim.overseer.sprigs();
@@ -1285,7 +1316,8 @@ mod tests {
         let want: Vec<_> = (from..from + 5).map(|t| (t, Job::Dig)).collect();
         assert_eq!(marks.collect::<Vec<_>>(), want);
         assert_eq!(sim.overseer.sprigs(), had);
-        assert!(shelf.digging() && !with_job(Job::Fill).2.digging());
+        assert_eq!(shelf.spade(), Some(Spade::Dig));
+        assert_eq!(with_job(Job::Fill).2.spade(), None);
         // The tile pointed at is the one that is meant, not the one below.
         let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
         assert!(aim.tile == from && aim.marked);
@@ -1295,10 +1327,61 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_with_level_brings_all_of_it_to_the_height_it_started_on() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Level);
+        let near = camp_ground(&sim, 40);
+        let w = sim.world.width();
+        // From low ground up over a step to the south of it.
+        let level = |s: &SimState, t: u32| s.world.level_at(t as usize);
+        let from = near.into_iter().find(|&t| {
+            let to = level(&sim, t);
+            (1..4).all(|k| {
+                let t = t + k * w;
+                level(&sim, t) > to && sim.can_level(t, to, &cfg).is_ok()
+            })
+        });
+        let from = from.unwrap();
+        let to = level(&sim, from);
+        assert_eq!(shelf.spade(), Some(Spade::Level(None)));
+        let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg);
+        assert_eq!(aim.unwrap().can, Ok(()), "a drag can start here");
+        let drag = |shelf: &mut Shelf, sim: &mut SimState, from: u32, to: u32| {
+            shelf.shape(mid(sim, from), true, true, sim, &cfg);
+            shelf.shape(mid(sim, to), false, true, sim, &cfg);
+        };
+        drag(&mut shelf, &mut sim, from, from + 3 * w);
+        assert_eq!(shelf.spade(), Some(Spade::Level(Some(to))));
+        // What is that high already is left as it is, and is no mistake.
+        assert_eq!(sim.land.mark_at(from), None);
+        let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
+        assert!(aim.can.is_ok() && !aim.marked);
+        for k in 1..4 {
+            assert_eq!(sim.land.height_at(from + k * w), Some(to));
+        }
+        shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
+        assert_eq!(shelf.spade(), Some(Spade::Level(None)), "the next is new");
+        // The other way there is no earth to raise it with, and it says so.
+        sim.land.marks().to_vec().iter().for_each(|m| {
+            sim.unmark(m.tile);
+        });
+        drag(&mut shelf, &mut sim, from + w, from);
+        assert!(sim.land.marks().is_empty());
+        let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
+        assert!(aim.can.is_err());
+        shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
+        // A drag that starts on a mark takes marks away.
+        drag(&mut shelf, &mut sim, from, from + 3 * w);
+        shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
+        assert_eq!(sim.land.marks().len(), 3);
+        drag(&mut shelf, &mut sim, from + 3 * w, from);
+        assert!(sim.land.marks().is_empty());
+    }
+
+    #[test]
     fn everything_the_land_can_be_asked_for_stands_on_the_shelf() {
         assert_eq!(LAND, Job::ALL.map(Spot::Shape));
         let names = LAND.map(spot_name);
-        assert_eq!(names, ["Fell", "Clear", "Plant", "Dig", "Fill in"]);
+        assert_eq!(names, ["Fell", "Clear", "Plant", "Dig", "Fill in", "Level"]);
         let cfg = SimConfig::embedded().unwrap();
         assert!(LAND.iter().all(|&s| price(s, &cfg).is_none()));
         let looks = LAND.map(|s| paint_model(s, Season::Summer).rgba());

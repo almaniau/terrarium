@@ -76,7 +76,12 @@ fn place(sim: &mut SimState, cfg: &SimConfig) -> (i32, i32) {
 }
 
 /// Go on until `done`, or for `days`, with enough to eat.
-fn until(sim: &mut SimState, cfg: &SimConfig, days: u32, done: impl Fn(&SimState) -> bool) {
+pub(super) fn until(
+    sim: &mut SimState,
+    cfg: &SimConfig,
+    days: u32,
+    done: impl Fn(&SimState) -> bool,
+) {
     for _ in 0..days * cfg.time.ticks_per_day {
         if done(sim) {
             return;

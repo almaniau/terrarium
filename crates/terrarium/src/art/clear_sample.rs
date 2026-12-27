@@ -16,7 +16,7 @@ use super::preview::Light;
 use super::sprigs_sample::{Folk, Stage, ZOOM, bars, folk, mouse, name, over};
 use super::ui_kit as ui;
 use super::water_sample::town;
-use crate::render::digging::{self, Ground, Step};
+use crate::render::digging::{self, Ground, Spade, Step};
 
 /// Somebody who sits: where their feet are, who, and from which side.
 type Sitter = ((i32, i32), (&'static str, u32), View, bool);
@@ -141,7 +141,13 @@ fn digging(new: bool) -> Canvas {
     let red = hex(0xe0584c);
     if new {
         let corner = Vec2::new(from.0 as f32, from.1 as f32);
-        let g = Ground::of(&sim, &cfg, corner, corner + Vec2::new(19.0, 11.0));
+        let g = Ground::of(
+            &sim,
+            &cfg,
+            Spade::Dig,
+            corner,
+            corner + Vec2::new(19.0, 11.0),
+        );
         for (x, y, n) in g.red {
             let (px, py) = ((x - from.0) * unit, (y - from.1) * unit);
             c.rect_a(px, py, n * unit, unit, red, digging::RED);
@@ -161,7 +167,7 @@ fn digging(new: bool) -> Canvas {
         bars(u, &k);
         let (x, y) = (mx / 2 + unit / 4, my / 2);
         if let (true, Err(r)) = (new, can) {
-            name(u, x, y - 24, digging::why(&sim, tile, r), &k);
+            name(u, x, y - 24, digging::why(&sim, tile, r, Spade::Dig), &k);
         }
         mouse(u, x + 2, y + unit / 4);
     });

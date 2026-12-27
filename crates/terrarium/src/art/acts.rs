@@ -104,7 +104,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     match action {
         Action::Chop | Action::Fell => Act::Chop,
         Action::Quarry | Action::Dig | Action::Clear => Act::Mine,
-        Action::DigOut | Action::FillIn => Act::Dig,
+        Action::DigOut | Action::FillIn | Action::Level => Act::Dig,
         Action::Build | Action::Mend => Act::Hammer,
         Action::Forage | Action::Fetch | Action::Haul | Action::Pack | Action::Plant => Act::Gather,
         Action::Eat => Act::Eat,
@@ -281,6 +281,7 @@ mod tests {
         assert_eq!(act(Quarry, true, false, false), Act::Mine);
         assert_eq!(act(DigOut, true, false, false), Act::Dig);
         assert_eq!(act(FillIn, true, false, false), Act::Dig);
+        assert_eq!(act(Level, true, false, false), Act::Dig);
         assert_eq!(act(Build, true, false, false), Act::Hammer);
         assert_eq!(act(Mend, true, false, false), Act::Hammer);
         assert_eq!(act(Sit, true, false, false), Act::Idle);

@@ -255,6 +255,11 @@ impl SimState {
         if self.trade.takes_up(tile, self.tick) {
             return Err(Refusal::Taken);
         }
+        // Its banks are about to move.
+        let moves = |&n: &u32| self.land.mark_at(n) == Some(Job::Level);
+        if neighbors8(&self.world, tile).iter().any(moves) {
+            return Err(Refusal::Ground);
+        }
         Ok(())
     }
 
@@ -308,8 +313,7 @@ impl SimState {
         if near.iter().any(|&n| world.level_at(n as usize) != level) {
             return Err(Refusal::Ground);
         }
-        let fills = self.land.marks().iter().filter(|m| m.job == Job::Fill);
-        if fills.count() as u32 >= self.digs.earth() {
+        if self.earth_spoken_for() >= self.digs.earth() {
             return Err(Refusal::NoEarth);
         }
         Ok(())
@@ -324,6 +328,18 @@ impl SimState {
         change: impl FnOnce(&mut World),
         cfg: &SimConfig,
     ) -> Result<World, Refusal> {
+        self.try_land(tiles, tiles, change, cfg)
+    }
+
+    /// The same for any change of the land on `tiles`, of which `gone` need
+    /// not be walked on any more.
+    pub(crate) fn try_land(
+        &mut self,
+        tiles: &[u32],
+        gone: &[u32],
+        change: impl FnOnce(&mut World),
+        cfg: &SimConfig,
+    ) -> Result<World, Refusal> {
         self.sync_structures();
         let used = self.used_from();
         let before = self.walked();
@@ -334,7 +350,7 @@ impl SimState {
         new.refresh_passage();
         std::mem::swap(&mut self.world, &mut new);
         let after = self.walked();
-        let cuts_off = self.shut_out(tiles, &used, &before, &after, cfg);
+        let cuts_off = self.shut_out(gone, &used, &before, &after, cfg);
         let chokes = !cuts_off
             && room.is_some_and(|had| {
                 let has = self.room_to_grow(tiles, cfg).unwrap_or_default();
@@ -411,6 +427,12 @@ pub(crate) fn fill_in(s: &mut SimState, tiles: &[u32], cfg: &SimConfig) -> bool 
     true
 }
 
+/// Take a tile's worth of earth for `tile` from the nearest heap.
+pub(crate) fn use_earth(s: &mut SimState, tile: u32) {
+    let w = s.world.width();
+    s.digs.take_earth(tile, w);
+}
+
 /// A heap can lie on `tile`: open ground that nobody has a use for.
 fn heap_fits(world: &World, tile: u32) -> bool {
     let i = tile as usize;
@@ -428,7 +450,8 @@ fn heap_fits(world: &World, tile: u32) -> bool {
 fn heap_spot(world: &World, land: &Land, heaps: &[Heap], tile: u32, near: u32) -> Option<u32> {
     let (w, h) = (world.width(), world.height());
     let level = |t: u32| world.level_at(t as usize);
-    let dug = |t: u32| world.dug_at(t as usize) || land.mark_at(t) == Some(Job::Dig);
+    let dug =
+        |t: u32| world.dug_at(t as usize) || matches!(land.mark_at(t), Some(Job::Dig | Job::Level));
     let heap = |t: u32| heaps.binary_search_by_key(&t, |h| h.tile).is_ok();
     let mut found = Vec::new();
     for r in 1..=FAR_HEAP {
@@ -457,7 +480,7 @@ fn heap_spot(world: &World, land: &Land, heaps: &[Heap], tile: u32, near: u32) -
 }
 
 /// Put `earth` from `tile` on the heaps close by, or start a new one.
-fn pour(s: &mut SimState, tile: u32, earth: u32, cfg: &SimConfig) {
+pub(crate) fn pour(s: &mut SimState, tile: u32, earth: u32, cfg: &SimConfig) {
     let c = &cfg.land;
     let w = s.world.width();
     for _ in 0..earth {

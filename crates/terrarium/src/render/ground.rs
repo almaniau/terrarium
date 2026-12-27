@@ -159,6 +159,7 @@ pub fn margin_key(world: &World, paths: &[bool], cx: u32, cy: u32) -> u64 {
             if !inside {
                 mix(world.terrain_at(i) as u64);
                 mix(u64::from(world.elevation_at(i)));
+                mix(u64::from(world.leveled_to(i).map_or(0, |l| l + 1)));
                 // Quarries spill over the edge: their boulders and gravel.
                 mix(u64::from(rocky(world.resource_at(i))));
                 mix(u64::from(world.dug_at(i)));

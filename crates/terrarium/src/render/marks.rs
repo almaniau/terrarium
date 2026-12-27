@@ -1,7 +1,7 @@
 //! What the player asked for on the land, on screen: a ribbon around a tree
 //! that may go, a flag on a rock, a faint sapling where one is to be planted
 //! and the stake beside one that was, a string on pegs around what is to be
-//! dug or filled in, and the heaps of earth. Where they are is plain data, so
+//! dug, filled in, or leveled, the bare earth where that is worked, and the heaps of earth. Where they are is plain data, so
 //! it is tested without a window.
 
 use std::collections::{BTreeSet, HashMap};
@@ -33,17 +33,22 @@ pub enum What {
     Peg,
     /// Earth, by how many tiles it came from.
     Heap(u32),
+    /// Ground that is worked: its open sides as bits, and its look.
+    Bare(usize),
 }
 
 /// The biggest heap there is a picture of.
 const FULL_HEAP: u32 = 12;
 
-/// A tile that is to be dug or filled in, and on which of its sides (north,
+/// A tile that is to be dug, filled in, or leveled, and on which of its sides (north,
 /// south, west, and east) the string runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lot {
     pub tile: (i32, i32),
     pub sides: [bool; 4],
+    pub job: Job,
+    /// It is worked and lies bare, and on which sides that ends.
+    pub bare: Option<[bool; 4]>,
 }
 
 type Texels = (i32, i32, i32, i32);
@@ -60,8 +65,25 @@ impl Lot {
             (x + n, y, 1, n),
         ];
         let strings = strings.into_iter().zip(self.sides).filter(|s| s.1);
-        std::iter::once(((x, y, n, n), land::EARTH[0], 0.38))
+        // What is to be leveled stays ground.
+        let solid = if self.job == Job::Level { 0.2 } else { 0.38 };
+        let tint = ((x, y, n, n), land::EARTH[0], solid);
+        (self.bare.is_none().then_some(tint).into_iter())
             .chain(strings.map(|(r, _)| (r, land::STRING, 1.0)))
+    }
+
+    /// The bare earth on it.
+    pub fn earth(&self) -> Option<Seen> {
+        let open = self.bare?;
+        let bits = (0..4).filter(|&k| open[k]).map(|k| 1 << k);
+        let (x, y) = self.tile;
+        let look = (x * 7 + y * 3 + x * y).rem_euclid(land::BARE_LOOKS as i32) as usize;
+        let n = TILE_PX as i32;
+        Some(Seen {
+            what: What::Bare(look * 16 + bits.sum::<usize>()),
+            foot: (x * n, y * n),
+            base: y as f32,
+        })
     }
 
     pub fn draw(&self, cam: &Camera, screen: Vec2) {
@@ -112,24 +134,49 @@ pub fn lots(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Lot> {
         .marks()
         .iter()
         .filter(|m| is_near(m.tile, w, from, to));
-    let marks = marks.filter(|m| matches!(m.job, Job::Dig | Job::Fill));
+    let marks = marks.filter(|m| matches!(m.job, Job::Dig | Job::Fill | Job::Level));
     marks
         .map(|m| {
             let tile = ((m.tile % w) as i32, (m.tile / w) as i32);
             let sides = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+            let by = |(x, y): (i32, i32)| asked(sim, tile.0 + x, tile.1 + y);
+            let own = by((0, 0));
+            let bare = |a: Option<Asked>| a.is_some_and(|a| a.job == Job::Level && a.worked);
             Lot {
                 tile,
-                sides: sides.map(|(x, y)| asked(sim, tile.0 + x, tile.1 + y) != Some(m.job)),
+                sides: sides.map(|s| !same(by(s), own)),
+                job: m.job,
+                bare: bare(own).then(|| sides.map(|s| !bare(by(s)))),
             }
         })
         .collect()
 }
 
+/// What is asked for on a tile, and to which height it is to go.
+#[derive(Clone, Copy)]
+struct Asked {
+    job: Job,
+    height: Option<u8>,
+    worked: bool,
+}
+
+/// One string goes around both.
+fn same(a: Option<Asked>, b: Option<Asked>) -> bool {
+    a.map(|a| (a.job, a.height)) == b.map(|b| (b.job, b.height))
+}
+
 /// What is asked for on a tile, if it is on the map.
-fn asked(sim: &SimState, x: i32, y: i32) -> Option<Job> {
+fn asked(sim: &SimState, x: i32, y: i32) -> Option<Asked> {
     let (w, h) = (sim.world.width() as i32, sim.world.height() as i32);
     let on = x >= 0 && y >= 0 && x < w && y < h;
-    on.then(|| sim.land.mark_at((y * w + x) as u32)).flatten()
+    let tile = on.then_some((y * w + x) as u32)?;
+    let marks = sim.land.marks();
+    let i = marks.binary_search_by_key(&tile, |m| m.tile).ok()?;
+    Some(Asked {
+        job: marks[i].job,
+        height: sim.land.height_at(tile),
+        worked: marks[i].left == 0,
+    })
 }
 
 /// The corners of the string around `lots`.
@@ -141,7 +188,9 @@ fn corners(sim: &SimState, lots: &[Lot]) -> BTreeSet<(i32, i32)> {
         for (cx, cy) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
             // One or three of the tiles around a corner are in.
             let by = [(0, 0), (-1, 0), (0, -1), (-1, -1)];
-            let by = by.iter().filter(|(a, b)| asked(sim, cx + a, cy + b) == job);
+            let by = by
+                .iter()
+                .filter(|(a, b)| same(asked(sim, cx + a, cy + b), job));
             if by.count() % 2 == 1 {
                 out.insert((cx, cy));
             }
@@ -184,7 +233,7 @@ pub fn seen(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Seen> {
                 Some(Seen::at(What::ToCome(s.look), &s))
             }
             // Drawn on the ground (`lots`), with pegs at the corners.
-            Job::Dig | Job::Fill => None,
+            Job::Dig | Job::Fill | Job::Level => None,
         }
     });
     let young = sim
@@ -245,6 +294,10 @@ impl MarkSprites {
         self.bake(What::Flag, land::flag());
         self.bake(What::Stake, land::stake());
         self.bake(What::Peg, land::peg());
+        for k in 0..16 * land::BARE_LOOKS {
+            let open = [0, 1, 2, 3].map(|side| k & (1 << side) != 0);
+            self.bake(What::Bare(k), land::bare(open, k / 16));
+        }
         for earth in 1..=FULL_HEAP {
             self.bake(What::Heap(earth), land::heap(earth));
         }
@@ -435,5 +488,64 @@ mod tests {
         assert_eq!(stake.unwrap().foot, was);
         let stood = stand_at(&sim.world, Some(camp), (new % w) as i32, (new / w) as i32);
         assert_eq!(stood.unwrap().stage, Stage::Sapling, "not a stump");
+    }
+
+    #[test]
+    fn what_is_to_be_leveled_has_a_string_around_each_height_and_turns_bare() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        let (w, camp) = (sim.world.width(), sim.camp.tile);
+        let mut near: Vec<u32> = (0..sim.world.len() as u32 - w).collect();
+        near.sort_by_key(|&t| terrarium_core::camp::chebyshev(w, t, camp));
+        // Two tiles for the ground two steps down, or one, and one beside
+        // them for another height.
+        let at = near.into_iter().find(|&t| {
+            let high = |t: u32| sim.world.level_at(t as usize) == 2;
+            let all = [t, t + 1, t + 2];
+            let ok = all.into_iter().all(high)
+                && [(t, 0), (t + 1, 0), (t + 2, 1)]
+                    .iter()
+                    .all(|&(t, to)| sim.mark_level(t, to, &cfg).is_ok());
+            if !ok {
+                all.iter().for_each(|&t| {
+                    sim.unmark(t);
+                });
+            }
+            ok
+        });
+        let at = at.expect("high ground");
+        let all = (Vec2::ZERO, Vec2::splat(4096.0));
+        let found = lots(&sim, all.0, all.1);
+        assert_eq!(found.len(), 3);
+        // A string between the heights, seen from both.
+        assert_eq!(found[0].sides, [true, true, true, false]);
+        assert_eq!(found[1].sides, [true, true, false, true]);
+        assert_eq!(found[2].sides, [true, true, true, true]);
+        assert!(found.iter().all(|l| l.bare.is_none()));
+        // Lighter than what is to be dug: it stays ground.
+        let solid = |l: &Lot| l.parts().next().unwrap().2;
+        let dig = Lot {
+            job: Job::Dig,
+            ..found[0]
+        };
+        assert!(solid(&found[0]) < solid(&dig));
+        // Worked, it lies bare, and is no longer tinted.
+        for _ in 0..20 * cfg.time.ticks_per_day {
+            sim.camp.food = 400;
+            sim.step(&cfg);
+            let worked = |t| {
+                let mark = sim.land.marks().iter().find(|m| m.tile == t);
+                mark.is_some_and(|m| m.left == 0)
+            };
+            if worked(at) || worked(at + 1) {
+                let bare = lots(&sim, all.0, all.1);
+                let bare: Vec<&Lot> = bare.iter().filter(|l| l.bare.is_some()).collect();
+                assert!(!bare.is_empty());
+                assert!(bare.iter().all(|l| l.parts().all(|p| p.2 == 1.0)));
+                return;
+            }
+        }
+        panic!("nobody was at it");
     }
 }

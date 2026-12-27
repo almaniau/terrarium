@@ -287,6 +287,10 @@ pub(super) fn marked(s: &mut Stage, sim: &SimState, cfg: &SimConfig, from: (i32,
     let view = Vec2::new(VIEW.0 as f32, VIEW.1 as f32);
     let corner = Vec2::new(from.0 as f32, from.1 as f32);
     for lot in marks::lots(sim, corner, corner + view) {
+        if let (Some(open), Some(What::Bare(k))) = (lot.bare, lot.earth().map(|e| e.what)) {
+            let at = (lot.tile.0 * TILE - x, lot.tile.1 * TILE - y);
+            s.ground.draw(&land::bare(open, k / 16).0, at.0, at.1);
+        }
         for (r, color, solid) in lot.parts() {
             s.ground.rect_a(r.0 - x, r.1 - y, r.2, r.3, color, solid);
         }
@@ -299,6 +303,7 @@ pub(super) fn marked(s: &mut Stage, sim: &SimState, cfg: &SimConfig, from: (i32,
             What::Stake => land::stake(),
             What::Peg => land::peg(),
             What::Heap(earth) => land::heap(earth),
+            What::Bare(_) => continue,
             What::ToCome(k) => {
                 let kind = paint::GROVE[k / kit::TREE_LOOKS];
                 let (a, foot) = sapling(kind, k % kit::TREE_LOOKS, season);

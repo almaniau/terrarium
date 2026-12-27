@@ -86,6 +86,13 @@ fn levels(world: &World) -> Vec<u8> {
 
 /// The level tile `i` has as dry land.
 pub(crate) fn land_level(world: &World, i: usize) -> u8 {
+    world
+        .leveled_to(i)
+        .unwrap_or_else(|| natural_level(world, i))
+}
+
+/// The level it had before anybody leveled it.
+pub(crate) fn natural_level(world: &World, i: usize) -> u8 {
     let (w, h) = (world.width() as i64, world.height() as i64);
     let (x, y) = (i as i64 % w, i as i64 / w);
     let mut sum = 0u32;

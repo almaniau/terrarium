@@ -370,7 +370,7 @@ fn the_town_leaves_planted_trees_standing_until_told() {
     let mut cfg = quiet();
     // Whoever can goes for wood.
     cfg.villagers.stock.wood_reserve = 1_000;
-    let mut s = town(42, 1, &cfg);
+    let mut s = town(43, 1, &cfg);
     let all = mark(&mut s, Job::Plant, 6, &cfg);
     assert!(until_done(&mut s, &cfg, 4));
     for _ in 0..10 {
@@ -388,6 +388,26 @@ fn the_town_leaves_planted_trees_standing_until_told() {
     assert!(until_done(&mut s, &cfg, 2));
     assert_eq!(object(&s, t), None);
     assert_eq!(s.world.growth_at(t as usize), None);
+}
+
+#[test]
+fn no_place_for_a_tree_is_shut_off_by_the_trees_before_it() {
+    let mut cfg = quiet();
+    cfg.villagers.stock.wood_reserve = 1_000;
+    // Towns where the last places close to the fire were closed off by the
+    // saplings around them, and stayed marked for good.
+    for seed in [10, 14, 31, 40, 66] {
+        let mut s = town(seed, 1, &cfg);
+        let all = mark(&mut s, Job::Plant, 6, &cfg);
+        assert!(
+            until_done(&mut s, &cfg, 4),
+            "seed {seed}, left: {:?}",
+            s.land.marks()
+        );
+        for &t in &all {
+            assert!(s.world.growth_at(t as usize).is_some(), "seed {seed}: {t}");
+        }
+    }
 }
 
 #[test]

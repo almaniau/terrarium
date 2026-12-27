@@ -6,7 +6,8 @@
 //! cleared on request stays clear: the woods do not creep back over it. What
 //! was planted on request always shows a tree, grows up in about a week, and
 //! is left alone by the town when it wants wood. Where a tree would shut
-//! somebody in or take the town's room to grow, none is planted.
+//! somebody in or take the town's room to grow, none is planted. One that
+//! would only shut off what else is marked waits until that is done.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,7 @@ use crate::camp::{self, Building, chebyshev};
 use crate::config::SimConfig;
 use crate::neighbors;
 use crate::passage::Object;
+use crate::path::{self, Reach, beside, passable};
 use crate::place::{Cover, Refusal, land_allows, mark};
 use crate::sim::SimState;
 use crate::terrain::Terrain;
@@ -153,7 +155,8 @@ pub struct Mark {
     pub job: Job,
     /// Rounds of work still to go; for a tree, 1 until it is done.
     pub left: u8,
-    /// How often it was ready and somebody was in the way.
+    /// How often it was ready and somebody was in the way. At least 1 once
+    /// it had to wait.
     tries: u8,
 }
 
@@ -342,6 +345,58 @@ impl SimState {
         verdict
     }
 
+    /// What each of the grown-ups could walk to from where they are, with
+    /// `blocked` in the way: those who share their ways share a `Reach`.
+    fn ways(&self, blocked: &[u32], cfg: &SimConfig) -> Vec<Reach> {
+        let world = &self.world;
+        let mut out: Vec<Reach> = Vec::new();
+        for v in self
+            .villagers
+            .iter()
+            .filter(|v| !v.is_child(self.tick, cfg))
+        {
+            let at = v.path_origin();
+            // Somebody at home steps out to any side.
+            let from = if passable(world, at) {
+                vec![at]
+            } else {
+                camp::neighbors8(world, at)
+            };
+            for t in from {
+                let open = passable(world, t) && !blocked.contains(&t);
+                if open && !out.iter().any(|r| r.has(t)) {
+                    out.push(Reach::new(world, t, None, blocked));
+                }
+            }
+        }
+        out
+    }
+
+    /// A tree on `tile` would close somebody's way to something marked that
+    /// still needs work. The land it closes off may be too little for
+    /// `may_plant` to mind.
+    fn shuts_off_work(&self, tile: u32, cfg: &SimConfig) -> bool {
+        let world = &self.world;
+        let marks = self.land.marks.iter();
+        let mut left = marks.filter(|m| m.left > 0 && m.tile != tile).peekable();
+        if left.peek().is_none() || path::way_around(world, &[tile]) {
+            return false;
+        }
+        let (before, after) = (self.ways(&[], cfg), self.ways(&[tile], cfg));
+        // Ways only ever split up: one that got to a mark and has a part
+        // that does not any more leaves somebody outside.
+        left.any(|m| {
+            let mut sides = camp::neighbors8(world, m.tile);
+            sides.retain(|&n| beside(world, n, m.tile));
+            let gets_to = |r: &Reach| sides.iter().any(|&n| r.has(n));
+            let had = |part: &Reach| {
+                let whole = |b: &&Reach| part.tiles().next().is_some_and(|t| b.has(t));
+                before.iter().find(whole).is_some_and(gets_to)
+            };
+            after.iter().any(|part| !gets_to(part) && had(part))
+        })
+    }
+
     /// Somebody stands on `tile` or is about to.
     pub(crate) fn is_stood_on(&self, tile: u32) -> bool {
         let on = |v: &crate::villager::Villager| v.tile == tile || v.next == Some(tile);
@@ -432,6 +487,14 @@ fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
     }
     for tile in ready(s, Job::Plant) {
         s.world.refresh_passage();
+        if s.shuts_off_work(tile, cfg) {
+            // Not a try: it goes in once that work is done.
+            if let Ok(k) = s.land.slot(tile) {
+                let tries = &mut s.land.marks[k].tries;
+                *tries = (*tries).max(1);
+            }
+            continue;
+        }
         let fits = !s.is_stood_on(tile) && s.may_plant(tile, &[], cfg).is_ok();
         if !fits && !gives_up(&mut s.land, tile) {
             continue;
@@ -553,5 +616,76 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
         if !any {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SplitMix64;
+
+    /// A town on open grass, and far from it a corner walled in on all sides
+    /// but one: the way in, and a place at the far end of it.
+    fn walled_corner() -> (SimConfig, SimState, u32, u32) {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let world = crate::world::tests::flat(128, 128);
+        let mut s = SimState::with_band(1, 0, world, SplitMix64::new(1), &cfg);
+        s.ensure_runtime(&cfg);
+        let (x, y) = s.world.xy(s.camp.tile as usize);
+        let x = if x < 64 { x + 36 } else { x - 36 };
+        let at = |dx: u32, dy: u32| (y + dy) * 128 + x + dx;
+        let walls: Vec<u32> = (0..5)
+            .flat_map(|dx| [at(dx, 0), at(dx, 2)])
+            .chain([at(4, 1)])
+            .collect();
+        crate::place::settle(&mut s.world, &walls, Some(false));
+        s.world.refresh_passage();
+        (cfg, s, at(0, 1), at(3, 1))
+    }
+
+    fn worked_and_settled(s: &mut SimState, tile: u32, cfg: &SimConfig) {
+        while s.land.worked(tile) > 0 {}
+        settle_marks(s, 0, true, cfg);
+    }
+
+    #[test]
+    fn a_sapling_waits_while_it_would_shut_off_what_is_still_to_be_done() {
+        let (cfg, mut s, way_in, end) = walled_corner();
+        s.mark(way_in, Job::Plant, &cfg).unwrap();
+        s.mark(end, Job::Plant, &cfg).unwrap();
+        // Longer than a sapling waits for somebody in the way.
+        for _ in 0..2 * TRIES {
+            worked_and_settled(&mut s, way_in, &cfg);
+        }
+        assert_eq!(s.land.mark_at(way_in), Some(Job::Plant), "it waits");
+        assert!(!s.world.tree_at(way_in as usize));
+        worked_and_settled(&mut s, end, &cfg);
+        settle_marks(&mut s, 0, true, &cfg);
+        assert!(s.world.tree_at(end as usize) && s.world.tree_at(way_in as usize));
+        assert!(s.land.marks().is_empty());
+    }
+
+    #[test]
+    fn a_sapling_waits_for_nothing_nobody_could_get_to_anyway() {
+        let (cfg, mut s, way_in, end) = walled_corner();
+        crate::place::settle(&mut s.world, &[way_in + 1], Some(false));
+        s.world.refresh_passage();
+        s.mark(end, Job::Plant, &cfg).unwrap();
+        s.mark(way_in, Job::Plant, &cfg).unwrap();
+        worked_and_settled(&mut s, way_in, &cfg);
+        assert!(s.world.tree_at(way_in as usize));
+        assert_eq!(s.land.mark_at(end), Some(Job::Plant));
+    }
+
+    #[test]
+    fn a_sapling_stops_waiting_when_the_other_mark_is_taken_away() {
+        let (cfg, mut s, way_in, end) = walled_corner();
+        s.mark(way_in, Job::Plant, &cfg).unwrap();
+        s.mark(end, Job::Plant, &cfg).unwrap();
+        worked_and_settled(&mut s, way_in, &cfg);
+        assert!(!s.world.tree_at(way_in as usize));
+        assert!(s.unmark(end));
+        settle_marks(&mut s, 0, true, &cfg);
+        assert!(s.world.tree_at(way_in as usize));
     }
 }

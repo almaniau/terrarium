@@ -83,6 +83,8 @@ pub(super) struct Stage {
     pub things: Vec<(i32, Canvas, (i32, i32))>,
     pub lights: Vec<(i32, i32, i32)>,
     pub folk: Vec<Folk>,
+    /// How strong the colors of people are, 1 as they are.
+    pub vivid: f32,
     season: Season,
 }
 
@@ -96,6 +98,7 @@ impl Stage {
             things: Vec::new(),
             lights: Vec::new(),
             folk: Vec::new(),
+            vivid: 1.0,
             season,
         }
     }
@@ -171,11 +174,11 @@ impl Stage {
         let mut waiting = self.folk.iter().peekable();
         for (depth, a, (x, y)) in &self.things {
             while let Some(f) = waiting.next_if(|f| f.at.1 <= *depth) {
-                person(&mut c, f);
+                person(&mut c, f, self.vivid);
             }
             c.draw(&a.scaled(ZOOM), x * ZOOM, y * ZOOM);
         }
-        waiting.for_each(|f| person(&mut c, f));
+        waiting.for_each(|f| person(&mut c, f, self.vivid));
         match light {
             Light::Day => {}
             Light::Gold => {
@@ -195,7 +198,7 @@ impl Stage {
     }
 }
 
-fn person(c: &mut Canvas, f: &Folk) {
+fn person(c: &mut Canvas, f: &Folk, vivid: f32) {
     let book = book::embedded_book();
     let look = book.dressed(book.variant(f.who.0, f.who.1));
     let mut v = Canvas::new(WIDTH, book::HEIGHT);
@@ -221,6 +224,13 @@ fn person(c: &mut Canvas, f: &Folk) {
         c.oval_a(x, y, 24, 6, SHADOW, 0.3);
     }
     let big = if f.child { ZOOM } else { ZOOM + 1 };
+    for y in 0..v.h {
+        for x in 0..v.w {
+            if v.get(x, y).is_some_and(|p| p[3] == 255) {
+                v.put(x, y, super::light::vivid(v.rgb(x, y), vivid));
+            }
+        }
+    }
     let v = v.scaled(big);
     // Somebody sitting is on the ground or a log, not on their feet.
     let down = f.seat.map_or(0, |s| s.down(f.view)) * (ZOOM + 1);
@@ -1637,10 +1647,10 @@ fn pictures() -> Vec<(String, Canvas)> {
 pub fn shots(path: &Path) -> Result<(), String> {
     let stem = path.with_extension("");
     let stem = stem.to_str().ok_or("the path must be valid UTF-8")?;
-    // `TERRARIUM_ART=cart`, `=visit`, `=need`, `=notes`, `=land`, `=light`, `=water`, `=clear`, or `=level` draws only those.
+    // `TERRARIUM_ART=cart`, `=visit`, `=need`, `=notes`, `=land`, `=light`, `=water`, `=clear`, `=level`, or `=fixes` draws only those.
     let only = std::env::var("TERRARIUM_ART").unwrap_or_default();
     let known = [
-        "cart", "visit", "need", "notes", "land", "light", "water", "clear", "level",
+        "cart", "visit", "need", "notes", "land", "light", "water", "clear", "level", "fixes",
     ]
     .contains(&only.as_str());
     let wants = |what: &str| !known || only == what;
@@ -1659,6 +1669,9 @@ pub fn shots(path: &Path) -> Result<(), String> {
     }
     if wants("level") {
         all.extend(super::level_sample::all());
+    }
+    if wants("fixes") {
+        all.extend(super::fixes_sample::all());
     }
     if wants("clear") {
         all.extend(super::clear_sample::all());

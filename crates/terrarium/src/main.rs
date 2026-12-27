@@ -1436,6 +1436,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             decor_sprites.prepare(cal.season, &placed);
             decor_sprites.prepare(cal.season, ghost.as_slice());
             decor_sprites.upload();
+            decor_sprites.soften(&view);
             let budget = if first_frame {
                 u32::MAX
             } else {
@@ -1475,7 +1476,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             sights.prepare(cal.season);
             sights.draw_water(&sim, t, &view, screen);
             // Close up, tufts, reeds, and flowers sway as sprites.
-            if render::lod::chunk_level(view.scale) == render::lod::Level::Full
+            if render::lod::chunk_level(view.real_scale()) == render::lod::Level::Full
                 && render::lod::tier(view.scale) != render::lod::Tier::Far
             {
                 let (min, max) = view.visible_world(screen);
@@ -1610,7 +1611,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 .iter()
                 .filter(|p| !far && decor::in_view(p, from - 12.0, to + 12.0));
             let own = own.flat_map(|p| decor_sprites.lights(p));
-            let sources = render::light::sources(&sim, own);
+            let on = render::light::presence(view.scale);
+            let sources = render::light::sources(&sim, own, on);
             let others = guests.iter().map(|g| g.foot);
             let others = others.chain(trader.iter().map(|c| c.trader.foot));
             let posts = render::light::posts(&sim, alpha, |v| gathering.shift(v.id), others);

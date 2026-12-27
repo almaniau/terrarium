@@ -17,6 +17,10 @@ pub const PEG: [Rgb; 2] = [hex(0xe0b888), hex(0x9a6e4a)];
 /// The string between the pegs.
 pub const STRING: Rgb = hex(0xf6efe0);
 pub const EARTH: [Rgb; 3] = [hex(0xa97850), hex(0x8a5d3e), hex(0x6b4632)];
+/// Water that is to come: a wave, the water, and the string around it.
+const WET: [Rgb; 3] = [hex(0xd6f0fa), hex(0x3a7fbe), hex(0x8fd2f2)];
+/// Ground that is to be even.
+const EVEN: Rgb = hex(0xf4c542);
 const STEEL: [Rgb; 2] = [hex(0xd6dde4), hex(0x8c98a6)];
 
 /// A picture, and the point of it that is where the thing meets the ground.
@@ -80,6 +84,52 @@ pub fn spade() -> Canvas {
     c.rect(5, 11, 1, 5, STEEL[1]);
     c.rect(2, 16, 4, 1, STEEL[1]);
     c
+}
+
+/// The string around what is to be done to the ground: blue for water, yellow
+/// for level ground, plain for earth.
+pub fn string(job: Job) -> Rgb {
+    match job {
+        Job::Dig => WET[2],
+        Job::Level => EVEN,
+        _ => STRING,
+    }
+}
+
+/// The color over that ground, and how solid.
+pub fn wash(job: Job) -> (Rgb, f32) {
+    match job {
+        Job::Dig => (WET[1], 0.5),
+        // What is to be leveled stays ground.
+        Job::Level => (EVEN, 0.2),
+        _ => (EARTH[1], 0.5),
+    }
+}
+
+/// What is drawn on each tile of it, so that it takes no color to tell them
+/// apart: waves, clods of earth, or even lines.
+pub fn strokes(job: Job) -> &'static [(i32, i32, i32, i32)] {
+    match job {
+        Job::Dig => &[
+            (2, 5, 2, 1),
+            (4, 4, 3, 1),
+            (7, 5, 2, 1),
+            (7, 11, 2, 1),
+            (9, 10, 3, 1),
+            (12, 11, 2, 1),
+        ],
+        Job::Level => &[(3, 5, 10, 1), (3, 11, 10, 1)],
+        _ => &[(3, 4, 3, 2), (10, 6, 3, 2), (5, 11, 3, 2)],
+    }
+}
+
+/// The color of those.
+pub fn stroke(job: Job) -> Rgb {
+    match job {
+        Job::Dig => WET[0],
+        Job::Level => EVEN,
+        _ => EARTH[2],
+    }
 }
 
 /// How wide a heap can get.
@@ -173,9 +223,20 @@ pub fn model(job: Job, season: Season) -> Canvas {
             c.crop(6, 24, 22, 23).scaled(2)
         }
         Job::Dig => {
-            let mut c = Canvas::new(22, 19);
-            c.draw(&mound(16), 0, 10);
-            c.draw(&spade(), 14, 1);
+            // A pond in the grass, and the spade that made it.
+            let grass = kit::palette(season).grass;
+            let mut c = Canvas::new(26, 19);
+            c.rect(2, 8, 22, 11, O);
+            c.rect(0, 10, 26, 7, O);
+            c.rect(3, 9, 20, 9, grass[2]);
+            c.rect(1, 11, 24, 5, grass[2]);
+            c.rect(5, 10, 16, 7, EARTH[2]);
+            c.rect(3, 12, 20, 3, EARTH[2]);
+            c.rect(5, 12, 16, 5, WET[1]);
+            c.rect(4, 13, 18, 2, WET[1]);
+            c.rect(6, 13, 4, 1, WET[0]);
+            c.rect(11, 15, 4, 1, WET[0]);
+            c.draw(&spade(), 17, -1);
             c.scaled(2)
         }
         Job::Fill => mound(22).scaled(2),
@@ -212,4 +273,51 @@ pub fn all(season: Season) -> Canvas {
     c.draw(&rock, 26 - rock.w / 2, 22 - rock.h);
     c.draw(&spade(), 14, 5);
     c.scaled(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::canvas::delta_e;
+
+    #[test]
+    fn what_is_asked_of_the_ground_is_told_apart_at_a_glance() {
+        let jobs = [Job::Dig, Job::Fill, Job::Level];
+        let grounds = [hex(0x8fb573), hex(0xe6edf2), EARTH[0]];
+        let on = |ground: Rgb, job: Job| {
+            let mut c = Canvas::filled(1, 1, ground);
+            let (tint, solid) = wash(job);
+            c.rect_a(0, 0, 1, 1, tint, solid);
+            c.rgb(0, 0)
+        };
+        for (i, &a) in jobs.iter().enumerate() {
+            for &b in &jobs[i + 1..] {
+                for g in &grounds[..2] {
+                    let far = delta_e(on(*g, a), on(*g, b));
+                    assert!(far > 12.0, "{a:?} and {b:?} look alike: {far}");
+                }
+                // Not by color alone.
+                assert_ne!(strokes(a), strokes(b));
+                assert!(delta_e(string(a), string(b)) > 12.0);
+            }
+        }
+        for job in jobs {
+            assert!(!strokes(job).is_empty());
+            let n = kit::TILE;
+            let inside =
+                |&(x, y, w, h): &(i32, i32, i32, i32)| x >= 1 && y >= 1 && x + w <= n && y + h <= n;
+            assert!(strokes(job).iter().all(inside));
+        }
+    }
+
+    #[test]
+    fn digging_shows_water_on_the_shelf_and_leveling_none() {
+        let blue = |job: Job| {
+            let c = model(job, Season::Summer);
+            let is = |p: &[u8]| p[3] > 0 && p[2] > p[0].saturating_add(40);
+            c.rgba().chunks(4).filter(|p| is(p)).count()
+        };
+        assert!(blue(Job::Dig) > 60);
+        assert_eq!(blue(Job::Level), 0);
+    }
 }

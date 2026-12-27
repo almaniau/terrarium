@@ -16,7 +16,7 @@ use crate::art::homes;
 use crate::art::props::{self, EMOTE_AT};
 use crate::art::visitor::{self as art, FOOT, Guest, Kit};
 use crate::camera::Camera;
-use crate::render::cart::Pic;
+use crate::render::cart::{Person, Pic};
 use crate::render::facing::Facing;
 use crate::render::folk::{self, ART_PER_TILE, FEET};
 use crate::render::gather::{Bit, Laid};
@@ -161,7 +161,7 @@ pub fn over(all: &[Seen], at: Vec2) -> Option<&Seen> {
 /// event they came to.
 #[derive(Default)]
 pub struct VisitorSprites {
-    looks: HashMap<(u32, Kit, View, usize), Pic>,
+    looks: HashMap<(u32, Kit, View, usize), Person>,
     heart: Option<Pic>,
     rims: HashMap<Bit, Pic>,
 }
@@ -174,7 +174,7 @@ impl VisitorSprites {
             let key = (v.id, v.guest.kit, v.face.view(), v.leg);
             self.looks
                 .entry(key)
-                .or_insert_with(|| Pic::new(&art::visitor(v.guest, v.who, key.2, v.leg), FOOT));
+                .or_insert_with(|| Person::new(&art::visitor(v.guest, v.who, key.2, v.leg), FOOT));
         }
         if all.iter().any(|v| v.happy) {
             self.heart.get_or_insert_with(|| {
@@ -194,7 +194,8 @@ impl VisitorSprites {
         }
     }
 
-    pub fn draw(&self, v: &Seen, bubbles: bool, cam: &Camera, screen: Vec2) {
+    /// `v` when it is `dark` (0 to 1), and with `bubbles` what they think.
+    pub fn draw(&self, v: &Seen, (dark, bubbles): (f32, bool), cam: &Camera, screen: Vec2) {
         let unit = cam.scale * folk::size(v.child) / ART_PER_TILE;
         let at = cam.on_pixel(v.foot, screen);
         let sh = folk::shadow(unit, false);
@@ -203,7 +204,7 @@ impl VisitorSprites {
         let tint = Color::new(1.0, 1.0, 1.0, v.solid);
         let key = (v.id, v.guest.kit, v.face.view(), v.leg);
         if let Some(p) = self.looks.get(&key) {
-            p.draw(at, unit, v.face.mirrored(), tint);
+            p.draw(at, unit, v.face.mirrored(), (v.solid, dark), cam);
         }
         if let Some(p) = self.heart.as_ref().filter(|_| v.happy && bubbles) {
             let corner = (EMOTE_AT.0 - WIDTH / 2, EMOTE_AT.1 - HEIGHT);

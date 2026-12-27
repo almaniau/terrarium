@@ -2,6 +2,8 @@
 //! plus whatever lamplight reaches it, so a lit place shows its own colors
 //! again instead of lying under one dark sheet.
 
+use super::canvas::Canvas;
+
 /// Light on something: 1 leaves its color as it is.
 pub type Lit = [f32; 3];
 
@@ -205,8 +207,24 @@ fn chance(x: i32, y: i32) -> i32 {
 const MOON: Lit = [0.55, 0.62, 0.60];
 const IN_WATER: f32 = 0.7;
 
+/// Units of the screen to a tile below which the glow on the water starts to
+/// go, and where the last of it is gone: from there on a map is drawn.
+const GLOWS: (f32, f32) = (4.0, 8.0);
+
+/// How large, in texels, the glints and ripples are in cells of `step` at
+/// `scale`, and how strong each size is. Zooming out, one size gives way to
+/// the next, so that they look alike from anywhere and nothing jumps when
+/// the cells change.
+fn ripples(step: i32, scale: f32) -> [(i32, f32); 2] {
+    let all = ease(GLOWS.0, GLOWS.1, scale);
+    // 0 where these cells give way to finer ones, 1 to coarser ones.
+    let k = ease(0.0, 1.0, (96.0 / (scale * step as f32)).log2());
+    [(step, (1.0 - k) * all), (2 * step, k * all)]
+}
+
 /// What water does with light: lamps by it stand in it as broken streaks,
 /// and the moon glints on it here and there, elsewhere the next second.
+/// `scale` is how many units of the screen a tile takes.
 pub fn water(
     f: &mut [Lit],
     a: Area,
@@ -214,6 +232,7 @@ pub fn water(
     lamps: &[Lamp],
     wet: impl Fn(i32, i32) -> bool,
     t: f64,
+    scale: f32,
 ) {
     let dark = sky.dark();
     if dark <= 0.0 {
@@ -221,44 +240,91 @@ pub fn water(
     }
     let mut add = |x: i32, y: i32, c: Lit, k: f32| {
         let (cx, cy) = ((x - a.x).div_euclid(a.step), (y - a.y).div_euclid(a.step));
-        if (0..a.w).contains(&cx) && (0..a.h).contains(&cy) {
+        if (0..a.w).contains(&cx) && (0..a.h).contains(&cy) && wet(x, y) {
             let to = &mut f[(cy * a.w + cx) as usize];
             for (v, c) in to.iter_mut().zip(c) {
                 *v += c * k;
             }
         }
     };
-    // Glints are a texel high: further out they would only be specks.
-    if a.step <= 2 {
-        for y in (a.y..a.y + a.h * a.step).step_by(a.step as usize) {
-            for x in (a.x..a.x + a.w * a.step).step_by(a.step as usize) {
-                let own = chance(x.div_euclid(3), y);
-                if own < 9 && wet(x, y) {
-                    let beat = t * 0.7 + f64::from(chance(y, x.div_euclid(3))) / 85.0;
-                    if beat.rem_euclid(3.0) < 1.0 {
-                        add(x, y, MOON, dark);
+    let cells = |from: i32, n: i32| (from..from + n).step_by(a.step as usize);
+    for (size, strong) in ripples(a.step, scale) {
+        if strong <= 0.0 {
+            continue;
+        }
+        // A glint is three times as wide as it is high.
+        let wide = 3 * size;
+        let (x1, y1) = (a.x + a.w * a.step, a.y + a.h * a.step);
+        for gy in a.y.div_euclid(size)..=y1.div_euclid(size) {
+            for gx in a.x.div_euclid(wide)..=x1.div_euclid(wide) {
+                if chance(gx, gy) >= 9 {
+                    continue;
+                }
+                let beat = t * 0.7 + f64::from(chance(gy, gx)) / 85.0;
+                if beat.rem_euclid(3.0) < 1.0 {
+                    for y in cells(gy * size, size) {
+                        cells(gx * wide, wide).for_each(|x| add(x, y, MOON, dark * strong));
+                    }
+                }
+            }
+        }
+        for l in lamps {
+            let long = l.reach * 0.7;
+            let (x, top) = (l.at.0 as i32, l.at.1 as i32);
+            let end = top + long as i32;
+            for row in top.div_euclid(size)..=end.div_euclid(size) {
+                // Ripples: some rows are missing, the others a little aside.
+                if chance(0, row + (t * 1.5) as i32) <= 90 {
+                    continue;
+                }
+                let west = x + (row * 5).rem_euclid(7) / 2 - 4;
+                for y in cells(row * size, size) {
+                    let down = (y + a.step / 2 - top) as f32 / long;
+                    if !(0.0..1.0).contains(&down) {
+                        continue;
+                    }
+                    let k = (1.0 - down) * l.power * dark * IN_WATER * strong;
+                    // As much of a cell as the streak covers.
+                    let mut at = west.div_euclid(a.step) * a.step;
+                    while at < west + 7 {
+                        let over = (at + a.step).min(west + 7) - at.max(west);
+                        add(at, y, l.tint[0], k * over as f32 / a.step as f32);
+                        at += a.step;
                     }
                 }
             }
         }
     }
-    for l in lamps {
-        let long = l.reach * 0.7;
-        let (x, top) = (l.at.0 as i32, l.at.1 as i32);
-        for y in (top + 1..top + long as i32).step_by(a.step as usize) {
-            // Ripples: some rows are missing, the others a little aside.
-            if chance(0, y.div_euclid(a.step) + (t * 1.5) as i32) <= 90 {
-                continue;
-            }
-            let k = (1.0 - (y - top) as f32 / long) * l.power * dark * IN_WATER;
-            let x = x + (y * 5).rem_euclid(7) / 2 - 1;
-            for x in (x - 3..=x + 3).step_by(a.step as usize) {
-                if wet(x, y) {
-                    add(x, y, l.tint[0], k);
-                }
+}
+
+/// How strong the colors of people are at night, so that they stand out from
+/// the land: the night takes the color out of both.
+pub const NIGHT_COLORS: f32 = 2.0;
+
+/// A color `k` times as strong, and as bright as before.
+pub fn vivid(c: [u8; 3], k: f32) -> [u8; 3] {
+    let [r, g, b] = c.map(f32::from);
+    let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    c.map(|v| (gray + (f32::from(v) - gray) * k).round().clamp(0.0, 255.0) as u8)
+}
+
+/// Somebody's picture as it is at night.
+pub fn by_night(c: &Canvas) -> Canvas {
+    let mut out = c.clone();
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if c.get(x, y).is_some_and(|p| p[3] == 255) {
+                out.put(x, y, vivid(c.rgb(x, y), NIGHT_COLORS));
             }
         }
     }
+    out
+}
+
+/// How to draw somebody when it is `dark` (0 to 1): whether in their own
+/// colors, and how much of those of the night to put over that.
+pub fn coats(dark: f32) -> (bool, f32) {
+    (dark < 1.0, dark.clamp(0.0, 1.0))
 }
 
 /// The light as texels, half as bright, so that there is room above 1.
@@ -371,7 +437,7 @@ mod tests {
             let sky = Sky::at(minute);
             let was = field(a, &sky, &[lamp], &[]);
             let mut f = was.clone();
-            water(&mut f, a, &sky, &[lamp], wet, t);
+            water(&mut f, a, &sky, &[lamp], wet, t, 48.0);
             (0..f.len()).filter(|&i| f[i] != was[i]).collect()
         };
         assert_eq!(dry.len(), 64 * 96);
@@ -387,6 +453,48 @@ mod tests {
         assert!(!far(&low).is_empty(), "no moon in the water");
         assert!(far(&low).len() < 200, "the moon is everywhere");
         assert_ne!(far(&low), far(&changed(&|_, y| y >= 40, 5.0, 0)));
+    }
+
+    #[test]
+    fn the_glow_on_the_water_never_jumps_while_zooming() {
+        // The same open water, from as close as it gets to the map.
+        let lamp = Lamp {
+            at: (256.0, 100.0),
+            reach: 160.0,
+            ..ONE
+        };
+        let sky = Sky::at(0);
+        let glow = |scale: f32| -> (f32, f32) {
+            let step = crate::render::light::step(scale);
+            let a = Area {
+                w: 512 / step,
+                h: 512 / step,
+                step,
+                ..all(0, 0)
+            };
+            let sum = |lamps: &[Lamp]| {
+                let mut f = vec![[0.0; 3]; (a.w * a.h) as usize];
+                water(&mut f, a, &sky, lamps, |_, _| true, 3.0, scale);
+                f.iter().map(|l| l[0]).sum::<f32>() * (step * step) as f32
+            };
+            (sum(&[]), sum(&[lamp]) - sum(&[]))
+        };
+        let near = glow(48.0);
+        assert!(near.0 > 0.0 && near.1 > 0.0);
+        let mut last = near;
+        let mut scale = 48.0;
+        while scale > 3.0 {
+            scale /= 1.01;
+            let now = glow(scale);
+            assert!((now.0 - last.0).abs() < 0.12 * near.0, "moon at {scale}");
+            assert!((now.1 - last.1).abs() < 0.12 * near.1, "lamp at {scale}");
+            if scale > 9.0 {
+                assert!(now.0 > 0.3 * near.0, "no moon at {scale}: {now:?} {near:?}");
+                assert!(now.1 > 0.3 * near.1, "no lamp at {scale}: {now:?} {near:?}");
+            }
+            last = now;
+        }
+        assert_eq!(last, (0.0, 0.0), "specks on the map");
     }
 
     #[test]
@@ -437,10 +545,48 @@ mod tests {
             let t = std::time::Instant::now();
             for _ in 0..50 {
                 let mut f = field(area, &Sky::at(0), &lamps, &posts);
-                water(&mut f, area, &Sky::at(0), &lamps, |x, _| x % 3 == 0, 0.0);
+                water(
+                    &mut f,
+                    area,
+                    &Sky::at(0),
+                    &lamps,
+                    |x, _| x % 3 == 0,
+                    0.0,
+                    48.0,
+                );
                 std::hint::black_box(bytes(&f));
             }
             println!("{w}x{h} of {step}, {n} lamps: {:?}", t.elapsed() / 50);
+        }
+    }
+
+    #[test]
+    fn people_have_stronger_colors_by_night_and_their_own_by_day() {
+        let coat = [200u8, 90, 70];
+        let strong = vivid(coat, NIGHT_COLORS);
+        let spread = |c: [u8; 3]| i32::from(c[0]) - i32::from(c[1]);
+        assert!(spread(strong) > spread(coat) * 3 / 2);
+        // White, gray, and the dark line around them stay what they are.
+        for v in [0, 60, 128, 255] {
+            assert_eq!(vivid([v; 3], NIGHT_COLORS), [v; 3]);
+        }
+        // Holes stay holes.
+        let mut c = Canvas::new(2, 1);
+        c.put(0, 0, coat);
+        let c2 = by_night(&c);
+        assert_eq!((c2.rgb(0, 0), c2.get(1, 0)), (strong, c.get(1, 0)));
+    }
+
+    #[test]
+    fn stronger_colors_come_with_dusk_without_a_jump() {
+        // Their own picture, and how much of the night's goes over it.
+        assert_eq!(coats(Sky::at(720).dark()), (true, 0.0));
+        assert_eq!(coats(Sky::at(0).dark()), (false, 1.0));
+        let shown = |m: u32| coats(Sky::at(m).dark()).1;
+        for m in 0..1440 {
+            let (own, k) = coats(Sky::at(m).dark());
+            assert!(own || k == 1.0, "nobody there at {m}");
+            assert!((shown(m) - shown(m + 1)).abs() < 0.04, "{m}");
         }
     }
 

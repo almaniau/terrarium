@@ -14,13 +14,17 @@ use terrarium_core::troubles::Need;
 
 use crate::art::acts::{EMOTES, Emote, Frame, PROPS, Prop};
 use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, Pose, Seat, Variant, WIDTH};
+use crate::art::canvas::Canvas;
 use crate::art::gather;
+use crate::art::light;
 use crate::art::props::{self, EMOTE_AT, Props};
 use crate::art::sheet::{Sheet, Slot};
 use crate::art::trouble;
 use crate::art::ui_kit::Icon;
+use crate::camera::Camera;
 use crate::friend::wish_icon;
 use crate::render::facing::{Facing, Facings};
+use crate::render::lod;
 
 /// Art pixels per world tile: a villager is a little over a tile tall.
 pub const ART_PER_TILE: f32 = 16.0;
@@ -157,10 +161,16 @@ pub struct Folk {
     props: Props,
     sheet: Sheet<Key>,
     texture: Option<Texture2D>,
+    /// The same sheet in the colors of the night, from the first dusk on, and
+    /// how dark it is.
+    night: Option<Texture2D>,
+    dark: f32,
     /// Variants with every part baked.
     ready: HashSet<Variant>,
     /// Which way each villager faces.
     pub facings: Facings,
+    /// Whether they are drawn smoothly, as the ground is from farther out.
+    soft: bool,
 }
 
 impl Folk {
@@ -170,8 +180,11 @@ impl Folk {
             props: props::embedded(),
             sheet: Sheet::new(SHEET_W, SHEET_H),
             texture: None,
+            night: None,
+            dark: 0.0,
             ready: HashSet::new(),
             facings: Facings::default(),
+            soft: false,
         };
         // Props and bubbles are shared by everyone: bake them up front.
         let pal = |ch| f.props.color(ch);
@@ -275,21 +288,26 @@ impl Folk {
         self.sheet.len()
     }
 
-    /// Sends newly baked parts to the GPU.
-    pub fn upload(&mut self) {
-        if !self.sheet.take_dirty() {
-            return;
+    /// Sends newly baked parts to the GPU, for when it is `dark` (0 to 1).
+    pub fn upload(&mut self, dark: f32) {
+        self.dark = dark;
+        let fresh = self.sheet.take_dirty();
+        if fresh {
+            send(&mut self.texture, self.sheet.canvas());
         }
-        let c = self.sheet.canvas();
-        let bytes = c.rgba();
-        match &self.texture {
-            Some(t) => t.update_from_bytes(c.w as u32, c.h as u32, &bytes),
-            None => {
-                let t = Texture2D::from_rgba8(c.w as u16, c.h as u16, &bytes);
-                t.set_filter(FilterMode::Nearest);
-                self.texture = Some(t);
-            }
+        // The night's sheet is made at dusk, and kept up from then on.
+        if self.night.is_some() && fresh || self.night.is_none() && dark > 0.0 {
+            send(&mut self.night, &light::by_night(self.sheet.canvas()));
         }
+    }
+
+    /// As sharp or as smooth as the ground they are on: sharp people on
+    /// blurred ground look pasted on it.
+    pub fn soften(&mut self, cam: &Camera) {
+        for t in self.texture.iter().chain(&self.night) {
+            t.set_filter(lod::filter(cam.real_scale()));
+        }
+        self.soft = lod::is_soft(cam.real_scale());
     }
 
     /// What somebody with their feet at `feet` wishes for or lacks, over
@@ -354,20 +372,28 @@ impl Folk {
         } else {
             (0.0, None)
         };
-        let blit = |slot: Slot, (x, y): (i32, i32), (rotation, pivot), flip_x: bool| {
+        let blit = |tex: &Texture2D,
+                    tint: Color,
+                    slot: Slot,
+                    (x, y): (i32, i32),
+                    (rotation, pivot),
+                    flip_x: bool| {
             let r = place((x, y, slot.w, slot.h), feet, unit, dpi);
+            // Smoothed, the outermost texels would mix with the gap around
+            // them, and the ground show between the head and the body.
+            let inset = if self.soft { 0.5 } else { 0.0 };
             draw_texture_ex(
                 tex,
                 r.x,
                 r.y,
-                WHITE,
+                tint,
                 DrawTextureParams {
                     dest_size: Some(r.size()),
                     source: Some(Rect::new(
-                        slot.x as f32,
-                        slot.y as f32,
-                        slot.w as f32,
-                        slot.h as f32,
+                        slot.x as f32 + inset,
+                        slot.y as f32 + inset,
+                        slot.w as f32 - 2.0 * inset,
+                        slot.h as f32 - 2.0 * inset,
                     )),
                     rotation,
                     pivot,
@@ -376,10 +402,22 @@ impl Folk {
                 },
             );
         };
+        // Their own colors, and those of the night over them.
+        let (own, k) = light::coats(self.dark);
+        let own = own || self.night.is_none();
+        let coat = |slot: Slot, at: (i32, i32)| {
+            if own {
+                blit(tex, WHITE, slot, at, lying, flip);
+            }
+            if let Some(night) = self.night.as_ref().filter(|_| k > 0.0) {
+                let tint = Color::new(1.0, 1.0, 1.0, k);
+                blit(night, tint, slot, at, lying, flip);
+            }
+        };
         for layer in layers(view) {
             match layer {
-                Layer::Lower => blit(lower, (left, top + HEAD_ROWS), lying, flip),
-                Layer::Head => blit(head, (left, top + pose.breath), lying, flip),
+                Layer::Lower => coat(lower, (left, top + HEAD_ROWS)),
+                Layer::Head => coat(head, (left, top + pose.breath)),
                 Layer::Prop => {
                     if let Some((p, i)) = f.prop
                         && let (Some(fr), Some(slot)) = (
@@ -389,7 +427,7 @@ impl Folk {
                     {
                         let (x, y) = fr.at;
                         let x = across(x, slot.w, flip);
-                        blit(slot, (left + x, top + y), (0.0, None), flip);
+                        blit(tex, WHITE, slot, (left + x, top + y), (0.0, None), flip);
                     }
                 }
             }
@@ -404,7 +442,20 @@ impl Folk {
             } else {
                 (left + across(EMOTE_AT.0, slot.w, flip), top + EMOTE_AT.1)
             };
-            blit(slot, at, (0.0, None), false);
+            blit(tex, WHITE, slot, at, (0.0, None), false);
+        }
+    }
+}
+
+/// Puts `c` on the GPU, in the place of what is there.
+fn send(to: &mut Option<Texture2D>, c: &Canvas) {
+    let bytes = c.rgba();
+    match to {
+        Some(t) => t.update_from_bytes(c.w as u32, c.h as u32, &bytes),
+        None => {
+            let t = Texture2D::from_rgba8(c.w as u16, c.h as u16, &bytes);
+            t.set_filter(FilterMode::Nearest);
+            *to = Some(t);
         }
     }
 }
@@ -430,10 +481,23 @@ mod tests {
     use super::*;
     use crate::art::assets;
     use crate::art::book::LEG_ROWS;
-    use crate::art::canvas::Canvas;
     use crate::camera::Camera;
     use terrarium_core::camp::BuildingKind;
     use terrarium_core::time::Season;
+
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn how_long_the_sheet_of_the_night_takes() {
+        let mut f = Folk::new();
+        for id in 0..40 {
+            f.prepare(f.variant("cheery", id));
+        }
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            std::hint::black_box(light::by_night(f.sheet.canvas()).rgba());
+        }
+        println!("{:?}", t.elapsed() / 10);
+    }
 
     #[test]
     fn a_walking_villager_never_comes_apart() {

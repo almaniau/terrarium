@@ -4,6 +4,8 @@
 //! shrunk (shrinking pixel art without mipmaps is what made it speckle). Far out, a hand-styled
 //! map of the whole world fades in over the terrain. Pure math, no GPU.
 
+use macroquad::prelude::FilterMode;
+
 #[cfg(test)]
 use super::paint::TILE_PX;
 
@@ -15,7 +17,8 @@ pub const FAR_BELOW: f32 = 5.0;
 pub const FADE_FROM: f32 = 6.0;
 /// ...and is fully shown from here down.
 pub const FADE_TO: f32 = 4.0;
-/// Below this, terrain chunks draw from their half-size texture: the full
+/// Below this many real pixels per tile, terrain chunks draw from their
+/// half-size texture: the full
 /// one has 16 texels per tile.
 pub const HALF_BELOW: f32 = 16.0;
 /// Below this, terrain chunks draw from their quarter-size texture.
@@ -63,13 +66,34 @@ pub fn texels_per_tile(level: Level) -> f32 {
     }
 }
 
-pub fn chunk_level(scale: f32) -> Level {
-    if scale >= HALF_BELOW {
+/// The size for `real` pixels of the display per tile
+/// ([`Camera::real_scale`](crate::camera::Camera::real_scale)): counted in
+/// units of the screen, the ground was blurred on a scaled display while
+/// everybody on it stayed sharp.
+pub fn chunk_level(real: f32) -> Level {
+    if real >= HALF_BELOW {
         Level::Full
-    } else if scale >= QUARTER_BELOW {
+    } else if real >= QUARTER_BELOW {
         Level::Half
     } else {
         Level::Quarter
+    }
+}
+
+/// Whether what stands on the ground is drawn smoothly, at `real` pixels per
+/// tile: as soon as the ground is. Sharp things on blurred ground look pasted
+/// on it.
+pub fn is_soft(real: f32) -> bool {
+    chunk_level(real) != Level::Full
+}
+
+/// How the pictures of what stands on the ground are sampled at `real`
+/// pixels per tile.
+pub fn filter(real: f32) -> FilterMode {
+    if is_soft(real) {
+        FilterMode::Linear
+    } else {
+        FilterMode::Nearest
     }
 }
 
@@ -165,6 +189,26 @@ mod tests {
         assert_eq!(chunk_level(FADE_TO), Level::Quarter);
         // The default zoom of 20 px per tile draws the full texture.
         assert_eq!(chunk_level(20.0), Level::Full);
+    }
+
+    #[test]
+    fn a_scaled_display_keeps_the_ground_as_sharp_as_it_can_show() {
+        use crate::camera::Camera;
+        use macroquad::prelude::Vec2;
+        // At 150% a tile has half again as many real pixels.
+        let level = |scale: f32, dpi: f32| {
+            let mut cam = Camera::new(Vec2::ZERO, scale);
+            cam.dpi = dpi;
+            chunk_level(cam.real_scale())
+        };
+        assert_eq!(level(15.0, 1.0), Level::Half);
+        assert_eq!(level(15.0, 1.5), Level::Full);
+        assert_eq!(level(10.7, 1.5), Level::Full);
+        assert_eq!(level(10.6, 1.5), Level::Half);
+        assert_eq!(level(8.0, 2.0), Level::Full);
+        // Whoever stands on it is as sharp as it is.
+        assert_eq!(filter(16.0), FilterMode::Nearest);
+        assert_eq!(filter(15.9), FilterMode::Linear);
     }
 
     #[test]

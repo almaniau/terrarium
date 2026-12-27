@@ -342,7 +342,7 @@ pub fn draw(
         }
     }
     // At full size the woods' trees are sprites, sorted with everyone else.
-    let mut stands: Vec<Stand> = if lod::chunk_level(cam.scale) == Level::Full {
+    let mut stands: Vec<Stand> = if lod::chunk_level(cam.real_scale()) == Level::Full {
         trees.prepare(season);
         paint::stands(
             &sim.world,
@@ -425,7 +425,8 @@ pub fn draw(
         let ids: Vec<u32> = sim.villagers.iter().map(|v| v.id).collect();
         folk.facings.keep_only(&ids);
     }
-    folk.upload();
+    folk.upload(dark);
+    folk.soften(cam);
     let (pictures, placed) = things;
     for (i, p) in placed.iter().enumerate() {
         if !p.item.flat() && decor::in_view(p, min, max) {
@@ -504,7 +505,7 @@ pub fn draw(
                 gathering.draw(&laid[i], t, WHITE, cam, screen);
             }
             Thing::Visitor(i) => {
-                guest_sprites.draw(&guests[i], tier != Tier::Middle, cam, screen);
+                guest_sprites.draw(&guests[i], (dark, tier != Tier::Middle), cam, screen);
             }
             Thing::Critter(i) => critters.draw_one(i, cam, screen),
             Thing::Sight(i) => sights.draw_one(i, sim, t, cam, screen),
@@ -533,7 +534,7 @@ pub fn draw(
             Thing::Trader => {
                 if let Some(c) = trade {
                     let unit = cam.scale * folk::size(false) / ART_PER_TILE;
-                    trade_sprites.draw_trader(c, unit, cam, screen);
+                    trade_sprites.draw_trader(c, (unit, dark), cam, screen);
                 }
             }
             Thing::Tree(i) => {

@@ -521,3 +521,37 @@ pub(crate) fn step(s: &mut SimState, again: bool, cfg: &SimConfig) {
         let_in(s, again, cfg);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SplitMix64;
+
+    #[test]
+    fn the_only_room_for_a_house_stays_when_it_is_far_off() {
+        // Woods as far as the town looks for room, and one clearing in them,
+        // past where the player may build.
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let world = crate::world::tests::flat(128, 128);
+        let mut s = SimState::with_band(1, 0, world, SplitMix64::new(1), &cfg);
+        s.camp.tile = s.world.idx(64, 64) as u32;
+        let (w, fire) = (s.world.width(), s.camp.tile);
+        for t in 0..s.world.len() as u32 {
+            if (2..=camp::AROUND_TOWN + 3).contains(&chebyshev(w, t, fire)) {
+                s.world.set_terrain(t as usize, Terrain::Forest);
+            }
+        }
+        let off = cfg.buildings.crowded_radius + 6;
+        let room = s.world.idx(64 + off, 64) as u32;
+        for t in 0..s.world.len() as u32 {
+            if chebyshev(w, t, room) <= 2 {
+                s.world.set_terrain(t as usize, Terrain::Grass);
+            }
+        }
+        s.world.refresh_passage();
+        assert_eq!(s.may_dig(room, &cfg), Err(Refusal::TownNeedsIt));
+        // Woods nobody would build in are nothing to the town.
+        let woods = s.world.idx(64 - off, 64) as u32;
+        assert_eq!(s.may_dig(woods, &cfg), Ok(()));
+    }
+}

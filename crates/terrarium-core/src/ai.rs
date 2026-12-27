@@ -1964,6 +1964,64 @@ mod tests {
         assert_eq!(s.camp.stone, 12);
     }
 
+    #[test]
+    fn no_more_go_far_for_stone_than_a_house_waits_for() {
+        let (cfg, mut s) = one_rock_far_off(40, 8);
+        let (rx, ry) = {
+            let rock = (0..s.world.len()).find(|&t| s.world.resource_at(t) == Resource::Stone);
+            s.world.xy(rock.unwrap())
+        };
+        for d in 1..12 {
+            let t = s.world.idx(rx, ry + d);
+            s.world.set_resource_for_test(t, Resource::Stone, 12);
+        }
+        s.world.refresh_passage();
+        let short = cfg.buildings.hut.stone - s.camp.stone;
+        let enough = short.div_ceil(cfg.villagers.carry_capacity.into()) as usize;
+        let mut went = false;
+        for _ in 0..30_000 {
+            s.step(&cfg);
+            if !s.buildings.is_empty() {
+                break;
+            }
+            let at_it = |v: &&Villager| v.task.action == Action::Quarry;
+            let n = s.villagers.iter().filter(at_it).count();
+            assert!(n <= enough, "{n} of {enough} at once");
+            went |= n > 0;
+        }
+        assert!(went && !s.buildings.is_empty(), "no house");
+    }
+
+    #[test]
+    fn stone_too_hard_to_get_to_is_not_tried_over_and_over() {
+        // Rocks all along the far side, all past what a search may take.
+        let (mut cfg, mut s) = one_rock_far_off(40, 8);
+        cfg.villagers.path_max_nodes = 60;
+        let rock = (0..s.world.len()).find(|&t| s.world.resource_at(t) == Resource::Stone);
+        let (rx, ry) = s.world.xy(rock.unwrap());
+        for d in 1..30 {
+            let t = s.world.idx(rx, ry + d);
+            s.world.set_resource_for_test(t, Resource::Stone, 12);
+        }
+        s.world.refresh_passage();
+        let far = |s: &SimState, t: u32| {
+            chebyshev(s.world.width(), t, s.camp.tile) > cfg.villagers.search_radius
+        };
+        let mut tries = std::collections::BTreeSet::new();
+        // Less than a day, so that nobody has begun anew.
+        for _ in 0..cfg.time.ticks_per_day / 2 {
+            s.step(&cfg);
+            for v in &s.villagers {
+                let failed = v.failed_targets.iter().filter(|&&t| far(&s, t));
+                tries.extend(failed.map(|&t| (v.id, t)));
+            }
+        }
+        let rocks: std::collections::BTreeSet<_> = tries.iter().map(|t| t.1).collect();
+        assert!(!tries.is_empty(), "nobody tried");
+        assert!(tries.len() <= s.villagers.len(), "{} tries", tries.len());
+        assert_eq!(rocks.len(), tries.len(), "a rock was tried twice");
+    }
+
     /// A house in the open, with bushes by the two sides of its own corner
     /// that are not walls, and somebody hungry on that corner.
     fn boxed_in_a_house() -> (SimConfig, SimState, u32, u32) {

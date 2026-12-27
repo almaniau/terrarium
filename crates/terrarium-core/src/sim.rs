@@ -700,6 +700,11 @@ impl SimState {
         }
         if self.clock.life_day(self.tick, t) != self.clock.life_day(prev_tick, t) {
             life::new_day(self, cfg);
+            if quiet {
+                // As the camp's planning does on lived days: couples need a
+                // home to have children.
+                camp::house(&mut self.buildings, &mut self.villagers);
+            }
         }
         if new_day {
             troubles::new_day(self, prev.day, cal.day);
@@ -817,9 +822,10 @@ impl SimState {
         }
     }
 
-    /// A quiet day's company: everyone has a chat with their closest
-    /// acquaintance (most chats, then lowest id), or failing that the nearest
-    /// villager (then lowest id). Both count it, as after a real chat, so
+    /// A quiet day's company: single adults have a chat with somebody who could
+    /// become their partner, everyone else with their closest acquaintance
+    /// (most chats, then lowest id), or failing that the nearest villager
+    /// (then lowest id). Both count it, as after a real chat, so
     /// friendships and couples keep forming while the player is away.
     fn quiet_chats(&mut self, cfg: &SimConfig) {
         let w = self.world.width();
@@ -845,7 +851,8 @@ impl SimState {
                     })
                     .map(|(j, _)| j)
             };
-            if let Some(j) = friend.or_else(nearest) {
+            let single = life::single_company(self, i, cfg);
+            if let Some(j) = single.or(friend).or_else(nearest) {
                 pairs.push((i, j));
             }
         }

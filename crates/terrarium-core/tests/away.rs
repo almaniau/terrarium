@@ -271,6 +271,72 @@ fn quiet_days_on_the_real_clock_run_life_hourly() {
     }
 }
 
+// ---- families while you are away ----
+
+/// A town with homes, where everybody but the first two is a couple past
+/// having children, and those two are single, 25 and 28.
+fn two_singles(cfg: &SimConfig) -> (SimState, u32, u32) {
+    let mut s = SimState::new(42, cfg).unwrap();
+    run(&mut s, cfg, days(cfg, 1) * 3 / 2);
+    let tick = s.tick;
+    let ids: Vec<u32> = s.villagers.iter().map(|v| v.id).collect();
+    for (i, v) in s.villagers.iter_mut().enumerate() {
+        v.spawn_tick = tick;
+        let years = [25, 28].get(i).copied().unwrap_or(50);
+        v.age_days_at_spawn = years * DAYS_PER_YEAR_DEFAULT;
+        v.partner = (i > 1).then(|| ids.get(i ^ 1).copied()).flatten();
+        // Their best friend is somebody who is spoken for.
+        let best = if i == 2 { ids[3] } else { ids[2] };
+        v.affinity = vec![(best, 30)];
+        v.birth_ready_tick = 0;
+    }
+    (s, ids[0], ids[1])
+}
+
+#[test]
+fn who_has_no_home_moves_into_a_free_one_on_quiet_days() {
+    let cfg = fast();
+    let (mut s, a, _) = two_singles(&cfg);
+    for b in &mut s.buildings {
+        b.residents.retain(|&r| r != a);
+    }
+    s.villagers[0].home = None;
+    let free = |s: &SimState| {
+        let done = s.buildings.iter().filter(|b| b.complete());
+        done.map(|b| b.capacity - b.residents.len() as u32)
+            .sum::<u32>()
+    };
+    assert!(free(&s) > 0, "precondition: a free place");
+    s.quiet_day(&cfg);
+    let home = s.villager(a).unwrap().home.expect("a home");
+    let home = s.buildings.iter().find(|b| b.id == home).unwrap();
+    assert!(home.residents.contains(&a) && home.residents.len() as u32 <= home.capacity);
+}
+
+#[test]
+fn single_people_get_to_know_each_other_on_quiet_days() {
+    let cfg = fast();
+    let (mut s, a, b) = two_singles(&cfg);
+    for _ in 0..cfg.life.partner_chats + 1 {
+        s.quiet_day(&cfg);
+    }
+    assert_eq!(s.villager(a).unwrap().partner, Some(b));
+    assert_eq!(s.villager(b).unwrap().partner, Some(a));
+}
+
+#[test]
+fn close_family_is_no_match_on_quiet_days() {
+    let cfg = fast();
+    let (mut s, a, b) = two_singles(&cfg);
+    for v in &mut s.villagers[..2] {
+        v.parents = [Some(900), Some(901)];
+    }
+    for _ in 0..cfg.life.partner_chats + 1 {
+        s.quiet_day(&cfg);
+    }
+    assert_ne!(s.villager(a).unwrap().partner, Some(b));
+}
+
 // ---- milestone birthdays ----
 
 fn milestones(s: &SimState, id: u32) -> (usize, usize) {

@@ -215,6 +215,42 @@ pub struct Ctx<'a> {
     pub(crate) book: bool,
     /// What those already at it will bring to the cart.
     pub(crate) coming: u32,
+    pub(crate) far: FarStone,
+}
+
+/// What is known of stone while a building waits for it.
+#[derive(Debug, Default)]
+pub(crate) struct FarStone {
+    /// What those already at it will bring.
+    coming: u32,
+    /// Places far off that somebody found no way to today, sorted.
+    failed: Vec<u32>,
+}
+
+impl FarStone {
+    pub(crate) fn new(villagers: &[Villager], world: &World, fire: u32, cfg: &SimConfig) -> Self {
+        let failed = villagers.iter().flat_map(|v| &v.failed_targets).copied();
+        let mut failed: Vec<u32> = failed.filter(|&t| is_far(world, fire, t, cfg)).collect();
+        failed.sort_unstable();
+        Self {
+            coming: villagers.iter().map(|v| brings_stone(v, cfg)).sum(),
+            failed,
+        }
+    }
+}
+
+/// Farther from the fire than anybody looks for the usual things.
+fn is_far(world: &World, fire: u32, tile: u32, cfg: &SimConfig) -> bool {
+    chebyshev(world.width(), tile, fire) > cfg.villagers.search_radius
+}
+
+/// How much stone `v` will bring to the store.
+fn brings_stone(v: &Villager, cfg: &SimConfig) -> u32 {
+    match v.carrying {
+        _ if v.task.action == Action::Quarry => cfg.villagers.carry_capacity.into(),
+        Some((Good::Stone, n)) => n.into(),
+        _ => 0,
+    }
 }
 
 /// Utility at which an active task is interrupted by a better option.
@@ -1024,13 +1060,16 @@ fn fetch(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
 /// How far somebody goes for stone when a building waits for it.
 const FAR: u32 = 160;
 
-/// The next building waits for stone, and `v` may go `FAR` for it: by day, fed
-/// and rested, and children never.
+/// The next building waits for more stone than is on its way, and `v` may go
+/// `FAR` for it: by day, fed and rested, and children never. A way that long
+/// takes much looking for, so whoever found none stays near until tomorrow.
 fn goes_far_for_stone(v: &Villager, ctx: &Ctx) -> bool {
-    ctx.camp.stone < ctx.build_need.1
+    let far = |&t: &u32| is_far(ctx.world, ctx.camp.tile, t, ctx.cfg);
+    ctx.camp.stone + ctx.far.coming < ctx.build_need.1
         && !ctx.night
         && v.need(NeedKind::Food).min(v.need(NeedKind::Rest)) >= FIT_TO_WORK
         && !v.is_child(ctx.tick, ctx.cfg)
+        && !v.failed_targets.iter().any(far)
 }
 
 fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
@@ -1077,10 +1116,19 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             let far = a == Action::Quarry && goes_far_for_stone(v, ctx);
             let found = {
                 let mut free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
-                let mut look = |r| ctx.world.nearest_offering(kind, v.tile, r, &mut free);
-                look(vc.search_radius).or_else(|| if far { look(FAR) } else { None })
+                let near = ctx
+                    .world
+                    .nearest_offering(kind, v.tile, vc.search_radius, &mut free);
+                let failed = &ctx.far.failed;
+                let untried = |t| failed.binary_search(&t).is_err() && free(t);
+                near.or_else(|| {
+                    far.then(|| ctx.world.nearest_offering(kind, v.tile, FAR, untried))?
+                })
             };
             let Some(t) = found else { return false };
+            if a == Action::Quarry {
+                ctx.far.coming += u32::from(vc.carry_capacity);
+            }
             begin(v, a, s, Some(t));
             claim(ctx, t, v.id);
             request_path(v, t, Leg::Target, ctx);
@@ -1972,6 +2020,64 @@ mod tests {
             assert!(s.villagers.iter().all(|v| v.task.action != Action::Quarry));
         }
         assert_eq!(s.camp.stone, 12);
+    }
+
+    #[test]
+    fn no_more_go_far_for_stone_than_a_house_waits_for() {
+        let (cfg, mut s) = one_rock_far_off(40, 8);
+        let (rx, ry) = {
+            let rock = (0..s.world.len()).find(|&t| s.world.resource_at(t) == Resource::Stone);
+            s.world.xy(rock.unwrap())
+        };
+        for d in 1..12 {
+            let t = s.world.idx(rx, ry + d);
+            s.world.set_resource_for_test(t, Resource::Stone, 12);
+        }
+        s.world.refresh_passage();
+        let short = cfg.buildings.hut.stone - s.camp.stone;
+        let enough = short.div_ceil(cfg.villagers.carry_capacity.into()) as usize;
+        let mut went = false;
+        for _ in 0..30_000 {
+            s.step(&cfg);
+            if !s.buildings.is_empty() {
+                break;
+            }
+            let at_it = |v: &&Villager| v.task.action == Action::Quarry;
+            let n = s.villagers.iter().filter(at_it).count();
+            assert!(n <= enough, "{n} of {enough} at once");
+            went |= n > 0;
+        }
+        assert!(went && !s.buildings.is_empty(), "no house");
+    }
+
+    #[test]
+    fn stone_too_hard_to_get_to_is_not_tried_over_and_over() {
+        // Rocks all along the far side, all past what a search may take.
+        let (mut cfg, mut s) = one_rock_far_off(40, 8);
+        cfg.villagers.path_max_nodes = 60;
+        let rock = (0..s.world.len()).find(|&t| s.world.resource_at(t) == Resource::Stone);
+        let (rx, ry) = s.world.xy(rock.unwrap());
+        for d in 1..30 {
+            let t = s.world.idx(rx, ry + d);
+            s.world.set_resource_for_test(t, Resource::Stone, 12);
+        }
+        s.world.refresh_passage();
+        let far = |s: &SimState, t: u32| {
+            chebyshev(s.world.width(), t, s.camp.tile) > cfg.villagers.search_radius
+        };
+        let mut tries = std::collections::BTreeSet::new();
+        // Less than a day, so that nobody has begun anew.
+        for _ in 0..cfg.time.ticks_per_day / 2 {
+            s.step(&cfg);
+            for v in &s.villagers {
+                let failed = v.failed_targets.iter().filter(|&&t| far(&s, t));
+                tries.extend(failed.map(|&t| (v.id, t)));
+            }
+        }
+        let rocks: std::collections::BTreeSet<_> = tries.iter().map(|t| t.1).collect();
+        assert!(!tries.is_empty(), "nobody tried");
+        assert!(tries.len() <= s.villagers.len(), "{} tries", tries.len());
+        assert_eq!(rocks.len(), tries.len(), "a rock was tried twice");
     }
 
     /// A house in the open, with bushes by the two sides of its own corner

@@ -301,6 +301,103 @@ pub fn picture(w: Wild) -> Canvas {
     }
 }
 
+/// The other picture of those that come with the warm months: the frog calls,
+/// the hedgehog has rolled up, the snail is in its shell, and moth and bat
+/// have their wings up.
+#[rustfmt::skip]
+pub fn busy(w: Wild) -> Option<Canvas> {
+    Some(match w {
+        Wild::Frog => grid(&[
+            "..ooo...ooo..",
+            ".owwko.owwko.",
+            ".owkkooowkko.",
+            ".oggggggggggo",
+            "oglgggggggggo",
+            "oggoggggggogo",
+            "oggloooooolgo",
+            ".ogpppppppgo.",
+            "ogppppppppHgo",
+            "oggpppppppHgo",
+            "ooooopppooooo",
+        ], &[('g', hex(0x7cc04e)), ('H', hex(0x559040)), ('l', hex(0xe6f0b4)), ('p', hex(0xf6fad2)), ('w', hex(0xfffaee)), ('k', O)]),
+        Wild::Hedgehog => grid(&[
+            ".............",
+            "...o.o.o.....",
+            "..oqoqoqo....",
+            ".oqdqdqdqo...",
+            "oqdqdqdqdqo..",
+            "odqdqdqdqdo..",
+            "oqdqdfffqdo..",
+            ".oqdfkffko...",
+            "..ooooooo....",
+        ], &[('q', hex(0xa88468)), ('d', hex(0x6f5044)), ('f', hex(0xf0d2a8)), ('k', O)]),
+        Wild::Snail => grid(&[
+            "...........",
+            "...ooo.....",
+            "..ohhso....",
+            ".ohssdso...",
+            ".osdsdso...",
+            ".osddsso...",
+            ".oosssollo.",
+            "..oooooooo.",
+        ], &[('s', hex(0xd99a5a)), ('h', hex(0xf2c88c)), ('d', hex(0x9a5f40)), ('l', hex(0xead9b8))]),
+        Wild::Moth => grid(&[
+            "....a...a....",
+            ".....a.a.....",
+            "...oo.b.oo...",
+            "..ommobommo..",
+            "..omdmbmdmo..",
+            "..ommmbmmmo..",
+            "...omebemo...",
+            "...oeoboeo...",
+            "....o.o.o....",
+            ".............",
+        ], &[('m', hex(0xf0e4c8)), ('d', hex(0xa8704c)), ('e', hex(0xd2b48c)), ('b', hex(0x8a6450)), ('a', hex(0x8a6450))]),
+        Wild::Bat => grid(&[
+            "oo...o.o...oo",
+            "obo.obobo.obo",
+            "obbo.bbb.obbo",
+            "odbbokbkobbdo",
+            ".odbbbbbbbdo.",
+            "..oodbtbdoo..",
+            "....odbdo....",
+            ".....o.o.....",
+        ], &[('b', hex(0x8a6f9c)), ('d', hex(0x66507c)), ('k', hex(0xffd87a)), ('t', hex(0xfffaee))]),
+        _ => return None,
+    })
+}
+
+/// What the frog sits on in the water.
+#[rustfmt::skip]
+pub fn lily() -> Canvas {
+    grid(&[
+        ".....ddddddddddddd.....",
+        "..dddggggggggggllgddd..",
+        ".dgggggggggggggggllggd.",
+        "dggggggggggggggggggglgd",
+        ".dggggggggggg...gggggd.",
+        "..dddggggggg...ggdddd..",
+        ".....ddddddd..ddd......",
+    ], &[('d', hex(0x3f7f4c)), ('g', hex(0x62a858)), ('l', hex(0x8cc870))])
+}
+
+/// On the ribbon of a page with everything in color.
+#[rustfmt::skip]
+pub fn star() -> Canvas {
+    grid(&[
+        ".....o.....",
+        "....oyo....",
+        "....oyo....",
+        "ooooylyoooo",
+        "oyyylllyyyo",
+        ".oyylllyyo.",
+        "..oyyyyyo..",
+        "..oyyoyyo..",
+        ".oyoo.ooyo.",
+        ".oo.....oo.",
+    ], &[('y', hex(0xffc94a)), ('l', hex(0xffe89a))])
+}
+
 /// Curtains of green light with violet over them.
 pub fn aurora(w: i32, h: i32) -> Canvas {
     let mut c = Canvas::new(w, h);

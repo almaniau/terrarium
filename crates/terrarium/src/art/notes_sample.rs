@@ -21,19 +21,19 @@ use crate::hud::AT;
 use crate::render::paint::Painter;
 use crate::render::sights;
 
-fn put(s: &mut Stage, what: Wild, at: (i32, i32)) {
+pub(super) fn put(s: &mut Stage, what: Wild, at: (i32, i32)) {
     let a = picture(what);
     s.things
         .push((at.1, a.clone(), (at.0 - a.w / 2, at.1 - a.h)));
 }
 
-fn book_stand(s: &mut Stage, at: (i32, i32)) {
+pub(super) fn book_stand(s: &mut Stage, at: (i32, i32)) {
     let a = stand();
     s.stand(a.clone(), (a.w / 2, a.h - 1), at);
 }
 
 /// Somebody seen from the side, looking at what they draw.
-fn draws(at: (i32, i32), who: &'static str, id: u32, left: bool) -> Folk {
+pub(super) fn draws(at: (i32, i32), who: &'static str, id: u32, left: bool) -> Folk {
     Folk {
         view: View::Side,
         left,
@@ -41,7 +41,7 @@ fn draws(at: (i32, i32), who: &'static str, id: u32, left: bool) -> Folk {
     }
 }
 
-const LAWN: [&str; 12] = [
+pub(super) const LAWN: [&str; 12] = [
     "....................",
     "..,,................",
     "..,,,...........,,..",
@@ -56,7 +56,7 @@ const LAWN: [&str; 12] = [
     "....................",
 ];
 
-const SHORE: [&str; 12] = [
+pub(super) const SHORE: [&str; 12] = [
     "....................",
     "...........ssssss...",
     "........ssss~~~~sss.",
@@ -165,7 +165,7 @@ fn behind(season: Season, light: Light) -> Canvas {
 }
 
 /// The book on a page over the town, and what the mouse is on.
-fn page(
+pub(super) fn page(
     (season, light): (Season, Light),
     at: Page,
     drawn: &[Wild],
@@ -269,7 +269,7 @@ fn lights() -> Canvas {
     c
 }
 
-const DAY: (Season, Light) = (Season::Summer, Light::Day);
+pub(super) const DAY: (Season, Light) = (Season::Summer, Light::Day);
 const SPRING: (Season, Light) = (Season::Spring, Light::Day);
 const AUTUMN: (Season, Light) = (Season::Autumn, Light::Day);
 const NIGHT: (Season, Light) = (Season::Winter, Light::Night);
@@ -380,8 +380,11 @@ fn in_book() -> Vec<(String, Canvas)> {
 /// All of them, and what the game itself makes of a town.
 pub fn shots() -> Vec<(String, Canvas)> {
     let mut out = all();
-    out.extend(in_town());
-    out.extend(in_book());
+    out.extend(super::notes2_sample::all());
+    if std::env::var("TERRARIUM_QUICK").is_err() {
+        out.extend(in_town());
+        out.extend(in_book());
+    }
     out
 }
 

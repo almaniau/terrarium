@@ -63,7 +63,7 @@ const FACES: [(&str, u32); 5] = [
 ];
 
 /// A visitor standing with their feet at `at`.
-fn guest(at: (i32, i32), kit: Kit, color: usize, view: View) -> Folk {
+pub(super) fn guest(at: (i32, i32), kit: Kit, color: usize, view: View) -> Folk {
     let (who, id) = FACES[color % FACES.len()];
     Folk {
         guest: Some(Guest { kit, color }),
@@ -82,7 +82,7 @@ fn going(f: Folk, left: bool, leg: usize) -> Folk {
     }
 }
 
-fn loves(f: Folk) -> Folk {
+pub(super) fn loves(f: Folk) -> Folk {
     Folk {
         emote: Some(Emote::Heart),
         ..f
@@ -142,7 +142,7 @@ fn left_here(u: &mut Canvas, x: i32, y: i32, n: u32, k: &Skin) {
 }
 
 /// The town sign, with how many visitors are about.
-fn sign(u: &mut Canvas, visitors: u32, k: &Skin) {
+pub(super) fn sign(u: &mut Canvas, visitors: u32, k: &Skin) {
     bars(u, k);
     if visitors > 0 {
         u.draw(&hat_icon(), 88, 37);

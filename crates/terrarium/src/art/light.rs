@@ -536,6 +536,36 @@ mod tests {
     }
 
     #[test]
+    fn people_have_stronger_colors_by_night_and_their_own_by_day() {
+        let coat = [200u8, 90, 70];
+        let strong = vivid(coat, NIGHT_COLORS);
+        let spread = |c: [u8; 3]| i32::from(c[0]) - i32::from(c[1]);
+        assert!(spread(strong) > spread(coat) * 3 / 2);
+        // White, gray, and the dark line around them stay what they are.
+        for v in [0, 60, 128, 255] {
+            assert_eq!(vivid([v; 3], NIGHT_COLORS), [v; 3]);
+        }
+        // Holes stay holes.
+        let mut c = Canvas::new(2, 1);
+        c.put(0, 0, coat);
+        let c2 = by_night(&c);
+        assert_eq!((c2.rgb(0, 0), c2.get(1, 0)), (strong, c.get(1, 0)));
+    }
+
+    #[test]
+    fn stronger_colors_come_with_dusk_without_a_jump() {
+        // Their own picture, and how much of the night's goes over it.
+        assert_eq!(coats(Sky::at(720).dark()), (true, 0.0));
+        assert_eq!(coats(Sky::at(0).dark()), (false, 1.0));
+        let shown = |m: u32| coats(Sky::at(m).dark()).1;
+        for m in 0..1440 {
+            let (own, k) = coats(Sky::at(m).dark());
+            assert!(own || k == 1.0, "nobody there at {m}");
+            assert!((shown(m) - shown(m + 1)).abs() < 0.04, "{m}");
+        }
+    }
+
+    #[test]
     fn a_lamp_brings_colors_back_and_does_nothing_by_day() {
         let lamp = Lamp {
             at: (32.0, 32.0),

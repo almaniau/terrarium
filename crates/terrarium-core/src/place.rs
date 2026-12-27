@@ -6,7 +6,7 @@
 //! flat only keeps the town from building, farming, or growing there; what
 //! stands also blocks the way.
 
-use crate::camp::{self, BuildingKind, chebyshev};
+use crate::camp::{self, BuildingKind, Sites, chebyshev};
 use crate::catalog::{Sale, Thing};
 use crate::config::SimConfig;
 use crate::homes;
@@ -155,13 +155,13 @@ pub(crate) const KINDS: [BuildingKind; 4] = [
     BuildingKind::Well,
 ];
 
-/// Where buildings would go.
-pub(crate) type Sites = Vec<(BuildingKind, u32)>;
-
-/// Some kind of building has fewer sites in `after` than in `before`.
+/// Some kind of building has fewer sites in `after` than in `before`, near or
+/// in all.
 pub(crate) fn fewer(after: &Sites, before: &Sites) -> bool {
-    let count = |s: &Sites, k| s.iter().filter(|(kind, _)| *kind == k).count();
-    KINDS.iter().any(|&k| count(after, k) < count(before, k))
+    KINDS.iter().any(|&k| {
+        let (now, had) = (after.count(k), before.count(k));
+        now[0] < had[0] || now[1] < had[1]
+    })
 }
 
 /// How far around a spot `most_near` counts.
@@ -440,7 +440,7 @@ impl SimState {
     /// None of `tiles` is anywhere the town would build.
     fn is_out_of_town(&self, tiles: &[u32], cfg: &SimConfig) -> bool {
         let b = &cfg.buildings;
-        let reach = b.max_radius.max(b.crowded_radius) + 3;
+        let reach = b.max_radius.max(b.crowded_radius).max(camp::AROUND_TOWN) + 3;
         let (w, fire) = (self.world.width(), self.camp.tile);
         tiles.iter().all(|&t| chebyshev(w, t, fire) > reach)
     }
@@ -495,7 +495,7 @@ impl SimState {
         let spoils = |&(kind, t): &(BuildingKind, u32)| {
             camp::gap(w, &camp::footprint(world, kind, t), tiles) <= room
         };
-        let clear = !before.iter().any(spoils)
+        let clear = !before.all.iter().any(spoils)
             && (flat
                 || path::way_around(world, tiles) && camp::gap(w, &[fire], tiles) > path::DETOUR);
         camp::clear_sites(&mut self.world, &before);

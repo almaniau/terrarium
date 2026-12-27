@@ -54,3 +54,17 @@ World hashes change in 28 of the first 180 towns and 18 of the fresh 180; the ot
 - A saved town already stuck like 152 stays stuck: its unfinished house stands in the way, and the player cannot move an unfinished one.
 - Saplings that go in first can shut other marked tiles off, and those are never planted (5 of 100 towns, before and after). A matter of its own.
 - Nothing was looked at in the running game.
+
+## With ponds and channels (2026-12-27, on main at 82de71c)
+
+Two things the merge with main showed, fixed with a test first:
+
+| Found | Now | Test |
+|---|---|---|
+| In the bench (500 people) everybody went far for stone, and tried stone out of a search's reach over and over: the slowest 1% of ticks took 42 ms | No more go than the building needs, a stone nobody found a way to is left alone, and whoever failed stays near until tomorrow: 3.7 ms, as on main | `ai.rs`: `no_more_go_far_for_stone_than_a_house_waits_for`, `stone_too_hard_to_get_to_is_not_tried_over_and_over` |
+| Digging could take the only far-off sites a town had left: 4 of 9 people without a home in town 19 | The room that is kept counts the far sites a town would take, and near room is kept as before: nobody without a home | `water.rs`: `the_only_room_for_a_house_stays_when_it_is_far_off` |
+
+- 1,195 tests pass, clippy and fmt clean.
+- Seeds 0 to 179 and 1000 to 1179, 100,000 ticks each, with nothing dug and with digging all over: nobody without a home. With nothing dug, 11 of the 360 play differently than before these two fixes. Town 19 finishes its houses later, on its second day.
+- Bench path nodes: 23.2 million on main, 364.6 million before, 13.9 million now.
+- Asking about one tile to dig: 2.7 ms on average, 1.8 ms before; 73 ms at worst, 72 ms before.

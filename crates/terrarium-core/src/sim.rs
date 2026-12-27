@@ -1024,6 +1024,11 @@ impl SimState {
         } else {
             0
         };
+        let far = if self.camp.stone < build_need.1 {
+            ai::FarStone::new(&self.villagers, &self.world, self.camp.tile, cfg)
+        } else {
+            ai::FarStone::default()
+        };
         // Nobody is counted while nothing is marked.
         let hands = if self.land.marks().is_empty() {
             0
@@ -1059,6 +1064,7 @@ impl SimState {
             hands,
             book,
             coming,
+            far,
         };
         for v in &mut self.villagers {
             // Needs advance on the villager's slow ticks only.
@@ -1120,6 +1126,8 @@ impl SimState {
             hands,
             book,
             coming,
+            // Nobody sets out from here on.
+            far: ai::FarStone::default(),
         };
         for v in &mut self.villagers {
             ai::act(v, &mut ctx);

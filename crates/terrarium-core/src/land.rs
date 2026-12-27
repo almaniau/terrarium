@@ -555,3 +555,74 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SplitMix64;
+
+    /// A town on open grass, and far from it a corner walled in on all sides
+    /// but one: the way in, and a place at the far end of it.
+    fn walled_corner() -> (SimConfig, SimState, u32, u32) {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let world = crate::world::tests::flat(128, 128);
+        let mut s = SimState::with_band(1, 0, world, SplitMix64::new(1), &cfg);
+        s.ensure_runtime(&cfg);
+        let (x, y) = s.world.xy(s.camp.tile as usize);
+        let x = if x < 64 { x + 36 } else { x - 36 };
+        let at = |dx: u32, dy: u32| (y + dy) * 128 + x + dx;
+        let walls: Vec<u32> = (0..5)
+            .flat_map(|dx| [at(dx, 0), at(dx, 2)])
+            .chain([at(4, 1)])
+            .collect();
+        crate::place::settle(&mut s.world, &walls, Some(false));
+        s.world.refresh_passage();
+        (cfg, s, at(0, 1), at(3, 1))
+    }
+
+    fn worked_and_settled(s: &mut SimState, tile: u32, cfg: &SimConfig) {
+        while s.land.worked(tile) > 0 {}
+        settle_marks(s, 0, true, cfg);
+    }
+
+    #[test]
+    fn a_sapling_waits_while_it_would_shut_off_what_is_still_to_be_done() {
+        let (cfg, mut s, way_in, end) = walled_corner();
+        s.mark(way_in, Job::Plant, &cfg).unwrap();
+        s.mark(end, Job::Plant, &cfg).unwrap();
+        // Longer than a sapling waits for somebody in the way.
+        for _ in 0..2 * TRIES {
+            worked_and_settled(&mut s, way_in, &cfg);
+        }
+        assert_eq!(s.land.mark_at(way_in), Some(Job::Plant), "it waits");
+        assert!(!s.world.tree_at(way_in as usize));
+        worked_and_settled(&mut s, end, &cfg);
+        settle_marks(&mut s, 0, true, &cfg);
+        assert!(s.world.tree_at(end as usize) && s.world.tree_at(way_in as usize));
+        assert!(s.land.marks().is_empty());
+    }
+
+    #[test]
+    fn a_sapling_waits_for_nothing_nobody_could_get_to_anyway() {
+        let (cfg, mut s, way_in, end) = walled_corner();
+        crate::place::settle(&mut s.world, &[way_in + 1], Some(false));
+        s.world.refresh_passage();
+        s.mark(end, Job::Plant, &cfg).unwrap();
+        s.mark(way_in, Job::Plant, &cfg).unwrap();
+        worked_and_settled(&mut s, way_in, &cfg);
+        assert!(s.world.tree_at(way_in as usize));
+        assert_eq!(s.land.mark_at(end), Some(Job::Plant));
+    }
+
+    #[test]
+    fn a_sapling_stops_waiting_when_the_other_mark_is_taken_away() {
+        let (cfg, mut s, way_in, end) = walled_corner();
+        s.mark(way_in, Job::Plant, &cfg).unwrap();
+        s.mark(end, Job::Plant, &cfg).unwrap();
+        worked_and_settled(&mut s, way_in, &cfg);
+        assert!(!s.world.tree_at(way_in as usize));
+        assert!(s.unmark(end));
+        settle_marks(&mut s, 0, true, &cfg);
+        assert!(s.world.tree_at(way_in as usize));
+    }
+}

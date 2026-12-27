@@ -734,6 +734,21 @@ pub fn drop_point(w: u32, fire: u32, buildings: &[Building], from: u32) -> u32 {
     best.1
 }
 
+/// Whoever has no home moves into the first with a free place.
+pub(crate) fn house(buildings: &mut [Building], villagers: &mut [Villager]) {
+    for b in buildings.iter_mut().filter(|b| b.complete()) {
+        for v in villagers.iter_mut() {
+            if b.residents.len() as u32 >= b.capacity {
+                break;
+            }
+            if v.home.is_none() {
+                v.home = Some(b.id);
+                b.residents.push(v.id);
+            }
+        }
+    }
+}
+
 /// Periodic camp logic: house the homeless, and plan the wanted building
 /// when no site is in progress and the camp has the materials.
 #[allow(clippy::too_many_arguments)]
@@ -749,18 +764,7 @@ pub fn plan_step(
     // Whether a tile is taken for now: the town builds elsewhere.
     busy: impl Fn(u32) -> bool,
 ) {
-    for b in buildings.iter_mut().filter(|b| b.complete()) {
-        for v in villagers.iter_mut() {
-            if b.residents.len() as u32 >= b.capacity {
-                break;
-            }
-            if v.home.is_none() {
-                v.home = Some(b.id);
-                b.residents.push(v.id);
-            }
-        }
-    }
-
+    house(buildings, villagers);
     if buildings.iter().any(|b| !b.complete()) {
         return;
     }

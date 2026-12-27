@@ -39,6 +39,7 @@ pub(crate) fn new_day(s: &mut SimState, cfg: &SimConfig) {
     }
     milestones(s, cfg);
     departures(s, cfg);
+    forget_the_gone(s);
     coming_of_age(s, cfg);
     partnering(s, cfg);
     births(s, cfg);
@@ -125,6 +126,42 @@ fn departures(s: &mut SimState, cfg: &SimConfig) {
     }
 }
 
+/// Friends who are no longer here make room for new ones: a villager knows
+/// only a few people at a time.
+fn forget_the_gone(s: &mut SimState) {
+    let here: Vec<u32> = s.villagers.iter().map(|v| v.id).collect();
+    for v in &mut s.villagers {
+        v.affinity.retain(|f| here.binary_search(&f.0).is_ok());
+    }
+}
+
+/// Parent and child, or two with a parent in common.
+fn close_family(a: &Villager, b: &Villager) -> bool {
+    let of = |v: &Villager, p: u32| v.parents.contains(&Some(p));
+    of(a, b.id) || of(b, a.id) || a.parents.iter().flatten().any(|&p| of(b, p))
+}
+
+/// Up to how many years apart strangers seek each other's company.
+const COMPANY_YEARS: u32 = 15;
+
+/// Whom single adult `i` spends a quiet day with: another who could become
+/// their partner, the one they know best, then the nearest in age.
+pub(crate) fn single_company(s: &SimState, i: usize, cfg: &SimConfig) -> Option<usize> {
+    let single = |v: &Villager| v.partner.is_none() && !v.is_child(s.tick, cfg);
+    let v = &s.villagers[i];
+    if !single(v) {
+        return None;
+    }
+    let age = |v: &Villager| v.age_years(s.tick, &cfg.time);
+    let chats = |id: u32| v.affinity.iter().find(|f| f.0 == id).map_or(0, |f| f.1);
+    let all = s.villagers.iter().enumerate();
+    all.filter(|(j, o)| *j != i && single(o) && !close_family(v, o))
+        .map(|(j, o)| (j, o.id, age(v).abs_diff(age(o))))
+        .filter(|&(_, _, apart)| apart <= COMPANY_YEARS)
+        .min_by_key(|&(_, id, apart)| (std::cmp::Reverse(chats(id)), apart, id))
+        .map(|(j, _, _)| j)
+}
+
 fn partnering(s: &mut SimState, cfg: &SimConfig) {
     let l = &cfg.life;
     let tick = s.tick;
@@ -141,7 +178,8 @@ fn partnering(s: &mut SimState, cfg: &SimConfig) {
             .filter(|&&(u, n)| n >= l.partner_chats && u != v.id && !taken.contains(&u))
             .filter_map(|&(u, n)| {
                 let j = s.villagers.binary_search_by_key(&u, |o| o.id).ok()?;
-                single_adult(&s.villagers[j]).then_some((n, std::cmp::Reverse(u), j))
+                let o = &s.villagers[j];
+                (single_adult(o) && !close_family(v, o)).then_some((n, std::cmp::Reverse(u), j))
             })
             .max();
         if let Some((_, std::cmp::Reverse(u), j)) = best {

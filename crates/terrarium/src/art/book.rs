@@ -97,6 +97,73 @@ impl View {
     }
 }
 
+/// What somebody sits on, and so what of their legs there is to see.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Seat {
+    /// Behind a table, which hides their legs.
+    Behind,
+    /// On the edge of a log, the feet on the ground.
+    Edge,
+    /// On the ground or a blanket, the legs out to both sides.
+    Ground,
+}
+
+/// Rows from the ground up to the top of a log somebody sits on.
+const SEAT_UP: i32 = 4;
+
+impl Seat {
+    /// The legs of who sits here facing us.
+    #[rustfmt::skip]
+    fn legs(self) -> &'static [&'static str] {
+        match self {
+            Seat::Behind => &[],
+            Seat::Edge => &[
+                "..oPPpooPPpo..",
+                "..oppo..oppo..",
+                "..oooo..oooo..",
+            ],
+            Seat::Ground => &[
+                "ooPPPpooPPPpoo",
+                "oooPPpooPPpooo",
+            ],
+        }
+    }
+
+    /// The legs in `view`, and the row under the head they begin on: the
+    /// lap is before the body.
+    fn lap(self, view: View) -> Option<(&'static [&'static str], i32)> {
+        let shown = view == View::Front && self != Seat::Behind;
+        let first = if self == Seat::Edge { 1 } else { 2 };
+        shown.then(|| (self.legs(), BODY_ROWS - first))
+    }
+
+    /// Whether the legs show in `view`.
+    pub fn shows_legs(self, view: View) -> bool {
+        self.lap(view).is_some()
+    }
+
+    /// Rows of body and legs under the head.
+    pub fn rows(self, view: View) -> i32 {
+        self.lap(view)
+            .map_or(BODY_ROWS, |(legs, from)| from + legs.len() as i32)
+    }
+
+    /// Up on a log from behind: the log shows under them, and no shadow.
+    pub fn up_on_it(self, view: View) -> bool {
+        self.down(view) < 0
+    }
+
+    /// Rows the head is lower than when they stand; less than none up on a
+    /// log.
+    pub fn down(self, view: View) -> i32 {
+        match (self, view) {
+            (Seat::Edge, View::Front) => 0,
+            (Seat::Edge, _) => LEG_ROWS - SEAT_UP,
+            _ => LEG_ROWS,
+        }
+    }
+}
+
 /// How a villager is posed this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
@@ -106,8 +173,8 @@ pub struct Pose {
     /// Rows the head and body sink together on an out-breath (0 or 1); the
     /// feet stay planted.
     pub breath: i32,
-    /// Sitting: the legs are hidden by whatever they sit on.
-    pub seated: bool,
+    /// What they sit on, if they do.
+    pub seat: Option<Seat>,
     /// Which way they are seen.
     pub view: View,
 }
@@ -172,7 +239,7 @@ impl Look {
     pub fn draw(&self, c: &mut Canvas, x: i32, y: i32, pose: Pose) {
         let pal = |ch| self.color(ch);
         let view = pose.view;
-        if !pose.seated {
+        if pose.seat.is_none() {
             let legs = self.legs_in(view);
             let leg = legs.get(pose.leg).unwrap_or(&legs[0]);
             leg.draw(c, x, y + HEAD_ROWS + BODY_ROWS, &pal);
@@ -180,8 +247,25 @@ impl Look {
         // On an out-breath head and body dip together; the feet stay.
         self.body_in(view)
             .draw(c, x, y + HEAD_ROWS + pose.breath, &pal);
+        if let Some(seat) = pose.seat {
+            self.draw_lap(seat, view, c, x, y + HEAD_ROWS);
+        }
         self.head_in(view, pose.blink)
             .draw(c, x, y + pose.breath, &pal);
+    }
+
+    /// The bent legs of who sits, with the first row of the body at (x, y).
+    pub fn draw_lap(&self, seat: Seat, view: View, c: &mut Canvas, x: i32, y: i32) {
+        let Some((legs, from)) = seat.lap(view) else {
+            return;
+        };
+        for (dy, row) in legs.iter().enumerate() {
+            for (dx, ch) in row.chars().enumerate() {
+                if let Some(col) = self.color(ch) {
+                    c.put(x + dx as i32, y + from + dy as i32, col);
+                }
+            }
+        }
     }
 
     /// Where a standing villager has pixels, for comparing silhouettes.
@@ -854,7 +938,48 @@ mod tests {
     }
 
     #[test]
-    fn seated_villagers_hide_their_legs() {
+    fn who_sits_facing_us_shows_bent_legs_and_two_feet() {
+        let sit = |l: &Look, seat, view| {
+            let mut c = Canvas::new(WIDTH, HEIGHT);
+            let seat = Some(seat);
+            let pose = Pose {
+                seat,
+                view,
+                ..Pose::default()
+            };
+            l.draw(&mut c, 0, 0, pose);
+            c
+        };
+        let solid = |c: &Canvas, y| {
+            let on = |&x: &i32| c.get(x, y).unwrap()[3] > 0;
+            (0..WIDTH).filter(on).collect::<Vec<i32>>()
+        };
+        for l in &embedded() {
+            for seat in [Seat::Edge, Seat::Ground] {
+                let c = sit(l, seat, View::Front);
+                let trousers = [l.color('p').unwrap(), l.color('P').unwrap()];
+                let rows = HEAD_ROWS..HEIGHT;
+                let legs = rows
+                    .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                    .filter(|&(x, y)| c.get(x, y).unwrap()[3] > 0)
+                    .filter(|&(x, y)| trousers.contains(&c.rgb(x, y)));
+                assert!(legs.count() >= 6, "{} {seat:?}", l.name);
+                // From behind they are out of sight.
+                let back = sit(l, seat, View::Back);
+                assert!(solid(&back, HEIGHT - 1).is_empty());
+            }
+            // On an edge the feet are apart and on the ground.
+            let feet = solid(&sit(l, Seat::Edge, View::Front), HEIGHT - 1);
+            assert_eq!(feet, [2, 3, 4, 5, 8, 9, 10, 11], "{}", l.name);
+            // On the ground they are lower, with the legs out to both sides.
+            let low = sit(l, Seat::Ground, View::Front);
+            assert!(solid(&low, HEIGHT - 2).is_empty());
+            assert_eq!(solid(&low, HEIGHT - 3).len() as i32, WIDTH);
+        }
+    }
+
+    #[test]
+    fn who_sits_behind_something_hides_their_legs() {
         let l = &embedded()[0];
         let mut c = Canvas::new(WIDTH, HEIGHT);
         l.draw(
@@ -862,7 +987,7 @@ mod tests {
             0,
             0,
             Pose {
-                seated: true,
+                seat: Some(Seat::Behind),
                 ..Pose::default()
             },
         );

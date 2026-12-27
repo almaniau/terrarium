@@ -9,6 +9,7 @@ use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState, Terrain};
 
 use super::acts::{self, Age};
+use super::book::Seat;
 use super::canvas::Canvas;
 use super::decor;
 use super::gather as pictures;
@@ -239,7 +240,7 @@ pub(super) fn with_cart(
             view: face.view(),
             left: face.mirrored(),
             leg: f.pose.leg,
-            seated: sits || place.is_some_and(|p| p.seated),
+            seat: place.map_or(sits.then_some(Seat::Ground), |p| p.seat),
             tool: f.prop.filter(|_| {
                 matches!(
                     v.task.action,

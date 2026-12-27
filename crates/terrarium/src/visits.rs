@@ -102,6 +102,7 @@ pub struct Boards {
     name: Painted<Plate>,
     need: Painted<Plate>,
     animal: Painted<Plate>,
+    why: Painted<Plate>,
     left: Vec<Painted<Paid>>,
 }
 
@@ -139,6 +140,11 @@ impl Boards {
         screen: Vec2,
     ) {
         hang(&mut self.animal, name, (top, true), (s, night), screen);
+    }
+
+    /// Why the tile whose top's middle is at `top` cannot be dug.
+    pub fn say_why(&mut self, why: &'static str, top: Vec2, (s, night): (f32, bool), screen: Vec2) {
+        hang(&mut self.why, why, (top, true), (s, night), screen);
     }
 
     /// What the town needs, by where it shows: over `at` or under it, in

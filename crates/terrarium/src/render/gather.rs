@@ -12,6 +12,7 @@ use terrarium_core::ai::{Action, Stage};
 use terrarium_core::gather::{Gathering, Kind, Part};
 use terrarium_core::villager::Villager;
 
+use crate::art::book::Seat;
 use crate::art::canvas::{Canvas, Rgb, hex};
 use crate::art::decor::Item;
 use crate::art::gather::{self as art, Burst};
@@ -173,16 +174,17 @@ pub fn lights(sim: &SimState) -> Vec<(Vec2, f32)> {
 /// How somebody at a gathering is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
-    pub seated: bool,
+    /// What they sit on; nothing if they stand.
+    pub seat: Option<Seat>,
     pub face: Facing,
     /// How far from the middle of their tile, in tiles.
     pub shift: Vec2,
 }
 
 impl Place {
-    fn new(seated: bool, face: Facing, down: f32) -> Place {
+    fn new(seat: Option<Seat>, face: Facing, down: f32) -> Place {
         Place {
-            seated,
+            seat,
             face,
             shift: vec2(0.0, down),
         }
@@ -213,41 +215,41 @@ fn seat(kind: Kind, tile: u32, parts: &[Part], at: u32, w: u32) -> Place {
             // Those in front sit a little apart, so the basket shows.
             let near = parts.find(|p| row(p) == 1);
             let Some(p) = near else {
-                return Place::new(true, Facing::Front, -0.1);
+                return Place::new(Some(Seat::Ground), Facing::Front, -0.1);
             };
             let left = 2 * (x - xy(p.tile, w).0) < i32::from(p.wide);
             Place {
                 shift: vec2(if left { -0.4 } else { 0.4 }, 0.3),
-                ..Place::new(true, Facing::Back, 0.0)
+                ..Place::new(Some(Seat::Ground), Facing::Back, 0.0)
             }
         }
         Kind::Feast => {
             if parts.any(|p| row(p) == -1) {
-                Place::new(true, Facing::Front, 0.4)
+                Place::new(Some(Seat::Behind), Facing::Front, 0.4)
             } else {
-                Place::new(true, Facing::Back, -0.35)
+                Place::new(Some(Seat::Behind), Facing::Back, -0.35)
             }
         }
         Kind::Campfire => {
             let (fx, fy) = xy(tile, w);
             if parts.any(|p| row(p) == 0) {
                 let face = if y <= fy { Facing::Front } else { Facing::Back };
-                Place::new(true, face, 0.0)
+                Place::new(Some(Seat::Edge), face, 0.0)
             } else {
-                Place::new(false, toward(fx - x, fy - y), 0.0)
+                Place::new(None, toward(fx - x, fy - y), 0.0)
             }
         }
-        Kind::PuppetShow => Place::new(true, Facing::Back, 0.0),
-        Kind::Market | Kind::Fireworks => Place::new(false, Facing::Back, 0.0),
+        Kind::PuppetShow => Place::new(Some(Seat::Ground), Facing::Back, 0.0),
+        Kind::Market | Kind::Fireworks => Place::new(None, Facing::Back, 0.0),
     }
 }
 
 /// How whoever is on `at` stands at a market with these stalls.
 fn at_stalls(stalls: &[u32], at: u32, w: u32) -> Place {
     if stalls.iter().any(|&t| behind(t, w) == at) {
-        Place::new(false, Facing::Front, 0.45)
+        Place::new(None, Facing::Front, 0.45)
     } else {
-        Place::new(false, Facing::Back, 0.0)
+        Place::new(None, Facing::Back, 0.0)
     }
 }
 
@@ -256,10 +258,10 @@ fn at_stalls(stalls: &[u32], at: u32, w: u32) -> Place {
 fn at_table(tile: u32, at: u32, w: u32) -> Place {
     let ((x, y), (tx, ty)) = (xy(at, w), xy(tile, w));
     match (y - ty, (tx..tx + 2).contains(&x)) {
-        (..0, true) => Place::new(true, Facing::Front, 0.2),
-        (2.., true) => Place::new(true, Facing::Back, -0.7),
-        _ if x < tx => Place::new(false, Facing::Right, 0.0),
-        _ => Place::new(false, Facing::Left, 0.0),
+        (..0, true) => Place::new(Some(Seat::Behind), Facing::Front, 0.2),
+        (2.., true) => Place::new(Some(Seat::Behind), Facing::Back, -0.7),
+        _ if x < tx => Place::new(None, Facing::Right, 0.0),
+        _ => Place::new(None, Facing::Left, 0.0),
     }
 }
 
@@ -631,7 +633,7 @@ mod tests {
         let mut faces = Vec::new();
         for v in &sim.villagers {
             let Some(at) = place(&sim, v) else { continue };
-            assert!(at.seated);
+            assert_eq!(at.seat, Some(Seat::Behind));
             let table = g.parts.iter().map(|p| p.tile / w).find(|y| {
                 let mine = v.tile / w;
                 mine + 1 == *y || mine == y + 2
@@ -661,7 +663,10 @@ mod tests {
             .filter_map(|v| place(&sim, v))
             .collect();
         assert!(at.len() >= 6);
-        assert!(at.iter().all(|p| p.seated && p.face == Facing::Back));
+        assert!(
+            at.iter()
+                .all(|p| p.seat == Some(Seat::Ground) && p.face == Facing::Back)
+        );
     }
 
     #[test]
@@ -669,7 +674,7 @@ mod tests {
         let (cfg, mut sim) = during(Kind::Fireworks);
         assert!(sky(&sim) && laid(&sim).is_empty());
         let mut at = sim.villagers.iter().filter_map(|v| place(&sim, v));
-        assert!(at.all(|p| !p.seated && p.face == Facing::Back));
+        assert!(at.all(|p| p.seat.is_none() && p.face == Facing::Back));
         while sim.gather.now().is_some() {
             sim.step(&cfg);
         }
@@ -708,12 +713,12 @@ mod tests {
         assert_eq!(bits, [Bit::Log(3), Bit::Log(2), Bit::Fire]);
         let at = |tile| seat(Kind::Campfire, fire, &parts, tile, w);
         let north = at(fire - 3);
-        assert!(north.seated && north.face == Facing::Front);
+        assert!(north.seat == Some(Seat::Edge) && north.face == Facing::Front);
         let south = at(fire + 2 * w - 2);
-        assert!(south.seated && south.face == Facing::Back);
+        assert!(south.seat == Some(Seat::Edge) && south.face == Facing::Back);
         // Whoever has no log stands, turned to the fire.
         let west = at(fire - 5);
-        assert!(!west.seated && west.face == Facing::Right);
+        assert!(west.seat.is_none() && west.face == Facing::Right);
         assert_eq!(at(fire + 5).face, Facing::Left);
         assert_eq!(at(fire - 3 * w).face, Facing::Front);
         assert_eq!(at(fire + 4 * w).face, Facing::Back);
@@ -731,7 +736,7 @@ mod tests {
             (3, Facing::Front),
             (w + 1, Facing::Back),
         ] {
-            assert!(at(d).seated && at(d).face == face);
+            assert!(at(d).seat == Some(Seat::Ground) && at(d).face == face);
         }
         let out = set_out(Kind::Picnic, nw, &parts, w);
         assert!(out[0].bit.flat(), "people sit on it, not behind it");
@@ -745,7 +750,7 @@ mod tests {
         assert_eq!(seller.face, Facing::Front);
         assert!(seller.shift.y > 0.0, "close to the counter");
         let buyer = at_stalls(&[stall], stall + 100, 100);
-        assert_eq!((buyer.face, buyer.seated), (Facing::Back, false));
+        assert_eq!((buyer.face, buyer.seat), (Facing::Back, None));
     }
 
     #[test]

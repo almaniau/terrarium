@@ -812,7 +812,7 @@ impl World {
         }
     }
 
-    pub(crate) fn structure_at(&self, idx: usize) -> bool {
+    pub fn structure_at(&self, idx: usize) -> bool {
         self.structure[idx]
     }
 

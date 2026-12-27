@@ -669,6 +669,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut folk = render::folk::Folk::new();
     let mut tree_sprites = render::trees::TreeSprites::new();
     let mut mark_sprites = render::marks::MarkSprites::default();
+    let mut digging = render::digging::Digging::default();
     let mut clutter_sprites = render::clutter::ClutterSprites::default();
     let mut find_sprites = finds::FindSprites::default();
     let mut gathering = GatherSprites::default();
@@ -1644,6 +1645,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 gathering.draw_plan(p, &sim, t, &view, screen);
             }
 
+            // Far out the map is drawn, and nobody digs from there.
+            let near_enough = render::lod::tier(view.scale) != render::lod::Tier::Far;
+            if playing && buying && shelf.digging() && near_enough {
+                digging.draw((&sim, &cfg), &view, screen, t);
+            }
             if let Some(s) = &shape {
                 mark_sprites.draw_shape(s, &sim, &view, screen);
             }
@@ -1744,6 +1750,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 if let Some((w, top)) = animal {
                     let top = view.world_to_screen(top, screen);
                     boards.name_animal(art::notes::name(w), top, (layout.s, night), screen);
+                }
+                let refused = shape.filter(|s| shelf.digging() && !s.marked);
+                if let Some((s, r)) = refused.and_then(|s| Some((s, s.can.err()?))) {
+                    let (x, y) = sim.world.xy(s.tile as usize);
+                    let top = view.world_to_screen(vec2(x as f32 + 0.5, y as f32), screen);
+                    let why = render::digging::why(&sim, s.tile, r);
+                    boards.say_why(why, top, (layout.s, night), screen);
                 }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {

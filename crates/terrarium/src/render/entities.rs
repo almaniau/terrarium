@@ -9,7 +9,7 @@ use terrarium_core::visitors::Sees;
 use terrarium_core::{SimConfig, SimState};
 
 use crate::art::acts::{self, Act, Age, Emote};
-use crate::art::book::{HEIGHT, WIDTH};
+use crate::art::book::{HEIGHT, Seat, WIDTH};
 use crate::art::homes::{self, Warmth};
 use crate::art::ui_kit::Icon;
 use crate::camera::Camera;
@@ -409,8 +409,8 @@ pub fn draw(
         let mut var = folk.variant(who.name(), sim.soul(v.id));
         var.elder = age == Age::Elder;
         if folk.prepare(var) {
-            let seated = sits || at.is_some_and(|p| p.seated);
-            variants[i] = Some((var, who, age, facing, seated));
+            let seat = at.map_or(sits.then_some(Seat::Ground), |p| p.seat);
+            variants[i] = Some((var, who, age, facing, seat));
         }
         items.push(Drawn {
             base: p.y + FEET,
@@ -594,14 +594,14 @@ pub fn draw(
                 let child = v.is_child(sim.tick, cfg);
                 let k = folk::size(child);
                 match variants[i] {
-                    Some((var, who, age, facing, seated)) => {
+                    Some((var, who, age, facing, seat)) => {
                         let unit = cam.scale * k / ART_PER_TILE;
                         let feet = cam.on_pixel(p + vec2(0.0, FEET), screen);
                         let working = matches!(v.task.stage, Stage::Work);
                         let action = doing(sim, v);
                         let act = acts::act(action, working, v.is_moving(), v.sleeping);
                         let mut frame = acts::frame(act, who, v.id, age, t);
-                        frame.pose.seated = seated;
+                        frame.pose.seat = seat;
                         // Who was clicked thinks of it in a larger bubble.
                         let wish = sim.neighbors.request_of(v.id);
                         let wish = wish.filter(|_| selected.villager != Some(v.id));
@@ -627,13 +627,15 @@ pub fn draw(
                         let sh = folk::shadow(unit, v.sleeping);
                         let c = feet + sh.offset;
                         let ink = Color::from_rgba(0x3b, 0x2a, 0x35, 255);
+                        let up = seat.is_some_and(|s| s.up_on_it(facing.view()));
+                        let alpha = if up { 0.0 } else { sh.alpha };
                         draw_ellipse(
                             c.x,
                             c.y,
                             sh.radii.x,
                             sh.radii.y,
                             0.0,
-                            Color { a: sh.alpha, ..ink },
+                            Color { a: alpha, ..ink },
                         );
                         let behind = facing.view() == crate::art::book::View::Back;
                         let held = sim.finds.held_by(v.id).filter(|_| !v.sleeping);

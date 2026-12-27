@@ -34,7 +34,7 @@ fn rows(at: (i32, i32)) -> impl Iterator<Item = ((i32, i32), i32)> {
     })
 }
 
-fn town() -> (SimConfig, SimState) {
+pub(super) fn town() -> (SimConfig, SimState) {
     match std::env::var("TERRARIUM_TOWN") {
         Ok(p) => {
             let cfg = SimConfig::embedded().expect("the data is good");

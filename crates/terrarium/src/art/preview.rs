@@ -429,7 +429,7 @@ impl Scene {
                 c.rect(79, 44, 22, 1, WOOD[2]);
                 c.rect(79, 45, 22, 1, WOOD[1]);
                 let pose = Pose {
-                    seated: true,
+                    seat: Some(book::Seat::Behind),
                     blink: Self::dozing(t) || anim::blink(t, 3400, 140),
                     breath: anim::breath(t, 0.8),
                     ..Pose::default()

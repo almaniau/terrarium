@@ -3,6 +3,7 @@ pub mod chunks;
 pub mod clutter;
 pub mod critters;
 pub mod decor;
+pub mod digging;
 pub mod entities;
 pub mod facing;
 pub mod finds;

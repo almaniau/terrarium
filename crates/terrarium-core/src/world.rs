@@ -46,7 +46,8 @@ pub struct World {
     /// saved or hashed.
     #[serde(skip)]
     decor: Vec<Decor>,
-    /// Tiles something placed is on.
+    /// Tiles something placed is on, or that were planted or dug out on
+    /// request.
     #[serde(skip)]
     decorated: u32,
     /// Bumped whenever a tile opens or closes to walking, so cached paths
@@ -76,6 +77,10 @@ pub struct World {
     /// land's own block (v22).
     #[serde(skip)]
     planted: Vec<Option<Growth>>,
+    /// Ground dug out on request: a dry pit while the tile is still land,
+    /// water once it has filled. Saved with the land's own block.
+    #[serde(skip)]
+    dug: Vec<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -148,6 +153,7 @@ impl World {
             origin,
             known,
             planted: Vec::new(),
+            dug: Vec::new(),
         };
         w.passage.clear = clear;
         w.validate()?;
@@ -184,9 +190,11 @@ impl World {
             )));
         }
         self.planted.resize(n, None);
+        self.dug.resize(n, false);
         self.structure = vec![false; n];
         self.decor = vec![Decor::None; n];
-        self.decorated = self.planted.iter().flatten().count() as u32;
+        let dug = self.dug.iter().filter(|&&d| d).count();
+        self.decorated = (self.planted.iter().flatten().count() + dug) as u32;
         self.passage = passage::compute(self);
         self.passage_dirty = false;
         self.woods_changed.clear();
@@ -508,18 +516,6 @@ impl World {
         counts == self.avail
     }
 
-    /// Everything about a tile that shaping land or planting can change.
-    pub(crate) fn land_at(&self, idx: usize) -> LandBefore {
-        LandBefore {
-            tile: idx as u32,
-            elevation: self.elevation[idx],
-            terrain: self.terrain[idx],
-            resource: self.resource[idx],
-            amount: self.amount[idx],
-            wood: self.wood[idx],
-        }
-    }
-
     /// Put a tile back as it was.
     pub(crate) fn restore_land(&mut self, was: &LandBefore) {
         let idx = was.tile as usize;
@@ -688,6 +684,46 @@ impl World {
         self.planted.get(idx).copied().flatten()
     }
 
+    /// The tile was dug out on request.
+    pub fn dug_at(&self, idx: usize) -> bool {
+        self.dug.get(idx).copied().unwrap_or(false)
+    }
+
+    /// Dig a pit, or fill one up. Water in it keeps to the level of the
+    /// land it was dug into.
+    pub fn set_dug(&mut self, idx: usize, on: bool) {
+        if self.dug[idx] != on {
+            self.dug[idx] = on;
+            // The town builds around it with care.
+            self.decorated = self.decorated + u32::from(on) - u32::from(!on);
+            self.passage_dirty |= self.terrain[idx].is_water();
+            self.touch(idx);
+        }
+    }
+
+    /// After loading, before `validate`: this tile was dug out on request.
+    pub(crate) fn restore_dug(&mut self, idx: usize) {
+        self.dug.resize(self.terrain.len(), false);
+        self.dug[idx] = true;
+    }
+
+    /// Have these count as dug (or no longer) while something is tried out.
+    pub(crate) fn lend_dug(&mut self, tiles: &[u32], on: bool) {
+        for &t in tiles {
+            self.dug[t as usize] = on;
+        }
+    }
+
+    /// Put the tile under water, with all that grew or lay on it.
+    pub(crate) fn drown(&mut self, idx: usize) {
+        self.edit(idx, |w| {
+            w.resource[idx] = Resource::None;
+            w.amount[idx] = 0;
+            w.wood[idx] = 0;
+        });
+        self.set_terrain(idx, Terrain::ShallowWater);
+    }
+
     /// After loading, before `validate`: this tree was planted on request.
     pub(crate) fn restore_planted(&mut self, idx: usize, growth: Growth) {
         self.planted.resize(self.terrain.len(), None);
@@ -809,7 +845,7 @@ impl World {
         self.decor.get(idx).is_some_and(|&d| d != Decor::None)
     }
 
-    /// The player has placed something somewhere, or had it planted.
+    /// The player has placed something somewhere, or had it planted or dug.
     pub(crate) fn is_decorated(&self) -> bool {
         self.decorated > 0
     }

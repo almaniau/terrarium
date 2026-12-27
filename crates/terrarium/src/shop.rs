@@ -15,14 +15,12 @@ use terrarium_core::{SimConfig, SimState};
 
 use crate::art::canvas::Canvas;
 use crate::art::decor::{self, Item};
-use crate::art::kit::palette;
 use crate::art::ui_kit::{self as kit, Icon, LINE, Press as Look, Skin};
 use crate::camera::Camera;
 use crate::hud::{
     self, AT, Ink, Note, POP, Painted, Part, Since, arrow, close, settle, sheet, shown,
 };
 use crate::render::decor::{DecorSprites, Piece};
-use crate::targeting::{TOOLS, Tool};
 use crate::ui::{Area, BUTTON_H, Frame, Layout, Mouse, button_w};
 use crate::visits::More;
 
@@ -37,8 +35,6 @@ const STRIP: i32 = 17;
 const HEAD: i32 = STRIP + 32;
 const FOOT: i32 = 32;
 const EDGE: i32 = 12;
-/// How much of the land icon is its arrow.
-const ARROW_H: i32 = 6;
 /// The page buttons, and the room between them for "2 of 3".
 const ARROW: i32 = 19;
 const COUNT_W: i32 = 46;
@@ -58,16 +54,13 @@ pub enum Tab {
     Today,
     /// The town's projects.
     Town,
-    /// The tools that change the land.
-    Land,
     Yours,
 }
 
-const TABS: [(Tab, &str); 5] = [
+const TABS: [(Tab, &str); 4] = [
     (Tab::Always, "Always"),
     (Tab::Today, "Today"),
     (Tab::Town, "Town"),
-    (Tab::Land, "Land"),
     (Tab::Yours, "Yours"),
 ];
 
@@ -93,8 +86,6 @@ pub struct Aim {
 pub enum Press {
     Tab(Tab),
     Card(u16),
-    /// Take a tool in hand (`targeting`).
-    Tool(Tool),
     Earlier,
     Later,
     Close,
@@ -132,7 +123,6 @@ pub fn goods(tab: Tab, sim: &SimState, cfg: &SimConfig) -> Vec<u16> {
         Tab::Always => t.sale == Sale::Always,
         Tab::Today => t.sale == Sale::Season(season) || specials.contains(&t.id),
         Tab::Town => t.sale == Sale::Project,
-        Tab::Land => false,
         Tab::Yours => sim.overseer.owned.contains(&t.id),
     };
     let things = cfg.catalog.things.iter();
@@ -413,10 +403,6 @@ impl Shop {
             Press::Card(item) => {
                 self.take(item, sim, cfg);
             }
-            Press::Tool(_) => {
-                self.open = false;
-                self.put_away();
-            }
             Press::Earlier => self.page = self.page.saturating_sub(1),
             Press::Later => self.page += 1,
             Press::Close => {
@@ -499,9 +485,8 @@ pub fn tag(aim: &Aim, cfg: &SimConfig) -> Vec<String> {
 #[derive(Clone, Debug)]
 pub struct Panel {
     pub f: Frame,
-    tabs: [Area; 5],
+    tabs: [Area; 4],
     cards: Vec<(u16, Area)>,
-    tools: Vec<(Tool, Area)>,
     earlier: Option<Area>,
     later: Option<Area>,
     close: Area,
@@ -540,11 +525,6 @@ impl Panel {
             (item, (x, HEAD, CARD.0, CARD.1))
         });
         let cards = cards.collect();
-        let tools = TOOLS.into_iter().enumerate().map(|(i, tool)| {
-            let x = EDGE + i as i32 * step;
-            (tool, (x, HEAD, CARD.0, CARD.1))
-        });
-        let tools = tools.filter(|_| shop.tab == Tab::Land).collect();
         let y = h - ARROW - 8;
         let later = w - EDGE - ARROW;
         let earlier = later - COUNT_W - ARROW;
@@ -552,7 +532,6 @@ impl Panel {
             f,
             tabs,
             cards,
-            tools,
             earlier: (page > 0).then_some((earlier, y, ARROW, ARROW)),
             later: (page < last).then_some((later, y, ARROW, ARROW)),
             close: (w - 25, STRIP + 7, 19, 19),
@@ -587,9 +566,6 @@ impl Panel {
         if let Some(item) = self.over(p) {
             return Some(Press::Card(item));
         }
-        if let Some(&(tool, _)) = self.tools.iter().find(|&&(_, a)| self.on(a, p)) {
-            return Some(Press::Tool(tool));
-        }
         self.contains(p).then_some(Press::Nothing)
     }
 
@@ -609,17 +585,10 @@ enum Cost {
     Done,
 }
 
-/// What a card shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Face {
-    Item(Item),
-    Tool(Tool),
-}
-
 /// One thing's card.
 #[derive(Clone, Debug, PartialEq)]
 struct Card {
-    face: Face,
+    item: Item,
     at: Area,
     name: String,
     cost: Cost,
@@ -632,7 +601,7 @@ struct Card {
 #[derive(Clone, Debug, PartialEq)]
 struct Shelf {
     size: (i32, i32),
-    tabs: [(Area, Look); 5],
+    tabs: [(Area, Look); 4],
     open: usize,
     cards: Vec<Card>,
     sprigs: String,
@@ -668,7 +637,7 @@ impl Shelf {
                 _ => Cost::Price(t.price),
             };
             Some(Card {
-                face: Face::Item(item),
+                item,
                 at,
                 name: kit::fit(&t.name, CARD.0 - 6),
                 cost,
@@ -676,22 +645,11 @@ impl Shelf {
                 lifted: over == Some(id),
             })
         });
-        let tools = p.tools.iter().map(|&(tool, at)| {
-            let price = cfg.powers.cost(tool.power());
-            Card {
-                face: Face::Tool(tool),
-                at,
-                name: tool.name().into(),
-                cost: Cost::Price(price),
-                dear: price > sim.overseer.sprigs(),
-                lifted: p.on(at, mouse.at),
-            }
-        });
         Shelf {
             size: (p.f.w, p.f.h),
             tabs: p.tabs.map(look),
             open: TABS.iter().position(|t| t.0 == shop.tab).unwrap_or(0),
-            cards: cards.chain(tools).collect(),
+            cards: cards.collect(),
             sprigs: sim.overseer.sprigs().to_string(),
             earlier: p.earlier.map(look),
             later: p.later.map(look),
@@ -707,8 +665,8 @@ impl Shelf {
 }
 
 /// The picture of `item` on its card. Drawn once a season.
-fn picture(face: Face, season: Season) -> Rc<Canvas> {
-    type Kept = (Option<Season>, HashMap<Face, Rc<Canvas>>);
+fn picture(item: Item, season: Season) -> Rc<Canvas> {
+    type Kept = (Option<Season>, HashMap<Item, Rc<Canvas>>);
     thread_local! {
         static KEPT: RefCell<Kept> = RefCell::default();
     }
@@ -717,35 +675,9 @@ fn picture(face: Face, season: Season) -> Rc<Canvas> {
             all.clear();
             *of = Some(season);
         }
-        let new = || {
-            Rc::new(match face {
-                Face::Item(item) => decor::card(item, season),
-                Face::Tool(tool) => tool_card(tool, season),
-            })
-        };
-        all.entry(face).or_insert_with(new).clone()
+        let new = || Rc::new(decor::card(item, season));
+        all.entry(item).or_insert_with(new).clone()
     })
-}
-
-/// What a tool does to the ground.
-fn tool_card(tool: Tool, season: Season) -> Canvas {
-    let mut c = Canvas::filled(decor::CARD.0, decor::CARD.1, palette(season).grass[1]);
-    let icon = Icon::Land;
-    let (w, h) = kit::icon_size(icon);
-    let mut a = Canvas::new(w, h);
-    kit::icon(&mut a, icon, 0, 0);
-    if tool == Tool::Lower {
-        // The arrow over the land points down into it.
-        let up = a.crop(0, 0, w, ARROW_H);
-        for y in 0..ARROW_H {
-            for x in 0..w {
-                a.set(x, y, up.get(x, ARROW_H - 1 - y).unwrap_or_default());
-            }
-        }
-    }
-    let a = a.scaled(3);
-    c.draw(&a, (c.w - a.w) / 2, (c.h - a.h) / 2);
-    c
 }
 
 impl Card {
@@ -753,7 +685,7 @@ impl Card {
         let (x, y, w, h) = self.at;
         let (x, y) = (AT + x, AT + y - if self.lifted { 2 } else { 0 });
         kit::paper(c, x, y, w, h, k);
-        let art = picture(self.face, season);
+        let art = picture(self.item, season);
         let ax = x + (w - art.w) / 2;
         c.rect(ax - 1, y + 6, art.w + 2, art.h + 2, k.paper_edge);
         c.draw(&art, ax, y + 7);
@@ -1188,7 +1120,6 @@ mod tests {
                         assert!(!f.rect().overlaps(&p.f.rect()), "{screen} {f:?}");
                     }
                     let mut parts: Vec<Area> = p.cards.iter().map(|c| c.1).collect();
-                    parts.extend(p.tools.iter().map(|t| t.1));
                     parts.extend(p.tabs);
                     parts.extend(p.earlier);
                     parts.extend(p.later);
@@ -1225,24 +1156,6 @@ mod tests {
         assert_eq!(p.press(p.f.at - 2.0), None);
         let beside_the_tabs = p.f.sub((p.f.w - 10, 4, 1, 1)).point();
         assert_eq!(p.press(beside_the_tabs), None, "the world shows there");
-    }
-
-    #[test]
-    fn the_land_tab_has_its_tools_with_their_prices() {
-        let (cfg, sim) = town();
-        let mut shop = Shop::default();
-        shop.show(Tab::Land);
-        for window in WINDOWS {
-            let p = Panel::new(&shop, &shopping(window), &sim, &cfg);
-            assert!(p.cards.is_empty());
-            assert_eq!(p.tools.iter().map(|t| t.0).collect::<Vec<_>>(), TOOLS);
-            for &(tool, a) in &p.tools {
-                assert_eq!(p.press(p.f.sub(a).center()), Some(Press::Tool(tool)));
-                assert!(kit::width(tool.name()) <= CARD.0 - 6, "{tool:?}");
-            }
-        }
-        let faces = TOOLS.map(|t| tool_card(t, Season::Summer).rgba());
-        assert!(faces[0] != faces[1]);
     }
 
     #[test]

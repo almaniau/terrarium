@@ -19,7 +19,13 @@ use terrarium_core::{Resource, SimConfig, SimState, Terrain, save};
 
 const V21_FIXTURE: &[u8] = include_bytes!("fixtures/v21_seed42.sav");
 
-const LAND: [Action; 3] = [Action::Fell, Action::Clear, Action::Plant];
+const LAND: [Action; 5] = [
+    Action::Fell,
+    Action::Clear,
+    Action::Plant,
+    Action::DigOut,
+    Action::FillIn,
+];
 
 /// The town needs nothing, nobody gathers, and no cart comes.
 fn quiet() -> SimConfig {
@@ -133,7 +139,7 @@ fn trees_are_felled_rocks_cleared_and_open_ground_planted() {
         }
         let what = object(&s, t);
         tried.insert(what.map(|o| format!("{o:?}")));
-        let can = Job::ALL.map(|j| s.can_mark(t, j, &cfg).is_ok());
+        let can = [Job::Fell, Job::Clear, Job::Plant].map(|j| s.can_mark(t, j, &cfg).is_ok());
         match what {
             Some(Object::Tree) => assert_eq!(can, [true, false, false]),
             Some(Object::Boulder) => assert_eq!(can, [false, true, false]),
@@ -385,6 +391,26 @@ fn the_town_leaves_planted_trees_standing_until_told() {
 }
 
 #[test]
+fn no_place_for_a_tree_is_shut_off_by_the_trees_before_it() {
+    let mut cfg = quiet();
+    cfg.villagers.stock.wood_reserve = 1_000;
+    // Towns where the last places close to the fire were closed off by the
+    // saplings around them, and stayed marked for good.
+    for seed in [10, 14, 31, 40, 66] {
+        let mut s = town(seed, 1, &cfg);
+        let all = mark(&mut s, Job::Plant, 6, &cfg);
+        assert!(
+            until_done(&mut s, &cfg, 4),
+            "seed {seed}, left: {:?}",
+            s.land.marks()
+        );
+        for &t in &all {
+            assert!(s.world.growth_at(t as usize).is_some(), "seed {seed}: {t}");
+        }
+    }
+}
+
+#[test]
 fn a_planted_tree_does_not_spread() {
     let mut cfg = quiet();
     let mut s = town(42, 1, &cfg);
@@ -427,6 +453,9 @@ fn never_more_than_a_third_never_children_and_never_by_night() {
         mark(&mut s, Job::Plant, 30, &cfg);
         for t in around(&s, 40) {
             let _ = s.mark(t, Job::Clear, &cfg);
+        }
+        for t in around(&s, 14) {
+            let _ = s.mark(t, Job::Dig, &cfg);
         }
         let mut most = 0;
         for _ in 0..2 * a_day(&cfg) {
@@ -705,7 +734,7 @@ fn a_v21_save_opens_with_nothing_marked() {
     assert_eq!(s.land, Land::default());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();
     assert_eq!(bytes[4..8], save::FORMAT_VERSION.to_le_bytes());
-    assert_eq!(save::FORMAT_VERSION, 22);
+    const { assert!(save::FORMAT_VERSION > 21) };
     assert_eq!(save::decode(&bytes, &cfg).unwrap().sim.hash(), s.hash());
     s.camp.food = 400;
     mark(&mut s, Job::Fell, 3, &cfg);

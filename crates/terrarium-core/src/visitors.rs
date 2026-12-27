@@ -280,6 +280,7 @@ fn standable(world: &World, t: u32) -> bool {
         && world.is_known(i)
         && world.crossing_at(i) == 0
         && world.terrain_at(i) != Terrain::Farmland
+        && !world.dug_at(i)
         && world.resource_at(i) == Resource::None
 }
 

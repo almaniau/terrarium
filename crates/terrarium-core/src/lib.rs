@@ -27,6 +27,7 @@ pub mod regions;
 pub mod rng;
 pub mod save;
 pub mod settlement;
+pub mod showers;
 pub mod sim;
 pub mod spatial;
 pub mod terrain;

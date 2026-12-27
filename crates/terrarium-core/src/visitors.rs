@@ -242,7 +242,24 @@ fn draws(item: u16, cfg: &SimConfig) -> u32 {
     all.find(|d| Some(&d.thing) == key).map_or(0, |d| d.draws)
 }
 
-/// The different things to see, by item number, and how many each draws.
+/// Those who come for page `i` of the field notes are due on their own, under
+/// this number and `i`: a crowd for one thing would wait until all of it fits.
+const PAGE: u16 = 0xFF00;
+
+/// How many finished pages of the field notes there are to come for.
+fn pages(s: &SimState, cfg: &SimConfig) -> impl Iterator<Item = (u16, u32)> {
+    let done = |p: &(u16, crate::notes::Page)| s.notes.finished(p.1, &cfg.notes);
+    let all = (0..).zip(crate::notes::PAGES).filter(done);
+    all.map(|(i, _)| (PAGE | i, 1))
+}
+
+fn is_book(item: u16, cfg: &SimConfig) -> bool {
+    let thing = cfg.catalog.thing(item);
+    thing.is_some_and(|t| t.key == cfg.notes.stand)
+}
+
+/// The different things to see, by item number, and how many each draws, and
+/// each finished page of the book.
 fn sights(s: &SimState, cfg: &SimConfig) -> Vec<(u16, u32)> {
     let done = |p: &&crate::overseer::Placed| cfg.catalog.missing(p) == 0;
     let mut items: Vec<u16> = s
@@ -254,8 +271,10 @@ fn sights(s: &SimState, cfg: &SimConfig) -> Vec<(u16, u32)> {
         .collect();
     items.sort_unstable();
     items.dedup();
+    let book = items.iter().any(|&i| is_book(i, cfg));
+    let pages: Vec<(u16, u32)> = pages(s, cfg).filter(|_| book).collect();
     let worth = items.into_iter().map(|i| (i, draws(i, cfg)));
-    worth.filter(|d| d.1 > 0).collect()
+    worth.filter(|d| d.1 > 0).chain(pages).collect()
 }
 
 fn stream(seed: u64, a: u64, b: u64) -> SplitMix64 {
@@ -328,7 +347,8 @@ impl SimState {
             return 0;
         }
         let room = cfg.visitors.most_a_day - self.visitors_a_day(cfg);
-        draws(item, cfg).min(room)
+        let pages = pages(self, cfg).filter(|_| is_book(item, cfg)).count();
+        (draws(item, cfg) + pages as u32).min(room)
     }
 
     /// The tiles of what somebody sees, while it is there.
@@ -610,7 +630,10 @@ fn come_for(s: &mut SimState, item: u16, n: u32, pf: &mut Pathfinder, cfg: &SimC
         return false;
     }
     // The newest of its kind.
-    let of = |p: &&crate::overseer::Placed| p.item == item && cfg.catalog.missing(p) == 0;
+    let of = |p: &&crate::overseer::Placed| {
+        let it = p.item == item || (item >= PAGE && is_book(p.item, cfg));
+        it && cfg.catalog.missing(p) == 0
+    };
     let Some(id) = s.overseer.placed.iter().filter(of).map(|p| p.id).max() else {
         return false;
     };

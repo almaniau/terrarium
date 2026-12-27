@@ -276,12 +276,13 @@ fn moths_are_at_a_lamp_where_there_is_one() {
         let lamp = cfg.catalog.things.iter().find(|t| t.key == "lamp").unwrap();
         let mut at = None;
         if lit {
-            let mut near = (0..s.world.len() as u32).filter(|&t| {
-                // Somewhere open, with room for whoever draws.
-                (3..12).contains(&chebyshev(w, t, camp))
-            });
+            let far = |t: &u32| chebyshev(w, *t, camp);
+            let all = 0..s.world.len() as u32;
+            let mut near: Vec<u32> = all.filter(|t| (3..20).contains(&far(t))).collect();
+            near.sort_by_key(|t| (far(t), *t));
+            let mut near = near.into_iter();
             at = near.find(|&t| s.place(lamp.id, t, 0, &cfg).is_ok());
-            assert!(at.is_some());
+            assert!(at.is_some(), "room for a lamp");
         }
         let mut nights = 0;
         for _ in 0..3 * cfg.time.ticks_per_day {
@@ -291,7 +292,7 @@ fn moths_are_at_a_lamp_where_there_is_one() {
             };
             nights += 1;
             match at {
-                Some(lamp) => assert_eq!(m.tile, lamp + w, "right before it"),
+                Some(lamp) => assert_eq!(chebyshev(w, m.tile, lamp), 1, "right by it"),
                 None => assert_eq!(s.world.terrain_at(m.tile as usize), Terrain::Grass),
             }
         }

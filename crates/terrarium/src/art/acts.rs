@@ -104,7 +104,7 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     match action {
         Action::Chop | Action::Fell => Act::Chop,
         Action::Quarry | Action::Dig | Action::Clear => Act::Mine,
-        Action::DigOut | Action::FillIn => Act::Dig,
+        Action::DigOut | Action::FillIn | Action::Level => Act::Dig,
         Action::Build | Action::Mend => Act::Hammer,
         Action::Forage | Action::Fetch | Action::Haul | Action::Pack | Action::Plant => Act::Gather,
         Action::Eat => Act::Eat,

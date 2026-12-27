@@ -635,7 +635,31 @@ pub fn bake_window(
             {
                 col = shade(col, [-40, -30, -22, -15, -9][(d - 1) as usize]);
             }
+            // The edge of higher ground seen from behind: a lit lip, and the
+            // shadow just past it. It wavers by a pixel, as a cut edge does.
+            let mut dim = 0.0;
+            if steps {
+                let up = i32::from(hash(x.div_euclid(5), 0, seed ^ 0x3b).is_multiple_of(3));
+                let (tx, ty) = (x.div_euclid(TILE), y.div_euclid(TILE));
+                let rises = |k: i32| {
+                    let to = (y + k).div_euclid(TILE);
+                    lv(x, y + k) > here && map.level(tx, to) > map.level(tx, ty)
+                };
+                let falls = lv(x, y - 1) < here
+                    && map.level(tx, (y - 1).div_euclid(TILE)) < map.level(tx, ty)
+                    && !at(x, y - 1).sunk();
+                match (1..=4).find(|&k| rises(k)).map(|k| k - up) {
+                    Some(0) => col = shade(pal.grass[2], 26),
+                    Some(1) => dim = 0.38,
+                    Some(2 | 3) => dim = 0.16,
+                    _ if falls && up == 0 => col = shade(pal.grass[2], 26),
+                    _ => {}
+                }
+            }
             c.put(x - x0, y - y0, col);
+            if dim > 0.0 {
+                c.rect_a(x - x0, y - y0, 1, 1, BEHIND, dim);
+            }
         }
     }
 
@@ -695,6 +719,9 @@ pub enum Stage {
 }
 
 pub const STAGES: [Stage; 4] = [Stage::Sapling, Stage::Young, Stage::Full, Stage::Stump];
+
+/// The shadow behind an edge that is seen from its high side.
+const BEHIND: Rgb = hex(0x2c3a5a);
 
 /// The species of the woods in W1 (fruit trees come with the town, in W2).
 pub const WOOD_SPECIES: [Species; 3] = [Species::Oak, Species::Birch, Species::Pine];
@@ -1770,7 +1797,8 @@ mod tests {
             let m = map(&rows, &["000000", "000000", "110111", "111111", "111111"]);
             let c = bake_ground(&m, season, 2);
             let plain = luma(c.rgb(40, 8));
-            let dark = (34..46)
+            // Above its south end, which is an edge seen from behind.
+            let dark = (34..42)
                 .flat_map(|y| (34..46).map(move |x| (x, y)))
                 .filter(|&(x, y)| luma(c.rgb(x, y)) < 0.93 * plain)
                 .count();

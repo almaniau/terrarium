@@ -371,6 +371,9 @@ pub fn draw(
     items.extend(stands.iter().enumerate().map(|(i, s)| tree_drawn(i, s)));
     mark_sprites.prepare(season);
     for lot in marks::lots(sim, min, max) {
+        if let Some(earth) = lot.earth() {
+            mark_sprites.draw(&earth, cam, screen);
+        }
         lot.draw(cam, screen);
     }
     let asked = marks::seen(sim, min, max);

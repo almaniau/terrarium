@@ -1,4 +1,4 @@
-//! With the Dig tool in hand: the ground that cannot be dug, the line where
+//! With the Dig or the Level tool in hand: the ground it is no use on, the line where
 //! the land steps, and in a few words why not here. Plain data, so it is
 //! tested without a window.
 
@@ -30,10 +30,18 @@ pub struct Step {
     pub across: bool,
 }
 
+/// What somebody is about to do with a spade.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spade {
+    Dig,
+    /// Bring ground to this height, or to one still to be picked.
+    Level(Option<u8>),
+}
+
 /// Some ground, as somebody with a spade sees it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ground {
-    /// What cannot be dug: runs of tiles from west to east, each its first
+    /// Where it is no use: runs of tiles from west to east, each its first
     /// tile and how many.
     pub red: Vec<(i32, i32, i32)>,
     pub steps: Vec<Step>,
@@ -43,7 +51,7 @@ impl Ground {
     /// The ground between `from` and `to` (in tiles). Whether a hole would
     /// block somebody's way takes a search, so that is told under the mouse
     /// only (`why`).
-    pub fn of(sim: &SimState, cfg: &SimConfig, from: Vec2, to: Vec2) -> Ground {
+    pub fn of(sim: &SimState, cfg: &SimConfig, spade: Spade, from: Vec2, to: Vec2) -> Ground {
         let world = &sim.world;
         let (w, h) = (world.width() as i32, world.height() as i32);
         let (x0, y0) = ((from.x as i32).max(0), (from.y as i32).max(0));
@@ -52,13 +60,20 @@ impl Ground {
         let land = |x: i32, y: i32| {
             x < w && y < h && world.is_known(at(x, y)) && !world.terrain_at(at(x, y)).is_water()
         };
+        let refused = |i: usize| match spade {
+            Spade::Dig => sim.ground_for_digging(i as u32, cfg).is_err(),
+            // What is that high already is as it should be.
+            Spade::Level(to) => {
+                to != Some(world.level_at(i)) && sim.ground_for_leveling(i as u32, to, cfg).is_err()
+            }
+        };
         let mut out = Ground::default();
         for y in y0..y1 {
             let mut run = 0;
             for x in x0..x1 {
                 let i = at(x, y);
                 let asked = || sim.land.mark_at(i as u32).is_some() || world.dug_at(i);
-                let no = land(x, y) && sim.ground_for_digging(i as u32, cfg).is_err() && !asked();
+                let no = land(x, y) && refused(i) && !asked();
                 if no {
                     run += 1;
                 } else if run > 0 {
@@ -119,8 +134,8 @@ impl Step {
     }
 }
 
-/// Why `tile` cannot be dug, in a few words.
-pub fn why(sim: &SimState, tile: u32, refusal: Refusal) -> &'static str {
+/// Why it cannot be done on `tile`, in a few words.
+pub fn why(sim: &SimState, tile: u32, refusal: Refusal, spade: Spade) -> &'static str {
     let world = &sim.world;
     let i = tile as usize;
     match refusal {
@@ -129,6 +144,8 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal) -> &'static str {
             let level = |t: &u32| world.level_at(*t as usize) == world.level_at(i);
             if world.bridge_at(i) || world.neighbors4(i).any(|n| world.bridge_at(n)) {
                 "Too close to a bridge"
+            } else if matches!(spade, Spade::Level(_)) {
+                "Too close to water"
             } else if camp::neighbors8(world, tile).iter().all(level) {
                 "Not open ground"
             } else {
@@ -136,7 +153,8 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal) -> &'static str {
             }
         }
         Refusal::Taken => beside(sim, tile),
-        Refusal::Water => "Already water",
+        Refusal::Water if spade == Spade::Dig => "Already water",
+        Refusal::Water => "Water is here",
         Refusal::Field => "Food grows here",
         Refusal::Wild => match world.object_at(i) {
             Some(Object::Tree) => "A tree is here",
@@ -174,36 +192,43 @@ fn beside(sim: &SimState, tile: u32) -> &'static str {
 /// The ground on the screen, looked at again only now and then.
 #[derive(Default)]
 pub struct Digging {
-    kept: Option<([i32; 4], f64)>,
+    kept: Option<([i32; 4], Spade, f64)>,
     ground: Ground,
 }
 
 impl Digging {
     /// Look at the ground of `view` (in tiles) at time `t`, if it is not the
     /// ground last seen or that was a while ago. True if it was looked at.
-    fn look(&mut self, sim: &SimState, cfg: &SimConfig, view: (Vec2, Vec2), t: f64) -> bool {
+    fn look(
+        &mut self,
+        sim: &SimState,
+        cfg: &SimConfig,
+        spade: Spade,
+        view: (Vec2, Vec2),
+        t: f64,
+    ) -> bool {
         let (from, to) = (view.0.floor(), view.1.floor());
         let tiles = [from.x, from.y, to.x, to.y].map(|v| v as i32);
         if self
             .kept
-            .is_some_and(|(k, at)| k == tiles && (0.0..FRESH).contains(&(t - at)))
+            .is_some_and(|(k, s, at)| (k, s) == (tiles, spade) && (0.0..FRESH).contains(&(t - at)))
         {
             return false;
         }
-        self.kept = Some((tiles, t));
-        self.ground = Ground::of(sim, cfg, from, to);
+        self.kept = Some((tiles, spade, t));
+        self.ground = Ground::of(sim, cfg, spade, from, to);
         true
     }
 
-    /// Red over what cannot be dug, and a line where the land steps.
+    /// Red over where it is no use, and a line where the land steps.
     pub fn draw(
         &mut self,
-        (sim, cfg): (&SimState, &SimConfig),
+        (sim, cfg, spade): (&SimState, &SimConfig, Spade),
         cam: &Camera,
         screen: Vec2,
         t: f64,
     ) {
-        self.look(sim, cfg, cam.visible_world(screen), t);
+        self.look(sim, cfg, spade, cam.visible_world(screen), t);
         let rect = |(x, y, w, h): (f32, f32, f32, f32), color| {
             let a = cam.on_pixel(vec2(x, y), screen);
             let b = cam.on_pixel(vec2(x + w, y + h), screen);

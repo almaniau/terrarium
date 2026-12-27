@@ -1647,8 +1647,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
 
             // Far out the map is drawn, and nobody digs from there.
             let near_enough = render::lod::tier(view.scale) != render::lod::Tier::Far;
-            if playing && buying && shelf.digging() && near_enough {
-                digging.draw((&sim, &cfg), &view, screen, t);
+            if let Some(spade) = shelf.spade().filter(|_| playing && buying && near_enough) {
+                digging.draw((&sim, &cfg, spade), &view, screen, t);
             }
             if let Some(s) = &shape {
                 mark_sprites.draw_shape(s, &sim, &view, screen);
@@ -1751,11 +1751,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     let top = view.world_to_screen(top, screen);
                     boards.name_animal(art::notes::name(w), top, (layout.s, night), screen);
                 }
-                let refused = shape.filter(|s| shelf.digging() && !s.marked);
-                if let Some((s, r)) = refused.and_then(|s| Some((s, s.can.err()?))) {
+                let refused = shape.filter(|s| !s.marked).zip(shelf.spade());
+                if let Some((s, r, spade)) = refused.and_then(|(s, d)| Some((s, s.can.err()?, d))) {
                     let (x, y) = sim.world.xy(s.tile as usize);
                     let top = view.world_to_screen(vec2(x as f32 + 0.5, y as f32), screen);
-                    let why = render::digging::why(&sim, s.tile, r);
+                    let why = render::digging::why(&sim, s.tile, r, spade);
                     boards.say_why(why, top, (layout.s, night), screen);
                 }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);

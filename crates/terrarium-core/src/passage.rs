@@ -86,6 +86,9 @@ fn levels(world: &World) -> Vec<u8> {
 
 /// The level tile `i` has as dry land.
 pub(crate) fn land_level(world: &World, i: usize) -> u8 {
+    if let Some(level) = world.leveled_to(i) {
+        return level;
+    }
     let (w, h) = (world.width() as i64, world.height() as i64);
     let (x, y) = (i as i64 % w, i as i64 / w);
     let mut sum = 0u32;

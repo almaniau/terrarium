@@ -81,6 +81,10 @@ pub struct World {
     /// water once it has filled. Saved with the land's own block.
     #[serde(skip)]
     dug: Vec<bool>,
+    /// The level some ground was brought to on request, whatever its
+    /// elevation. Only for pictures as yet: not saved or hashed.
+    #[serde(skip)]
+    leveled: std::collections::BTreeMap<u32, u8>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,6 +158,7 @@ impl World {
             known,
             planted: Vec::new(),
             dug: Vec::new(),
+            leveled: Default::default(),
         };
         w.passage.clear = clear;
         w.validate()?;
@@ -697,6 +702,19 @@ impl World {
             // The town builds around it with care.
             self.decorated = self.decorated + u32::from(on) - u32::from(!on);
             self.passage_dirty |= self.terrain[idx].is_water();
+            self.touch(idx);
+        }
+    }
+
+    /// The level this ground was brought to, if it was.
+    pub fn leveled_to(&self, idx: usize) -> Option<u8> {
+        self.leveled.get(&(idx as u32)).copied()
+    }
+
+    /// Bring this ground to `level`.
+    pub fn set_level(&mut self, idx: usize, level: u8) {
+        if self.leveled.insert(idx as u32, level) != Some(level) {
+            self.passage_dirty = true;
             self.touch(idx);
         }
     }

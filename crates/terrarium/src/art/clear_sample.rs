@@ -91,7 +91,7 @@ fn close(new: bool) -> Canvas {
 }
 
 /// `a` beside `b`, with a name under the top of each.
-fn beside(a: &Canvas, b: &Canvas) -> Canvas {
+pub(super) fn beside(a: &Canvas, b: &Canvas) -> Canvas {
     let mut c = Canvas::filled(1280, 720, hex(0x2c2030));
     c.draw(&a.crop(0, 0, 636, 720), 0, 0);
     c.draw(&b.crop(0, 0, 636, 720), 644, 0);

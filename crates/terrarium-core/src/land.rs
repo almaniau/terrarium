@@ -9,11 +9,14 @@
 //! somebody in or take the town's room to grow, none is planted. One that
 //! would only shut off what else is marked waits until that is done.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ai::{self, Action};
 use crate::camp::{self, Building, chebyshev};
 use crate::config::SimConfig;
+use crate::level;
 use crate::neighbors;
 use crate::passage::Object;
 use crate::path::{self, Reach, beside, passable};
@@ -42,10 +45,19 @@ pub enum Job {
     Dig,
     /// Water, or a pit, is filled in with what was dug out.
     Fill,
+    /// Ground is brought to another height (`level`).
+    Level,
 }
 
 impl Job {
-    pub const ALL: [Job; 5] = [Job::Fell, Job::Clear, Job::Plant, Job::Dig, Job::Fill];
+    pub const ALL: [Job; 6] = [
+        Job::Fell,
+        Job::Clear,
+        Job::Plant,
+        Job::Dig,
+        Job::Fill,
+        Job::Level,
+    ];
 
     pub(crate) fn action(self) -> Action {
         match self {
@@ -54,6 +66,7 @@ impl Job {
             Job::Plant => Action::Plant,
             Job::Dig => Action::DigOut,
             Job::Fill => Action::FillIn,
+            Job::Level => Action::Level,
         }
     }
 
@@ -62,7 +75,7 @@ impl Job {
     fn rounds(self, c: &LandConfig) -> u8 {
         match self {
             Job::Clear => c.rock_units,
-            Job::Dig | Job::Fill => c.dig_units,
+            Job::Dig | Job::Fill | Job::Level => c.dig_units,
             Job::Fell | Job::Plant => 1,
         }
     }
@@ -73,7 +86,7 @@ impl Job {
             Job::Fell => cfg.villagers.work_ticks_per_unit,
             Job::Clear => cfg.land.rock_ticks,
             Job::Plant => cfg.land.plant_ticks,
-            Job::Dig | Job::Fill => cfg.land.dig_ticks,
+            Job::Dig | Job::Fill | Job::Level => cfg.land.dig_ticks,
         }
     }
 
@@ -175,6 +188,10 @@ pub struct Land {
     marks: Vec<Mark>,
     cleared: Vec<u32>,
     planted: Vec<Planted>,
+    /// The height each tile marked for leveling is to have. Saved beside the
+    /// rest (v24).
+    #[serde(skip)]
+    pub(crate) heights: BTreeMap<u32, u8>,
 }
 
 impl Land {
@@ -191,6 +208,43 @@ impl Land {
         self.slot(tile).ok().map(|i| self.marks[i].job)
     }
 
+    /// The height the ground on `tile` is to be brought to, if any.
+    pub fn height_at(&self, tile: u32) -> Option<u8> {
+        self.heights.get(&tile).copied()
+    }
+
+    pub(crate) fn heights(&self) -> &BTreeMap<u32, u8> {
+        &self.heights
+    }
+
+    /// Mark a tile that has no mark yet.
+    pub(crate) fn put(&mut self, tile: u32, job: Job, left: u8) {
+        if let Err(i) = self.slot(tile) {
+            let tries = 0;
+            self.marks.insert(
+                i,
+                Mark {
+                    tile,
+                    job,
+                    left,
+                    tries,
+                },
+            );
+        }
+    }
+
+    /// After loading: a mark for leveling has a height, and nothing else has.
+    pub(crate) fn match_heights(&mut self) {
+        let heights = &mut self.heights;
+        self.marks
+            .retain(|m| m.job != Job::Level || heights.contains_key(&m.tile));
+        let marks = &self.marks;
+        heights.retain(|t, _| {
+            let mark = marks.binary_search_by_key(t, |m| m.tile);
+            mark.is_ok_and(|i| marks[i].job == Job::Level)
+        });
+    }
+
     /// The trees that were planted, and how far along each is.
     pub fn planted(&self) -> impl Iterator<Item = (u32, Growth)> + '_ {
         self.planted.iter().map(|p| (p.tile, p.growth))
@@ -202,6 +256,7 @@ impl Land {
     }
 
     fn unmark(&mut self, tile: u32) -> bool {
+        self.heights.remove(&tile);
         self.slot(tile).map(|i| self.marks.remove(i)).is_ok()
     }
 
@@ -251,9 +306,8 @@ pub(crate) fn food_is_short(
 }
 
 impl SimState {
-    /// Whether `job` could be marked on `tile` now.
-    pub fn can_mark(&mut self, tile: u32, job: Job, cfg: &SimConfig) -> Result<(), Refusal> {
-        let c = &cfg.land;
+    /// Whether anything at all could be marked on `tile` now.
+    pub(crate) fn may_mark(&mut self, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
         let i = tile as usize;
         if i >= self.world.len() {
             return Err(Refusal::OffTheMap);
@@ -264,11 +318,25 @@ impl SimState {
         if self.land.mark_at(tile).is_some() {
             return Err(Refusal::Taken);
         }
-        if chebyshev(self.world.width(), tile, self.camp.tile) > c.farthest {
+        if chebyshev(self.world.width(), tile, self.camp.tile) > cfg.land.farthest {
             return Err(Refusal::TooFar);
         }
         self.sync_structures();
-        match (job, self.world.object_at(i)) {
+        Ok(())
+    }
+
+    pub(crate) fn has_room_for_marks(&self, cfg: &SimConfig) -> Result<(), Refusal> {
+        if self.land.marks.len() >= cfg.land.most as usize {
+            return Err(Refusal::TooMany);
+        }
+        Ok(())
+    }
+
+    /// Whether `job` could be marked on `tile` now. Leveling needs a height
+    /// as well (`can_level`).
+    pub fn can_mark(&mut self, tile: u32, job: Job, cfg: &SimConfig) -> Result<(), Refusal> {
+        self.may_mark(tile, cfg)?;
+        match (job, self.world.object_at(tile as usize)) {
             (Job::Fell, Some(Object::Tree)) | (Job::Clear, Some(Object::Boulder)) => {}
             (Job::Fell | Job::Clear, Some(Object::Structure)) => return Err(Refusal::Taken),
             (Job::Clear, Some(Object::Bush)) => return Err(Refusal::Wild),
@@ -281,29 +349,15 @@ impl SimState {
             }
             (Job::Dig, _) => self.may_dig(tile, cfg)?,
             (Job::Fill, _) => self.may_fill(tile)?,
+            (Job::Level, _) => return Err(Refusal::Nothing),
         }
-        if self.land.marks.len() >= c.most as usize {
-            return Err(Refusal::TooMany);
-        }
-        Ok(())
+        self.has_room_for_marks(cfg)
     }
 
     /// Ask for `job` on `tile`. It costs nothing but somebody's time.
     pub fn mark(&mut self, tile: u32, job: Job, cfg: &SimConfig) -> Result<(), Refusal> {
         self.can_mark(tile, job, cfg)?;
-        let left = job.rounds(&cfg.land);
-        if let Err(i) = self.land.slot(tile) {
-            let tries = 0;
-            self.land.marks.insert(
-                i,
-                Mark {
-                    tile,
-                    job,
-                    left,
-                    tries,
-                },
-            );
-        }
+        self.land.put(tile, job, job.rounds(&cfg.land));
         Ok(())
     }
 
@@ -405,13 +459,14 @@ impl SimState {
 }
 
 /// `mark` asks for something that is not there any more.
-fn is_over(world: &World, mark: &Mark) -> bool {
+fn is_over(world: &World, land: &Land, mark: &Mark) -> bool {
     let i = mark.tile as usize;
     match mark.job {
         Job::Fell => !world.tree_at(i),
         Job::Clear => world.object_at(i) != Some(Object::Boulder),
         Job::Plant => land_allows(world, mark.tile).is_err(),
         Job::Dig | Job::Fill => water::is_over(world, mark.tile, mark.job),
+        Job::Level => level::is_over(world, mark.tile, land.height_at(mark.tile)),
     }
 }
 
@@ -439,7 +494,7 @@ fn open_up(s: &mut SimState, tile: u32) {
 
 /// Whoever is in the way of the mark on `tile` moves on, or it cannot be:
 /// true once it has waited long enough.
-fn gives_up(land: &mut Land, tile: u32) -> bool {
+pub(crate) fn gives_up(land: &mut Land, tile: u32) -> bool {
     let Ok(k) = land.slot(tile) else {
         return true;
     };
@@ -454,7 +509,9 @@ fn gives_up(land: &mut Land, tile: u32) -> bool {
 fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
     let over: Vec<Mark> = {
         let all = s.land.marks.iter();
-        all.filter(|m| is_over(&s.world, m)).copied().collect()
+        all.filter(|m| is_over(&s.world, &s.land, m))
+            .copied()
+            .collect()
     };
     for m in over {
         s.land.unmark(m.tile);
@@ -485,6 +542,8 @@ fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
             }
         }
     }
+    let worked = ready(s, Job::Level);
+    level::settle_pieces(s, &worked, cfg);
     for tile in ready(s, Job::Plant) {
         s.world.refresh_passage();
         if s.shuts_off_work(tile, cfg) {
@@ -607,7 +666,9 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
                     s.world.clear_resource(i);
                     s.camp.add(Good::Stone, got);
                 }
-                Job::Plant | Job::Dig | Job::Fill => while s.land.worked(m.tile) > 0 {},
+                Job::Plant | Job::Dig | Job::Fill | Job::Level => {
+                    while s.land.worked(m.tile) > 0 {}
+                }
             }
             s.overseer.tally.goods += got;
             s.world.refresh_passage();

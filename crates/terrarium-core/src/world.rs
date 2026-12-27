@@ -1,5 +1,7 @@
 //! Tile grid stored as struct-of-arrays, chunked for rendering invalidation.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::hash::Fnv64;
@@ -82,9 +84,9 @@ pub struct World {
     #[serde(skip)]
     dug: Vec<bool>,
     /// The level some ground was brought to on request, whatever its
-    /// elevation. Only for pictures as yet: not saved or hashed.
+    /// elevation. Saved beside the land's own block (v24).
     #[serde(skip)]
-    leveled: std::collections::BTreeMap<u32, u8>,
+    leveled: BTreeMap<u32, u8>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -199,7 +201,7 @@ impl World {
         self.structure = vec![false; n];
         self.decor = vec![Decor::None; n];
         let dug = self.dug.iter().filter(|&&d| d).count();
-        self.decorated = (self.planted.iter().flatten().count() + dug) as u32;
+        self.decorated = (self.planted.iter().flatten().count() + dug + self.leveled.len()) as u32;
         self.passage = passage::compute(self);
         self.passage_dirty = false;
         self.woods_changed.clear();
@@ -711,12 +713,35 @@ impl World {
         self.leveled.get(&(idx as u32)).copied()
     }
 
-    /// Bring this ground to `level`.
+    /// The ground that is not at the height it had by nature, and what
+    /// level it is on.
+    pub fn leveled(&self) -> &BTreeMap<u32, u8> {
+        &self.leveled
+    }
+
+    /// Bring this ground to `level`. Ground at the level it always had
+    /// counts as never touched.
     pub fn set_level(&mut self, idx: usize, level: u8) {
-        if self.leveled.insert(idx as u32, level) != Some(level) {
+        let t = idx as u32;
+        let old = if level == passage::natural_level(self, idx) {
+            self.leveled.remove(&t)
+        } else {
+            self.leveled.insert(t, level)
+        };
+        let new = self.leveled_to(idx);
+        if old != new {
+            // The town builds around it with care.
+            self.decorated = self.decorated + u32::from(new.is_some()) - u32::from(old.is_some());
             self.passage_dirty = true;
             self.touch(idx);
         }
+    }
+
+    /// After loading, before `validate`: this ground was leveled.
+    pub(crate) fn restore_leveled(&mut self, mut leveled: BTreeMap<u32, u8>) {
+        let n = self.len();
+        leveled.retain(|&t, l| (t as usize) < n && *l <= crate::level::TOP);
+        self.leveled = leveled;
     }
 
     /// After loading, before `validate`: this tile was dug out on request.

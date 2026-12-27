@@ -50,8 +50,10 @@
 //! book, what is circled in it, and what is about. v22 (shaping the land)
 //! appends what is marked, the ground that stays clear, and the trees that
 //! were planted. v23 (ponds and channels) appends what was dug and where the
-//! earth lies.
+//! earth lies. v24 (leveling) appends the height each tile marked for it is
+//! to have, and the ground that was brought to another height.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -63,6 +65,7 @@ use crate::config::SimConfig;
 use crate::finds::Finds;
 use crate::gather::Gatherings;
 use crate::land::Land;
+use crate::level;
 use crate::notes::Notes;
 use crate::overseer::Overseer;
 use crate::people::People;
@@ -88,7 +91,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 23;
+pub const FORMAT_VERSION: u32 = 24;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -111,6 +114,8 @@ struct SaveRef<'a> {
     notes: &'a Notes,
     land: &'a Land,
     digs: &'a Digs,
+    heights: &'a BTreeMap<u32, u8>,
+    leveled: &'a BTreeMap<u32, u8>,
 }
 
 #[derive(Deserialize)]
@@ -260,6 +265,13 @@ struct SaveV23 {
     digs: Digs,
 }
 
+#[derive(Deserialize)]
+struct SaveV24 {
+    before: SaveV23,
+    heights: BTreeMap<u32, u8>,
+    leveled: BTreeMap<u32, u8>,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -306,6 +318,8 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         notes: &sim.notes,
         land: &sim.land,
         digs: &sim.digs,
+        heights: sim.land.heights(),
+        leveled: sim.world.leveled(),
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -469,11 +483,12 @@ fn decode_body(
         20 => postcard::from_bytes::<SaveV20>(body)?.into_loaded(),
         21 => postcard::from_bytes::<SaveV21>(body)?.into_loaded(),
         22 => postcard::from_bytes::<SaveV22>(body)?.into_loaded(),
-        23 => {
-            let s: SaveV23 = postcard::from_bytes(body)?;
+        23 => postcard::from_bytes::<SaveV23>(body)?.into_loaded(),
+        24 => {
+            let s: SaveV24 = postcard::from_bytes(body)?;
             let mut loaded = s.before.into_loaded();
-            loaded.sim.digs = s.digs;
-            loaded.sim.digs.settle(&mut loaded.sim.world);
+            let sim = &mut loaded.sim;
+            level::restore(&mut sim.land, &mut sim.world, s.heights, s.leveled);
             loaded
         }
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
@@ -518,6 +533,15 @@ impl<F> SaveV13<F> {
     fn into_loaded(self, finds: impl FnOnce(F, &mut Overseer) -> Finds) -> Loaded {
         let mut loaded = self.before.into_loaded(finds);
         loaded.sim.estate = self.estate;
+        loaded
+    }
+}
+
+impl SaveV23 {
+    fn into_loaded(self) -> Loaded {
+        let mut loaded = self.before.into_loaded();
+        loaded.sim.digs = self.digs;
+        loaded.sim.digs.settle(&mut loaded.sim.world);
         loaded
     }
 }

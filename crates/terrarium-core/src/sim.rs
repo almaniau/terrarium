@@ -985,10 +985,11 @@ impl SimState {
             .tick
             .is_multiple_of(u64::from(cfg.buildings.plan_every_ticks))
         {
-            // Nor does the town build where a pond is to be.
+            // Nor does the town build where a pond is to be, or where the
+            // ground is about to move.
             let marks = self.land.marks().iter();
             let mut wanted: Vec<u32> = marks
-                .filter(|m| m.job == land::Job::Dig)
+                .filter(|m| matches!(m.job, land::Job::Dig | land::Job::Level))
                 .map(|m| m.tile)
                 .collect();
             wanted.retain(|&t| !self.world.dug_at(t as usize));
@@ -1200,6 +1201,12 @@ impl SimState {
         if self.digs != Digs::default() {
             h.bytes(&postcard::to_stdvec(&self.digs).expect("the digs always serialize"));
         }
+        // A town nobody leveled ground in is the town it was before v24.
+        for heights in [self.land.heights(), self.world.leveled()] {
+            if !heights.is_empty() {
+                h.bytes(&postcard::to_stdvec(heights).expect("heights always serialize"));
+            }
+        }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());
         // Saved beside the sim from v10, when the world is a grid of islands.
@@ -1257,7 +1264,10 @@ fn ecology_step(
             || world.moisture_at(i) < cfg.regrow_min_moisture
             || world.decor_at(i)
             || land.is_cleared(i as u32)
-            || land.mark_at(i as u32) == Some(land::Job::Dig)
+            || matches!(
+                land.mark_at(i as u32),
+                Some(land::Job::Dig | land::Job::Level)
+            )
         {
             continue;
         }

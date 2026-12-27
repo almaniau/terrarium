@@ -168,6 +168,53 @@ fn close_adults_become_partners() {
 
 // ---------------------------------------------------------------- births
 
+/// Everybody has a partner or is a child, but for villagers 0 and 1: two
+/// adults who know each other well.
+fn two_who_could_pair(seed: u64) -> (SimConfig, SimState, u32, u32) {
+    let (cfg, mut s) = new_sim(seed);
+    for i in 0..s.villagers.len() {
+        set_age(&mut s, i, if i < 2 { 25 + 2 * i as u32 } else { 5 });
+    }
+    let (a, b) = (s.villagers[0].id, s.villagers[1].id);
+    s.villagers[0].affinity = vec![(b, 50)];
+    s.villagers[1].affinity = vec![(a, 50)];
+    (cfg, s, a, b)
+}
+
+#[test]
+fn close_family_never_pairs_up() {
+    let paired = |family: fn(&mut SimState, u32)| {
+        let (cfg, mut s, a, b) = two_who_could_pair(42);
+        family(&mut s, a);
+        next_day(&mut s, &cfg);
+        s.villager(a).unwrap().partner == Some(b)
+    };
+    assert!(paired(|_, _| ()), "two who are not related do");
+    let siblings = |s: &mut SimState, _: u32| {
+        s.villagers[0].parents = [Some(900), Some(901)];
+        s.villagers[1].parents = [Some(900), Some(901)];
+    };
+    assert!(!paired(siblings), "brother and sister");
+    let half = |s: &mut SimState, _: u32| {
+        s.villagers[0].parents = [Some(900), Some(901)];
+        s.villagers[1].parents = [Some(901), Some(902)];
+    };
+    assert!(!paired(half), "with one parent in common");
+    let child = |s: &mut SimState, a: u32| s.villagers[1].parents = [Some(a), Some(900)];
+    assert!(!paired(child), "parent and child");
+}
+
+#[test]
+fn who_is_gone_leaves_room_for_new_friends() {
+    let (cfg, mut s, a, b) = two_who_could_pair(42);
+    to_eve(&mut s, &cfg);
+    s.villagers[0].affinity = vec![(b, 5), (900, 70), (901, 40), (902, 30)];
+    s.step(&cfg);
+    let friends = &s.villager(a).unwrap().affinity;
+    assert!(friends.iter().all(|f| f.0 < 900), "{friends:?}");
+    assert!(friends.iter().any(|f| f.0 == b && f.1 >= 5), "{friends:?}");
+}
+
 #[test]
 fn partners_with_a_home_and_food_have_a_child() {
     let (cfg, mut s, a, b) = ready_couple(42);

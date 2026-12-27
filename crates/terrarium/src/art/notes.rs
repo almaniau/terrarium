@@ -772,6 +772,14 @@ fn land(p: Page) -> &'static Canvas {
     })
 }
 
+/// A star on the ribbon of each page that is `done`, the book lying at `at`.
+pub fn stars(u: &mut Canvas, at: (i32, i32), page: Page, done: [bool; 4]) {
+    for i in (0..PAGES.len()).filter(|&i| done[i]) {
+        let (x, y, w, _) = ribbon(i, PAGES[i] == page);
+        u.draw(&star(), at.0 + x + w - 6, at.1 + y - 5);
+    }
+}
+
 /// The open book with its top left at `at`: the painted land with who lives
 /// there, in color where somebody has drawn them, in pencil where nobody has,
 /// and a red ring around what is looked for.
@@ -972,6 +980,7 @@ mod tests {
             assert_eq!(says(When::Winter), d.seasons == [Season::Winter], "{w:?}");
             let night = d.hours.0 >= 19 * 60;
             assert_eq!(says(When::Night), night, "{w:?}");
+            assert_eq!(says(When::Rain), d.rain, "{w:?}");
         }
     }
 

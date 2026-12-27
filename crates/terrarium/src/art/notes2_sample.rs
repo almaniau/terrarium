@@ -189,10 +189,11 @@ fn summer_night() -> Canvas {
 fn finished() -> Canvas {
     let all: Vec<Wild> = notes::on_page(Page::Water).iter().map(|x| x.0).collect();
     let mut c = page(DAY, Page::Water, &all, None, Some(Wild::Frog));
-    let (x, y, w, _) = notes::ribbon(1, true);
-    let a = notes::star();
-    let at = ((640 - notes::BOOK.0) / 2 + x + w - 6, 38 + y - 5);
-    over(&mut c, 0, 0, 640, 360, |u| u.draw(&a, at.0, at.1));
+    let book = ((640 - notes::BOOK.0) / 2, 38);
+    let done = [false, true, false, false];
+    over(&mut c, 0, 0, 640, 360, |u| {
+        notes::stars(u, book, Page::Water, done);
+    });
     c
 }
 

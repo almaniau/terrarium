@@ -179,16 +179,43 @@ pub fn pointed(sim: &SimState, cfg: &SimConfig, p: Vec2, alpha: f32) -> Option<P
 /// is to see.
 const RAIN_PX: f32 = 2.0;
 
-/// The rain before a roof leaks, over all of the screen.
+/// Minutes a shower takes to set in, and to pass.
+const SETS_IN: u32 = 10;
+/// What a shower's clouds do to the light: a color, and how much of it.
+const CLOUDS: (Color, f32) = (Color::new(0.10, 0.16, 0.36, 1.0), 0.22);
+
+/// How hard today's shower falls, up to 1.
+pub fn shower(sim: &SimState, cfg: &SimConfig) -> f32 {
+    let m = sim.calendar(cfg).minute_of_day;
+    let Some((from, to)) = sim.shower_today(cfg) else {
+        return 0.0;
+    };
+    if !(from..to).contains(&m) {
+        return 0.0;
+    }
+    let edge = (m - from + 1).min(to - m).min(SETS_IN);
+    edge as f32 / SETS_IN as f32
+}
+
+/// A shower, or the rain before a roof leaks, over all of the screen.
 pub fn draw_rain(sim: &SimState, cfg: &SimConfig, t: f64, cam: &Camera, screen: Vec2) {
-    if lod::tier(cam.scale) == Tier::Far || !sim.raining(cfg) {
+    let shower = shower(sim, cfg);
+    if shower > 0.0 {
+        let c = Color {
+            a: CLOUDS.1 * shower,
+            ..CLOUDS.0
+        };
+        draw_rectangle(0.0, 0.0, screen.x, screen.y, c);
+    }
+    let hard = if sim.raining(cfg) { 1.0 } else { shower };
+    if lod::tier(cam.scale) == Tier::Far || hard == 0.0 {
         return;
     }
     let z = (cam.scale / TILE_PX as f32).max(RAIN_PX);
     let size = ((screen.x / z).ceil() as i32, (screen.y / z).ceil() as i32);
     let ink = |[r, g, b]: [u8; 3], a: f32| {
         let part = |c: u8| f32::from(c) / 255.0;
-        Color::new(part(r), part(g), part(b), a)
+        Color::new(part(r), part(g), part(b), a * hard)
     };
     let dot = |x: i32, y: i32, w: i32, h: i32, c: Color| {
         draw_rectangle(x as f32 * z, y as f32 * z, w as f32 * z, h as f32 * z, c);
@@ -219,6 +246,28 @@ pub(crate) mod tests {
         let all = sim.villagers.iter();
         all.filter_map(|v| Some((v.id, thought(sim, cfg, v.id)?)))
             .collect()
+    }
+
+    #[test]
+    fn a_shower_sets_in_and_passes_softly() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let day = terrarium_core::time::days_from_civil(2026, 5, 1);
+        let mut wet = 0;
+        for d in 0..3 {
+            let mut last = 0.0_f32;
+            for m in 0..1_440 {
+                let unix = (day + d) * 86_400 + m * 60;
+                let north = terrarium_core::time::Hemisphere::North;
+                sim.clock = terrarium_core::time::WorldClock::starting_at(unix, 0, north);
+                let now = shower(&sim, &cfg);
+                assert_eq!(now > 0.0, sim.showering(&cfg));
+                assert!((now - last).abs() < 0.11, "{last} to {now} at {m}");
+                last = now;
+                wet += u32::from(now == 1.0);
+            }
+        }
+        assert!((100..=162).contains(&wet), "{wet} minutes of it");
     }
 
     #[test]

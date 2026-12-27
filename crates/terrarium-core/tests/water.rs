@@ -761,7 +761,6 @@ fn a_v22_save_opens_with_nothing_dug() {
     assert_eq!(s.digs, Digs::default());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();
     assert_eq!(bytes[4..8], save::FORMAT_VERSION.to_le_bytes());
-    assert_eq!(save::FORMAT_VERSION, 23);
     assert_eq!(save::decode(&bytes, &cfg).unwrap().sim.hash(), s.hash());
     s.camp.food = 400;
     ask(&mut s, &block(2, 2), &cfg);

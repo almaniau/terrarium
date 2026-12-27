@@ -19,12 +19,13 @@ use terrarium_core::{Resource, SimConfig, SimState, Terrain, save};
 
 const V21_FIXTURE: &[u8] = include_bytes!("fixtures/v21_seed42.sav");
 
-const LAND: [Action; 5] = [
+const LAND: [Action; 6] = [
     Action::Fell,
     Action::Clear,
     Action::Plant,
     Action::DigOut,
     Action::FillIn,
+    Action::Level,
 ];
 
 /// The town needs nothing, nobody gathers, and no cart comes.

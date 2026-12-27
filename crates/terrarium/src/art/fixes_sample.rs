@@ -1,6 +1,6 @@
-//! Four things that looked wrong in play, before and now, drawn without a
-//! window: the glow on the water by zoom, people in the dark, what is to be
-//! dug beside what is to be leveled, and how sharp the ground is.
+//! Three things that looked wrong in play, before and now, drawn without a
+//! window: the glow on the water by zoom, what is to be dug beside what is to
+//! be leveled, and how sharp the ground is.
 
 use macroquad::math::Vec2;
 use terrarium_core::land::Job;
@@ -12,7 +12,6 @@ use super::kit::TILE;
 use super::land;
 use super::land_sample::{marked, scene};
 use super::light::{self, Area, Sky};
-use super::light_sample::{at_hour, with_folk};
 use super::preview::Light;
 use super::sprigs_sample::{SHELF, Stage, ZOOM, folk, name, over, shelf, stands};
 use super::ui_kit as ui;
@@ -76,7 +75,6 @@ fn water(sim: &SimState, cfg: &SimConfig, scale: f32, new: bool) -> Canvas {
         reach: 110.0,
         power: 1.0,
         tint: light::LAMP,
-        soft: false,
     }];
     let mut f = light::field(a, &sky, &lamps, &[]);
     let plain = f.clone();
@@ -125,20 +123,6 @@ fn glow(sim: &SimState, cfg: &SimConfig) -> Canvas {
         name(u, 24, 194, "New", &k);
     });
     c
-}
-
-/// The town at night, with some more people out in the dark, as they were or
-/// `new`.
-fn night(sim: &SimState, cfg: &SimConfig, from: Tile, new: bool) -> Canvas {
-    let at = |x: i32, y: i32, who, id| folk((x, y), who, id);
-    let more = [
-        at(70, 112, "gruff", 2),
-        at(44, 150, "bookish", 5),
-        at(62, 154, "cheery", 1),
-        at(290, 64, "sporty", 12),
-        at(302, 166, "gentle", 3),
-    ];
-    with_folk(sim, cfg, from, (false, new), 1, &more)
 }
 
 /// Two tiles of each job in a row near the fire, on ground that can take it.
@@ -311,12 +295,6 @@ fn beside(a: &Canvas, b: &Canvas, (x, y): Tile, large: i32) -> Canvas {
 pub fn all() -> Vec<(String, Canvas)> {
     let (cfg, sim) = town();
     let fire = corner(&sim, sim.camp.tile);
-    let mut dark = sim.clone();
-    at_hour(&mut dark, &cfg, (12, 26), 21 * 60);
-    let (was, is) = (
-        night(&dark, &cfg, fire, false),
-        night(&dark, &cfg, fire, true),
-    );
     let mut to_do = sim.clone();
     let at = asked(&mut to_do, &cfg);
     let (blurred, clear) = (
@@ -325,8 +303,6 @@ pub fn all() -> Vec<(String, Canvas)> {
     );
     vec![
         ("fixes-1-glow".into(), glow(&sim, &cfg)),
-        ("fixes-2-night-now".into(), was),
-        ("fixes-2-night-new".into(), is),
         (
             "fixes-3-marks-now".into(),
             marks_of(&to_do, &cfg, at, false),
@@ -373,7 +349,7 @@ mod tests {
     #[test]
     fn every_picture_of_the_fixes_draws() {
         let all = all();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 4);
         for (name, c) in all {
             assert_eq!((c.w, c.h), (1280, 720), "{name}");
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

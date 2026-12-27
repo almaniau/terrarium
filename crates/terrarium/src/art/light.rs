@@ -69,13 +69,10 @@ pub struct Lamp {
     pub reach: f32,
     pub power: f32,
     pub tint: [Lit; 2],
-    /// Even and faint: it throws no shadows and does not show in water.
-    pub soft: bool,
 }
 
 pub const FIRE: [Lit; 2] = [[1.12, 0.80, 0.46], [0.86, 0.42, 0.26]];
 pub const LAMP: [Lit; 2] = [[1.10, 0.88, 0.56], [0.78, 0.54, 0.36]];
-pub const CARRIED: [Lit; 2] = [[1.04, 0.86, 0.62], [0.80, 0.62, 0.46]];
 pub const WINDOW: [Lit; 2] = [[1.06, 0.80, 0.48], [0.76, 0.48, 0.32]];
 
 /// Seen from above at a slant, a round pool of light is wider than tall.
@@ -106,11 +103,7 @@ impl Lamp {
         if d >= 1.0 {
             return None;
         }
-        let f = if self.soft {
-            (1.0 - d) * (1.0 - d)
-        } else {
-            fade(d)
-        };
+        let f = fade(d);
         Some((f * self.power, mix(self.tint[1], self.tint[0], f.sqrt())))
     }
 }
@@ -179,11 +172,7 @@ pub fn field(a: Area, sky: &Sky, lamps: &[Lamp], posts: &[Post]) -> Vec<Lit> {
             let (dx, dy) = (p.0.0 - l.at.0, (p.0.1 - l.at.1) * SQUASH);
             dx * dx + dy * dy < l.reach * l.reach
         };
-        let near: Vec<Post> = if l.soft {
-            Vec::new()
-        } else {
-            posts.iter().filter(near).copied().collect()
-        };
+        let near: Vec<Post> = posts.iter().filter(near).copied().collect();
         for cy in y0.max(0)..y1.min(h) {
             for cx in x0.max(0)..x1.min(w) {
                 let (x, y) = (mid(cx, a.x), mid(cy, a.y));
@@ -277,7 +266,7 @@ pub fn water(
                 }
             }
         }
-        for l in lamps.iter().filter(|l| !l.soft) {
+        for l in lamps {
             let long = l.reach * 0.7;
             let (x, top) = (l.at.0 as i32, l.at.1 as i32);
             let end = top + long as i32;
@@ -333,7 +322,6 @@ mod tests {
         reach: 24.0,
         power: 1.0,
         tint: LAMP,
-        soft: false,
     };
 
     #[test]
@@ -507,7 +495,6 @@ mod tests {
                 reach: if i == 0 { 99.0 } else { 40.0 },
                 power: 1.0,
                 tint: LAMP,
-                soft: false,
             };
             (0..n).map(one).collect()
         };
@@ -548,7 +535,6 @@ mod tests {
             reach: 24.0,
             power: 1.0,
             tint: LAMP,
-            soft: false,
         };
         let on = |m: u32, posts: &[Post]| field(all(64, 64), &Sky::at(m), &[lamp], posts);
         let (night, noon) = (on(0, &[]), on(720, &[]));

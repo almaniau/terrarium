@@ -14,7 +14,7 @@ use super::kit::TILE;
 use super::land_sample::scene;
 use super::light::{self, Post, Sky};
 use super::preview::Light;
-use super::sprigs_sample::{Folk, ZOOM};
+use super::sprigs_sample::ZOOM;
 use crate::render::light::{self as game, Panes, Source, Window};
 
 /// Move the clock to `minute` on that day of 2026, and let the town get used to it.
@@ -38,24 +38,10 @@ pub(super) fn view(
     old: bool,
     step: i32,
 ) -> Canvas {
-    with_folk(sim, cfg, from, (old, true), step, &[])
-}
-
-/// The same, with `more` people in it, and with or without the light
-/// everybody has with them.
-pub(super) fn with_folk(
-    sim: &SimState,
-    cfg: &SimConfig,
-    from: (i32, i32),
-    (old, carried): (bool, bool),
-    step: i32,
-    more: &[Folk],
-) -> Canvas {
     let now = sim.calendar(cfg);
     let sky = Sky::at(now.minute_of_day);
     let dark = 1.0 - terrarium_core::time::daylight(now.minute_of_day) as f32 / 1000.0;
-    let mut s = scene(sim, cfg, from, dark);
-    s.folk.extend(more.iter().copied());
+    let s = scene(sim, cfg, from, dark);
     // A picture stands a texel higher than in the game.
     let (ox, oy) = (from.0 * TILE, from.1 * TILE + 1);
     let mut panes = Panes::default();
@@ -89,10 +75,7 @@ pub(super) fn with_folk(
         today(&mut c, dark, &at, &others.collect::<Vec<_>>());
         return c.crop(0, 0, 1280, 720);
     }
-    let mut lamps = game::lamps(&windows, &sources, game::flame(sim.tick as f64 * 0.37));
-    if carried {
-        lamps.extend(game::carried(&posts));
-    }
+    let lamps = game::lamps(&windows, &sources, game::flame(sim.tick as f64 * 0.37));
     let area = light::Area {
         x: ox - 2 * step,
         y: oy - 2 * step,

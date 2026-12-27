@@ -215,7 +215,6 @@ pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
             reach,
             power,
             tint: light::WINDOW,
-            soft: false,
         }
     };
     let source = |s: &Source| {
@@ -226,7 +225,6 @@ pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
                 reach: s.size * 3.4 * flame,
                 power: 1.5 * flame * s.on,
                 tint: light::FIRE,
-                soft: false,
             }
         } else {
             // The lamp is up on its post, the light on the ground.
@@ -235,24 +233,11 @@ pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
                 reach: s.size * 2.6,
                 power: s.on,
                 tint: light::LAMP,
-                soft: false,
             }
         }
     };
     let windows = windows.iter().filter(|w| w.lit).map(window);
     windows.chain(sources.iter().map(source)).collect()
-}
-
-/// The little light everybody outdoors has with them, so that they can be made
-/// out in the dark. It is about the middle of them.
-pub fn carried(posts: &[Post]) -> impl Iterator<Item = Lamp> + '_ {
-    posts.iter().map(|&((x, y), _)| Lamp {
-        at: (x, y - 11.0),
-        reach: 30.0,
-        power: 0.30,
-        tint: light::CARRIED,
-        soft: true,
-    })
 }
 
 /// The shine of flames and lit windows in the air: where, in texels, how
@@ -468,8 +453,7 @@ impl LightView {
     }
 
     fn work_out(&mut self, now: &Now, world: &World, a: Area, scale: f32, t: f64) {
-        let mut lamps = lamps(now.windows, now.sources, flame(t));
-        lamps.extend(carried(now.posts));
+        let lamps = lamps(now.windows, now.sources, flame(t));
         let mut f = light::field(a, &now.sky, &lamps, now.posts);
         let wet = |x: i32, y: i32| wet(world, x, y);
         light::water(&mut f, a, &now.sky, &lamps, wet, t, scale);
@@ -692,46 +676,6 @@ mod tests {
             scale *= 1.07;
         }
         assert_eq!(step(48.0), 1);
-    }
-
-    #[test]
-    fn everybody_carries_a_little_light_that_warms_them_from_head_to_foot() {
-        let sky = Sky::at(0);
-        let feet = ((160.0, 160.0), 3.0);
-        let on = |all: &[Lamp], x: i32, y: i32| {
-            let a = Area {
-                x,
-                y,
-                w: 1,
-                h: 1,
-                step: 1,
-            };
-            light::field(a, &sky, all, &[feet])[0]
-        };
-        let own: Vec<Lamp> = carried(&[feet]).collect();
-        let night = on(&[], 160, 160);
-        for up in [2, 10, 20] {
-            let lit = on(&own, 160, 160 - up);
-            assert!(lit[0] > 1.35 * night[0], "{up}: {lit:?}");
-            // Far less than a lamp, and warmer than the night.
-            assert!(lit[0] < 0.75, "{up}: {lit:?}");
-            assert!(lit[0] / lit[2] > 1.2 * night[0] / night[2]);
-        }
-        assert_eq!(on(&own, 160 + 40, 160), night, "it is only around them");
-        // No streak in the water, and no shadow of their own.
-        let a = Area {
-            x: 100,
-            y: 100,
-            w: 120,
-            h: 120,
-            step: 1,
-        };
-        let streak = |lamps: &[Lamp]| {
-            let mut f = vec![[0.0; 3]; 120 * 120];
-            light::water(&mut f, a, &sky, lamps, |_, _| true, 0.0, 48.0);
-            f
-        };
-        assert_eq!(streak(&own), streak(&[]));
     }
 
     #[test]

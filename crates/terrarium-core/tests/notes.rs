@@ -29,8 +29,8 @@ const WINTER: [Species; 11] = [
     Species::Owl,
     Species::NorthernLights,
 ];
-/// In the book, but not about before N2.
-const LATER: [Species; 5] = [
+/// Those of the warm months that came with N2.
+const WARM: [Species; 5] = [
     Species::Frog,
     Species::Hedgehog,
     Species::Snail,
@@ -123,14 +123,8 @@ fn the_book_has_four_pages_with_everything_once() {
         .map(|&s| cfg.notes.def(s).name.as_str())
         .collect();
     assert_eq!(names.len(), 24, "no two are called the same");
-    let later: Vec<Species> = SPECIES
-        .into_iter()
-        .filter(|&s| cfg.notes.def(s).later)
-        .collect();
-    assert_eq!(later, LATER);
     let winter: Vec<Species> = SPECIES
         .into_iter()
-        .filter(|&s| !cfg.notes.def(s).later)
         .filter(|&s| cfg.notes.def(s).seasons.contains(&Season::Winter))
         .collect();
     assert_eq!(winter, WINTER);
@@ -153,6 +147,11 @@ fn what_makes_no_sense_is_refused() {
     bad(|c| c.species[3].hours = (900, 900 + 1441));
     bad(|c| c.species[3].seasons.clear());
     bad(|c| c.stand = "nothing".into());
+    bad(|c| c.lamp = "nothing".into());
+    bad(|c| c.showers.lasts = (0, 60));
+    bad(|c| c.showers.lasts = (90, 60));
+    bad(|c| c.showers.hours = (480, 540));
+    bad(|c| c.showers.hours = (1300, 1500));
     bad(|c| c.draw_ticks = 0);
     bad(|c| c.quiet_pct = 101);
 }
@@ -168,7 +167,9 @@ fn look(s: &mut SimState, cfg: &SimConfig, days: u32) -> BTreeSet<Species> {
         for x in s.notes.about() {
             let d = cfg.notes.def(x.species);
             seen.insert(x.species);
-            assert!(!d.later, "{:?} waits for N2", x.species);
+            if d.rain {
+                assert!(s.showering(cfg), "{:?} on a dry hour", x.species);
+            }
             assert!(d.seasons.contains(&cal.season), "{:?}", x.species);
             let (from, to) = d.hours;
             let m = cal.minute_of_day;
@@ -181,7 +182,7 @@ fn look(s: &mut SimState, cfg: &SimConfig, days: u32) -> BTreeSet<Species> {
                 Habitat::Shore | Habitat::Water => assert!(wet),
                 Habitat::Sand => assert_eq!(s.world.terrain_at(t), Terrain::Sand),
                 Habitat::Tree => assert_eq!(s.world.terrain_at(t), Terrain::Forest),
-                Habitat::Grass | Habitat::Edge | Habitat::Sky => assert!(!wet),
+                Habitat::Grass | Habitat::Edge | Habitat::Sky | Habitat::Lamp => assert!(!wet),
             }
         }
         let kinds: BTreeSet<Species> = s.notes.about().iter().map(|x| x.species).collect();
@@ -209,10 +210,93 @@ fn summer_has_its_own() {
     let seen = look(&mut s, &cfg, 12);
     let warm = SPECIES.into_iter().filter(|&x| {
         let d = cfg.notes.def(x);
-        !d.later && d.seasons.contains(&Season::Summer)
+        d.seasons.contains(&Season::Summer)
     });
     assert_eq!(seen, warm.collect());
     assert!(!seen.contains(&Species::SnowHare));
+}
+
+/// The day of every shower in a year from January 2, and its minutes.
+fn showers(seed: u64, cfg: &SimConfig) -> Vec<(i64, Season, (u32, u32))> {
+    let first = days_from_civil(2026, 1, 2);
+    let mut s = SimState::new(seed, cfg).unwrap();
+    let on = |day: i64| {
+        let unix = (first + day) * 86_400 + 12 * 3600;
+        s.clock = WorldClock::starting_at(unix, 0, Hemisphere::North);
+        let (cal, today) = (s.calendar(cfg), s.shower_today(cfg));
+        today.map(|minutes| (day, cal.season, minutes))
+    };
+    (0..365).filter_map(on).collect()
+}
+
+#[test]
+fn it_showers_one_day_in_three_and_never_in_winter() {
+    let cfg = fast();
+    let mut years = BTreeSet::new();
+    for seed in 0..24 {
+        let all = showers(seed, &cfg);
+        assert_eq!(all, showers(seed, &cfg), "always the same");
+        assert!((88..=95).contains(&all.len()), "{seed}: {}", all.len());
+        for (_, season, (from, to)) in &all {
+            assert_ne!(*season, Season::Winter);
+            assert!((120..=180).contains(&(to - from)), "{from} to {to}");
+            assert!(*from >= 480 && *to <= 1140, "{from} to {to}");
+        }
+        let gaps = all.windows(2).map(|d| d[1].0 - d[0].0);
+        assert!(gaps.clone().all(|g| (2..=4).contains(&g)), "{seed}");
+        assert!(
+            gaps.collect::<BTreeSet<_>>().len() == 3,
+            "not like clockwork"
+        );
+        years.insert(all.iter().map(|d| d.0).collect::<Vec<_>>());
+    }
+    assert!(years.len() > 20, "each town has its own");
+}
+
+#[test]
+fn a_shower_is_only_to_look_at() {
+    let cfg = quiet();
+    let mut dry = cfg.clone();
+    dry.notes.showers.seasons.clear();
+    let run = |cfg: &SimConfig| {
+        let mut s = town(42, 5, 6, cfg);
+        s.notes = Notes::default();
+        s.hash()
+    };
+    assert_eq!(run(&cfg), run(&dry));
+}
+
+#[test]
+fn moths_are_at_a_lamp_where_there_is_one() {
+    let cfg = quiet();
+    for lit in [true, false] {
+        let mut s = town(42, 7, 1, &cfg);
+        s.overseer.grant(5_000, &cfg.economy);
+        let (w, camp) = (s.world.width(), s.camp.tile);
+        let lamp = cfg.catalog.things.iter().find(|t| t.key == "lamp").unwrap();
+        let mut at = None;
+        if lit {
+            let mut near = (0..s.world.len() as u32).filter(|&t| {
+                // Somewhere open, with room for whoever draws.
+                (3..12).contains(&chebyshev(w, t, camp))
+            });
+            at = near.find(|&t| s.place(lamp.id, t, 0, &cfg).is_ok());
+            assert!(at.is_some());
+        }
+        let mut nights = 0;
+        for _ in 0..3 * cfg.time.ticks_per_day {
+            s.step(&cfg);
+            let Some(m) = s.notes.sight(Species::Moth) else {
+                continue;
+            };
+            nights += 1;
+            match at {
+                Some(lamp) => assert_eq!(m.tile, lamp + w, "right before it"),
+                None => assert_eq!(s.world.terrain_at(m.tile as usize), Terrain::Grass),
+            }
+        }
+        assert!(nights > 0, "lamp: {lit}");
+    }
 }
 
 #[test]
@@ -393,6 +477,74 @@ fn what_is_circled_is_looked_for_and_drawn_within_three_days() {
         }
     }
     assert!(quick * 10 >= all * 9, "{quick} of {all}");
+}
+
+#[test]
+fn those_of_the_warm_months_are_drawn_within_five_days() {
+    let cfg = quiet();
+    let (mut quick, mut all) = (0, 0);
+    for seed in [42, 7, 64] {
+        for what in WARM {
+            let mut s = with_stand(seed, 5, &cfg);
+            assert!(s.circle(Some(what), &cfg));
+            for _ in 0..5 * cfg.time.ticks_per_day {
+                s.step(&cfg);
+                if s.notes.entry(what).is_some() {
+                    quick += 1;
+                    break;
+                }
+            }
+            all += 1;
+        }
+    }
+    assert!(quick * 10 >= all * 9, "{quick} of {all}");
+}
+
+#[test]
+fn a_finished_page_brings_one_more_visitor_a_day() {
+    let cfg = quiet();
+    let mut s = with_stand(42, 5, &cfg);
+    let stand = stand_id(&cfg);
+    assert_eq!(s.visitors_a_day(&cfg), 1);
+    let on = |p: Page| {
+        let all = SPECIES.into_iter();
+        all.filter(move |&x| fast().notes.def(x).page == p)
+    };
+    for what in on(Page::Water) {
+        assert!(!s.notes.finished(Page::Water, &cfg.notes));
+        assert_eq!(s.visitors_a_day(&cfg), 1, "not before all are in");
+        s.circle(Some(what), &cfg);
+        let mut days = 0;
+        while s.notes.entry(what).is_none() {
+            s.quiet_day(&cfg);
+            days += 1;
+            assert!(days < 40, "{what:?} never comes on quiet days");
+        }
+    }
+    assert!(s.notes.finished(Page::Water, &cfg.notes));
+    assert!(!s.notes.finished(Page::Night, &cfg.notes));
+    assert_eq!(s.visitors_a_day(&cfg), 2);
+
+    // They really come, each on their own, to look at the book.
+    let day = s.calendar(&cfg).day;
+    while s.calendar(&cfg).day == day {
+        s.step(&cfg);
+    }
+    let mut came = BTreeSet::new();
+    let id = s.overseer.placed.last().unwrap().id;
+    while s.calendar(&cfg).day == day + 1 {
+        for v in s.visitors.here() {
+            assert_eq!(v.sees, terrarium_core::visitors::Sees::Thing(id));
+            came.insert(v.id);
+        }
+        s.step(&cfg);
+    }
+    assert_eq!(came.len(), 2);
+
+    // And the stand says so in the shop, should it be put away.
+    s.take_away(id, &cfg).unwrap();
+    assert_eq!(s.visitors_a_day(&cfg), 0);
+    assert_eq!(s.would_come_for(stand, &cfg), 2);
 }
 
 #[test]

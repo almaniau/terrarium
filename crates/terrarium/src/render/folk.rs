@@ -19,8 +19,10 @@ use crate::art::props::{self, EMOTE_AT, Props};
 use crate::art::sheet::{Sheet, Slot};
 use crate::art::trouble;
 use crate::art::ui_kit::Icon;
+use crate::camera::Camera;
 use crate::friend::wish_icon;
 use crate::render::facing::{Facing, Facings};
+use crate::render::lod;
 
 /// Art pixels per world tile: a villager is a little over a tile tall.
 pub const ART_PER_TILE: f32 = 16.0;
@@ -161,6 +163,8 @@ pub struct Folk {
     ready: HashSet<Variant>,
     /// Which way each villager faces.
     pub facings: Facings,
+    /// Whether they are drawn smoothly, as the ground is from farther out.
+    soft: bool,
 }
 
 impl Folk {
@@ -172,6 +176,7 @@ impl Folk {
             texture: None,
             ready: HashSet::new(),
             facings: Facings::default(),
+            soft: false,
         };
         // Props and bubbles are shared by everyone: bake them up front.
         let pal = |ch| f.props.color(ch);
@@ -292,6 +297,15 @@ impl Folk {
         }
     }
 
+    /// As sharp or as smooth as the ground they are on: sharp people on
+    /// blurred ground look pasted on it.
+    pub fn soften(&mut self, cam: &Camera) {
+        if let Some(t) = &self.texture {
+            t.set_filter(lod::filter(cam.real_scale()));
+            self.soft = lod::is_soft(cam.real_scale());
+        }
+    }
+
     /// What somebody with their feet at `feet` wishes for or lacks, over
     /// their head.
     pub fn draw_wish(&self, i: Icon, feet: Vec2, (unit, dpi): (f32, f32), up: i32) {
@@ -356,6 +370,9 @@ impl Folk {
         };
         let blit = |slot: Slot, (x, y): (i32, i32), (rotation, pivot), flip_x: bool| {
             let r = place((x, y, slot.w, slot.h), feet, unit, dpi);
+            // Smoothed, the outermost texels would mix with the gap around
+            // them, and the ground show between the head and the body.
+            let inset = if self.soft { 0.5 } else { 0.0 };
             draw_texture_ex(
                 tex,
                 r.x,
@@ -364,10 +381,10 @@ impl Folk {
                 DrawTextureParams {
                     dest_size: Some(r.size()),
                     source: Some(Rect::new(
-                        slot.x as f32,
-                        slot.y as f32,
-                        slot.w as f32,
-                        slot.h as f32,
+                        slot.x as f32 + inset,
+                        slot.y as f32 + inset,
+                        slot.w as f32 - 2.0 * inset,
+                        slot.h as f32 - 2.0 * inset,
                     )),
                     rotation,
                     pivot,

@@ -203,6 +203,7 @@ impl VisitorSprites {
         let tint = Color::new(1.0, 1.0, 1.0, v.solid);
         let key = (v.id, v.guest.kit, v.face.view(), v.leg);
         if let Some(p) = self.looks.get(&key) {
+            p.soften(cam);
             p.draw(at, unit, v.face.mirrored(), tint);
         }
         if let Some(p) = self.heart.as_ref().filter(|_| v.happy && bubbles) {

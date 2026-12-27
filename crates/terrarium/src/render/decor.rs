@@ -14,6 +14,7 @@ use crate::art::decor::{self, BEATS, DONE, Dress, E, FACE, Item, Light, N, S, W}
 use crate::art::homes;
 use crate::art::sheet::{Sheet, Slot};
 use crate::camera::{Camera, tile_at};
+use crate::render::lod;
 use crate::render::paint::TILE_PX;
 
 const SHEET_SIZE: i32 = 1024;
@@ -200,6 +201,8 @@ pub struct DecorSprites {
     sheet: Sheet<Key>,
     extra: HashMap<Key, Extra>,
     texture: Option<Texture2D>,
+    /// Whether they are drawn smoothly.
+    soft: bool,
     /// The light around what was asked for.
     rims: HashMap<Key, Texture2D>,
 }
@@ -211,6 +214,7 @@ impl Default for DecorSprites {
             sheet: Sheet::new(SHEET_SIZE, SHEET_SIZE),
             extra: HashMap::new(),
             texture: None,
+            soft: false,
             rims: HashMap::new(),
         }
     }
@@ -318,10 +322,23 @@ impl DecorSprites {
         }
     }
 
+    /// As sharp or as smooth as the ground they are on.
+    pub fn soften(&mut self, cam: &Camera) {
+        if let Some(t) = &self.texture {
+            t.set_filter(lod::filter(cam.real_scale()));
+            self.soft = lod::is_soft(cam.real_scale());
+        }
+    }
+
     fn blit(&self, slot: Slot, r: Rect, tint: Color) {
         let Some(tex) = &self.texture else {
             return;
         };
+        // Smoothed, the outermost texels would mix with the gap around them,
+        // and paths come apart.
+        let k = if self.soft { 0.5 } else { 0.0 };
+        let own = source(slot);
+        let own = Rect::new(own.x + k, own.y + k, own.w - 2.0 * k, own.h - 2.0 * k);
         draw_texture_ex(
             tex,
             r.x,
@@ -329,7 +346,7 @@ impl DecorSprites {
             tint,
             DrawTextureParams {
                 dest_size: Some(r.size()),
-                source: Some(source(slot)),
+                source: Some(own),
                 ..Default::default()
             },
         );

@@ -106,6 +106,8 @@ pub struct Source {
     pub at: (f32, f32),
     pub size: f32,
     pub fire: bool,
+    /// How much of it there is: what fades out on the way to the map.
+    pub on: f32,
 }
 
 /// A window from the foot of its home: its middle, and its glass.
@@ -167,13 +169,20 @@ impl Panes {
     }
 }
 
+/// How much of the light of placed things there is at this zoom: none on the
+/// map, where they are not drawn.
+pub fn presence(scale: f32) -> f32 {
+    ((scale - lod::FAR_BELOW) / 2.0).clamp(0.0, 1.0)
+}
+
 /// Every fire and lamp in town. `things` are the lights of what the player
-/// placed: where, in tiles, and how large.
-pub fn sources(sim: &SimState, things: impl Iterator<Item = (Vec2, f32)>) -> Vec<Source> {
+/// placed: where, in tiles, and how large; and `on` how much of them there is.
+pub fn sources(sim: &SimState, things: impl Iterator<Item = (Vec2, f32)>, on: f32) -> Vec<Source> {
     let source = |at: Vec2, size: f32, fire: bool| Source {
         at: (at.x * TILE, at.y * TILE),
         size,
         fire,
+        on: 1.0,
     };
     let mut out = Vec::new();
     let w = sim.world.width();
@@ -188,7 +197,10 @@ pub fn sources(sim: &SimState, things: impl Iterator<Item = (Vec2, f32)>) -> Vec
     if let Some((at, reach)) = cart::light(sim) {
         out.push(source(at, reach * TILE * 0.8, false));
     }
-    out.extend(things.map(|(at, reach)| source(at, reach * TILE, false)));
+    out.extend(things.map(|(at, reach)| Source {
+        on,
+        ..source(at, reach * TILE, false)
+    }));
     out
 }
 
@@ -203,6 +215,7 @@ pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
             reach,
             power,
             tint: light::WINDOW,
+            soft: false,
         }
     };
     let source = |s: &Source| {
@@ -211,21 +224,35 @@ pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {
             Lamp {
                 at: (x, y + 4.0),
                 reach: s.size * 3.4 * flame,
-                power: 1.5 * flame,
+                power: 1.5 * flame * s.on,
                 tint: light::FIRE,
+                soft: false,
             }
         } else {
             // The lamp is up on its post, the light on the ground.
             Lamp {
                 at: (x, y + 14.0),
                 reach: s.size * 2.6,
-                power: 1.0,
+                power: s.on,
                 tint: light::LAMP,
+                soft: false,
             }
         }
     };
     let windows = windows.iter().filter(|w| w.lit).map(window);
     windows.chain(sources.iter().map(source)).collect()
+}
+
+/// The little light everybody outdoors has with them, so that they can be made
+/// out in the dark. It is about the middle of them.
+pub fn carried(posts: &[Post]) -> impl Iterator<Item = Lamp> + '_ {
+    posts.iter().map(|&((x, y), _)| Lamp {
+        at: (x, y - 11.0),
+        reach: 30.0,
+        power: 0.30,
+        tint: light::CARRIED,
+        soft: true,
+    })
 }
 
 /// The shine of flames and lit windows in the air: where, in texels, how
@@ -234,8 +261,8 @@ pub fn shine(windows: &[Window], sources: &[Source]) -> Vec<((f32, f32), f32, Rg
     let window = |w: &Window| (w.middle(), 16.0, [255, 170, 80], 0.24);
     let source = |s: &Source| {
         [
-            (s.at, s.size * 0.55, [255, 180, 90], 0.28),
-            (s.at, s.size * 1.9, [255, 140, 60], 0.09),
+            (s.at, s.size * 0.55, [255, 180, 90], 0.28 * s.on),
+            (s.at, s.size * 1.9, [255, 140, 60], 0.09 * s.on),
         ]
     };
     let windows = windows.iter().filter(|w| w.lit).map(window);
@@ -440,10 +467,12 @@ impl LightView {
         })
     }
 
-    fn work_out(&mut self, now: &Now, world: &World, a: Area, t: f64) {
-        let lamps = lamps(now.windows, now.sources, flame(t));
+    fn work_out(&mut self, now: &Now, world: &World, a: Area, scale: f32, t: f64) {
+        let mut lamps = lamps(now.windows, now.sources, flame(t));
+        lamps.extend(carried(now.posts));
         let mut f = light::field(a, &now.sky, &lamps, now.posts);
-        light::water(&mut f, a, &now.sky, &lamps, |x, y| wet(world, x, y), t);
+        let wet = |x: i32, y: i32| wet(world, x, y);
+        light::water(&mut f, a, &now.sky, &lamps, wet, t, scale);
         let image = Image {
             bytes: light::bytes(&f),
             width: a.w as u16,
@@ -470,23 +499,28 @@ impl LightView {
         self.since = t;
     }
 
+    /// The shaders, loaded when they are first needed.
+    fn tools(&mut self) -> Option<&Tools> {
+        let tools = self.tools.get_or_insert_with(|| {
+            load()
+                .inspect_err(|e| eprintln!("light: drawing the plain night, a shader failed: {e}"))
+                .ok()
+        });
+        tools.as_ref()
+    }
+
     /// Put the light on everything drawn so far. False if the shaders do not
     /// work here: then it is up to the plain night.
     pub fn draw(&mut self, now: &Now, world: &World, cam: &Camera, screen: Vec2, t: f64) -> bool {
         if now.sky == light::DAY {
             return true;
         }
-        let tools = self.tools.get_or_insert_with(|| {
-            load()
-                .inspect_err(|e| eprintln!("light: drawing the plain night, a shader failed: {e}"))
-                .ok()
-        });
-        if tools.is_none() {
+        if self.tools().is_none() {
             return false;
         }
         let (min, max) = cam.visible_world(screen);
         if !self.fresh(min, max, cam.scale, t) {
-            self.work_out(now, world, area(min, max, cam.scale), t);
+            self.work_out(now, world, area(min, max, cam.scale), cam.scale, t);
         }
         let (Some(Some(tools)), Some(texture), Some(a)) = (&self.tools, &self.texture, self.area)
         else {
@@ -621,6 +655,7 @@ mod tests {
             at: (80.0, 80.0),
             size: 60.0,
             fire: true,
+            on: 1.0,
         };
         let lamp = Source {
             fire: false,
@@ -657,6 +692,53 @@ mod tests {
             scale *= 1.07;
         }
         assert_eq!(step(48.0), 1);
+    }
+
+    #[test]
+    fn everybody_carries_a_little_light_that_warms_them_from_head_to_foot() {
+        let sky = Sky::at(0);
+        let feet = ((160.0, 160.0), 3.0);
+        let on = |all: &[Lamp], x: i32, y: i32| {
+            let a = Area {
+                x,
+                y,
+                w: 1,
+                h: 1,
+                step: 1,
+            };
+            light::field(a, &sky, all, &[feet])[0]
+        };
+        let own: Vec<Lamp> = carried(&[feet]).collect();
+        let night = on(&[], 160, 160);
+        for up in [2, 10, 20] {
+            let lit = on(&own, 160, 160 - up);
+            assert!(lit[0] > 1.35 * night[0], "{up}: {lit:?}");
+            // Far less than a lamp, and warmer than the night.
+            assert!(lit[0] < 0.75, "{up}: {lit:?}");
+            assert!(lit[0] / lit[2] > 1.2 * night[0] / night[2]);
+        }
+        assert_eq!(on(&own, 160 + 40, 160), night, "it is only around them");
+        // No streak in the water, and no shadow of their own.
+        let a = Area {
+            x: 100,
+            y: 100,
+            w: 120,
+            h: 120,
+            step: 1,
+        };
+        let streak = |lamps: &[Lamp]| {
+            let mut f = vec![[0.0; 3]; 120 * 120];
+            light::water(&mut f, a, &sky, lamps, |_, _| true, 0.0, 48.0);
+            f
+        };
+        assert_eq!(streak(&own), streak(&[]));
+    }
+
+    #[test]
+    fn placed_lamps_fade_out_before_the_map() {
+        assert_eq!(presence(lod::FAR_BELOW), 0.0);
+        assert_eq!(presence(20.0), 1.0);
+        assert!((presence(6.0) - 0.5).abs() < 1e-6);
     }
 
     #[test]

@@ -177,7 +177,7 @@ impl ChunkCache {
         let Some(painter) = &self.painter else {
             return;
         };
-        let level = lod::chunk_level(cam.scale);
+        let level = lod::chunk_level(cam.real_scale());
         let mut baked = 0;
         let mut keep = vec![false; self.fulls.len()];
         let (x0, y0, x1, y1) = visible_chunks(cam, screen, self.chunks_x, self.chunks_y);
@@ -238,7 +238,7 @@ impl ChunkCache {
         if lod::map_alpha(cam.scale) >= 1.0 {
             return;
         }
-        let level = lod::chunk_level(cam.scale);
+        let level = lod::chunk_level(cam.real_scale());
         let (x0, y0, x1, y1) = visible_chunks(cam, screen, self.chunks_x, self.chunks_y);
         let cs = CHUNK_SIZE as f32;
         let mut drawn = 0;

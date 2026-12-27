@@ -65,11 +65,14 @@ impl Lot {
             (x + n, y, 1, n),
         ];
         let strings = strings.into_iter().zip(self.sides).filter(|s| s.1);
-        // What is to be leveled stays ground.
-        let solid = if self.job == Job::Level { 0.2 } else { 0.38 };
-        let tint = ((x, y, n, n), land::EARTH[0], solid);
+        let (tint, solid) = land::wash(self.job);
+        let tint = ((x, y, n, n), tint, solid);
+        let strokes = land::strokes(self.job).iter();
+        let ink = land::stroke(self.job);
+        let strokes = strokes.map(move |&(a, b, w, h)| ((x + a, y + b, w, h), ink, 1.0));
         (self.bare.is_none().then_some(tint).into_iter())
-            .chain(strings.map(|(r, _)| (r, land::STRING, 1.0)))
+            .chain(strokes)
+            .chain(strings.map(|(r, _)| (r, land::string(self.job), 1.0)))
     }
 
     /// The bare earth on it.
@@ -338,7 +341,15 @@ impl MarkSprites {
         let w = sim.world.width();
         let nw = vec2((shape.tile % w) as f32, (shape.tile / w) as f32);
         let a = cam.world_to_screen(nw, screen);
-        let tint = ground_tint(shape.marked || shape.can.is_ok());
+        let ok = shape.marked || shape.can.is_ok();
+        let tint = match shape.job {
+            // As it would look there.
+            Job::Dig | Job::Fill | Job::Level if ok => {
+                let [r, g, b] = land::string(shape.job);
+                Color::from_rgba(r, g, b, 255)
+            }
+            _ => ground_tint(ok),
+        };
         let ground = Color { a: 0.45, ..tint };
         draw_rectangle(a.x, a.y, cam.scale, cam.scale, ground);
         if shape.job == Job::Plant && !shape.marked {

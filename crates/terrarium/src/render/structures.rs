@@ -18,6 +18,7 @@ use crate::art::canvas::Canvas;
 use crate::art::homes::{self, Home};
 use crate::art::trouble;
 use crate::camera::Camera;
+use crate::render::lod;
 use crate::render::paint::TILE_PX;
 
 pub const KINDS: [BuildingKind; 4] = [
@@ -61,6 +62,7 @@ impl Piece {
 
     fn tinted(&self, at: Vec2, tint: Color, cam: &Camera, screen: Vec2) {
         let a = self.corner(at, cam, screen);
+        self.tex.set_filter(lod::filter(cam.real_scale()));
         draw_texture_ex(
             &self.tex,
             a.x,

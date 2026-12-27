@@ -15,6 +15,7 @@ use crate::art::cart::{self as art, FULL};
 use crate::camera::Camera;
 use crate::render::facing::Facing;
 use crate::render::folk::FEET;
+use crate::render::lod;
 use crate::render::paint::TILE_PX;
 
 /// Tiles over which it comes into sight, and goes out of it.
@@ -198,6 +199,11 @@ impl Pic {
         }
     }
 
+    /// As sharp or as smooth as the ground it is on.
+    pub fn soften(&self, cam: &Camera) {
+        self.texture.set_filter(lod::filter(cam.real_scale()));
+    }
+
     /// With its foot at `at` on the screen, `unit` pixels to one of its own.
     pub fn draw(&self, at: Vec2, unit: f32, mirrored: bool, tint: Color) {
         let from = if mirrored {
@@ -276,6 +282,7 @@ impl CartSprites {
         draw_ellipse(at.x, at.y - unit, 46.0 * unit, 3.0 * unit, 0.0, ink);
         if let Some(p) = self.carts.get(&c.look) {
             let tint = Color::new(1.0, 1.0, 1.0, c.solid);
+            p.soften(cam);
             p.draw(at, unit, !c.east, tint);
         }
     }
@@ -288,6 +295,7 @@ impl CartSprites {
         draw_ellipse(at.x, at.y, 6.0 * unit, 1.8 * unit, 0.0, ink);
         if let Some(p) = self.traders.get(&(t.face.view(), t.leg)) {
             let tint = Color::new(1.0, 1.0, 1.0, c.solid);
+            p.soften(cam);
             p.draw(at, unit, t.face.mirrored(), tint);
         }
     }

@@ -342,7 +342,7 @@ pub fn draw(
         }
     }
     // At full size the woods' trees are sprites, sorted with everyone else.
-    let mut stands: Vec<Stand> = if lod::chunk_level(cam.scale) == Level::Full {
+    let mut stands: Vec<Stand> = if lod::chunk_level(cam.real_scale()) == Level::Full {
         trees.prepare(season);
         paint::stands(
             &sim.world,
@@ -426,6 +426,7 @@ pub fn draw(
         folk.facings.keep_only(&ids);
     }
     folk.upload();
+    folk.soften(cam);
     let (pictures, placed) = things;
     for (i, p) in placed.iter().enumerate() {
         if !p.item.flat() && decor::in_view(p, min, max) {

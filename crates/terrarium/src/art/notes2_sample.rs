@@ -128,6 +128,7 @@ fn summer_night() -> Canvas {
             at: (x as f32, y as f32),
             size: r as f32,
             fire: false,
+            on: 1.0,
         })
         .collect();
     let feet = s.folk.iter();

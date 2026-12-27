@@ -57,6 +57,11 @@ impl Camera {
         c
     }
 
+    /// Real pixels per tile.
+    pub fn real_scale(&self) -> f32 {
+        self.scale * self.dpi
+    }
+
     /// Where the world's corner lands on the screen.
     fn origin(&self, screen: Vec2) -> Vec2 {
         screen * 0.5 - self.center * self.scale

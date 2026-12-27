@@ -213,3 +213,51 @@ pub fn all(season: Season) -> Canvas {
     c.draw(&spade(), 14, 5);
     c.scaled(2)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::canvas::delta_e;
+
+    #[test]
+    fn what_is_asked_of_the_ground_is_told_apart_at_a_glance() {
+        let jobs = [Job::Dig, Job::Fill, Job::Level];
+        let grounds = [hex(0x8fb573), hex(0xe6edf2), EARTH[0]];
+        let on = |ground: Rgb, job: Job| {
+            let mut c = Canvas::filled(1, 1, ground);
+            let (tint, solid) = wash(job);
+            c.rect_a(0, 0, 1, 1, tint, solid);
+            c.rgb(0, 0)
+        };
+        for (i, &a) in jobs.iter().enumerate() {
+            for &b in &jobs[i + 1..] {
+                for g in &grounds[..2] {
+                    let far = delta_e(on(*g, a), on(*g, b));
+                    assert!(far > 12.0, "{a:?} and {b:?} look alike: {far}");
+                }
+                // Not by color alone.
+                assert_ne!(strokes(a), strokes(b));
+                assert!(delta_e(string(a), string(b)) > 12.0);
+            }
+        }
+        for job in jobs {
+            assert!(!strokes(job).is_empty());
+            let n = kit::TILE;
+            let inside = |&(x, y, w, h): &(i32, i32, i32, i32)| {
+                x >= 1 && y >= 1 && x + w <= n && y + h <= n
+            };
+            assert!(strokes(job).iter().all(inside));
+        }
+    }
+
+    #[test]
+    fn digging_shows_water_on_the_shelf_and_leveling_none() {
+        let blue = |job: Job| {
+            let c = model(job, Season::Summer);
+            let is = |p: &[u8]| p[3] > 0 && p[2] > p[0].saturating_add(40);
+            c.rgba().chunks(4).filter(|p| is(p)).count()
+        };
+        assert!(blue(Job::Dig) > 60);
+        assert_eq!(blue(Job::Level), 0);
+    }
+}

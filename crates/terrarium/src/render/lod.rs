@@ -168,6 +168,23 @@ mod tests {
     }
 
     #[test]
+    fn a_scaled_display_keeps_the_ground_as_sharp_as_it_can_show() {
+        use crate::camera::Camera;
+        use macroquad::prelude::Vec2;
+        // At 150% a tile has half again as many real pixels.
+        let level = |scale: f32, dpi: f32| {
+            let mut cam = Camera::new(Vec2::ZERO, scale);
+            cam.dpi = dpi;
+            chunk_level(cam.real_scale())
+        };
+        assert_eq!(level(15.0, 1.0), Level::Half);
+        assert_eq!(level(15.0, 1.5), Level::Full);
+        assert_eq!(level(10.7, 1.5), Level::Full);
+        assert_eq!(level(10.6, 1.5), Level::Half);
+        assert_eq!(level(8.0, 2.0), Level::Full);
+    }
+
+    #[test]
     fn box_half_averages_each_two_by_two_block() {
         let (k, wh) = ([0, 0, 0, 255], [255, 255, 255, 255]);
         let c = [10, 20, 30, 255];

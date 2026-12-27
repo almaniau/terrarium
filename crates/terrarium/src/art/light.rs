@@ -390,6 +390,56 @@ mod tests {
     }
 
     #[test]
+    fn the_glow_on_the_water_never_jumps_while_zooming() {
+        // The same open water, from as close as it gets to the map.
+        let lamp = Lamp {
+            at: (256.0, 100.0),
+            reach: 160.0,
+            ..ONE
+        };
+        let sky = Sky::at(0);
+        let glow = |scale: f32| -> (f32, f32) {
+            let step = crate::render::light::step(scale);
+            let a = Area {
+                w: 512 / step,
+                h: 512 / step,
+                step,
+                ..all(0, 0)
+            };
+            let sum = |lamps: &[Lamp]| {
+                let mut f = vec![[0.0; 3]; (a.w * a.h) as usize];
+                water(&mut f, a, &sky, lamps, |_, _| true, 3.0, scale);
+                f.iter().map(|l| l[0]).sum::<f32>() * (step * step) as f32
+            };
+            (sum(&[]), sum(&[lamp]) - sum(&[]))
+        };
+        let near = glow(48.0);
+        assert!(near.0 > 0.0 && near.1 > 0.0);
+        let mut last = near;
+        let mut scale = 48.0;
+        while scale > 3.0 {
+            scale /= 1.01;
+            let now = glow(scale);
+            assert!((now.0 - last.0).abs() < 0.12 * near.0, "moon at {scale}");
+            assert!((now.1 - last.1).abs() < 0.12 * near.1, "lamp at {scale}");
+            if scale > 9.0 {
+                assert!(now.0 > 0.3 * near.0, "no moon at {scale}: {now:?} {near:?}");
+                assert!(now.1 > 0.3 * near.1, "no lamp at {scale}: {now:?} {near:?}");
+            }
+            last = now;
+        }
+        assert_eq!(last, (0.0, 0.0), "specks on the map");
+    }
+
+    #[test]
+    fn lamplight_on_somebody_is_most_at_the_lamp_and_none_far_off() {
+        let on = |x: f32| lit_by(&[ONE], (x, 32.0));
+        assert!(on(33.0) > 0.7 && on(33.0) <= 1.0);
+        assert!(on(40.0) < on(33.0) && on(40.0) > 0.0);
+        assert_eq!(on(80.0), 0.0);
+    }
+
+    #[test]
     fn light_keeps_room_above_full_daylight() {
         let to = bytes(&[[1.0, 0.0, 1.12], [2.0, 3.0, 0.24]]);
         assert_eq!(to, [128, 0, 143, 255, 255, 255, 31, 255]);

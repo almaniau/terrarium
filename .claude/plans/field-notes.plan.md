@@ -3,7 +3,8 @@
 **Source**: user request, 2026-12-25: "Plan field notes".
 **Complexity**: Medium (2 steps, each its own PR and yes).
 **Status**: plan and look approved 2026-12-25. N1 is merged (PR 55) and in the
-user's game. N2: pictures and the details below (2026-12-26) wait for a yes.
+user's game. N2 is built and measured (2026-12-26, `.claude/tdd/field-notes-2.tdd.md`)
+and waits for a yes to be merged.
 
 ## Summary
 

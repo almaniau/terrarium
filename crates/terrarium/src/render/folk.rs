@@ -486,11 +486,12 @@ mod tests {
         let each: usize = book::VIEWS
             .iter()
             .map(|&view| 2 + 2 * look.legs_in(view).len())
-            .sum();
+            .sum::<usize>()
+            + 4;
         assert_eq!(
             f.baked() - before,
             each,
-            "in every view two heads and each walk frame, standing and on an out-breath"
+            "in every view two heads and each walk frame, and the two ways to sit, at rest and on an out-breath"
         );
         assert!(f.prepare(v));
         assert_eq!(f.baked() - before, each);
@@ -580,6 +581,56 @@ mod tests {
             let feet = LOWER_ROWS - 1;
             assert_eq!(rest.get(x, feet), out.get(x, feet), "the feet stay");
         }
+    }
+
+    #[test]
+    fn who_sits_is_drawn_from_the_sheet_as_in_the_look_book() {
+        let mut f = Folk::new();
+        let v = f.variant("cheery", 3);
+        assert!(f.prepare(v));
+        let look = f.book.dressed(v);
+        for seat in [Seat::Behind, Seat::Edge, Seat::Ground] {
+            for view in book::VIEWS {
+                for breath in [0, 1] {
+                    let pose = book::Pose {
+                        seat: Some(seat),
+                        view,
+                        breath,
+                        ..Default::default()
+                    };
+                    let mut want = Canvas::new(WIDTH, HEIGHT);
+                    look.draw(&mut want, 0, 0, pose);
+                    let (lower, _) = lower_part(pose);
+                    let slot = f.sheet.get(&Key::Part(v, lower)).expect("baked");
+                    let h = lower_rows(pose);
+                    let got = f.sheet.canvas().crop(slot.x, slot.y, WIDTH, h);
+                    for y in 1..h {
+                        for x in 0..WIDTH {
+                            let w = want.get(x, HEAD_ROWS + y);
+                            assert_eq!(got.get(x, y), w, "{pose:?} {x} {y}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn who_sits_on_a_log_from_behind_is_up_on_it() {
+        let sat = |seat, view| {
+            let pose = book::Pose {
+                seat,
+                view,
+                ..Default::default()
+            };
+            lower_part(pose).1
+        };
+        use book::View::{Back, Front};
+        assert_eq!(sat(None, Front), 0);
+        assert_eq!(sat(Some(Seat::Edge), Front), 0, "the feet are down");
+        assert!(sat(Some(Seat::Edge), Back) < 0, "the log shows under them");
+        assert_eq!(sat(Some(Seat::Ground), Back), LEG_ROWS);
+        assert_eq!(sat(Some(Seat::Behind), Front), LEG_ROWS);
     }
 
     #[test]

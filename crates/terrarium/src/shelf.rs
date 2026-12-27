@@ -1280,6 +1280,7 @@ mod tests {
         let want: Vec<_> = (from..from + 5).map(|t| (t, Job::Dig)).collect();
         assert_eq!(marks.collect::<Vec<_>>(), want);
         assert_eq!(sim.overseer.sprigs(), had);
+        assert!(shelf.digging() && !with_job(Job::Fill).2.digging());
         // The tile pointed at is the one that is meant, not the one below.
         let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
         assert!(aim.tile == from && aim.marked);

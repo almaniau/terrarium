@@ -631,7 +631,7 @@ mod tests {
         let mut faces = Vec::new();
         for v in &sim.villagers {
             let Some(at) = place(&sim, v) else { continue };
-            assert!(at.seated);
+            assert_eq!(at.seat, Some(Seat::Behind));
             let table = g.parts.iter().map(|p| p.tile / w).find(|y| {
                 let mine = v.tile / w;
                 mine + 1 == *y || mine == y + 2
@@ -661,7 +661,10 @@ mod tests {
             .filter_map(|v| place(&sim, v))
             .collect();
         assert!(at.len() >= 6);
-        assert!(at.iter().all(|p| p.seated && p.face == Facing::Back));
+        assert!(
+            at.iter()
+                .all(|p| p.seat == Some(Seat::Ground) && p.face == Facing::Back)
+        );
     }
 
     #[test]
@@ -669,7 +672,7 @@ mod tests {
         let (cfg, mut sim) = during(Kind::Fireworks);
         assert!(sky(&sim) && laid(&sim).is_empty());
         let mut at = sim.villagers.iter().filter_map(|v| place(&sim, v));
-        assert!(at.all(|p| !p.seated && p.face == Facing::Back));
+        assert!(at.all(|p| p.seat.is_none() && p.face == Facing::Back));
         while sim.gather.now().is_some() {
             sim.step(&cfg);
         }
@@ -708,12 +711,12 @@ mod tests {
         assert_eq!(bits, [Bit::Log(3), Bit::Log(2), Bit::Fire]);
         let at = |tile| seat(Kind::Campfire, fire, &parts, tile, w);
         let north = at(fire - 3);
-        assert!(north.seated && north.face == Facing::Front);
+        assert!(north.seat == Some(Seat::Edge) && north.face == Facing::Front);
         let south = at(fire + 2 * w - 2);
-        assert!(south.seated && south.face == Facing::Back);
+        assert!(south.seat == Some(Seat::Edge) && south.face == Facing::Back);
         // Whoever has no log stands, turned to the fire.
         let west = at(fire - 5);
-        assert!(!west.seated && west.face == Facing::Right);
+        assert!(west.seat.is_none() && west.face == Facing::Right);
         assert_eq!(at(fire + 5).face, Facing::Left);
         assert_eq!(at(fire - 3 * w).face, Facing::Front);
         assert_eq!(at(fire + 4 * w).face, Facing::Back);
@@ -731,7 +734,7 @@ mod tests {
             (3, Facing::Front),
             (w + 1, Facing::Back),
         ] {
-            assert!(at(d).seated && at(d).face == face);
+            assert!(at(d).seat == Some(Seat::Ground) && at(d).face == face);
         }
         let out = set_out(Kind::Picnic, nw, &parts, w);
         assert!(out[0].bit.flat(), "people sit on it, not behind it");
@@ -745,7 +748,7 @@ mod tests {
         assert_eq!(seller.face, Facing::Front);
         assert!(seller.shift.y > 0.0, "close to the counter");
         let buyer = at_stalls(&[stall], stall + 100, 100);
-        assert_eq!((buyer.face, buyer.seated), (Facing::Back, false));
+        assert_eq!((buyer.face, buyer.seat), (Facing::Back, None));
     }
 
     #[test]

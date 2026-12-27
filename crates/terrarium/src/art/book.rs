@@ -854,7 +854,48 @@ mod tests {
     }
 
     #[test]
-    fn seated_villagers_hide_their_legs() {
+    fn who_sits_facing_us_shows_bent_legs_and_two_feet() {
+        let sit = |l: &Look, seat, view| {
+            let mut c = Canvas::new(WIDTH, HEIGHT);
+            let seat = Some(seat);
+            let pose = Pose {
+                seat,
+                view,
+                ..Pose::default()
+            };
+            l.draw(&mut c, 0, 0, pose);
+            c
+        };
+        let solid = |c: &Canvas, y| {
+            let on = |&x: &i32| c.get(x, y).unwrap()[3] > 0;
+            (0..WIDTH).filter(on).collect::<Vec<i32>>()
+        };
+        for l in &embedded() {
+            for seat in [Seat::Edge, Seat::Ground] {
+                let c = sit(l, seat, View::Front);
+                let trousers = [l.color('p').unwrap(), l.color('P').unwrap()];
+                let rows = HEAD_ROWS..HEIGHT;
+                let legs = rows
+                    .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                    .filter(|&(x, y)| c.get(x, y).unwrap()[3] > 0)
+                    .filter(|&(x, y)| trousers.contains(&c.rgb(x, y)));
+                assert!(legs.count() >= 6, "{} {seat:?}", l.name);
+                // From behind they are out of sight.
+                let back = sit(l, seat, View::Back);
+                assert!(solid(&back, HEIGHT - 1).is_empty());
+            }
+            // On an edge the feet are apart and on the ground.
+            let feet = solid(&sit(l, Seat::Edge, View::Front), HEIGHT - 1);
+            assert_eq!(feet, [2, 3, 4, 5, 8, 9, 10, 11], "{}", l.name);
+            // On the ground they are lower, with the legs out to both sides.
+            let low = sit(l, Seat::Ground, View::Front);
+            assert!(solid(&low, HEIGHT - 2).is_empty());
+            assert_eq!(solid(&low, HEIGHT - 3).len() as i32, WIDTH);
+        }
+    }
+
+    #[test]
+    fn who_sits_behind_something_hides_their_legs() {
         let l = &embedded()[0];
         let mut c = Canvas::new(WIDTH, HEIGHT);
         l.draw(
@@ -862,7 +903,7 @@ mod tests {
             0,
             0,
             Pose {
-                seated: true,
+                seat: Some(Seat::Behind),
                 ..Pose::default()
             },
         );

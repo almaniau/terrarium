@@ -13,7 +13,7 @@ use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
 use super::acts::{Emote, Prop};
-use super::book::{self, Pose, View, WIDTH};
+use super::book::{self, Pose, Seat, View, WIDTH};
 use super::buildings;
 use super::canvas::{Canvas, Rgb, hex};
 use super::decor::{self, Dress, Item};
@@ -50,7 +50,7 @@ pub(super) struct Folk {
     /// Seen from the side, facing left.
     pub left: bool,
     pub leg: usize,
-    pub seated: bool,
+    pub seat: Option<Seat>,
     pub emote: Option<Emote>,
     pub child: bool,
     /// What they carry home, and the tool in hand and which of its frames.
@@ -67,7 +67,7 @@ pub(super) fn folk(at: (i32, i32), who: &'static str, id: u32) -> Folk {
         view: View::Front,
         left: false,
         leg: 0,
-        seated: false,
+        seat: None,
         emote: None,
         child: false,
         held: None,
@@ -201,7 +201,7 @@ fn person(c: &mut Canvas, f: &Folk) {
     let mut v = Canvas::new(WIDTH, book::HEIGHT);
     let pose = Pose {
         leg: f.leg,
-        seated: f.seated,
+        seat: f.seat,
         view: f.view,
         ..Pose::default()
     };
@@ -217,15 +217,13 @@ fn person(c: &mut Canvas, f: &Folk) {
         v = flipped;
     }
     let (x, y) = (f.at.0 * ZOOM, f.at.1 * ZOOM);
-    c.oval_a(x, y, 24, 6, SHADOW, 0.3);
+    if !f.seat.is_some_and(|s| s.up_on_it(f.view)) {
+        c.oval_a(x, y, 24, 6, SHADOW, 0.3);
+    }
     let big = if f.child { ZOOM } else { ZOOM + 1 };
     let v = v.scaled(big);
-    // Somebody sitting is on the ground, not on their feet.
-    let down = if f.seated {
-        book::LEG_ROWS * (ZOOM + 1)
-    } else {
-        0
-    };
+    // Somebody sitting is on the ground or a log, not on their feet.
+    let down = f.seat.map_or(0, |s| s.down(f.view)) * (ZOOM + 1);
     let (left, top) = (x - v.w / 2, y - v.h + down);
     c.draw(&v, left, top);
     // Thoughts and tools hang on somebody as big as a villager.
@@ -328,7 +326,7 @@ fn picnic() -> Canvas {
     s.lay(&gather::blanket(), 96, 92);
     s.lay(&gather::blanket(), 180, 102);
     let sit = |at, who, id, view, emote| Folk {
-        seated: true,
+        seat: Some(Seat::Ground),
         view,
         emote,
         ..folk(at, who, id)
@@ -466,7 +464,7 @@ fn campfire() -> Canvas {
         s.mid(gather::log_seat(w), (x, y));
     }
     let sit = |at, who, id, view, emote| Folk {
-        seated: true,
+        seat: Some(Seat::Edge),
         view,
         emote,
         ..folk(at, who, id)
@@ -541,7 +539,7 @@ fn market() -> Canvas {
 
 fn sit(at: (i32, i32), who: &'static str, id: u32, view: View, emote: Option<Emote>) -> Folk {
     Folk {
-        seated: true,
+        seat: Some(Seat::Behind),
         view,
         emote,
         ..folk(at, who, id)
@@ -733,7 +731,7 @@ fn needs() -> Canvas {
         );
         let e = if big { Emote::Heart } else { Emote::Sleep };
         s.folk = vec![Folk {
-            seated: !big,
+            seat: (!big).then_some(Seat::Ground),
             emote: Some(e),
             ..folk((if big { 94 } else { 86 }, 78), "dreamy", 4)
         }];

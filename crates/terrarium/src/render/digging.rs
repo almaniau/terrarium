@@ -2,10 +2,215 @@
 //! the land steps, and in a few words why not here. Plain data, so it is
 //! tested without a window.
 
+use macroquad::prelude::*;
+use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::passage::Object;
+use terrarium_core::place::Refusal;
+use terrarium_core::{SimConfig, SimState, Terrain};
+
+use crate::art::canvas::{Rgb, hex};
+use crate::camera::Camera;
+use crate::render::decor::ground_tint;
+use crate::render::paint::TILE_PX;
+
+/// How solid the red over the ground is.
+pub const RED: f32 = 0.16;
+/// The line along a step, on its upper left and its lower right.
+pub const LINE: [Rgb; 2] = [hex(0xffe9c8), hex(0x7a4a3c)];
+/// Seconds until the ground is looked at again.
+const FRESH: f64 = 0.5;
+
+/// The land steps between tile (`x`, `y`) and the one south of it
+/// (`across`) or east of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub x: i32,
+    pub y: i32,
+    pub across: bool,
+}
+
+/// Some ground, as somebody with a spade sees it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ground {
+    /// What cannot be dug: runs of tiles from west to east, each its first
+    /// tile and how many.
+    pub red: Vec<(i32, i32, i32)>,
+    pub steps: Vec<Step>,
+}
+
+impl Ground {
+    /// The ground between `from` and `to` (in tiles). Whether a hole would
+    /// block somebody's way takes a search, so that is told under the mouse
+    /// only (`why`).
+    pub fn of(sim: &SimState, cfg: &SimConfig, from: Vec2, to: Vec2) -> Ground {
+        let world = &sim.world;
+        let (w, h) = (world.width() as i32, world.height() as i32);
+        let (x0, y0) = ((from.x as i32).max(0), (from.y as i32).max(0));
+        let (x1, y1) = ((to.x as i32 + 1).min(w), (to.y as i32 + 1).min(h));
+        let at = |x: i32, y: i32| (y * w + x) as usize;
+        let land = |x: i32, y: i32| {
+            x < w && y < h && world.is_known(at(x, y)) && !world.terrain_at(at(x, y)).is_water()
+        };
+        let mut out = Ground::default();
+        for y in y0..y1 {
+            let mut run = 0;
+            for x in x0..x1 {
+                let i = at(x, y);
+                let asked = || sim.land.mark_at(i as u32).is_some() || world.dug_at(i);
+                let no = land(x, y) && sim.ground_for_digging(i as u32, cfg).is_err() && !asked();
+                if no {
+                    run += 1;
+                } else if run > 0 {
+                    out.red.push((x - run, y, run));
+                    run = 0;
+                }
+                if !land(x, y) {
+                    continue;
+                }
+                for (nx, ny, across) in [(x, y + 1, true), (x + 1, y, false)] {
+                    if land(nx, ny) && world.level_at(i) != world.level_at(at(nx, ny)) {
+                        out.steps.push(Step { x, y, across });
+                    }
+                }
+            }
+            if run > 0 {
+                out.red.push((x1 - run, y, run));
+            }
+        }
+        out
+    }
+}
+
+impl Step {
+    /// The dashes along it, in texels of the world: the light side, then the
+    /// dark one.
+    pub fn dashes(&self) -> impl Iterator<Item = ((i32, i32, i32, i32), Rgb)> + use<> {
+        let n = TILE_PX as i32;
+        let Step { x, y, across } = *self;
+        [0, 1].into_iter().flat_map(move |k| {
+            let along = k * n / 2 + 1;
+            [0, 1].map(|side| {
+                let to = n - 1 + side;
+                let r = if across {
+                    (x * n + along, y * n + to, 6, 1)
+                } else {
+                    (x * n + to, y * n + along, 1, 6)
+                };
+                (r, LINE[side as usize])
+            })
+        })
+    }
+}
+
+/// Why `tile` cannot be dug, in a few words.
+pub fn why(sim: &SimState, tile: u32, refusal: Refusal) -> &'static str {
+    let world = &sim.world;
+    let i = tile as usize;
+    match refusal {
+        Refusal::Ground if world.terrain_at(i) == Terrain::Mountain => "Solid rock",
+        Refusal::Ground => {
+            let level = |t: &u32| world.level_at(*t as usize) == world.level_at(i);
+            if world.bridge_at(i) || world.neighbors4(i).any(|n| world.bridge_at(n)) {
+                "Too close to a bridge"
+            } else if camp::neighbors8(world, tile).iter().all(level) {
+                "Not open ground"
+            } else {
+                "Not level"
+            }
+        }
+        Refusal::Taken => beside(sim, tile),
+        Refusal::Water => "Already water",
+        Refusal::Field => "Food grows here",
+        Refusal::Wild => match world.object_at(i) {
+            Some(Object::Tree) => "A tree is here",
+            Some(Object::Boulder) => "A rock is here",
+            _ => "Something grows here",
+        },
+        Refusal::Unseen => "Not explored yet",
+        Refusal::OffTheMap => "Edge of the world",
+        Refusal::TooFar => "Too far away",
+        Refusal::CutsOff => "Blocks the way",
+        Refusal::TownNeedsIt => "The town needs this",
+        Refusal::TooMany => "Too much asked for",
+        other => other.message(),
+    }
+}
+
+/// What is on `tile` or right beside it.
+fn beside(sim: &SimState, tile: u32) -> &'static str {
+    let world = &sim.world;
+    let i = tile as usize;
+    if world.structure_at(i) || world.decor_at(i) {
+        return "Something is here";
+    }
+    let near = camp::neighbors8(world, tile);
+    let by = |b: &&camp::Building| near.iter().any(|&t| camp::covers(world, b.kind, b.tile, t));
+    match sim.buildings.iter().find(by).map(|b| b.kind) {
+        Some(BuildingKind::Hut) => "Too close to a house",
+        Some(_) => "Too close to a building",
+        None if near.contains(&sim.camp.tile) => "Too close to the fire",
+        None if near.iter().any(|&t| world.structure_at(t as usize)) => "Too close to something",
+        None => "In the way",
+    }
+}
+
+/// The ground on the screen, looked at again only now and then.
+#[derive(Default)]
+pub struct Digging {
+    kept: Option<([i32; 4], f64)>,
+    ground: Ground,
+}
+
+impl Digging {
+    /// Look at the ground of `view` (in tiles) at time `t`, if it is not the
+    /// ground last seen or that was a while ago. True if it was looked at.
+    fn look(&mut self, sim: &SimState, cfg: &SimConfig, view: (Vec2, Vec2), t: f64) -> bool {
+        let (from, to) = (view.0.floor(), view.1.floor());
+        let tiles = [from.x, from.y, to.x, to.y].map(|v| v as i32);
+        if self
+            .kept
+            .is_some_and(|(k, at)| k == tiles && (0.0..FRESH).contains(&(t - at)))
+        {
+            return false;
+        }
+        self.kept = Some((tiles, t));
+        self.ground = Ground::of(sim, cfg, from, to);
+        true
+    }
+
+    /// Red over what cannot be dug, and a line where the land steps.
+    pub fn draw(
+        &mut self,
+        (sim, cfg): (&SimState, &SimConfig),
+        cam: &Camera,
+        screen: Vec2,
+        t: f64,
+    ) {
+        self.look(sim, cfg, cam.visible_world(screen), t);
+        let rect = |(x, y, w, h): (f32, f32, f32, f32), color| {
+            let a = cam.on_pixel(vec2(x, y), screen);
+            let b = cam.on_pixel(vec2(x + w, y + h), screen);
+            draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, color);
+        };
+        let red = Color {
+            a: RED,
+            ..ground_tint(false)
+        };
+        for &(x, y, n) in &self.ground.red {
+            rect((x as f32, y as f32, n as f32, 1.0), red);
+        }
+        for ((x, y, w, h), [r, g, b]) in self.ground.steps.iter().flat_map(Step::dashes) {
+            let [x, y, w, h] = [x, y, w, h].map(|v| v as f32 / TILE_PX as f32);
+            rect((x, y, w, h), Color::from_rgba(r, g, b, 255));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use terrarium_core::camp::chebyshev;
+    use terrarium_core::land::Job;
 
     fn town() -> (SimConfig, SimState) {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();

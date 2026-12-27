@@ -297,6 +297,11 @@ impl Shelf {
         self.job.is_some()
     }
 
+    /// It is the Dig tool.
+    pub fn digging(&self) -> bool {
+        self.job == Some(Job::Dig)
+    }
+
     /// A click on the map is for what is out on the shelf.
     pub fn busy(&self) -> bool {
         self.building() || self.shaping()

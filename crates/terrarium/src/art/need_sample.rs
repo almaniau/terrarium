@@ -9,7 +9,7 @@ use terrarium_core::troubles::{NEEDS, Need};
 use terrarium_core::{SimConfig, SimState};
 
 use super::acts::{Emote, Prop};
-use super::book::View;
+use super::book::{Seat, View};
 use super::buildings;
 use super::canvas::Canvas;
 use super::decor::Item;
@@ -333,7 +333,7 @@ fn crowded(bigger: bool) -> Canvas {
         s.folk.push(folk((222, 98), "dreamy", 4));
     } else {
         s.folk.push(Folk {
-            seated: true,
+            seat: Some(Seat::Ground),
             ..folk((184, 90), "dreamy", 4)
         });
     }

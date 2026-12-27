@@ -1,84 +1,34 @@
-//! Two things that were hard to make out, drawn without a window for
-//! approval: how people sit who face us, and why some ground cannot be dug.
+//! Two things that were hard to make out, before and now, drawn without a
+//! window: how people sit who face us, and why some ground cannot be dug.
 
+use macroquad::math::Vec2;
 use terrarium_core::land::Job;
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
-use super::book::{self, BODY_ROWS, HEAD_ROWS, Pose, View, WIDTH};
+use super::book::{Seat, View};
 use super::canvas::{Canvas, Rgb, hex};
 use super::gather;
 use super::kit::TILE;
 use super::land_sample::{marked, scene};
 use super::notes_sample::LAWN;
 use super::preview::Light;
-use super::sprigs_sample::{Stage, ZOOM, bars, mouse, name, over};
+use super::sprigs_sample::{Folk, Stage, ZOOM, bars, folk, mouse, name, over};
 use super::ui_kit as ui;
 use super::water_sample::town;
+use crate::render::digging::{self, Ground, Step};
 
 /// Somebody who sits: where their feet are, who, and from which side.
 type Sitter = ((i32, i32), (&'static str, u32), View, bool);
 
-/// Legs bent over the edge of a seat, seen from the front: the lap, and the
-/// feet a little apart.
-#[rustfmt::skip]
-const LAP: [&str; 3] = [
-    "..oPPpooPPpo..",
-    "..oppo..oppo..",
-    "..oooo..oooo..",
-];
-/// Legs on the ground, stretched out to both sides.
-#[rustfmt::skip]
-const OUT: [&str; 2] = [
-    "ooPPPpooPPPpoo",
-    "oooPPpooPPpooo",
-];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Seat {
-    /// As the game has it.
-    Old,
-    Log,
-    Ground,
-}
-
-fn sitter(c: &mut Canvas, &(at, who, view, child): &Sitter, seat: Seat) {
-    let book = book::embedded_book();
-    let look = book.dressed(book.variant(who.0, who.1));
-    let mut v = Canvas::new(WIDTH, HEAD_ROWS + BODY_ROWS + 3);
-    let pose = Pose {
-        seated: true,
+/// `new` is as the game has it; before, everybody's legs were hidden.
+fn sitter(s: &mut Stage, &(at, who, view, child): &Sitter, seat: Seat, new: bool) {
+    s.folk.push(Folk {
         view,
-        ..Pose::default()
-    };
-    look.draw(&mut v, 0, 0, pose);
-    let mut rows = HEAD_ROWS + BODY_ROWS;
-    if view == View::Front && seat != Seat::Old {
-        let legs: &[&str] = if seat == Seat::Log { &LAP } else { &OUT };
-        // The lap is before the last row of the body.
-        rows -= if seat == Seat::Log { 1 } else { 2 };
-        for (y, row) in legs.iter().enumerate() {
-            for (x, ch) in row.chars().enumerate().filter(|x| x.1 != '.') {
-                if let Some(col) = look.color(ch) {
-                    v.put(x as i32, rows + y as i32, col);
-                }
-            }
-        }
-        rows += legs.len() as i32;
-    }
-    let big = if child { ZOOM } else { ZOOM + 1 };
-    // Seen from behind, they are up on the log and not before it.
-    let up = if seat == Seat::Log && view == View::Back {
-        5 * ZOOM
-    } else {
-        0
-    };
-    let (x, y) = (at.0 * ZOOM, at.1 * ZOOM);
-    if up == 0 {
-        c.oval_a(x, y, 24, 6, hex(0x283e48), 0.3);
-    }
-    let v = v.crop(0, 0, WIDTH, rows).scaled(big);
-    c.draw(&v, x - v.w / 2, y - v.h - up);
+        child,
+        seat: Some(if new { seat } else { Seat::Behind }),
+        ..folk(at, who.0, who.1)
+    });
 }
 
 /// The light of an evening at the fire.
@@ -99,7 +49,6 @@ fn sitting(new: bool) -> Canvas {
         let a = gather::log_seat(w);
         s.lay(&a, x - a.w / 2, y - a.h);
     }
-    let mut c = s.render(Light::Day).crop(0, 0, 160 * ZOOM, 180 * ZOOM);
     let logs: [Sitter; 8] = [
         ((30, 73), ("bookish", 5), View::Front, false),
         ((46, 73), ("sporty", 12), View::Front, true),
@@ -110,10 +59,10 @@ fn sitting(new: bool) -> Canvas {
         ((100, 113), ("dreamy", 21), View::Back, false),
         ((116, 113), ("cheery", 9), View::Back, true),
     ];
-    let seat = if new { Seat::Log } else { Seat::Old };
     for p in &logs {
-        sitter(&mut c, p, seat);
+        sitter(&mut s, p, Seat::Edge, new);
     }
+    let mut c = s.render(Light::Day).crop(0, 0, 160 * ZOOM, 180 * ZOOM);
     evening(&mut c, (fx, fy - 14));
     c
 }
@@ -123,22 +72,21 @@ fn close(new: bool) -> Canvas {
     let mut s = Stage::new(&LAWN, Season::Summer);
     let log = gather::log_seat(50);
     s.lay(&log, 40 - 25, 36 - log.h);
-    let mut c = s.render(Light::Day).crop(0, 0, 80 * ZOOM, 90 * ZOOM);
     let on = |x, y, who, child| ((x, y), who, View::Front, child);
-    let seat = |s| if new { s } else { Seat::Old };
     for p in [
         on(26, 37, ("bookish", 5), false),
         on(42, 37, ("cheery", 8), false),
         on(56, 37, ("sporty", 12), true),
     ] {
-        sitter(&mut c, &p, seat(Seat::Log));
+        sitter(&mut s, &p, Seat::Edge, new);
     }
     for p in [
         on(28, 78, ("dreamy", 4), false),
         on(50, 78, ("gentle", 9), false),
     ] {
-        sitter(&mut c, &p, seat(Seat::Ground));
+        sitter(&mut s, &p, Seat::Ground, new);
     }
+    let c = s.render(Light::Day).crop(0, 0, 80 * ZOOM, 90 * ZOOM);
     c.scaled(2)
 }
 
@@ -189,51 +137,22 @@ fn digging(new: bool) -> Canvas {
     marked(&mut s, &sim, &cfg, from);
     let mut c = s.render(Light::Day).crop(0, 0, 1280, 720);
     let unit = TILE * ZOOM;
-    let w = sim.world.width();
-    let at = |x: i32, y: i32| (y * w as i32 + x) as u32;
-    let mut probe = sim.clone();
-    let level = |x: i32, y: i32| sim.world.level_at(at(x, y) as usize);
-    let dry = |x: i32, y: i32| !sim.world.terrain_at(at(x, y) as usize).is_water();
     c.multiply(hex(0xc6b8e4));
     let red = hex(0xe0584c);
     if new {
-        let mut no = Vec::new();
-        for y in from.1..from.1 + 12 {
-            for x in from.0..from.0 + 20 {
-                let t = at(x, y);
-                let free = sim.land.mark_at(t).is_none() && dry(x, y);
-                if free && probe.can_mark(t, Job::Dig, &cfg).is_err() {
-                    no.push((x, y));
-                }
-            }
-        }
-        for (x, y) in no {
+        let corner = Vec2::new(from.0 as f32, from.1 as f32);
+        let g = Ground::of(&sim, &cfg, corner, corner + Vec2::new(19.0, 11.0));
+        for (x, y, n) in g.red {
             let (px, py) = ((x - from.0) * unit, (y - from.1) * unit);
-            c.rect_a(px, py, unit, unit, red, 0.16);
+            c.rect_a(px, py, n * unit, unit, red, digging::RED);
         }
-        // The edge of the higher ground.
-        let edge = hex(0x7a4a3c);
-        let light = hex(0xffe9c8);
-        for y in from.1..from.1 + 12 {
-            for x in from.0..from.0 + 20 {
-                let (px, py) = ((x - from.0) * unit, (y - from.1) * unit);
-                if dry(x, y) && dry(x, y + 1) && level(x, y) != level(x, y + 1) {
-                    for k in 0..2 {
-                        let left = px + k * unit / 2 + ZOOM;
-                        c.rect(left, py + unit - ZOOM, 6 * ZOOM, ZOOM, light);
-                        c.rect(left, py + unit, 6 * ZOOM, ZOOM, edge);
-                    }
-                }
-                if dry(x, y) && dry(x + 1, y) && level(x, y) != level(x + 1, y) {
-                    for k in 0..2 {
-                        let top = py + k * unit / 2 + ZOOM;
-                        c.rect(px + unit - ZOOM, top, ZOOM, 6 * ZOOM, light);
-                        c.rect(px + unit, top, ZOOM, 6 * ZOOM, edge);
-                    }
-                }
-            }
+        for ((x, y, w, h), color) in g.steps.iter().flat_map(Step::dashes) {
+            let (x, y) = (x - from.0 * TILE, y - from.1 * TILE);
+            c.rect(x * ZOOM, y * ZOOM, w * ZOOM, h * ZOOM, color);
         }
     }
+    let tile = mid.1 as u32 * sim.world.width() + mid.0 as u32;
+    let can = sim.can_mark(tile, Job::Dig, &cfg);
     // What the mouse is on, red as the game has it.
     let (mx, my) = ((mid.0 - from.0) * unit, (mid.1 - from.1) * unit);
     c.rect_a(mx, my, unit, unit, red, 0.45);
@@ -241,8 +160,8 @@ fn digging(new: bool) -> Canvas {
     over(&mut c, 0, 0, 640, 360, |u| {
         bars(u, &k);
         let (x, y) = (mx / 2 + unit / 4, my / 2);
-        if new {
-            name(u, x, y - 24, "Not level", &k);
+        if let (true, Err(r)) = (new, can) {
+            name(u, x, y - 24, digging::why(&sim, tile, r), &k);
         }
         mouse(u, x + 2, y + unit / 4);
     });

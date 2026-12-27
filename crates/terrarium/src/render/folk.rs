@@ -13,7 +13,7 @@ use terrarium_core::neighbors::REQUEST_KINDS;
 use terrarium_core::troubles::Need;
 
 use crate::art::acts::{EMOTES, Emote, Frame, PROPS, Prop};
-use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, LEG_ROWS, Variant, WIDTH};
+use crate::art::book::{self, BODY_ROWS, Book, HEAD_ROWS, HEIGHT, Pose, Seat, Variant, WIDTH};
 use crate::art::gather;
 use crate::art::props::{self, EMOTE_AT, Props};
 use crate::art::sheet::{Sheet, Slot};
@@ -91,6 +91,32 @@ pub enum Part {
         breath: bool,
         view: book::View,
     },
+    /// The body and the bent legs of who sits facing us.
+    Sit {
+        seat: Seat,
+        breath: bool,
+    },
+}
+
+/// The part under the head, and how many rows lower than on their feet
+/// somebody in `pose` is.
+fn lower_part(pose: Pose) -> (Part, i32) {
+    let (breath, view) = (pose.breath > 0, pose.view);
+    let down = pose.seat.map_or(0, |s| s.down(view));
+    let part = match pose.seat.filter(|s| s.shows_legs(view)) {
+        Some(seat) => Part::Sit { seat, breath },
+        None => Part::Lower {
+            leg: pose.leg as u8,
+            breath,
+            view,
+        },
+    };
+    (part, down)
+}
+
+/// How many rows of that part there are to see.
+fn lower_rows(pose: Pose) -> i32 {
+    pose.seat.map_or(LOWER_ROWS, |s| s.rows(pose.view))
 }
 
 /// The x of something `w` wide drawn at `x` across a villager's sprite,
@@ -226,6 +252,19 @@ impl Folk {
                 }
             }
         }
+        let body = look.body_in(book::View::Front);
+        for seat in [Seat::Edge, Seat::Ground] {
+            for breath in [false, true] {
+                let key = Key::Part(v, Part::Sit { seat, breath });
+                let placed = self.sheet.insert_with(key, WIDTH, LOWER_ROWS, |c, x, y| {
+                    body.draw(c, x, y + i32::from(breath), &pal);
+                    look.draw_lap(seat, book::View::Front, c, x, y);
+                });
+                if placed.is_none() {
+                    return false;
+                }
+            }
+        }
         self.ready.insert(v);
         true
     }
@@ -296,24 +335,18 @@ impl Folk {
                 view,
             },
         ));
-        let lower = self.sheet.get(&Key::Part(
-            v,
-            Part::Lower {
-                leg: pose.leg as u8,
-                breath: pose.breath > 0,
-                view,
-            },
-        ));
+        // They are seen the way they face.
+        let pose = Pose { view, ..pose };
+        let (part, down) = lower_part(pose);
+        let lower = self.sheet.get(&Key::Part(v, part));
         let (Some(head), Some(lower)) = (head, lower) else {
             return;
         };
         // Top-left of the whole sprite from the feet, after the hop and sway.
         let left = f.shift - WIDTH / 2;
-        // Sitting, they are on the ground and their legs are out of sight.
-        let down = if pose.seated { LEG_ROWS } else { 0 };
         let top = f.lift - HEIGHT + down;
         let lower = Slot {
-            h: lower.h - down,
+            h: lower_rows(pose),
             ..lower
         };
         let lying = if asleep {
@@ -396,6 +429,8 @@ impl Default for Folk {
 mod tests {
     use super::*;
     use crate::art::assets;
+    use crate::art::book::LEG_ROWS;
+    use crate::art::canvas::Canvas;
     use crate::camera::Camera;
     use terrarium_core::camp::BuildingKind;
     use terrarium_core::time::Season;

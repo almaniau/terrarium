@@ -241,12 +241,26 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
 }
 
 impl SimState {
-    /// `tile` can be dug out along with all that is marked already.
-    pub(crate) fn may_dig(&mut self, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
+    /// What the ground on `tile` has to say against digging there. Quick:
+    /// whether a hole would block somebody's way takes `can_mark`.
+    pub fn ground_for_digging(&self, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
+        if chebyshev(self.world.width(), tile, self.camp.tile) > cfg.land.farthest {
+            return Err(Refusal::TooFar);
+        }
+        self.open_to_dig(tile)
+    }
+
+    fn open_to_dig(&self, tile: u32) -> Result<(), Refusal> {
         ground_allows(&self.world, tile)?;
         if self.trade.takes_up(tile, self.tick) {
             return Err(Refusal::Taken);
         }
+        Ok(())
+    }
+
+    /// `tile` can be dug out along with all that is marked already.
+    pub(crate) fn may_dig(&mut self, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
+        self.open_to_dig(tile)?;
         let marks = self.land.marks().iter().filter(|m| m.job == Job::Dig);
         let mut all: Vec<u32> = marks.map(|m| m.tile).chain(self.digs.dry()).collect();
         // A mark may lie where something was put since.

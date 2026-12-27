@@ -14,7 +14,7 @@ use super::kit::TILE;
 use super::land_sample::scene;
 use super::light::{self, Post, Sky};
 use super::preview::Light;
-use super::sprigs_sample::ZOOM;
+use super::sprigs_sample::{Folk, ZOOM};
 use crate::render::light::{self as game, Panes, Source, Window};
 
 /// Move the clock to `minute` on that day of 2026, and let the town get used to it.
@@ -38,10 +38,24 @@ pub(super) fn view(
     old: bool,
     step: i32,
 ) -> Canvas {
+    with_folk(sim, cfg, from, old, step, (&[], 1.0))
+}
+
+/// The same with `more` people, and the colors of all of them `vivid`.
+pub(super) fn with_folk(
+    sim: &SimState,
+    cfg: &SimConfig,
+    from: (i32, i32),
+    old: bool,
+    step: i32,
+    (more, vivid): (&[Folk], f32),
+) -> Canvas {
     let now = sim.calendar(cfg);
     let sky = Sky::at(now.minute_of_day);
     let dark = 1.0 - terrarium_core::time::daylight(now.minute_of_day) as f32 / 1000.0;
-    let s = scene(sim, cfg, from, dark);
+    let mut s = scene(sim, cfg, from, dark);
+    s.folk.extend(more.iter().copied());
+    s.vivid = vivid;
     // A picture stands a texel higher than in the game.
     let (ox, oy) = (from.0 * TILE, from.1 * TILE + 1);
     let mut panes = Panes::default();

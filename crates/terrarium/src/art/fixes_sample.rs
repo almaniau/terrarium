@@ -12,6 +12,7 @@ use super::kit::TILE;
 use super::land;
 use super::land_sample::{marked, scene};
 use super::light::{self, Area, Sky};
+use super::light_sample::{at_hour, with_folk};
 use super::preview::Light;
 use super::sprigs_sample::{SHELF, Stage, ZOOM, folk, name, over, shelf, stands};
 use super::ui_kit as ui;
@@ -121,6 +122,40 @@ fn glow(sim: &SimState, cfg: &SimConfig) -> Canvas {
         }
         name(u, 24, 24, "Now", &k);
         name(u, 24, 194, "New", &k);
+    });
+    c
+}
+
+/// People at night, by how strong their colors are.
+fn colors(sim: &SimState, cfg: &SimConfig, day: (u32, u32)) -> Canvas {
+    let mut dark = sim.clone();
+    at_hour(&mut dark, cfg, day, 23 * 60);
+    let from = corner(&dark, dark.camp.tile);
+    let more = [
+        folk((70, 112), "gruff", 2),
+        folk((44, 150), "bookish", 5),
+        folk((62, 154), "cheery", 1),
+        folk((104, 146), "sporty", 12),
+        folk((24, 122), "gentle", 3),
+    ];
+    let mut c = Canvas::filled(1280, 720, BACK);
+    let all = [1.0, 1.5, 2.0, 3.0];
+    let drawn = std::thread::scope(|t| {
+        let one = |k| with_folk(&dark, cfg, from, false, 1, (&more, k));
+        let jobs = all.map(|k| t.spawn(move || one(k)));
+        jobs.map(|j| j.join().expect("drawn"))
+    });
+    for (i, a) in drawn.iter().enumerate() {
+        let i = i as i32;
+        c.draw(&a.crop(0, 220, 636, 356), i % 2 * 644, i / 2 * 364);
+    }
+    let k = ui::skin(false);
+    over(&mut c, 0, 0, 640, 360, |u| {
+        let says = ["As they are", "Half stronger", "Twice", "Three times"];
+        for (i, says) in says.into_iter().enumerate() {
+            let i = i as i32;
+            name(u, 160 + i % 2 * 322, 4 + i / 2 * 182, says, &k);
+        }
     });
     c
 }
@@ -303,6 +338,8 @@ pub fn all() -> Vec<(String, Canvas)> {
     );
     vec![
         ("fixes-1-glow".into(), glow(&sim, &cfg)),
+        ("fixes-2-colors-snow".into(), colors(&sim, &cfg, (12, 26))),
+        ("fixes-2-colors-grass".into(), colors(&sim, &cfg, (7, 10))),
         (
             "fixes-3-marks-now".into(),
             marks_of(&to_do, &cfg, at, false),
@@ -349,7 +386,7 @@ mod tests {
     #[test]
     fn every_picture_of_the_fixes_draws() {
         let all = all();
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 6);
         for (name, c) in all {
             assert_eq!((c.w, c.h), (1280, 720), "{name}");
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

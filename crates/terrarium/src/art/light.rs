@@ -295,6 +295,13 @@ pub fn water(
     }
 }
 
+/// A color `k` times as strong, and as bright as before.
+pub fn vivid(c: [u8; 3], k: f32) -> [u8; 3] {
+    let [r, g, b] = c.map(f32::from);
+    let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    c.map(|v| (gray + (f32::from(v) - gray) * k).round().clamp(0.0, 255.0) as u8)
+}
+
 /// The light as texels, half as bright, so that there is room above 1.
 pub fn bytes(f: &[Lit]) -> Vec<u8> {
     let part = |v: f32| (v.clamp(0.0, 2.0) * 127.5).round() as u8;

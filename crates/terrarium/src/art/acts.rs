@@ -281,6 +281,7 @@ mod tests {
         assert_eq!(act(Quarry, true, false, false), Act::Mine);
         assert_eq!(act(DigOut, true, false, false), Act::Dig);
         assert_eq!(act(FillIn, true, false, false), Act::Dig);
+        assert_eq!(act(Level, true, false, false), Act::Dig);
         assert_eq!(act(Build, true, false, false), Act::Hammer);
         assert_eq!(act(Mend, true, false, false), Act::Hammer);
         assert_eq!(act(Sit, true, false, false), Act::Idle);

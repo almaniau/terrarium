@@ -1779,6 +1779,51 @@ mod tests {
     }
 
     #[test]
+    fn a_ledge_seen_from_behind_has_an_edge_too() {
+        // High ground to the south: no face to be seen, but where it ends.
+        let ground = [".........."; 8];
+        let high = [
+            "0000000000",
+            "0000000000",
+            "0000000000",
+            "1111111111",
+            "1111111111",
+            "1111111111",
+            "1111111111",
+            "1111111111",
+        ];
+        for season in SEASONS {
+            let c = bake_ground(&map(&ground, &high), season, 7);
+            let row = |y: i32| {
+                let all = (TILE * 2..TILE * 8).map(|x| luma(c.rgb(x, y)) as f64);
+                all.sum::<f64>() / f64::from(TILE * 6)
+            };
+            let edge = 3 * TILE;
+            let (low, dark) = (row(edge - 8), row(edge - 2));
+            assert!(low - dark > 12.0, "{season:?}: {low} {dark}");
+            assert!(row(edge) - dark > 20.0, "{season:?}: a lit lip past it");
+        }
+        // Not where the land runs into water.
+        let wet = [
+            "~~~~~~~~~~",
+            "~~~~~~~~~~",
+            "~~~~~~~~~~",
+            "..........",
+            "..........",
+            "..........",
+            "..........",
+            "..........",
+        ];
+        let flat = bake_ground(&map(&wet, &["0000000000"; 8]), Season::Summer, 7);
+        let shore = bake_ground(&map(&wet, &high), Season::Summer, 7);
+        for x in TILE * 2..TILE * 8 {
+            for y in 0..3 * TILE - 4 {
+                assert_eq!(flat.rgb(x, y), shore.rgb(x, y));
+            }
+        }
+    }
+
+    #[test]
     fn a_back_edge_that_steps_shows_no_lone_side_lips() {
         // Higher ground to the south-west whose back edge, facing north,
         // steps down at (2, 1) and (4, 2). Seen from above the risers of

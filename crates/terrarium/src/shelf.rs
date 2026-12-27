@@ -1198,6 +1198,10 @@ mod tests {
                 }
                 assert_eq!(sim.digs.earth(), 1);
             }
+            if job == Job::Level {
+                // It takes a height, which a drag brings with it.
+                continue;
+            }
             let can = |t: &u32| sim.can_mark(*t, job, &cfg).is_ok();
             let tile = near.into_iter().find(can).unwrap();
             let had = sim.overseer.sprigs();
@@ -1285,7 +1289,8 @@ mod tests {
         let want: Vec<_> = (from..from + 5).map(|t| (t, Job::Dig)).collect();
         assert_eq!(marks.collect::<Vec<_>>(), want);
         assert_eq!(sim.overseer.sprigs(), had);
-        assert!(shelf.digging() && !with_job(Job::Fill).2.digging());
+        assert_eq!(shelf.spade(), Some(Spade::Dig));
+        assert_eq!(with_job(Job::Fill).2.spade(), None);
         // The tile pointed at is the one that is meant, not the one below.
         let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
         assert!(aim.tile == from && aim.marked);
@@ -1295,10 +1300,61 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_with_level_brings_all_of_it_to_the_height_it_started_on() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Level);
+        let near = camp_ground(&sim, 40);
+        let w = sim.world.width();
+        // From low ground up over a step to the south of it.
+        let level = |s: &SimState, t: u32| s.world.level_at(t as usize);
+        let from = near.into_iter().find(|&t| {
+            let to = level(&sim, t);
+            (1..4).all(|k| {
+                let t = t + k * w;
+                level(&sim, t) > to && sim.can_level(t, to, &cfg).is_ok()
+            })
+        });
+        let from = from.unwrap();
+        let to = level(&sim, from);
+        assert_eq!(shelf.spade(), Some(Spade::Level(None)));
+        let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg);
+        assert_eq!(aim.unwrap().can, Ok(()), "a drag can start here");
+        let drag = |shelf: &mut Shelf, sim: &mut SimState, from: u32, to: u32| {
+            shelf.shape(mid(sim, from), true, true, sim, &cfg);
+            shelf.shape(mid(sim, to), false, true, sim, &cfg);
+        };
+        drag(&mut shelf, &mut sim, from, from + 3 * w);
+        assert_eq!(shelf.spade(), Some(Spade::Level(Some(to))));
+        // What is that high already is left as it is, and is no mistake.
+        assert_eq!(sim.land.mark_at(from), None);
+        let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
+        assert!(aim.can.is_ok() && !aim.marked);
+        for k in 1..4 {
+            assert_eq!(sim.land.height_at(from + k * w), Some(to));
+        }
+        shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
+        assert_eq!(shelf.spade(), Some(Spade::Level(None)), "the next is new");
+        // The other way there is no earth to raise it with, and it says so.
+        sim.land.marks().to_vec().iter().for_each(|m| {
+            sim.unmark(m.tile);
+        });
+        drag(&mut shelf, &mut sim, from + w, from);
+        assert!(sim.land.marks().is_empty());
+        let aim = shelf.aim_shape(mid(&sim, from), &mut sim, &cfg).unwrap();
+        assert!(aim.can.is_err());
+        shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
+        // A drag that starts on a mark takes marks away.
+        drag(&mut shelf, &mut sim, from, from + 3 * w);
+        shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
+        assert_eq!(sim.land.marks().len(), 3);
+        drag(&mut shelf, &mut sim, from + 3 * w, from);
+        assert!(sim.land.marks().is_empty());
+    }
+
+    #[test]
     fn everything_the_land_can_be_asked_for_stands_on_the_shelf() {
         assert_eq!(LAND, Job::ALL.map(Spot::Shape));
         let names = LAND.map(spot_name);
-        assert_eq!(names, ["Fell", "Clear", "Plant", "Dig", "Fill in"]);
+        assert_eq!(names, ["Fell", "Clear", "Plant", "Dig", "Fill in", "Level"]);
         let cfg = SimConfig::embedded().unwrap();
         assert!(LAND.iter().all(|&s| price(s, &cfg).is_none()));
         let looks = LAND.map(|s| paint_model(s, Season::Summer).rgba());

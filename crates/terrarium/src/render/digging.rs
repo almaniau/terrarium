@@ -250,7 +250,7 @@ mod tests {
     fn what_is_red_cannot_be_dug_and_the_rest_of_the_ground_mostly_can() {
         let (cfg, mut sim) = town();
         let (from, to) = around(&sim, 30);
-        let g = Ground::of(&sim, &cfg, from, to);
+        let g = Ground::of(&sim, &cfg, Spade::Dig, from, to);
         let w = sim.world.width();
         let red = |t: u32| {
             let (x, y) = ((t % w) as i32, (t / w) as i32);
@@ -286,7 +286,7 @@ mod tests {
     fn a_line_runs_wherever_the_land_steps_and_nowhere_else() {
         let (cfg, sim) = town();
         let (from, to) = around(&sim, 40);
-        let g = Ground::of(&sim, &cfg, from, to);
+        let g = Ground::of(&sim, &cfg, Spade::Dig, from, to);
         assert!(g.steps.len() > 20, "{}", g.steps.len());
         let level = |x: i32, y: i32| {
             let i = sim.world.idx(x as u32, y as u32);
@@ -322,7 +322,7 @@ mod tests {
         let near = |t: &u32| chebyshev(w, *t, sim.camp.tile) <= 40;
         for t in (0..sim.world.len() as u32).filter(near).collect::<Vec<_>>() {
             if let Err(r) = sim.can_mark(t, Job::Dig, &cfg) {
-                said.entry(why(&sim, t, r)).or_insert(t);
+                said.entry(why(&sim, t, r, Spade::Dig)).or_insert(t);
             }
         }
         for words in said.keys() {
@@ -345,7 +345,7 @@ mod tests {
             Refusal::TownNeedsIt,
             Refusal::TooMany,
         ] {
-            assert!(!why(&sim, 0, r).is_empty());
+            assert!(!why(&sim, 0, r, Spade::Dig).is_empty());
         }
     }
 
@@ -354,19 +354,68 @@ mod tests {
         let (cfg, sim) = town();
         let (from, to) = around(&sim, 20);
         let mut kept = Digging::default();
-        assert!(kept.look(&sim, &cfg, (from, to), 1.0));
-        assert!(!kept.look(&sim, &cfg, (from, to), 1.1));
+        let dig = Spade::Dig;
+        assert!(kept.look(&sim, &cfg, dig, (from, to), 1.0));
+        assert!(!kept.look(&sim, &cfg, dig, (from, to), 1.1));
         assert!(
-            !kept.look(&sim, &cfg, (from + 0.2, to + 0.2), 1.2),
+            !kept.look(&sim, &cfg, dig, (from + 0.2, to + 0.2), 1.2),
             "within a tile"
         );
         assert!(
-            kept.look(&sim, &cfg, (from + 3.0, to + 3.0), 1.3),
+            kept.look(&sim, &cfg, dig, (from + 3.0, to + 3.0), 1.3),
             "the view moved"
         );
         assert!(
-            kept.look(&sim, &cfg, (from + 3.0, to + 3.0), 2.5),
+            kept.look(&sim, &cfg, dig, (from + 3.0, to + 3.0), 2.5),
             "time went by"
         );
+        let other = Spade::Level(None);
+        assert!(kept.look(&sim, &cfg, other, (from + 3.0, to + 3.0), 2.6));
+    }
+
+    #[test]
+    fn with_level_only_what_cannot_be_leveled_is_red_and_says_why() {
+        let (cfg, mut sim) = town();
+        let (from, to) = around(&sim, 30);
+        let w = sim.world.width();
+        let mut said = std::collections::BTreeSet::new();
+        let mut open = 0;
+        for height in [None, Some(0), Some(1)] {
+            let spade = Spade::Level(height);
+            let g = Ground::of(&sim, &cfg, spade, from, to);
+            let near = |t: &u32| chebyshev(w, *t, sim.camp.tile) <= 28;
+            for t in (0..sim.world.len() as u32).filter(near).collect::<Vec<_>>() {
+                let i = t as usize;
+                if !sim.world.is_known(i) || sim.world.terrain_at(i).is_water() {
+                    continue;
+                }
+                let (x, y) = ((t % w) as i32, (t / w) as i32);
+                let on = |r: &(i32, i32, i32)| r.1 == y && (r.0..r.0 + r.2).contains(&x);
+                let red = g.red.iter().any(on);
+                let Some(height) = height else {
+                    open += u32::from(!red);
+                    continue;
+                };
+                if sim.world.level_at(i) == height {
+                    assert!(!red, "{t} is as it should be");
+                    continue;
+                }
+                let can = sim.can_level(t, height, &cfg);
+                if let Err(r) = can {
+                    said.insert(why(&sim, t, r, spade));
+                }
+                // That there is no earth is said, not painted all over.
+                let earth = can == Err(Refusal::NoEarth);
+                assert_eq!(red, can.is_err() && !earth, "{t}: {can:?}");
+            }
+        }
+        assert!(open > 100, "{open}");
+        for words in &said {
+            assert!(words.split(' ').count() <= 5, "{words}");
+        }
+        for expected in ["No earth left", "A tree is here", "Too close to a house"] {
+            assert!(said.contains(expected), "{expected}: {said:?}");
+        }
+        assert!(!said.contains("Not level"), "that is what it is for");
     }
 }

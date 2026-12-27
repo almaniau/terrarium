@@ -436,4 +436,61 @@ mod tests {
         let stood = stand_at(&sim.world, Some(camp), (new % w) as i32, (new / w) as i32);
         assert_eq!(stood.unwrap().stage, Stage::Sapling, "not a stump");
     }
+
+    #[test]
+    fn what_is_to_be_leveled_has_a_string_around_each_height_and_turns_bare() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        sim.step(&cfg);
+        let (w, camp) = (sim.world.width(), sim.camp.tile);
+        let mut near: Vec<u32> = (0..sim.world.len() as u32 - w).collect();
+        near.sort_by_key(|&t| terrarium_core::camp::chebyshev(w, t, camp));
+        // Two tiles for the ground two steps down, or one, and one beside
+        // them for another height.
+        let at = near.into_iter().find(|&t| {
+            let high = |t: u32| sim.world.level_at(t as usize) == 2;
+            let all = [t, t + 1, t + 2];
+            let ok = all.into_iter().all(high)
+                && [(t, 0), (t + 1, 0), (t + 2, 1)]
+                    .iter()
+                    .all(|&(t, to)| sim.mark_level(t, to, &cfg).is_ok());
+            if !ok {
+                all.map(|t| sim.unmark(t));
+            }
+            ok
+        });
+        let at = at.expect("high ground");
+        let all = (Vec2::ZERO, Vec2::splat(4096.0));
+        let found = lots(&sim, all.0, all.1);
+        assert_eq!(found.len(), 3);
+        // A string between the heights, seen from both.
+        assert_eq!(found[0].sides, [true, true, true, false]);
+        assert_eq!(found[1].sides, [true, true, false, true]);
+        assert_eq!(found[2].sides, [true, true, true, true]);
+        assert!(found.iter().all(|l| l.bare.is_none()));
+        // Lighter than what is to be dug: it stays ground.
+        let solid = |l: &Lot| l.parts().next().unwrap().2;
+        let dig = Lot {
+            job: Job::Dig,
+            ..found[0]
+        };
+        assert!(solid(&found[0]) < solid(&dig));
+        // Worked, it lies bare, and is no longer tinted.
+        for _ in 0..20 * cfg.time.ticks_per_day {
+            sim.camp.food = 400;
+            sim.step(&cfg);
+            let worked = |t| {
+                let mark = sim.land.marks().iter().find(|m| m.tile == t);
+                mark.is_some_and(|m| m.left == 0)
+            };
+            if worked(at) || worked(at + 1) {
+                let bare = lots(&sim, all.0, all.1);
+                let bare: Vec<&Lot> = bare.iter().filter(|l| l.bare.is_some()).collect();
+                assert!(!bare.is_empty());
+                assert!(bare.iter().all(|l| l.parts().all(|p| p.2 == 1.0)));
+                return;
+            }
+        }
+        panic!("nobody was at it");
+    }
 }

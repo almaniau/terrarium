@@ -51,6 +51,8 @@ struct Spread {
     page: Page,
     drawn: Vec<Wild>,
     wanted: Option<Wild>,
+    /// The pages with everything on them, as in `PAGES`.
+    done: [bool; 4],
 }
 
 impl Spread {
@@ -61,6 +63,10 @@ impl Spread {
             page,
             drawn: drawn.filter(on).collect(),
             wanted: sim.notes.wanted().filter(on),
+            done: PAGES.map(|p| {
+                let mut all = notes::on_page(p).iter();
+                all.all(|x| sim.notes.entry(x.0).is_some())
+            }),
         }
     }
 }
@@ -70,6 +76,7 @@ impl Part for Spread {
         let k = kit::skin(false);
         let mut c = sheet(BOOK.0, BOOK.1);
         notes::open_book(&mut c, (AT, AT), self.page, &self.drawn, self.wanted, &k);
+        notes::stars(&mut c, (AT, AT), self.page, self.done);
         c
     }
 }
@@ -374,6 +381,31 @@ mod tests {
         book.press(vec2(3.0, 300.0), all, &mut sim, &cfg);
         assert!(!book.is_open());
         assert_eq!(sim.notes.wanted(), None);
+    }
+
+    #[test]
+    fn a_finished_page_has_a_star_whichever_page_is_open() {
+        let (cfg, mut sim) = town();
+        let mut days = 0;
+        while !sim.notes.finished(Page::Woods, &cfg.notes) {
+            let mut left = notes::on_page(Page::Woods).iter().map(|x| x.0);
+            let next = left.find(|&w| sim.notes.entry(w).is_none());
+            assert!(!Spread::new(&sim, Page::Woods).done[2]);
+            sim.circle(next, &cfg);
+            sim.quiet_day(&cfg);
+            days += 1;
+            assert!(days < 400, "{next:?} is never drawn");
+        }
+        for p in PAGES {
+            let with = Spread::new(&sim, p);
+            assert!(with.done[2], "{p:?}");
+            assert_eq!(with.done, PAGES.map(|p| sim.notes.finished(p, &cfg.notes)));
+            let without = Spread {
+                done: [false; 4],
+                ..with.clone()
+            };
+            assert_ne!(with.paint(), without.paint(), "{p:?}");
+        }
     }
 
     #[test]

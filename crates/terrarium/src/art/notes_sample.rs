@@ -10,7 +10,7 @@ use terrarium_core::{SimConfig, SimState};
 use super::acts::Emote;
 use super::book::View;
 use super::canvas::{Canvas, hex};
-use super::decor::Item;
+use super::decor::{self, Dress, Item};
 use super::kit::Species;
 use super::notes::{self, Page, Wild, label, label_w, mirrored, picture, stand, tree};
 use super::preview::Light;
@@ -21,19 +21,19 @@ use crate::hud::AT;
 use crate::render::paint::Painter;
 use crate::render::sights;
 
-fn put(s: &mut Stage, what: Wild, at: (i32, i32)) {
+pub(super) fn put(s: &mut Stage, what: Wild, at: (i32, i32)) {
     let a = picture(what);
     s.things
         .push((at.1, a.clone(), (at.0 - a.w / 2, at.1 - a.h)));
 }
 
-fn book_stand(s: &mut Stage, at: (i32, i32)) {
+pub(super) fn book_stand(s: &mut Stage, at: (i32, i32)) {
     let a = stand();
     s.stand(a.clone(), (a.w / 2, a.h - 1), at);
 }
 
 /// Somebody seen from the side, looking at what they draw.
-fn draws(at: (i32, i32), who: &'static str, id: u32, left: bool) -> Folk {
+pub(super) fn draws(at: (i32, i32), who: &'static str, id: u32, left: bool) -> Folk {
     Folk {
         view: View::Side,
         left,
@@ -41,7 +41,7 @@ fn draws(at: (i32, i32), who: &'static str, id: u32, left: bool) -> Folk {
     }
 }
 
-const LAWN: [&str; 12] = [
+pub(super) const LAWN: [&str; 12] = [
     "....................",
     "..,,................",
     "..,,,...........,,..",
@@ -56,7 +56,7 @@ const LAWN: [&str; 12] = [
     "....................",
 ];
 
-const SHORE: [&str; 12] = [
+pub(super) const SHORE: [&str; 12] = [
     "....................",
     "...........ssssss...",
     "........ssss~~~~sss.",
@@ -165,7 +165,7 @@ fn behind(season: Season, light: Light) -> Canvas {
 }
 
 /// The book on a page over the town, and what the mouse is on.
-fn page(
+pub(super) fn page(
     (season, light): (Season, Light),
     at: Page,
     drawn: &[Wild],
@@ -269,7 +269,7 @@ fn lights() -> Canvas {
     c
 }
 
-const DAY: (Season, Light) = (Season::Summer, Light::Day);
+pub(super) const DAY: (Season, Light) = (Season::Summer, Light::Day);
 const SPRING: (Season, Light) = (Season::Spring, Light::Day);
 const AUTUMN: (Season, Light) = (Season::Autumn, Light::Day);
 const NIGHT: (Season, Light) = (Season::Winter, Light::Night);
@@ -285,6 +285,12 @@ fn met(months: &[u32]) -> Vec<(SimState, Sight, Season)> {
         };
         let unix = days_from_civil(2026, month, 2) * 86_400 + 8 * 3600;
         sim.clock = WorldClock::starting_at(unix, 0, Hemisphere::North);
+        // Something for the moths.
+        sim.overseer.grant(5_000, &cfg.economy);
+        let lamp = cfg.catalog.things.iter().find(|t| t.key == cfg.notes.lamp);
+        let (w, camp) = (sim.world.width(), sim.camp.tile);
+        let mut near = (0..12 * w).map(|i| camp + 4 * w + i);
+        let _ = lamp.and_then(|l| near.find(|&t| sim.place(l.id, t, 0, &cfg).is_ok()));
         for _ in 0..12_000 * 6 {
             sim.step(&cfg);
             let new = sim.notes.about().iter();
@@ -302,6 +308,8 @@ fn met(months: &[u32]) -> Vec<(SimState, Sight, Season)> {
 /// Pieces of a real town with what is really there, nine to a picture.
 fn in_town() -> Vec<(String, Canvas)> {
     const PIECE: (i32, i32) = (212, 120);
+    let cfg = &SimConfig::embedded().expect("the data is embedded");
+    let cfg = &cfg.clone().with_fast_clock();
     let k = ui::skin(false);
     let all = met(&[1, 5, 7, 10]);
     let mut out = Vec::new();
@@ -314,8 +322,27 @@ fn in_town() -> Vec<(String, Canvas)> {
             let (x0, y0) = (foot.x as i32 - PIECE.0 / 2, foot.y as i32 - 70);
             let mut p = painter.paint_window(&sim.world, &paths, x0, y0, PIECE.0, PIECE.1);
             painter.stamp_trees(&mut p, &sim.world, x0, y0);
-            let (a, (x, y)) = sights::picture(sim, s, 3.0, *season);
-            p.draw(&a, x - x0, y - y0);
+            let lamp = decor::bake(Item::Lamp, Dress::new(*season));
+            let ww = sim.world.width();
+            for l in &sim.overseer.placed {
+                let (lx, ly) = (
+                    (l.tile % ww) as i32 * 16 + 8,
+                    (l.tile / ww) as i32 * 16 + 16,
+                );
+                p.draw(&lamp.canvas, lx - lamp.foot.0 - x0, ly - lamp.foot.1 - y0);
+            }
+            let (mut a, (x, y)) = sights::picture(sim, s, 3.0, *season);
+            if sim.showering(cfg) {
+                p.draw(&a, x - x0, y - y0);
+                p.multiply(hex(0xc4cfe0));
+                super::trouble::rain(&mut p, 1, 0.3);
+            } else if matches!(s.species, Wild::Moth | Wild::Bat | Wild::Hedgehog) {
+                p.multiply(hex(0x5a5c94));
+                a.multiply(hex(0xb4b0d0));
+                p.draw(&a, x - x0, y - y0);
+            } else {
+                p.draw(&a, x - x0, y - y0);
+            }
             name(&mut p, PIECE.0 / 2, 98, notes::name(s.species), &k);
             let at = (i % 3 * 426, i / 3 * 240);
             c.draw(&p.scaled(2), at.0 + 1, at.1);
@@ -346,7 +373,9 @@ fn in_book() -> Vec<(String, Canvas)> {
         .find_map(|t| sim.place(stand, t, 0, &cfg).ok());
     for _ in 0..30 {
         let mut all = terrarium_core::notes::SPECIES.into_iter();
-        let next = all.find(|&x| sim.notes.entry(x).is_none() && !cfg.notes.def(x).later);
+        let season = sim.calendar(&cfg).season;
+        let here = |x: Wild| cfg.notes.def(x).seasons.contains(&season);
+        let next = all.find(|&x| sim.notes.entry(x).is_none() && here(x));
         sim.circle(next, &cfg);
         for _ in 0..12_000 {
             sim.step(&cfg);
@@ -380,8 +409,11 @@ fn in_book() -> Vec<(String, Canvas)> {
 /// All of them, and what the game itself makes of a town.
 pub fn shots() -> Vec<(String, Canvas)> {
     let mut out = all();
-    out.extend(in_town());
-    out.extend(in_book());
+    out.extend(super::notes2_sample::all());
+    if std::env::var("TERRARIUM_QUICK").is_err() {
+        out.extend(in_town());
+        out.extend(in_book());
+    }
     out
 }
 

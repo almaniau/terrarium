@@ -5,7 +5,8 @@
 //! anybody looks. Once there is a book stand, whoever has time to spare draws
 //! what is not in the book yet when they come across it (`ai`), and goes to
 //! look for the one the player circled. Where and when something is about
-//! comes from the world's seed and the day, on a random stream of its own.
+//! comes from the world's seed and the day, on a random stream of its own;
+//! frog and snail are only out in a shower (`showers`).
 //! What lives where is in `data/notes.ron`.
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ use crate::land::Growth;
 use crate::passage::Object;
 use crate::path::{Pathfinder, passable};
 use crate::rng::SplitMix64;
+use crate::showers::ShowersConfig;
 use crate::sim::SimState;
 use crate::terrain::Terrain;
 use crate::time::{Calendar, MINUTES_PER_DAY, Season};
@@ -93,6 +95,9 @@ pub const SPECIES: [Species; 24] = [
     Species::NorthernLights,
 ];
 
+/// The four pages of the book.
+pub const PAGES: [Page; 4] = [Page::Meadow, Page::Water, Page::Woods, Page::Night];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub enum Page {
     Meadow,
@@ -117,6 +122,8 @@ pub enum Habitat {
     Tree,
     /// Over the town: the tile is where to look up from.
     Sky,
+    /// Right beside a lamp, or over open grass where there is none.
+    Lamp,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -132,25 +139,26 @@ pub struct SpeciesDef {
     pub stays: u32,
     /// How many of a hundred such stays it comes for at all.
     pub pct: u32,
-    /// In the book, but nobody comes across it yet.
+    /// Only out while a shower falls, within its hours.
     #[serde(default)]
-    pub later: bool,
+    pub rain: bool,
 }
 
 impl SpeciesDef {
     /// The stay it is in at `minute` of the day, the first being 0, and how
     /// many minutes of that are left. None out of hours.
-    fn stay(&self, minute: u32) -> Option<(u32, u32)> {
-        let (from, to) = self.hours;
+    fn stay(&self, (from, to): (u32, u32), minute: u32) -> Option<(u32, u32)> {
         let into = (minute + MINUTES_PER_DAY - from % MINUTES_PER_DAY) % MINUTES_PER_DAY;
         let left = (to - from).checked_sub(into).filter(|&n| n > 0)?;
         let n = into / self.stays;
         Some((n, left.min((n + 1) * self.stays - into)))
     }
 
-    /// Comes across the town in this season.
-    fn comes(&self, season: Season) -> bool {
-        !self.later && self.seasons.contains(&season)
+    /// The hours it comes on a day in this season with this `shower`, if it
+    /// comes at all.
+    fn comes(&self, season: Season, shower: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let hours = if self.rain { shower } else { Some(self.hours) };
+        hours.filter(|_| self.seasons.contains(&season))
     }
 }
 
@@ -158,12 +166,15 @@ impl SpeciesDef {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct NotesConfig {
     pub stand: String,
+    /// What draws moths (catalog.ron).
+    pub lamp: String,
     pub notice: u32,
     pub outing_pct: u32,
     pub rest_days: u32,
     pub draw_ticks: u32,
     pub asked_pct: u32,
     pub quiet_pct: u32,
+    pub showers: ShowersConfig,
     pub species: Vec<SpeciesDef>,
 }
 
@@ -186,9 +197,12 @@ impl NotesConfig {
                 return Err("a chance is at most 100 in a hundred".into());
             }
         }
-        if !catalog.things.iter().any(|t| t.key == self.stand) {
-            return Err(format!("there is no {} in the catalog", self.stand));
+        for key in [&self.stand, &self.lamp] {
+            if !catalog.things.iter().any(|t| t.key == *key) {
+                return Err(format!("there is no {key} in the catalog"));
+            }
         }
+        self.showers.validate()?;
         if self.draw_ticks == 0 || self.notice == 0 {
             return Err("notice and draw_ticks must be > 0".into());
         }
@@ -261,6 +275,12 @@ impl Notes {
 
     pub fn wanted(&self) -> Option<Species> {
         self.wanted
+    }
+
+    /// Everything on `page` is in the book.
+    pub fn finished(&self, page: Page, cfg: &NotesConfig) -> bool {
+        let mut on = cfg.species.iter().filter(|d| d.page == page);
+        on.all(|d| self.entry(d.species).is_some())
     }
 
     /// Everything that is about, at most one of each.
@@ -413,6 +433,8 @@ fn suits(world: &World, land: Habitat, tile: u32) -> bool {
     match land {
         Habitat::Grass => here == Terrain::Grass && finds::in_sight(world, i),
         Habitat::Sky => here != Terrain::Sand && finds::in_sight(world, i),
+        // Up by the light, where little hides it.
+        Habitat::Lamp => finds::open(world, i),
         Habitat::Sand => here == Terrain::Sand && finds::in_sight(world, i),
         Habitat::Shore => {
             let land = |t: usize| !wet(t);
@@ -475,7 +497,33 @@ pub(crate) fn place_to_draw(
     })
 }
 
-/// Somewhere for `species` to be, as near the fire as there is.
+/// Right beside one of the town's lamps, before it if there is room, where
+/// somebody could draw it.
+fn by_a_lamp(s: &mut SimState, rng: &mut SplitMix64, cfg: &SimConfig) -> Option<u32> {
+    let key = |p: &crate::overseer::Placed| cfg.catalog.thing(p.item).map(|t| &t.key);
+    let all = s.overseer.placed.iter();
+    let lamps = all.filter(|p| key(p) == Some(&cfg.notes.lamp) && cfg.catalog.missing(p) == 0);
+    let mut fit: Vec<u32> = lamps
+        .flat_map(|p| s.placed_tiles(p, cfg))
+        .filter_map(|t| {
+            let sides = [(0, 1), (1, 0), (-1, 0), (0, -1)].into_iter();
+            let mut sides = sides.filter_map(|(dx, dy)| off(&s.world, t, dx, dy));
+            sides.find(|&n| suits(&s.world, Habitat::Lamp, n as u32))
+        })
+        .map(|t| t as u32)
+        .collect();
+    let (w, camp) = (&s.world, s.camp.tile);
+    let pf = s.rt.pf.as_mut()?;
+    for _ in 0..TRIES.min(fit.len() as u32) {
+        let t = fit.swap_remove(rng.below(fit.len() as u32) as usize);
+        if place_to_draw(w, pf, Habitat::Lamp, t, camp, |_| true).is_some() {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Somewhere for an animal of this land to be, as near the fire as there is.
 fn somewhere(s: &mut SimState, land: Habitat, rng: &mut SplitMix64) -> Option<u32> {
     let pf = s.rt.pf.as_mut()?;
     let (w, camp) = (&s.world, s.camp.tile);
@@ -533,11 +581,15 @@ pub(crate) fn step(s: &mut SimState, cal: &Calendar, cfg: &SimConfig) {
     if before == cal.minute_of_day {
         return;
     }
-    for d in cfg.notes.species.iter().filter(|d| d.comes(cal.season)) {
-        let Some((n, left)) = d.stay(cal.minute_of_day) else {
+    let shower = cfg.notes.showers.on(s.seed, cal);
+    for d in &cfg.notes.species {
+        let Some(hours) = d.comes(cal.season, shower) else {
             continue;
         };
-        let new = d.stay(before).map(|b| b.0) != Some(n);
+        let Some((n, left)) = d.stay(hours, cal.minute_of_day) else {
+            continue;
+        };
+        let new = d.stay(hours, before).map(|b| b.0) != Some(n);
         if !new || s.notes.sight(d.species).is_some() {
             continue;
         }
@@ -551,7 +603,13 @@ pub(crate) fn step(s: &mut SimState, cal: &Calendar, cfg: &SimConfig) {
         if rng.below(100) >= pct {
             continue;
         }
-        if let Some(tile) = somewhere(s, d.land, &mut rng) {
+        let tile = match d.land {
+            Habitat::Lamp => {
+                by_a_lamp(s, &mut rng, cfg).or_else(|| somewhere(s, Habitat::Grass, &mut rng))
+            }
+            land => somewhere(s, land, &mut rng),
+        };
+        if let Some(tile) = tile {
             let stay = u64::from(left) * cfg.time.ticks_per_hour() / 60;
             s.notes.about.push(Sight {
                 species: d.species,
@@ -578,7 +636,8 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
     if grown.is_empty() || rng.below(100) >= cfg.notes.quiet_pct {
         return;
     }
-    let comes = |x: Species| cfg.notes.def(x).comes(cal.season);
+    let shower = cfg.notes.showers.on(s.seed, &cal);
+    let comes = |x: Species| cfg.notes.def(x).comes(cal.season, shower).is_some();
     let asked = s.notes.wanted.filter(|&x| comes(x));
     let what = match asked {
         Some(x) => (rng.below(100) < cfg.notes.def(x).pct.max(cfg.notes.asked_pct)).then_some(x),
@@ -606,11 +665,12 @@ mod tests {
         let cfg = SimConfig::embedded().unwrap();
         let owl = cfg.notes.def(Species::Owl);
         let (from, to) = owl.hours;
-        assert_eq!(owl.stay(from - 1), None);
-        assert_eq!(owl.stay(from), Some((0, owl.stays)));
-        assert_eq!(owl.stay(from + owl.stays), Some((1, owl.stays)));
-        assert_eq!(owl.stay(to - 1440 - 1).map(|s| s.1), Some(1));
-        assert_eq!(owl.stay(to - 1440), None);
+        let stay = |m| owl.stay(owl.hours, m);
+        assert_eq!(stay(from - 1), None);
+        assert_eq!(stay(from), Some((0, owl.stays)));
+        assert_eq!(stay(from + owl.stays), Some((1, owl.stays)));
+        assert_eq!(stay(to - 1440 - 1).map(|s| s.1), Some(1));
+        assert_eq!(stay(to - 1440), None);
     }
 
     #[test]

@@ -2,8 +2,9 @@
 
 **Source**: user request, 2026-12-25: "Plan field notes".
 **Complexity**: Medium (2 steps, each its own PR and yes).
-**Status**: plan and look approved 2026-12-25. N1 is built on the local branch
-`notes` and waits for a yes to its PR. N2 waits for its own yes.
+**Status**: plan and look approved 2026-12-25. N1 is merged (PR 55) and in the
+user's game. N2 is built and measured (2026-12-26, `.claude/tdd/field-notes-2.tdd.md`)
+and waits for a yes to be merged.
 
 ## Summary
 
@@ -108,3 +109,44 @@ waits until they are about.
   counters, and no reward for each.
 - **N1 is the bigger step**, because the winter animals come with it. If it grows
   too large, the northern lights move to N2; the book works without them.
+
+## N2 in detail (2026-12-26)
+
+Pictures: `art/notes2_sample.rs` (`TERRARIUM_ART=notes`). All five have been in
+the book in pencil since N1; new are their second pictures, their places, a
+shower, the star, and the visitors.
+
+| Animal | Where and when | What it does |
+|---|---|---|
+| Frog | On a lily pad close to land, in a shower, spring and summer | Calls, its throat puffed |
+| Snail | By the woods, in a shower, spring to autumn | Creeps, pulls into its shell |
+| Hedgehog | By the woods, in the evening, spring to autumn | Snuffles about, rolls up |
+| Moth | At a lamp if the town has one, else over grass, at night, spring to autumn | Flutters around the light |
+| Bat | Over the grass at night, spring to autumn | Darts, wings up and down |
+
+### Premise checked: there is hardly any rain
+
+The signs in the book say frog and snail come in the rain. It rains only in the
+evening before a roof leaks: 8 in 100 days at most, never twice in 12 days, and
+only with needs on. So N2 needs a shower of its own.
+
+| # | Decision | Recommendation | Why |
+|---|---|---|---|
+| N-F | Rain | Showers by day from spring to autumn, about one day in three, two to three hours, never more than four days apart. Only to look at: no leaks, no slower work, no better harvest | The book's signs become true, and a circled frog comes within days. Without them, frog and snail would come in dry weather and lose their rain sign |
+| N-G | A finished page | A small star on its ribbon, and one more visitor a day at the stand | Seen without a counter or a sentence |
+| N-H | In the dark | What is about at night is drawn a little brighter than the land | In the first picture hedgehog and bats could not be found |
+
+The most visitors a day (20) and at a time (5) stay as they are. Whether it
+rains follows from the world's seed and the day, and finished pages from the
+book, so the save should stay at v23.
+
+### Proven by
+
+- A year in 24 towns: showers as often as said, none in winter, the same on every
+  computer and after a save.
+- Frog and snail are only about while it rains; circled in season, each of the
+  five is drawn within 5 days in 9 of 10 towns.
+- Moths are at a lamp where there is one.
+- Each finished page brings one more visitor, also on days the game is closed.
+- Hundreds of towns: nobody goes hungry or leaves for it. Bench as before.
+- A copy of the user's town: all 24 in the book within a year.

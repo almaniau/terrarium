@@ -12,6 +12,7 @@ use terrarium_core::villager::Villager;
 
 use crate::art::canvas::Canvas;
 use crate::art::critters::{self, Pose};
+use crate::art::decor::Item;
 use crate::art::kit::{self, Critter, O, Stage as Grown};
 use crate::art::notes::{self, Wild};
 use crate::camera::Camera;
@@ -23,6 +24,12 @@ use crate::render::paint::{self, TILE_PX};
 const TILE: f32 = TILE_PX as f32;
 /// Seconds to come out, and to go.
 const FADE: f32 = 1.5;
+/// How far over a frog's foot its leaf begins, in texels.
+const LEAF: f32 = 5.0;
+/// How far up a lamp moths are, and how far beside it, in texels.
+const BY_THE_LIGHT: (f32, f32) = (30.0, 12.0);
+/// What is about at night is a little brighter than the land, to be seen.
+const MOONLIT: [f32; 3] = [0.706, 0.690, 0.816];
 /// How strongly the northern lights shine at midnight.
 const SHINE: f32 = 0.9;
 
@@ -87,13 +94,51 @@ fn known(w: Wild) -> Option<(Critter, u8)> {
 /// Its two pictures: at rest, and the other one.
 fn pictures(w: Wild, season: Season) -> [Canvas; 2] {
     let Some((who, look)) = known(w) else {
-        return [notes::picture(w), notes::picture(w)];
+        let rest = notes::picture(w);
+        let other = notes::busy(w).unwrap_or_else(|| rest.clone());
+        return [rest, other];
     };
     let poses = match who {
         Critter::Butterfly | Critter::Dragonfly | Critter::Firefly => [Pose::Up, Pose::Down],
         _ => [Pose::Rest, Pose::Busy],
     };
     poses.map(|p| critters::art(who, look, p, season).canvas)
+}
+
+/// Where a moth on `tile` is by the lamp beside it: its foot is on the
+/// lamp's, and it is up by the light, on its own side of it.
+fn by_a_lamp(sim: &SimState, tile: u32) -> Option<Place> {
+    let w = sim.world.width();
+    let (x, y) = (tile % w, tile / w);
+    let mut all = sim.overseer.placed.iter();
+    let lamp = all.find(|p| {
+        let d = (p.tile % w).abs_diff(x) + (p.tile / w).abs_diff(y);
+        d == 1 && Item::of(p.item) == Some(Item::Lamp)
+    })?;
+    let (up, side) = BY_THE_LIGHT;
+    let side = if x < lamp.tile % w { -side } else { side };
+    let foot = vec2((lamp.tile % w) as f32 + 0.5, (lamp.tile / w) as f32 + 1.0);
+    Some(Place {
+        foot: foot + vec2(side / TILE, 0.0),
+        up,
+        base: foot.y + 0.5 / TILE,
+    })
+}
+
+/// How far to the side a frog on `tile` sits so that its leaf is on water, in
+/// texels. None where the water is no wider than the tile: it has no leaf.
+fn on_a_leaf(sim: &SimState, tile: u32) -> Option<f32> {
+    let w = sim.world.width();
+    let wet = |t: Option<u32>| {
+        let t = t.filter(|t| t / w == tile / w);
+        t.is_some_and(|t| sim.world.terrain_at(t as usize).is_water())
+    };
+    match (wet(tile.checked_sub(1)), wet(Some(tile + 1))) {
+        (true, true) => Some(0.0),
+        (true, false) => Some(-5.0),
+        (false, true) => Some(5.0),
+        (false, false) => None,
+    }
 }
 
 /// Where `s` is in this world.
@@ -106,8 +151,14 @@ pub fn place(sim: &SimState, s: &Sight) -> Place {
         up,
         base: foot.y,
     };
+    if s.species == Wild::Frog {
+        let mut p = on(0.0);
+        p.foot.x += on_a_leaf(sim, s.tile).unwrap_or(0.0) / TILE;
+        return p;
+    }
     match way(s.species) {
         Way::Stands | Way::Swims | Way::Shines => on(0.0),
+        Way::Flies if s.species == Wild::Moth => by_a_lamp(sim, s.tile).unwrap_or_else(|| on(9.0)),
         Way::Flies => on(9.0),
         Way::Perches => {
             let tree = paint::stand_at(&sim.world, Some(sim.camp.tile), x, y);
@@ -200,6 +251,32 @@ fn moves(s: &Sight, t: f64) -> Move {
             frame: usize::from(turn(5.0) < 0.05),
             ..Move::default()
         },
+        // It calls, a few times in a row.
+        Wild::Frog => Move {
+            frame: usize::from(turn(9.0) < 0.5 && beat(1.1) == 1),
+            by: Vec2::ZERO,
+            turned: turn(31.0) < 0.5,
+        },
+        // It noses about, and rolls up for a while.
+        Wild::Hedgehog => {
+            let gone = turn(17.0) / 0.7;
+            let around = gone * std::f32::consts::TAU;
+            Move {
+                frame: usize::from(gone >= 1.0),
+                by: vec2(if gone < 1.0 { 6.0 * around.sin() } else { 0.0 }, 0.0),
+                turned: gone < 1.0 && around.cos() < 0.0,
+            }
+        }
+        // It creeps, and is in its shell when it stops.
+        Wild::Snail => {
+            let gone = turn(47.0) / 0.8;
+            let around = gone * std::f32::consts::TAU;
+            Move {
+                frame: usize::from(gone >= 1.0),
+                by: vec2(if gone < 1.0 { 5.0 * around.sin() } else { 0.0 }, 0.0),
+                turned: gone < 1.0 && around.cos() < 0.0,
+            }
+        }
         // A small hop now and then.
         Wild::Squirrel | Wild::SnowHare => Move {
             by: vec2(0.0, if turn(6.3) < 0.04 { -2.0 } else { 0.0 }),
@@ -244,7 +321,7 @@ pub struct Sights {
     met: bool,
     season: Option<Season>,
     atlas: Option<Texture2D>,
-    /// Two for each of `SPECIES`, and the two pads.
+    /// Two for each of `SPECIES`, what a frog sits on, and the two pads.
     slots: Vec<Slot>,
     curtains: Vec<Texture2D>,
 }
@@ -275,6 +352,7 @@ impl Sights {
         }
         let all = terrarium_core::notes::SPECIES.into_iter();
         let mut arts: Vec<Canvas> = all.flat_map(|w| pictures(w, season)).collect();
+        arts.push(notes::lily());
         arts.extend([notes::mirrored(&notes::pad()), notes::pad()]);
         let w = arts.iter().map(|a| a.w + 1).sum();
         let h = arts.iter().map(|a| a.h).max().unwrap_or(1);
@@ -312,6 +390,11 @@ impl Sights {
         let half = self.size(s, m).x * 0.35;
         match way(s.sight.species) {
             Way::Flies => shadow(p.foot, m.by.x, half.min(4.0), 0.16 * s.alpha, cam, screen),
+            Way::Stands if s.sight.species == Wild::Frog => {
+                if on_a_leaf(sim, s.sight.tile).is_some() {
+                    self.lily(s, p.foot, cam, screen);
+                }
+            }
             Way::Stands => shadow(p.foot, m.by.x, half, 0.25 * s.alpha, cam, screen),
             _ => {}
         }
@@ -326,7 +409,8 @@ impl Sights {
         }
     }
 
-    /// Over the night's dark: a firefly shines, and the northern lights.
+    /// Over the night's dark: a firefly shines, those out at night can be
+    /// told from the land, and the northern lights.
     pub fn draw_lights(
         &mut self,
         sim: &SimState,
@@ -335,7 +419,11 @@ impl Sights {
         cam: &Camera,
         screen: Vec2,
     ) {
-        for s in self.all(Way::Flies) {
+        for s in &self.shown {
+            if matches!(s.sight.species, Wild::Hedgehog | Wild::Moth | Wild::Bat) {
+                let (p, m) = (place(sim, &s.sight), moves(&s.sight, t));
+                self.draw_in(s, p, m, t, (MOONLIT, darkness), cam, screen);
+            }
             if s.sight.species != Wild::Firefly {
                 continue;
             }
@@ -434,8 +522,44 @@ impl Sights {
         self.slot(s, m).map_or(Vec2::ONE, |x| x.size)
     }
 
+    /// The leaf under a frog.
+    fn lily(&self, s: &Shown, foot: Vec2, cam: &Camera, screen: Vec2) {
+        let slot = self.slots.len().checked_sub(3).map(|i| &self.slots[i]);
+        let (Some(atlas), Some(slot)) = (&self.atlas, slot) else {
+            return;
+        };
+        let by = vec2(-(slot.size.x * 0.5).floor(), -LEAF);
+        let at = cam.on_pixel(foot + by / TILE, screen);
+        draw_texture_ex(
+            atlas,
+            at.x,
+            at.y,
+            Color::new(1.0, 1.0, 1.0, s.alpha * presence(cam.scale)),
+            DrawTextureParams {
+                dest_size: Some(slot.size * cam.scale / TILE),
+                source: Some(Rect::new(slot.left, 0.0, slot.size.x, slot.size.y)),
+                ..Default::default()
+            },
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw(&self, s: &Shown, p: Place, m: Move, t: f64, a: f32, cam: &Camera, screen: Vec2) {
+        self.draw_in(s, p, m, t, ([1.0; 3], a), cam, screen);
+    }
+
+    /// The same, in a light of this color and as solid as this.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_in(
+        &self,
+        s: &Shown,
+        p: Place,
+        m: Move,
+        t: f64,
+        ([r, g, b], a): ([f32; 3], f32),
+        cam: &Camera,
+        screen: Vec2,
+    ) {
         let (Some(atlas), Some(slot)) = (&self.atlas, self.slot(s, m)) else {
             return;
         };
@@ -453,7 +577,7 @@ impl Sights {
             atlas,
             at.x,
             at.y,
-            Color::new(1.0, 1.0, 1.0, a * s.alpha * presence(cam.scale)),
+            Color::new(r, g, b, a * s.alpha * presence(cam.scale)),
             DrawTextureParams {
                 dest_size: Some(size),
                 source: Some(Rect::new(slot.left, 0.0, slot.size.x, slot.size.y)),
@@ -472,6 +596,16 @@ pub fn picture(sim: &SimState, s: &Sight, t: f64, season: Season) -> (Canvas, (i
     let a = if m.frame == 0 { rest } else { other };
     let a = if m.turned { notes::mirrored(&a) } else { a };
     let at = p.foot * TILE + m.by - vec2((a.w / 2) as f32, a.h as f32 + p.up);
+    if s.species == Wild::Frog && on_a_leaf(sim, s.tile).is_some() {
+        // With the leaf it sits on.
+        let leaf = notes::lily();
+        let over = a.h - LEAF as i32;
+        let left = leaf.w / 2 - a.w / 2;
+        let mut c = Canvas::new(leaf.w, over + leaf.h);
+        c.draw(&leaf, 0, over);
+        c.draw(&a, left, 0);
+        return (c, (at.x.round() as i32 - left, at.y.round() as i32));
+    }
     (a, (at.x.round() as i32, at.y.round() as i32))
 }
 
@@ -575,6 +709,59 @@ mod tests {
                 seen[m.frame] = true;
             }
             assert!(seen[0], "{w:?} is never at rest");
+            let other = notes::busy(w).is_some();
+            assert!(seen[1] || !other, "{w:?} never does the other thing");
+        }
+    }
+
+    #[test]
+    fn nothing_on_foot_jumps_about() {
+        for w in [Wild::Frog, Wild::Hedgehog, Wild::Snail] {
+            let at = |i: i32| moves(&sight(w, 4_321), f64::from(i) * 0.02).by;
+            for i in 0..5_000 {
+                assert!(at(i).distance(at(i + 1)) < 0.2, "{w:?} at {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_frogs_leaf_is_on_water() {
+        let (_, sim) = town();
+        let w = sim.world.width();
+        let wet = |t: u32| sim.world.terrain_at(t as usize).is_water();
+        let mut seen = [0; 2];
+        for t in 1..sim.world.len() as u32 - 1 {
+            if !wet(t) || t % w == 0 || t % w == w - 1 {
+                continue;
+            }
+            let p = place(&sim, &sight(Wild::Frog, t));
+            let side = p.foot.x - (t % w) as f32 - 0.5;
+            let leaf = on_a_leaf(&sim, t).is_some();
+            assert_eq!(leaf, wet(t - 1) || wet(t + 1));
+            assert!(!(side < 0.0 && !wet(t - 1)) && !(side > 0.0 && !wet(t + 1)));
+            seen[usize::from(leaf)] += 1;
+        }
+        assert!(seen[1] > 0);
+    }
+
+    #[test]
+    fn a_moth_is_up_by_the_lamp() {
+        let (cfg, mut sim) = town();
+        let lamp = cfg.catalog.things.iter().find(|t| t.key == cfg.notes.lamp);
+        let lamp = lamp.unwrap().id;
+        assert_eq!(Item::of(lamp), Some(Item::Lamp));
+        sim.overseer.grant(5_000, &cfg.economy);
+        let (n, w) = (sim.world.len() as u32, sim.world.width());
+        let spot = (0..n).find(|&t| sim.can_place(lamp, t, 0, None, &cfg).is_ok());
+        let spot = spot.unwrap();
+        let far = place(&sim, &sight(Wild::Moth, spot + w));
+        assert_eq!(far.up, 9.0, "no lamp yet");
+        sim.place(lamp, spot, 0, &cfg).unwrap();
+        for (tile, left) in [(spot + w, false), (spot + 1, false), (spot - 1, true)] {
+            let p = place(&sim, &sight(Wild::Moth, tile));
+            let post = (spot % w) as f32 + 0.5;
+            assert!(p.up > 20.0 && (p.foot.x < post) == left, "{p:?}");
+            assert!((p.foot.x - post).abs() < 1.0);
         }
     }
 

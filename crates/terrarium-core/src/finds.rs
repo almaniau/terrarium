@@ -294,7 +294,7 @@ pub fn land_at(world: &World, tile: usize) -> Option<Land> {
 }
 
 /// Land the villagers know and can stand on, with nothing on it.
-fn open(world: &World, tile: usize) -> bool {
+pub(crate) fn open(world: &World, tile: usize) -> bool {
     world.is_known(tile)
         && passable(world, tile as u32)
         && land_at(world, tile).is_some()

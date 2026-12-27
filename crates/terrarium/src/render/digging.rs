@@ -11,6 +11,7 @@ use terrarium_core::{SimConfig, SimState, Terrain};
 use crate::art::canvas::{Rgb, hex};
 use crate::camera::Camera;
 use crate::render::decor::ground_tint;
+use crate::render::lod;
 use crate::render::paint::TILE_PX;
 
 /// How solid the red over the ground is.
@@ -82,6 +83,22 @@ impl Ground {
 }
 
 impl Step {
+    /// What to paint along it: dashes, or from farther out, where those
+    /// would only flicker, one thin line.
+    fn line(&self, close: bool) -> Vec<((i32, i32, i32, i32), Rgb)> {
+        if close {
+            return self.dashes().collect();
+        }
+        let n = TILE_PX as i32;
+        let (x, y) = (self.x * n, self.y * n);
+        let r = if self.across {
+            (x, y + n, n, 0)
+        } else {
+            (x + n, y, 0, n)
+        };
+        vec![(r, LINE[1])]
+    }
+
     /// The dashes along it, in texels of the world: the light side, then the
     /// dark one.
     pub fn dashes(&self) -> impl Iterator<Item = ((i32, i32, i32, i32), Rgb)> + use<> {
@@ -190,7 +207,8 @@ impl Digging {
         let rect = |(x, y, w, h): (f32, f32, f32, f32), color| {
             let a = cam.on_pixel(vec2(x, y), screen);
             let b = cam.on_pixel(vec2(x + w, y + h), screen);
-            draw_rectangle(a.x, a.y, b.x - a.x, b.y - a.y, color);
+            let size = (b - a).max(Vec2::splat(1.0 / cam.dpi));
+            draw_rectangle(a.x, a.y, size.x, size.y, color);
         };
         let red = Color {
             a: RED,
@@ -199,7 +217,8 @@ impl Digging {
         for &(x, y, n) in &self.ground.red {
             rect((x as f32, y as f32, n as f32, 1.0), red);
         }
-        for ((x, y, w, h), [r, g, b]) in self.ground.steps.iter().flat_map(Step::dashes) {
+        let close = lod::tier(cam.scale) == lod::Tier::Close;
+        for ((x, y, w, h), [r, g, b]) in self.ground.steps.iter().flat_map(|s| s.line(close)) {
             let [x, y, w, h] = [x, y, w, h].map(|v| v as f32 / TILE_PX as f32);
             rect((x, y, w, h), Color::from_rgba(r, g, b, 255));
         }
@@ -278,6 +297,17 @@ mod tests {
             let (nx, ny) = if across { (x, y + 1) } else { (x + 1, y) };
             assert_ne!(level(x, y), level(nx, ny));
         }
+        // Close up in dashes, from farther out one line, in the same place.
+        let s = Step {
+            x: 3,
+            y: 5,
+            across: true,
+        };
+        let n = TILE_PX as i32;
+        assert_eq!(s.line(false), [((3 * n, 6 * n, n, 0), LINE[1])]);
+        let on = |r: &(i32, i32, i32, i32)| r.0 >= 3 * n && r.0 + r.2 <= 4 * n && r.1 / n <= 6;
+        let close = s.line(true);
+        assert!(close.len() == 4 && close.iter().all(|(r, _)| on(r)));
         // A tile beside such a line is red.
         let s = g.steps.iter().find(|s| s.across).unwrap();
         let on = |r: &(i32, i32, i32)| r.1 == s.y && (r.0..r.0 + r.2).contains(&s.x);

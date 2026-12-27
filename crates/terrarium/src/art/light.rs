@@ -2,6 +2,8 @@
 //! plus whatever lamplight reaches it, so a lit place shows its own colors
 //! again instead of lying under one dark sheet.
 
+use super::canvas::Canvas;
+
 /// Light on something: 1 leaves its color as it is.
 pub type Lit = [f32; 3];
 
@@ -295,11 +297,34 @@ pub fn water(
     }
 }
 
+/// How strong the colors of people are at night, so that they stand out from
+/// the land: the night takes the color out of both.
+pub const NIGHT_COLORS: f32 = 2.0;
+
 /// A color `k` times as strong, and as bright as before.
 pub fn vivid(c: [u8; 3], k: f32) -> [u8; 3] {
     let [r, g, b] = c.map(f32::from);
     let gray = 0.299 * r + 0.587 * g + 0.114 * b;
     c.map(|v| (gray + (f32::from(v) - gray) * k).round().clamp(0.0, 255.0) as u8)
+}
+
+/// Somebody's picture as it is at night.
+pub fn by_night(c: &Canvas) -> Canvas {
+    let mut out = c.clone();
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if c.get(x, y).is_some_and(|p| p[3] == 255) {
+                out.put(x, y, vivid(c.rgb(x, y), NIGHT_COLORS));
+            }
+        }
+    }
+    out
+}
+
+/// How to draw somebody when it is `dark` (0 to 1): whether in their own
+/// colors, and how much of those of the night to put over that.
+pub fn coats(dark: f32) -> (bool, f32) {
+    (dark < 1.0, dark.clamp(0.0, 1.0))
 }
 
 /// The light as texels, half as bright, so that there is room above 1.

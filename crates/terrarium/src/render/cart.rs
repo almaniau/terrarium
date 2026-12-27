@@ -12,6 +12,7 @@ use terrarium_core::villager::{Good, STEP};
 use crate::art::book::{HEIGHT, View};
 use crate::art::canvas::Canvas;
 use crate::art::cart::{self as art, FULL};
+use crate::art::light;
 use crate::camera::Camera;
 use crate::render::facing::Facing;
 use crate::render::folk::FEET;
@@ -226,11 +227,45 @@ impl Pic {
     }
 }
 
+/// Somebody by day and by night.
+pub(crate) struct Person {
+    own: Pic,
+    night: Pic,
+}
+
+impl Person {
+    pub fn new(c: &Canvas, foot: (i32, i32)) -> Person {
+        Person {
+            own: Pic::new(c, foot),
+            night: Pic::new(&light::by_night(c), foot),
+        }
+    }
+
+    /// As [`Pic::draw`], `solid` as they are, when it is `dark` (0 to 1).
+    pub fn draw(
+        &self,
+        at: Vec2,
+        unit: f32,
+        mirrored: bool,
+        (solid, dark): (f32, f32),
+        cam: &Camera,
+    ) {
+        let (own, k) = light::coats(dark);
+        for (p, shown) in [(&self.own, f32::from(own)), (&self.night, k)] {
+            if shown > 0.0 {
+                p.soften(cam);
+                let tint = Color::new(1.0, 1.0, 1.0, solid * shown);
+                p.draw(at, unit, mirrored, tint);
+            }
+        }
+    }
+}
+
 /// Every picture of the cart that was needed so far.
 #[derive(Default)]
 pub struct CartSprites {
     carts: HashMap<Look, Pic>,
-    traders: HashMap<(View, usize), Pic>,
+    traders: HashMap<(View, usize), Person>,
     loads: HashMap<Good, Pic>,
 }
 
@@ -271,7 +306,7 @@ impl CartSprites {
         let key = (c.trader.face.view(), c.trader.leg);
         self.traders.entry(key).or_insert_with(|| {
             let a = art::trader(key.0, key.1);
-            Pic::new(&a, (a.w / 2, a.h - 1))
+            Person::new(&a, (a.w / 2, a.h - 1))
         });
     }
 
@@ -287,16 +322,15 @@ impl CartSprites {
         }
     }
 
-    /// The trader, `unit` pixels of the screen to one of theirs.
-    pub fn draw_trader(&self, c: &Seen, unit: f32, cam: &Camera, screen: Vec2) {
+    /// The trader, `unit` pixels of the screen to one of theirs, when it is
+    /// `dark` (0 to 1).
+    pub fn draw_trader(&self, c: &Seen, (unit, dark): (f32, f32), cam: &Camera, screen: Vec2) {
         let t = &c.trader;
         let at = cam.on_pixel(t.foot, screen);
         let ink = Color::new(0.231, 0.165, 0.208, 0.25 * c.solid);
         draw_ellipse(at.x, at.y, 6.0 * unit, 1.8 * unit, 0.0, ink);
         if let Some(p) = self.traders.get(&(t.face.view(), t.leg)) {
-            let tint = Color::new(1.0, 1.0, 1.0, c.solid);
-            p.soften(cam);
-            p.draw(at, unit, t.face.mirrored(), tint);
+            p.draw(at, unit, t.face.mirrored(), (c.solid, dark), cam);
         }
     }
 

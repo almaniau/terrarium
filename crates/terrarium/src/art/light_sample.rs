@@ -38,7 +38,13 @@ pub(super) fn view(
     old: bool,
     step: i32,
 ) -> Canvas {
-    with_folk(sim, cfg, from, old, step, (&[], 1.0))
+    let dark = Sky::at(sim.calendar(cfg).minute_of_day).dark();
+    let vivid = if old {
+        1.0
+    } else {
+        1.0 + (light::NIGHT_COLORS - 1.0) * dark
+    };
+    with_folk(sim, cfg, from, old, step, (&[], vivid))
 }
 
 /// The same with `more` people, and the colors of all of them `vivid`.

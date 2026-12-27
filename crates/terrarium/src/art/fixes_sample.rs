@@ -1,5 +1,5 @@
-//! Three things that looked wrong in play, before and now, drawn without a
-//! window: the glow on the water by zoom, what is to be dug beside what is to
+//! Four things that looked wrong in play, before and now, drawn without a
+//! window: the glow on the water by zoom, people at night, what is to be dug beside what is to
 //! be leveled, and how sharp the ground is.
 
 use macroquad::math::Vec2;
@@ -126,36 +126,37 @@ fn glow(sim: &SimState, cfg: &SimConfig) -> Canvas {
     c
 }
 
-/// People at night, by how strong their colors are.
-fn colors(sim: &SimState, cfg: &SimConfig, day: (u32, u32)) -> Canvas {
-    let mut dark = sim.clone();
-    at_hour(&mut dark, cfg, day, 23 * 60);
-    let from = corner(&dark, dark.camp.tile);
-    let more = [
-        folk((70, 112), "gruff", 2),
-        folk((44, 150), "bookish", 5),
-        folk((62, 154), "cheery", 1),
-        folk((104, 146), "sporty", 12),
-        folk((24, 122), "gentle", 3),
-    ];
+/// People at night on snow and on grass, before and now.
+fn colors(sim: &SimState, cfg: &SimConfig) -> Canvas {
+    let view = |day: (u32, u32), vivid: f32| {
+        let mut dark = sim.clone();
+        at_hour(&mut dark, cfg, day, 23 * 60);
+        let from = corner(&dark, dark.camp.tile);
+        let more = [
+            folk((70, 112), "gruff", 2),
+            folk((44, 150), "bookish", 5),
+            folk((62, 154), "cheery", 1),
+            folk((104, 146), "sporty", 12),
+            folk((24, 122), "gentle", 3),
+        ];
+        with_folk(&dark, cfg, from, false, 1, (&more, vivid)).crop(0, 220, 636, 356)
+    };
     let mut c = Canvas::filled(1280, 720, BACK);
-    let all = [1.0, 1.5, 2.0, 3.0];
+    let view = &view;
     let drawn = std::thread::scope(|t| {
-        let one = |k| with_folk(&dark, cfg, from, false, 1, (&more, k));
-        let jobs = all.map(|k| t.spawn(move || one(k)));
-        jobs.map(|j| j.join().expect("drawn"))
+        let all = [(12, 26), (7, 10)].into_iter();
+        let all = all.flat_map(|day| [1.0, light::NIGHT_COLORS].map(|k| (day, k)));
+        let jobs: Vec<_> = all.map(|(d, k)| t.spawn(move || view(d, k))).collect();
+        let done = jobs.into_iter().map(|j| j.join().expect("drawn"));
+        done.collect::<Vec<_>>()
     });
-    for (i, a) in drawn.iter().enumerate() {
-        let i = i as i32;
-        c.draw(&a.crop(0, 220, 636, 356), i % 2 * 644, i / 2 * 364);
+    for (i, a) in (0..).zip(&drawn) {
+        c.draw(a, i % 2 * 644, i / 2 * 364);
     }
     let k = ui::skin(false);
     over(&mut c, 0, 0, 640, 360, |u| {
-        let says = ["As they are", "Half stronger", "Twice", "Three times"];
-        for (i, says) in says.into_iter().enumerate() {
-            let i = i as i32;
-            name(u, 160 + i % 2 * 322, 4 + i / 2 * 182, says, &k);
-        }
+        name(u, 160, 4, "Now", &k);
+        name(u, 482, 4, "New", &k);
     });
     c
 }
@@ -338,8 +339,7 @@ pub fn all() -> Vec<(String, Canvas)> {
     );
     vec![
         ("fixes-1-glow".into(), glow(&sim, &cfg)),
-        ("fixes-2-colors-snow".into(), colors(&sim, &cfg, (12, 26))),
-        ("fixes-2-colors-grass".into(), colors(&sim, &cfg, (7, 10))),
+        ("fixes-2-colors".into(), colors(&sim, &cfg)),
         (
             "fixes-3-marks-now".into(),
             marks_of(&to_do, &cfg, at, false),
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn every_picture_of_the_fixes_draws() {
         let all = all();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 5);
         for (name, c) in all {
             assert_eq!((c.w, c.h), (1280, 720), "{name}");
             assert!(c.rgba().chunks(4).all(|p| p[3] == 255), "{name} has holes");

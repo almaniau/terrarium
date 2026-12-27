@@ -11,6 +11,7 @@ pub mod buildings;
 pub mod canvas;
 pub mod cart;
 pub mod cart_sample;
+pub mod clear_sample;
 pub mod critter_sample;
 pub mod critters;
 pub mod decor;

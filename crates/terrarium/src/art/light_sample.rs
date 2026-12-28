@@ -75,11 +75,17 @@ pub(super) fn with_folk(
         .lights
         .iter()
         .filter(|l| !is_window(l))
-        .map(|&(x, y, r)| Source {
-            at: ((x + ox) as f32, (y + oy) as f32),
-            size: r as f32,
-            fire: r >= 50,
-            on: 1.0,
+        .map(|&(x, y, r)| {
+            let at = ((x + ox) as f32, (y + oy) as f32);
+            if r == game::FIR as i32 {
+                return game::fir(at, 1.0);
+            }
+            Source {
+                at,
+                size: r as f32,
+                fire: r >= 50,
+                on: 1.0,
+            }
         })
         .collect();
     let posts: Vec<Post> = s

@@ -18,6 +18,7 @@ use super::kit::TILE;
 use super::preview::Light;
 use super::sprigs_sample::{Folk, SCALE, Stage, ZOOM, bars, folk, mouse, over};
 use super::ui_kit;
+use super::year::Look;
 use crate::hud::AT;
 use crate::render::cart;
 use crate::render::entities::villager_pos;
@@ -115,7 +116,8 @@ pub(super) fn with_cart(
         let from = |v: f32, o: i32| ((v - o as f32) * t).round() as i32;
         (from(p.x, x0), from(p.y, y0) - 1)
     };
-    let painter = paint::Painter::new(season);
+    let look = Look::today(sim, cfg);
+    let painter = paint::Painter::new(look);
     for st in paint::stands(
         &sim.world,
         Some(sim.camp.tile),
@@ -124,7 +126,12 @@ pub(super) fn with_cart(
         x0 + VIEW.0,
         y0 + VIEW.1 + 3,
     ) {
-        let a = painter.tree_art(paint::art_index(st.look, st.stage));
+        let a = painter.tree_art(paint::Painter::index(
+            &sim.world,
+            Some(sim.camp.tile),
+            look,
+            &st,
+        ));
         let to = (st.foot.0 - x0 * TILE, st.foot.1 - y0 * TILE);
         if lit.contains(&st.tile) {
             let mut whole = a.trunk.clone();
@@ -134,6 +141,13 @@ pub(super) fn with_cart(
         }
         s.stand(a.trunk.clone(), a.foot, to);
         s.stand(a.canopy.clone(), a.foot, to);
+        if super::year::lit(&sim.world, Some(sim.camp.tile), look, &st) {
+            s.lights.push((
+                to.0,
+                to.1 - crate::render::light::STAR as i32,
+                crate::render::light::FIR as i32,
+            ));
+        }
     }
     for b in &sim.buildings {
         let foot = at(structures::foot(b.kind, b.tile, w));
@@ -148,7 +162,7 @@ pub(super) fn with_cart(
         let d = decor::Dress {
             turn: p.turn,
             joins: p.joins,
-            ..decor::Dress::new(season)
+            ..decor::Dress::new(look)
         };
         let a = decor::bake(p.item, d);
         let (x, y) = at(p.foot);

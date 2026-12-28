@@ -13,6 +13,7 @@ use terrarium_core::{SimConfig, SimState};
 use crate::art::decor::{self, BEATS, DONE, Dress, E, FACE, Item, Light, N, S, W};
 use crate::art::homes;
 use crate::art::sheet::{Sheet, Slot};
+use crate::art::year::Look;
 use crate::camera::{Camera, tile_at};
 use crate::render::lod;
 use crate::render::paint::TILE_PX;
@@ -197,7 +198,7 @@ fn rim_on_screen(p: &Piece, foot: (i32, i32), size: Vec2, cam: &Camera, screen: 
 }
 
 pub struct DecorSprites {
-    season: Option<Season>,
+    look: Option<Look>,
     sheet: Sheet<Key>,
     extra: HashMap<Key, Extra>,
     texture: Option<Texture2D>,
@@ -210,7 +211,7 @@ pub struct DecorSprites {
 impl Default for DecorSprites {
     fn default() -> Self {
         DecorSprites {
-            season: None,
+            look: None,
             sheet: Sheet::new(SHEET_SIZE, SHEET_SIZE),
             extra: HashMap::new(),
             texture: None,
@@ -222,17 +223,17 @@ impl Default for DecorSprites {
 
 impl DecorSprites {
     /// Put every picture `pieces` need on the sheet.
-    pub fn prepare(&mut self, season: Season, pieces: &[Piece]) {
-        if self.season != Some(season) {
+    pub fn prepare(&mut self, look: Look, pieces: &[Piece]) {
+        if self.look != Some(look) {
             self.sheet = Sheet::new(SHEET_SIZE, SHEET_SIZE);
             self.extra.clear();
             self.rims.clear();
-            self.season = Some(season);
+            self.look = Some(look);
         }
         for p in pieces {
             let face = Key::Face(p.time);
             if p.tells_time() && self.sheet.get(&face).is_none() {
-                let c = decor::clock_face(season, p.time);
+                let c = decor::clock_face(look.season(), p.time);
                 self.sheet
                     .insert_with(face, c.w, c.h, |s, x, y| s.draw(&c, x, y));
             }
@@ -245,7 +246,7 @@ impl DecorSprites {
                 turn: p.turn,
                 joins: p.joins,
                 stage: p.stage,
-                ..Dress::new(season)
+                ..Dress::new(look)
             };
             // What is being built counts as whole, so its panel stays put.
             let whole = Dress {
@@ -269,16 +270,16 @@ impl DecorSprites {
         }
     }
 
-    /// Paint the light around `p`, once a season.
+    /// Paint the light around `p`, once a day.
     pub fn prepare_rim(&mut self, p: &Piece) {
-        let Some(season) = self.season else { return };
+        let Some(look) = self.look else { return };
         self.rims.entry(p.key()).or_insert_with(|| {
             let dress = Dress {
                 turn: p.turn,
                 joins: p.joins,
                 stage: p.stage,
                 beat: p.beat,
-                ..Dress::new(season)
+                ..Dress::new(look)
             };
             let c = homes::rim(&decor::bake(p.item, dress).canvas);
             let t = Texture2D::from_rgba8(c.w as u16, c.h as u16, &c.rgba());
@@ -524,7 +525,7 @@ mod tests {
         let mut d = DecorSprites::default();
         let [path, lamp] = [1, 8].map(|id| {
             let p = Piece::new(0, Item::of(id).unwrap(), 4050, 0, 100);
-            d.prepare(Season::Summer, &[p]);
+            d.prepare(Season::Summer.into(), &[p]);
             p.foot.y - d.top(&p).y
         });
         assert!((0.9..=1.0).contains(&path), "{path}");
@@ -541,7 +542,7 @@ mod tests {
                     stage,
                     ..Piece::new(1, item, 4050, 0, 100)
                 };
-                d.prepare(Season::Summer, &[p]);
+                d.prepare(Season::Summer.into(), &[p]);
                 d.top(&p)
             });
             let tops: Vec<Vec2> = tops.collect();
@@ -713,7 +714,7 @@ mod tests {
         assert!(all.len() > 270, "{}", all.len());
         for season in crate::art::kit::SEASONS {
             let mut d = DecorSprites::default();
-            d.prepare(season, &all);
+            d.prepare(season.into(), &all);
             let there = |p: &Piece| d.sheet.get(&p.key());
             assert!(all.iter().all(|p| there(p).is_some()), "{season:?}");
             let face = |p: &Piece| d.sheet.get(&Key::Face(p.time)).is_some();
@@ -825,7 +826,7 @@ mod tests {
     fn lamps_shine_and_benches_do_not() {
         let mut d = DecorSprites::default();
         let at = |item| Piece::new(1, item, 5, 0, 100);
-        d.prepare(Season::Summer, &[at(Item::Lamp), at(Item::Bench)]);
+        d.prepare(Season::Summer.into(), &[at(Item::Lamp), at(Item::Bench)]);
         assert!(d.lights(&at(Item::Bench)).is_empty());
         let (p, reach) = d.lights(&at(Item::Lamp))[0];
         assert!(p.y < 0.5 && p.y > -2.5 && reach > 1.0, "{p:?} {reach}");

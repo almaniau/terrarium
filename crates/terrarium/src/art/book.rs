@@ -546,22 +546,19 @@ mod tests {
     use std::collections::HashSet;
 
     use crate::art::kit;
-    use terrarium_core::time::Season;
+    use crate::art::year;
+    use terrarium_core::time::Hemisphere;
 
-    /// Every color the ground wears: each season's grass and tufts.
+    /// Every color the ground wears on any day: grass, snow, and tufts.
     fn ground() -> Vec<[u8; 3]> {
-        [
-            Season::Spring,
-            Season::Summer,
-            Season::Autumn,
-            Season::Winter,
-        ]
-        .into_iter()
-        .flat_map(|s| {
-            let p = kit::palette(s);
-            p.grass.into_iter().chain([p.tuft])
-        })
-        .collect()
+        (1..=12)
+            .flat_map(|m| (1..=31).step_by(5).map(move |d| (m, d)))
+            .flat_map(|(m, d)| {
+                let p = kit::palette(year::Look::on(m, d, Hemisphere::North));
+                let ground = p.grass.into_iter().chain(p.bare);
+                ground.chain([p.tuft, p.bare_tuft])
+            })
+            .collect()
     }
 
     #[test]

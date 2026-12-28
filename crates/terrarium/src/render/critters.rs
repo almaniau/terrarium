@@ -17,6 +17,7 @@ use crate::art::canvas::Canvas;
 use crate::art::critters::{self, Pose};
 use crate::art::kit::{self, CRITTERS, Critter, O, Stage};
 use crate::art::preview::Light;
+use crate::art::year::Look;
 use crate::camera::Camera;
 use crate::render::clutter::{self, mix};
 use crate::render::lod;
@@ -46,6 +47,8 @@ pub struct Scene<'a> {
     /// One flag per tile: worn paths, where no flowers grow.
     pub paths: &'a [bool],
     pub season: Season,
+    /// The day, for the flowers.
+    pub look: Look,
     /// Days since 1970, turning at midnight.
     pub day: i64,
     pub minute: u32,
@@ -158,7 +161,7 @@ fn spot(s: &Scene, who: Critter, x: i32, y: i32, r: u32) -> Option<(f32, f32)> {
     match who {
         Critter::Butterfly => {
             let town = Some(s.camp);
-            let f = clutter::flower_at(w, s.paths, town, s.season, i as u32)?;
+            let f = clutter::flower_at(w, s.paths, town, s.look, i as u32)?;
             Some((f.0 as f32, f.1 as f32 - 10.0))
         }
         Critter::Bird => {
@@ -784,6 +787,7 @@ mod tests {
             camp,
             paths: &[],
             season,
+            look: season.into(),
             day: 20_000,
             minute,
         }

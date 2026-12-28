@@ -16,11 +16,12 @@ use terrarium_core::{SimState, World};
 use crate::art::canvas::Rgb;
 use crate::art::homes::{self, BRIGHT, DARK, Home, Warmth};
 use crate::art::light::{self, Area, Lamp, Post, Sky};
+use crate::art::year::{self, LIT_RADIUS, Look};
 use crate::camera::Camera;
 use crate::render::entities::{indoors, villager_pos};
 use crate::render::folk::FEET;
 use crate::render::lod::{self, Tier};
-use crate::render::paint::TILE_PX;
+use crate::render::paint::{self, TILE_PX};
 use crate::render::{cart, gather, structures};
 use crate::tend::home_look;
 
@@ -114,7 +115,7 @@ pub struct Source {
 type Pane = ((i32, i32), Vec<((i32, i32), bool)>);
 
 /// The windows of one look of a home, and the foot in its picture.
-struct Look {
+struct Glazing {
     panes: Vec<Pane>,
     foot: (i32, i32),
 }
@@ -122,11 +123,11 @@ struct Look {
 /// The windows of homes, each look worked out once.
 #[derive(Default)]
 pub struct Panes {
-    looks: HashMap<(Home, u8), Look>,
+    looks: HashMap<(Home, u8), Glazing>,
 }
 
 impl Panes {
-    fn of(&mut self, home: Home, season: Season) -> &Look {
+    fn of(&mut self, home: Home, season: Season) -> &Glazing {
         self.looks.entry((home, season as u8)).or_insert_with(|| {
             let a = homes::look(home, season);
             let from = |(x, y): (i32, i32)| (x - a.foot.0, y - a.foot.1);
@@ -135,7 +136,7 @@ impl Panes {
                 let glass = a.glass(i).into_iter().map(|(at, g)| (from(at), g));
                 (from((x, y)), glass.collect())
             };
-            Look {
+            Glazing {
                 panes: (0..a.lights.len()).map(one).collect(),
                 foot: a.foot,
             }
@@ -203,6 +204,41 @@ pub fn sources(sim: &SimState, things: impl Iterator<Item = (Vec2, f32)>, on: f3
     }));
     out
 }
+
+/// How large the light of a fir with lights on it is, in texels: it stays on
+/// the fir, and is bright enough for its bulbs to show their colors.
+pub const FIR: f32 = 10.0;
+
+/// The light of a fir whose star is at `at`, in texels of the world.
+pub fn fir(at: (f32, f32), on: f32) -> Source {
+    Source {
+        at,
+        size: FIR,
+        fire: false,
+        on: 1.7 * on,
+    }
+}
+
+/// The firs with lights on them between `min` and `max`, in tiles, and how
+/// much of their light there is.
+pub fn firs(sim: &SimState, look: Look, (min, max): (Vec2, Vec2), on: f32) -> Vec<Source> {
+    if !look.lights || on <= 0.0 {
+        return Vec::new();
+    }
+    let town = Some(sim.camp.tile);
+    let (x, y) = sim.world.xy(sim.camp.tile as usize);
+    let (x, y, far) = (x as i32, y as i32, LIT_RADIUS as i32);
+    let from = ((min.x as i32).max(x - far), (min.y as i32).max(y - far));
+    let to = ((max.x as i32).min(x + far), (max.y as i32).min(y + far));
+    paint::stands(&sim.world, town, from.0, from.1, to.0, to.1)
+        .iter()
+        .filter(|s| year::lit(&sim.world, town, look, s))
+        .map(|s| fir((s.foot.0 as f32, s.foot.1 as f32 - STAR), on))
+        .collect()
+}
+
+/// How high the star on a fir is over its foot, in texels.
+pub const STAR: f32 = 28.0;
 
 /// What all of them light up. `flame` is how high the fires burn, about 1.
 pub fn lamps(windows: &[Window], sources: &[Source], flame: f32) -> Vec<Lamp> {

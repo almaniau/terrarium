@@ -9,6 +9,7 @@ use super::land_sample::scene;
 use super::light_sample::at_hour;
 use super::preview::Light;
 use super::water_sample::town;
+use super::year::Look;
 use crate::render::lod::box_half;
 use crate::render::paint;
 use crate::render::paths::worn_paths;
@@ -16,10 +17,9 @@ use crate::render::paths::worn_paths;
 type Tile = (i32, i32);
 
 /// 20 x 11 tiles from `from`, with all that grows on them.
-fn view(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
-    let season = sim.calendar(cfg).season;
+pub(super) fn view(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
     let mut s = scene(sim, cfg, from, 0.0);
-    let painter = paint::Painter::with_town(season, Some(sim.camp.tile));
+    let painter = paint::Painter::with_town(Look::today(sim, cfg), Some(sim.camp.tile));
     let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
     let worn = worn_paths(&sim.world, sim.camp.tile, &built, 40_000);
     let (x, y) = (from.0 * TILE, from.1 * TILE);
@@ -28,7 +28,7 @@ fn view(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
 }
 
 /// As the game draws it at 8 pixels to a tile.
-fn far(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
+pub(super) fn far(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
     let mut all = Canvas::new(640, 352);
     let part = |i: i32, j: i32| {
         let c = view(sim, cfg, (from.0 + 20 * i, from.1 + 11 * j));
@@ -63,10 +63,10 @@ fn every(c: &Canvas, k: i32) -> Vec<u8> {
 }
 
 /// The same land as [`far`], off the map of the world.
-fn map(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
+pub(super) fn map(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
     let side = paint::map_side(&sim.world);
     let mut all = vec![0; (side * sim.world.height() * paint::MAP_PX * 4) as usize];
-    paint::paint_map(&sim.world, sim.calendar(cfg).season, &mut all);
+    paint::paint_map(&sim.world, Look::today(sim, cfg), &mut all);
     let px = paint::MAP_PX as i32;
     let row = |y: i32| {
         let a = ((from.1 * px + y) * side as i32 + from.0 * px) as usize * 4;

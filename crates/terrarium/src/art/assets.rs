@@ -21,6 +21,7 @@ use terrarium_core::time::Season;
 use super::buildings::{self, BuildingArt};
 use super::canvas::{Canvas, luma};
 use super::kit::{self, Species, Stage, TreeArt};
+use super::year::Look;
 
 /// One exported family.
 pub struct Asset {
@@ -242,7 +243,15 @@ impl Assets {
 
     /// Look `look` of a tree: hand-drawn (trunk and canopy layers) if its
     /// family has the frame, else baked with the woods' seed for that look.
-    pub fn tree(&self, species: Species, season: Season, stage: Stage, look: usize) -> TreeArt {
+    pub fn tree(
+        &self,
+        species: Species,
+        on: impl Into<Look>,
+        stage: Stage,
+        look: usize,
+    ) -> TreeArt {
+        let on = on.into();
+        let season = on.season();
         let drawn = self.get(&lower(species)).and_then(|a| {
             let label = tree_label(season, stage, look);
             Some(TreeArt {
@@ -251,9 +260,7 @@ impl Assets {
                 foot: a.foot,
             })
         });
-        drawn.unwrap_or_else(|| {
-            kit::bake_tree(species, season, stage, kit::tree_seed(species, look))
-        })
+        drawn.unwrap_or_else(|| kit::bake_tree(species, on, stage, kit::tree_seed(species, look)))
     }
 
     /// The campfire burning: hand-drawn if its family has the animation,

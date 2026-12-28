@@ -24,6 +24,7 @@ use super::sprigs_sample::{
     Folk, SHELF, Stage, bars, folk, ghost, home, mouse, name, over, shelf, stands,
 };
 use super::ui_kit::{self as ui, Skin};
+use super::year::Look;
 use crate::hud::AT;
 use crate::render::marks::{self, What};
 use crate::render::paths::worn_paths;
@@ -274,7 +275,7 @@ fn town() -> Vec<(String, Canvas)> {
 pub(super) fn scene(sim: &SimState, cfg: &SimConfig, from: (i32, i32), dark: f32) -> Stage {
     let season = sim.calendar(cfg).season;
     let mut s = with_cart(sim, cfg, season, from, (dark, false, &[]));
-    let mut painter = paint::Painter::with_town(season, Some(sim.camp.tile));
+    let mut painter = paint::Painter::with_town(Look::today(sim, cfg), Some(sim.camp.tile));
     painter.set_fields(&needs::fields(sim, cfg, None));
     let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
     let worn = worn_paths(&sim.world, sim.camp.tile, &built, 40_000);
@@ -286,7 +287,6 @@ pub(super) fn scene(sim: &SimState, cfg: &SimConfig, from: (i32, i32), dark: f32
 /// The marks and heaps of a real town, on a picture of it from `from`.
 pub(super) fn marked(s: &mut Stage, sim: &SimState, cfg: &SimConfig, from: (i32, i32)) {
     let (x, y) = (from.0 * TILE, from.1 * TILE);
-    let season = sim.calendar(cfg).season;
     let view = Vec2::new(VIEW.0 as f32, VIEW.1 as f32);
     let corner = Vec2::new(from.0 as f32, from.1 as f32);
     for lot in marks::lots(sim, corner, corner + view) {
@@ -309,7 +309,7 @@ pub(super) fn marked(s: &mut Stage, sim: &SimState, cfg: &SimConfig, from: (i32,
             What::Bare(_) => continue,
             What::ToCome(k) => {
                 let kind = paint::GROVE[k / kit::TREE_LOOKS];
-                let (a, foot) = sapling(kind, k % kit::TREE_LOOKS, season);
+                let (a, foot) = sapling(kind, k % kit::TREE_LOOKS, Look::today(sim, cfg));
                 ghost(s, &a, foot, at, 0.55);
                 continue;
             }

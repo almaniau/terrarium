@@ -13,6 +13,7 @@ use terrarium_core::time::Season;
 use super::canvas::{Canvas, Rgb, hex};
 use super::preview::Light;
 use super::turf;
+use super::year::{self, Look, mix};
 
 /// Art pixels per tile.
 pub const TILE: i32 = 16;
@@ -159,48 +160,52 @@ impl GroundMap for TileMap {
     }
 }
 
-/// A season's colors.
+/// The colors of the land on one day.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
+    /// Open ground: snow where any lies.
     pub grass: [Rgb; 3],
     pub tuft: Rgb,
+    /// The same where no snow lies.
+    pub bare: [Rgb; 3],
+    pub bare_tuft: Rgb,
+    /// The lit edge of higher ground.
+    pub lip: Rgb,
     pub path: Rgb,
     pub water: [Rgb; 3],
     /// The season's typical leaf color.
     pub canopy: Rgb,
 }
 
-pub fn palette(season: Season) -> Palette {
-    let water = [hex(0x3a6fa8), hex(0x4f8cc8), hex(0x73b4dc)];
-    match season {
-        Season::Spring => Palette {
-            grass: [hex(0x72b558), hex(0x80c162), hex(0x90cd6d)],
-            tuft: hex(0x5f9e4f),
-            path: hex(0xecd6aa),
-            water,
-            canopy: hex(0x5fae5a),
-        },
-        Season::Summer => Palette {
-            grass: [hex(0x6cab55), hex(0x78b75d), hex(0x86c366)],
-            tuft: hex(0x5a964c),
-            path: hex(0xe2c597),
-            water,
-            canopy: hex(0x4f9a52),
-        },
-        Season::Autumn => Palette {
-            grass: [hex(0xa5a855), hex(0xb2b15e), hex(0xbfbb69)],
-            tuft: hex(0x8f9150),
-            path: hex(0xecd2a4),
-            water,
-            canopy: hex(0xd9822e),
-        },
-        Season::Winter => Palette {
-            grass: [hex(0xc7d5e7), hex(0xd6e2f0), hex(0xe1eaf4)],
-            tuft: hex(0xb5bcc9),
-            path: hex(0xb9aa9a),
-            water: [hex(0x355f8e), hex(0x4a78a8), hex(0x6a96bf)],
-            canopy: hex(0x3f6a55),
-        },
+pub fn palette(look: impl Into<Look>) -> Palette {
+    let look = look.into();
+    let [a, b, c, bare_tuft] = look.ground();
+    let bare = [a, b, c];
+    let snow = [hex(0xc7d5e7), hex(0xd6e2f0), hex(0xe1eaf4)];
+    let (grass, tuft) = if look.white() {
+        (snow, hex(0xb5bcc9))
+    } else {
+        (bare, bare_tuft)
+    };
+    let water = [
+        (0x3a6fa8, 0x355f8e),
+        (0x4f8cc8, 0x4a78a8),
+        (0x73b4dc, 0x6a96bf),
+    ];
+    Palette {
+        grass,
+        tuft,
+        bare,
+        bare_tuft,
+        lip: mix(bare[2], snow[2], look.cold()),
+        path: look.path(),
+        water: water.map(|(warm, cold)| mix(hex(warm), hex(cold), look.cold())),
+        canopy: hex(match look.season() {
+            Season::Spring => 0x5fae5a,
+            Season::Summer => 0x4f9a52,
+            Season::Autumn => 0xd9822e,
+            Season::Winter => 0x3f6a55,
+        }),
     }
 }
 
@@ -226,25 +231,18 @@ struct Extra {
     soil: [Rgb; 2],
 }
 
-fn extra(season: Season) -> Extra {
-    let winter = season == Season::Winter;
+fn extra(look: impl Into<Look>) -> Extra {
+    let cold = look.into().cold();
+    let by = |warm: u32, winter: u32| mix(hex(warm), hex(winter), cold);
     Extra {
-        sand: if winter {
-            [hex(0xe8e2d6), hex(0xdcd4c4)]
-        } else {
-            [hex(0xecd8a4), hex(0xe0c890)]
-        },
+        sand: [by(0xecd8a4, 0xe8e2d6), by(0xe0c890, 0xdcd4c4)],
         rock: [hex(0xb8aa9c), hex(0xa89a8c), hex(0x968a80)],
-        path_edge: if winter { hex(0x9a8a7c) } else { hex(0xc8a474) },
-        pebble: if winter { hex(0x8a7a6c) } else { hex(0xc49a68) },
+        path_edge: by(0xc8a474, 0x9a8a7c),
+        pebble: by(0xc49a68, 0x8a7a6c),
         face: FACE,
         bank: hex(0x2f4f72),
         foam: hex(0xe8f6f8),
-        soil: if winter {
-            [hex(0xb3a090), hex(0x9c8a7c)]
-        } else {
-            [hex(0xa8754e), hex(0x8a5c3e)]
-        },
+        soil: [by(0xa8754e, 0xb3a090), by(0x8a5c3e, 0x9c8a7c)],
     }
 }
 
@@ -530,15 +528,16 @@ const APRON: i32 = 20;
 /// join without a seam.
 pub fn bake_window(
     map: &impl GroundMap,
-    season: Season,
+    look: impl Into<Look>,
     seed: u64,
     x0: i32,
     y0: i32,
     w: i32,
     h: i32,
 ) -> Canvas {
-    let pal = palette(season);
-    let ex = extra(season);
+    let look = look.into();
+    let pal = palette(look);
+    let ex = extra(look);
     // Everything below works in absolute art pixels; the apron block holds
     // the window and its apron.
     let (ax, ay) = (x0 - APRON, y0 - APRON);
@@ -566,6 +565,12 @@ pub fn bake_window(
             calm[(ty * tw + tx) as usize] = (same, flat, level);
         }
     }
+    // What a tile is and how high, remembered for the window's tiles.
+    let tiles: Vec<(Ground, u8)> = (0..tw * th)
+        .map(|i| (tx0 + i % tw, ty0 + i / tw))
+        .map(|(x, y)| (map.ground(x, y), map.level(x, y)))
+        .collect();
+    let tile_at = |tx: i32, ty: i32| tiles[((ty - ty0) * tw + tx - tx0) as usize];
     let calm_at = |x: i32, y: i32| {
         let (tx, ty) = (x.div_euclid(TILE) - tx0, y.div_euclid(TILE) - ty0);
         (
@@ -596,17 +601,62 @@ pub fn bake_window(
         let n = 0.76 * broad.noise(fx / 52.0, fy / 52.0) + 0.24 * fine.noise(fx / 21.0, fy / 21.0);
         (n - 0.5) * 1.5 + 0.5
     });
+    // Where some ground shows through the snow, as far out as a piece of the
+    // pattern can reach.
+    const PAST: i32 = 3 * turf::STEP.0 + 2;
+    let snow = look.snow();
+    let melt = (look.white() && snow < year::WHOLE).then(|| {
+        let some = Lattice::cover(seed ^ 0x6ed, 23.0, bx, by, bw, bh);
+        let edge = Lattice::cover(seed ^ 0x7de, 7.0, bx, by, bw, bh);
+        Coarse::cover(
+            x0 - PAST,
+            y0 - PAST,
+            w + 2 * PAST,
+            h + 2 * PAST,
+            move |x, y| {
+                let (fx, fy) = bent(x, y);
+                let n = (some.noise(fx / 23.0, fy / 23.0) - 0.5) * 1.6 + 0.5;
+                n + (edge.noise(x as f32 / 7.0, y as f32 / 7.0) - 0.5) * 0.3
+            },
+        )
+    });
+    // How deep in the snow a texel is: below 0 the ground shows. Its edge is
+    // speckled, as thin snow is.
+    let (mw, mh) = (w + 2 * PAST, h + 2 * PAST);
+    let melt: Option<Vec<f32>> = melt.map(|m| {
+        (0..mw * mh)
+            .map(|i| (x0 - PAST + i % mw, y0 - PAST + i / mw))
+            .map(|(x, y)| {
+                let grain = (hash(x.div_euclid(2), y, seed ^ 0x8cf) % 100) as f32 / 100.0;
+                m.at(x, y) - (1.0 - snow) + (grain - 0.5) * 0.30
+            })
+            .collect()
+    });
+    let depth = |x: i32, y: i32| match &melt {
+        Some(m) => {
+            let (a, b) = (x - x0 + PAST, y - y0 + PAST);
+            debug_assert!((0..mw).contains(&a) && (0..mh).contains(&b));
+            m[(b * mw + a) as usize]
+        }
+        None => 1.0,
+    };
+    let shows = |x: i32, y: i32| depth(x, y) < 0.0;
+    // Which season's pattern and light the ground has: snow, or what is bare.
+    let kind = |bare: bool| match bare || !look.white() {
+        true => look.bare(),
+        false => Season::Winter,
+    };
     let own: Vec<Ground> = (0..aw * ah)
         .map(|i| {
             let (x, y) = (ax + i % aw, ay + i / aw);
             match calm_at(x, y) {
-                ((true, _, _), (tx, ty)) => map.ground(tx, ty),
+                ((true, _, _), (tx, ty)) => tile_at(tx, ty).0,
                 _ => {
                     let (fx, fy) = (x as f32 / 9.0, y as f32 / 9.0);
                     let (g, l) = wobbled(map, x, y, wob_a.noise(fx, fy), wob_b.noise(fx, fy));
                     // Higher water does not hang over the edge.
                     let (tx, ty) = (x.div_euclid(TILE), y.div_euclid(TILE));
-                    let (own, is) = (map.ground(tx, ty), map.level(tx, ty));
+                    let (own, is) = tile_at(tx, ty);
                     let over = g.sunk() && !own.sunk() && l > is;
                     let under = own.sunk() && !g.sunk() && l < is;
                     if over || under { own } else { g }
@@ -618,7 +668,7 @@ pub fn bake_window(
         .map(|i| {
             let (x, y) = (ax + i % aw, ay + i / aw);
             match calm_at(x, y) {
-                ((_, true, _), (tx, ty)) => map.level(tx, ty),
+                ((_, true, _), (tx, ty)) => tile_at(tx, ty).1,
                 _ => leveled(map, x, y, wob_l.noise(x as f32 / 9.0, y as f32 / 9.0)),
             }
         })
@@ -716,7 +766,11 @@ pub fn bake_window(
                 !ground_calm
                     && (f(at(x - 1, y)) || f(at(x + 1, y)) || f(at(x, y - 1)) || f(at(x, y + 1)))
             };
+            let bare = g.green() && shows(x, y);
             let mut col = match g {
+                Ground::Grass | Ground::Meadow if bare => tone(&pal.bare, 0.0),
+                // It is thin toward its edge.
+                Ground::Grass | Ground::Meadow if depth(x, y) < 0.10 => pal.grass[0],
                 Ground::Grass => tone(&pal.grass, 0.0),
                 Ground::Meadow => tone(&pal.grass, 0.14),
                 Ground::Sand => ex.sand[usize::from(n > 0.62)],
@@ -764,7 +818,7 @@ pub fn bake_window(
             if g.green()
                 && near(&|o| matches!(o, Ground::Sand | Ground::Path | Ground::Soil | Ground::Pit))
             {
-                col = shade(pal.grass[0], -10);
+                col = shade(if bare { pal.bare[0] } else { pal.grass[0] }, -10);
             }
             if g.is_water() && !level_calm {
                 let low = |x: i32, y: i32| lv(x, y) < here;
@@ -780,7 +834,7 @@ pub fn bake_window(
             let steps = !g.is_water() && !level_calm;
             // The lit lip on top of a ledge.
             if steps && lv(x, y + 1) < here {
-                col = shade(pal.grass[2], 25);
+                col = shade(pal.lip, 25);
             }
             // A side of a step, with the low ground (`is` high) on the left
             // (-1) or right: there that runs on south, or the high ground
@@ -794,13 +848,13 @@ pub fn bake_window(
             // edge of higher ground is no side).
             let side = |d: i32| lv(x + d, y) < here && runs_on(d, 4, lv(x + d, y));
             if steps && (side(-1) || side(1)) {
-                col = shade(pal.grass[2], 25);
+                col = shade(pal.lip, 25);
             }
             // Higher ground is a touch brighter, and casts a soft shadow
             // at the foot of its face.
             if !g.is_water() {
                 col = if g.green() {
-                    turf::raise(col, here, season)
+                    turf::raise(col, here, kind(bare))
                 } else {
                     turf::raise_bare(col, here)
                 };
@@ -847,11 +901,11 @@ pub fn bake_window(
                     && map.level(tx, (y - 1).div_euclid(TILE)) < map.level(tx, ty)
                     && !at(x, y - 1).sunk();
                 match (1..=4).find(|&k| rises(k)).map(|k| k - up) {
-                    Some(0) => col = shade(pal.grass[2], 26),
+                    Some(0) => col = shade(pal.lip, 26),
                     Some(1) => dim = 0.72,
                     Some(2) => dim = 0.34,
                     Some(3) => dim = 0.18,
-                    _ if falls && up == 0 => col = shade(pal.grass[2], 26),
+                    _ if falls && up == 0 => col = shade(pal.lip, 26),
                     _ => {}
                 }
             }
@@ -864,8 +918,6 @@ pub fn bake_window(
 
     // The pattern worked into open ground.
     let (dx, dy) = turf::STEP;
-    let rows = turf::shape(season);
-    let (sw, sh) = (rows[0].len() as i32, rows.len() as i32);
     let thick = Lattice::cover(seed ^ 0x5fc, 46.0, bx, by, bw, bh);
     for cy in (y0 - dy).div_euclid(dy)..=(y0 + h).div_euclid(dy) {
         for cx in (x0 - dx).div_euclid(dx) - 1..=(x0 + w).div_euclid(dx) {
@@ -878,11 +930,15 @@ pub fn bake_window(
             if !turf::piece(cx, cy, much, seed) {
                 continue;
             }
-            // Whole or not at all: clear of edges, ledges, and shadows.
+            // Whole or not at all: clear of edges, ledges, and shadows, and
+            // either on the snow or on what is bare.
+            let bare = shows(x + 2, y + 2);
+            let rows = turf::shape(kind(bare));
+            let (sw, sh) = (rows[0].len() as i32, rows.len() as i32);
             let here = lv(x, y);
             let clear = (-1..=sh)
                 .flat_map(|b| (-1..=sw).map(move |a| (x + a, y + b)))
-                .all(|(a, b)| at(a, b).green() && lv(a, b) == here);
+                .all(|(a, b)| at(a, b).green() && lv(a, b) == here && shows(a, b) == bare);
             let shaded = (1..=LEDGE_FACE + 5).any(|k| lv(x, y - k) > here)
                 || (1..=8).any(|k| lv(x - k, y) > here || lv(x + sw + k, y) > here)
                 || (1..=5).any(|k| lv(x, y + sh + k) > here);
@@ -899,7 +955,7 @@ pub fn bake_window(
                     let (px, py) = (x - x0 + a, y - y0 + b as i32);
                     if p == b'#' && px >= 0 && py >= 0 && px < w && py < h {
                         let own = c.rgb(px, py);
-                        c.put(px, py, turf::ink(own, season));
+                        c.put(px, py, turf::ink(own, kind(bare)));
                     }
                 }
             }
@@ -928,9 +984,10 @@ pub fn bake_window(
             // Sprigs of grass come in patches, too.
             let thick = hash(cx.div_euclid(5), cy.div_euclid(4), seed ^ 0x51ab).is_multiple_of(4);
             if g.green() && (r >> 12) % 100 < if thick { 24 } else { 3 } {
-                c.put(px - 1, py - 1, pal.tuft);
-                c.put(px + 1, py - 1, pal.tuft);
-                c.put(px, py, pal.tuft);
+                let tuft = if shows(x, y) { pal.bare_tuft } else { pal.tuft };
+                c.put(px - 1, py - 1, tuft);
+                c.put(px + 1, py - 1, tuft);
+                c.put(px, py, tuft);
             } else if g == Ground::Path && (r >> 12) % 100 < 30 {
                 c.put(px, py, ex.pebble);
             } else if g == Ground::Rock && (r >> 12) % 100 < 30 {
@@ -942,8 +999,8 @@ pub fn bake_window(
 }
 
 /// Bakes the whole map's ground.
-pub fn bake_ground(map: &TileMap, season: Season, seed: u64) -> Canvas {
-    bake_window(map, season, seed, 0, 0, map.w * TILE, map.h * TILE)
+pub fn bake_ground(map: &TileMap, look: impl Into<Look>, seed: u64) -> Canvas {
+    bake_window(map, look, seed, 0, 0, map.w * TILE, map.h * TILE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1007,30 +1064,15 @@ const FOOT: (i32, i32) = (16, 46);
 const BARK: [Rgb; 3] = [hex(0xa8694a), hex(0x8a5a44), hex(0x6b4434)];
 const BIRCH_BARK: [Rgb; 3] = [hex(0xf2ede4), hex(0xd8d0c4), hex(0x4f4048)];
 const SNOW: Rgb = hex(0xf4f8fc);
-const BLOSSOM: [Rgb; 2] = [hex(0xf4a6c8), hex(0xfbe0ea)];
 const APPLE: [Rgb; 3] = [hex(0xe0473f), hex(0xff8a70), hex(0xa8303a)];
 
-/// Leaf colors, dark edge to highlight; None when the tree is bare.
-fn leaves(species: Species, season: Season, seed: u64) -> Option<[Rgb; 5]> {
-    let ramp = |v: [u32; 5]| Some(v.map(hex));
-    let autumn = [
-        [0x7a3a2a, 0xb85a2e, 0xd9822e, 0xf0a640, 0xffd070],
-        [0x6a4a2a, 0xb08a2a, 0xd8b040, 0xecc85a, 0xfff0a0],
-        [0x6a2a2e, 0xa8383a, 0xc84e3e, 0xe07050, 0xf8a070],
-    ];
-    match (species, season) {
-        (Species::Pine, Season::Spring) => ramp([0x24503e, 0x34694c, 0x46865a, 0x62a46c, 0x96cc8c]),
-        (Species::Pine, _) => ramp([0x1f4a3a, 0x2f6048, 0x3f7a55, 0x5a9a68, 0x8cc488]),
-        (_, Season::Winter) => None,
-        (Species::Birch, Season::Autumn) => ramp(autumn[1]),
-        (_, Season::Autumn) => ramp(autumn[(seed % 3) as usize]),
-        (Species::Birch, Season::Spring) => {
-            ramp([0x46743e, 0x62944c, 0x80b45c, 0xa2cc6c, 0xd0e894])
-        }
-        (Species::Birch, _) => ramp([0x3f6a3a, 0x5a8a48, 0x76a856, 0x98c466, 0xc4e08a]),
-        (_, Season::Spring) => ramp([0x3a6a3a, 0x4f8f48, 0x64ad58, 0x86c86a, 0xb4e08a]),
-        _ => ramp([0x2f5a3a, 0x3f7a45, 0x4f9a52, 0x6db85e, 0x9fd46e]),
+/// A pine's needles, dark edge to highlight.
+fn needles(season: Season) -> [Rgb; 5] {
+    match season {
+        Season::Spring => [0x24503e, 0x34694c, 0x46865a, 0x62a46c, 0x96cc8c],
+        _ => [0x1f4a3a, 0x2f6048, 0x3f7a55, 0x5a9a68, 0x8cc488],
     }
+    .map(hex)
 }
 
 /// Round leafy lumps, lit from the top left, with a dark leafy edge.
@@ -1114,6 +1156,7 @@ fn twigs(
     blobs: &[(f32, f32, f32)],
     tones: &[Rgb; 4],
     from: (i32, i32),
+    snow: f32,
     r: &mut SplitMix64,
 ) {
     let inside = |x: i32, y: i32| {
@@ -1168,9 +1211,12 @@ fn twigs(
     // Snow resting along the top of the crown.
     for x in 0..c.w {
         if let Some(y) = (0..c.h).find(|&y| inside(x, y)) {
-            c.put(x, y, SNOW);
-            if inside(x, y + 1) && unit(r) < 0.5 {
-                c.put(x, y + 1, SNOW);
+            let (lies, deep) = (unit(r), unit(r));
+            if lies < snow {
+                c.put(x, y, SNOW);
+                if inside(x, y + 1) && deep < 0.5 * snow {
+                    c.put(x, y + 1, SNOW);
+                }
             }
         }
     }
@@ -1227,6 +1273,25 @@ fn pine(c: &mut Canvas, base: i32, s: f32, ramp: &[Rgb; 5], snowy: bool) {
     }
 }
 
+/// How soon the leaf at a texel comes out, and how late it falls: 0 to 1, in
+/// clumps, and never the same all over.
+fn clump(x: i32, y: i32, seed: u64) -> f32 {
+    let of = |x: i32, y: i32, salt: u64| (hash(x, y, seed ^ salt) % 1000) as f32 / 1000.0;
+    0.55 * of(x.div_euclid(3), y.div_euclid(2), 0x1ea) + 0.45 * of(x, y, 0x2fb)
+}
+
+/// Whether the clumps of a crown that is `full` (0 to 1) reach a texel.
+fn grown(full: f32, x: i32, y: i32, seed: u64) -> bool {
+    // The mean of two throws gathers about a half: spread it out again.
+    let n = clump(x, y, seed);
+    let even = if n < 0.5 {
+        2.0 * n * n
+    } else {
+        1.0 - 2.0 * (1.0 - n) * (1.0 - n)
+    };
+    full >= 1.0 || even < full
+}
+
 /// Small accents (blossoms, fruit) on leafy pixels of a canopy.
 fn dots(c: &mut Canvas, r: &mut SplitMix64, ramp: &[Rgb; 5], n: usize, cols: &[Rgb]) {
     let mut put = 0;
@@ -1253,11 +1318,29 @@ fn dots(c: &mut Canvas, r: &mut SplitMix64, ramp: &[Rgb; 5], n: usize, cols: &[R
     }
 }
 
-pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> TreeArt {
+pub fn bake_tree(species: Species, look: impl Into<Look>, stage: Stage, seed: u64) -> TreeArt {
+    let look = look.into();
+    dress_tree(
+        species,
+        look,
+        stage,
+        seed,
+        &year::crown(species, seed, look),
+    )
+}
+
+/// The same, with a crown of its own (pines keep their needles).
+pub fn dress_tree(
+    species: Species,
+    look: Look,
+    stage: Stage,
+    seed: u64,
+    crown: &year::Crown,
+) -> TreeArt {
+    let season = look.season();
     let mut r = SplitMix64::new(seed ^ 0x7f3e);
     let mut canopy = Canvas::new(FRAME.0, FRAME.1);
     let mut stem = Canvas::new(FRAME.0, FRAME.1);
-    let ramp = leaves(species, season, seed);
     let bark = if species == Species::Birch {
         &BIRCH_BARK
     } else {
@@ -1286,12 +1369,11 @@ pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> T
     if species == Species::Pine {
         let th = (6.0 * s).round().max(3.0) as i32;
         trunk(&mut stem, if s < 0.5 { 1 } else { 3 }, th, bark, s >= 1.0);
-        let ramp = ramp.expect("pines keep their needles");
         pine(
             &mut canopy,
             FOOT.1 - th + 1,
             s,
-            &ramp,
+            &needles(season),
             season == Season::Winter,
         );
         return TreeArt {
@@ -1369,37 +1451,43 @@ pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> T
             )
         })
         .collect();
-    match ramp {
-        Some(ramp) => {
-            lumps(&mut canopy, &placed, &ramp, &mut r);
-            if s >= 0.7 {
-                match (species, season) {
-                    (Species::Fruit, Season::Spring) => {
-                        dots(&mut canopy, &mut r, &ramp, 9, &[BLOSSOM[1], BLOSSOM[0]])
-                    }
-                    (Species::Oak, Season::Spring) => {
-                        dots(&mut canopy, &mut r, &ramp, 5, &[BLOSSOM[0]])
-                    }
-                    (Species::Fruit, Season::Summer | Season::Autumn) => {
-                        dots(&mut canopy, &mut r, &ramp, 5, &APPLE)
-                    }
-                    _ => {}
-                }
-            }
+    let leafy = |ramp: &[Rgb; 5], r: &mut SplitMix64| {
+        let mut c = Canvas::new(FRAME.0, FRAME.1);
+        lumps(&mut c, &placed, ramp, r);
+        if s >= 0.7 && crown.apples > 0 {
+            dots(&mut c, r, ramp, crown.apples, &APPLE);
         }
-        None => {
-            let tones = if species == Species::Birch {
-                &BIRCH_TWIGS
-            } else {
-                &TWIGS
-            };
-            twigs(
-                &mut canopy,
-                &placed,
-                tones,
-                (FOOT.0, FOOT.1 - th_px),
-                &mut r,
-            );
+        c
+    };
+    if crown.full < 1.0 {
+        let tones = if species == Species::Birch {
+            &BIRCH_TWIGS
+        } else {
+            &TWIGS
+        };
+        let from = (FOOT.0, FOOT.1 - th_px);
+        twigs(
+            &mut canopy,
+            &placed,
+            tones,
+            from,
+            crown.snow,
+            &mut r.clone(),
+        );
+    }
+    // The same crown in leaf and in blossom, and of each what is out.
+    for (ramp, part, salt) in [
+        (&crown.leaves, crown.full, 0),
+        (&crown.blossom, crown.full.min(crown.bloom), 0x3b1),
+    ] {
+        if part <= 0.0 {
+            continue;
+        }
+        let whole = leafy(ramp, &mut r.clone());
+        for (x, y) in (0..FRAME.1).flat_map(|y| (0..FRAME.0).map(move |x| (x, y))) {
+            if whole.get(x, y).is_some_and(|p| p[3] > 0) && grown(part, x, y, seed ^ salt) {
+                canopy.put(x, y, whole.rgb(x, y));
+            }
         }
     }
     TreeArt {

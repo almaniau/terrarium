@@ -1,5 +1,5 @@
 //! The woods' trees as sprites at full size (W1b), so a villager walking
-//! behind a tree goes behind its canopy. One atlas per season holds every
+//! behind a tree goes behind its canopy. One atlas a day holds every
 //! look at every stage (W2), trunks on one row and crowns on the next, so a
 //! crown can lean in the wind over a still trunk. The half and quarter
 //! sizes keep their trees baked in, still.
@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 
 use macroquad::prelude::*;
-use terrarium_core::time::Season;
 
 use crate::art::homes;
 use crate::art::kit::{self, Stage};
+use crate::art::year::Look;
 use crate::camera::Camera;
-use crate::render::paint::{Painter, Stand, TILE_PX, art_index};
+use crate::render::paint::{Painter, Stand, TILE_PX};
 
 /// How far a tree's crown leans at `t`, in texels: a gust wave rolling
 /// across the land plus a flutter, so neighbors never move in step.
@@ -26,9 +26,9 @@ pub fn lean(s: &Stand, t: f32) -> i32 {
 }
 
 pub struct TreeSprites {
-    season: Option<Season>,
+    look: Option<Look>,
     atlas: Option<Texture2D>,
-    /// Per tree table entry (`art_index`): its frame's left edge in the
+    /// Per tree table entry (`Painter::index`): its frame's left edge in the
     /// atlas, size, and foot. Trunks are on row 0, crowns below them.
     looks: Vec<(f32, Vec2, (i32, i32))>,
     /// Height of a row.
@@ -46,7 +46,7 @@ impl Default for TreeSprites {
 impl TreeSprites {
     pub fn new() -> TreeSprites {
         TreeSprites {
-            season: None,
+            look: None,
             atlas: None,
             looks: Vec::new(),
             row: 0.0,
@@ -54,15 +54,13 @@ impl TreeSprites {
         }
     }
 
-    /// Bake the season's looks into one texture, once per season.
-    pub fn prepare(&mut self, season: Season) {
-        if self.season == Some(season) {
+    /// Bake the day's looks into one texture, once a day.
+    pub fn prepare(&mut self, look: Look) {
+        if self.look == Some(look) {
             return;
         }
-        let painter = Painter::new(season);
-        let arts: Vec<_> = (0..Painter::TREE_LOOKS_ALL)
-            .map(|k| painter.tree_art(k))
-            .collect();
+        let painter = Painter::new(look);
+        let arts = painter.tree_arts();
         let w: i32 = arts.iter().map(|a| a.canopy.w).sum();
         let h = arts.iter().map(|a| a.canopy.h).max().unwrap_or(1);
         let mut sheet = crate::art::canvas::Canvas::new(w, 2 * h);
@@ -79,16 +77,15 @@ impl TreeSprites {
         tex.set_filter(FilterMode::Nearest);
         self.atlas = Some(tex);
         self.row = h as f32;
-        self.season = Some(season);
+        self.look = Some(look);
         self.rims.clear();
     }
 
-    /// Paint the light around `s`, once a season.
-    pub fn prepare_rim(&mut self, s: &Stand) {
-        let Some(season) = self.season else { return };
-        let k = art_index(s.look, s.stage);
+    /// Paint the light around look `k`, once a day.
+    pub fn prepare_rim(&mut self, k: usize) {
+        let Some(look) = self.look else { return };
         self.rims.entry(k).or_insert_with(|| {
-            let painter = Painter::new(season);
+            let painter = Painter::new(look);
             let a = painter.tree_art(k);
             let mut whole = a.trunk.clone();
             whole.draw(&a.canopy, 0, 0);
@@ -99,9 +96,8 @@ impl TreeSprites {
         });
     }
 
-    /// The light around a tree, to stand behind it.
-    pub fn draw_rim(&self, s: &Stand, t: f32, cam: &Camera, screen: Vec2) {
-        let k = art_index(s.look, s.stage);
+    /// The light around a tree of look `k`, to stand behind it.
+    pub fn draw_rim(&self, s: &Stand, k: usize, t: f32, cam: &Camera, screen: Vec2) {
         let (Some(tex), Some(&(_, size, foot))) = (self.rims.get(&k), self.looks.get(k)) else {
             return;
         };
@@ -117,10 +113,9 @@ impl TreeSprites {
         draw_texture_ex(tex, a.x + dx, a.y, WHITE, params);
     }
 
-    /// Draw a tree at `t` seconds: its trunk, then its crown leaning with
-    /// the wind.
-    pub fn draw(&self, s: &Stand, t: f32, cam: &Camera, screen: Vec2) {
-        let k = art_index(s.look, s.stage);
+    /// Draw a tree of look `k` (`Painter::index`) at `t` seconds: its trunk,
+    /// then its crown leaning with the wind.
+    pub fn draw(&self, s: &Stand, k: usize, t: f32, cam: &Camera, screen: Vec2) {
         let (Some(atlas), Some(&(left, size, foot))) = (&self.atlas, self.looks.get(k)) else {
             return;
         };

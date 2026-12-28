@@ -38,7 +38,7 @@ impl Sight<'_> {
     fn pan(&self, p: Vec2) -> Option<f32> {
         let s = self.cam.world_to_screen(p, self.screen);
         let on = (0.0..=self.screen.x).contains(&s.x) && (0.0..=self.screen.y).contains(&s.y);
-        on.then(|| (s.x / self.screen.x * 2.0 - 1.0) * 0.6)
+        on.then_some((s.x / self.screen.x * 2.0 - 1.0) * 0.6)
     }
 }
 

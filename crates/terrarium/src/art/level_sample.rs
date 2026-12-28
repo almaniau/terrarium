@@ -36,7 +36,7 @@ impl Plot {
 
 fn tools(u: &mut Canvas, on: usize, season: Season, k: &Skin) {
     let all = Tool::ALL.map(|t| land::model(t, season));
-    let names = ["Fell", "Clear", "Plant", "Dig", "Fill in", "Level"];
+    let names = ["Fell", "Clear", "Plant", "Water", "Raise", "Lower"];
     shelf(u, 376, k);
     for (i, (a, says)) in all.iter().zip(names).enumerate() {
         let x = 170 + i as i32 * 60;

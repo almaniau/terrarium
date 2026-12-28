@@ -283,11 +283,11 @@ pub fn model(tool: Tool, season: Season) -> Canvas {
 /// a big arrow over it for the way it goes.
 fn step(way: Way, season: Season) -> Canvas {
     let grass = kit::palette(season).grass;
-    let mut c = Canvas::new(26, 19);
+    let mut c = Canvas::new(22, 19);
     // The low ground runs under all of it.
-    c.rect(0, 13, 26, 6, O);
-    c.rect(1, 14, 24, 3, grass[0]);
-    c.rect(1, 17, 24, 1, EARTH[2]);
+    c.rect(0, 13, 22, 6, O);
+    c.rect(1, 14, 20, 3, grass[0]);
+    c.rect(1, 17, 20, 1, EARTH[2]);
     let mut block = |x: i32, y: i32, w: i32| {
         c.rect(x, y, w, 19 - y, O);
         c.rect(x + 1, y + 1, w - 2, 2, grass[2]);
@@ -297,13 +297,13 @@ fn step(way: Way, season: Season) -> Canvas {
     };
     let (ax, ay) = match way {
         Way::Up => {
-            block(3, 10, 20);
-            (5, -3)
+            block(2, 10, 18);
+            (3, -3)
         }
         Way::Down => {
-            block(0, 5, 8);
-            block(18, 5, 8);
-            (5, 1)
+            block(0, 5, 6);
+            block(16, 5, 6);
+            (3, 1)
         }
     };
     for ((x, y, w, h), color) in arrow(way) {

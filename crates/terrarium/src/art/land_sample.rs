@@ -58,7 +58,7 @@ fn busy(at: (i32, i32), who: &'static str, id: u32, left: bool, tool: Option<Pro
 /// What can be asked for, on the shelf: no prices, nobody pays for it.
 fn tools(u: &mut Canvas, on: usize, k: &Skin) {
     let all = Tool::ALL.map(|t| land::model(t, Season::Summer));
-    let names = ["Fell", "Clear", "Plant", "Dig", "Fill in"];
+    let names = ["Fell", "Clear", "Plant", "Water", "Raise", "Lower"];
     shelf(u, 316, k);
     for (i, (a, says)) in all.iter().zip(names).enumerate() {
         let x = 200 + i as i32 * 60;

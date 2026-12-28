@@ -841,7 +841,7 @@ fn draw_far(sim: &SimState, cam: &Camera, screen: Vec2, alpha: f32, selected: Se
 }
 
 /// What `v` is doing, as it looks: getting wood for the cart is chopping.
-fn doing(sim: &SimState, v: &Villager) -> Action {
+pub fn doing(sim: &SimState, v: &Villager) -> Action {
     let good = sim.trade.visit().and_then(|c| c.order()).map(|o| o.good);
     match (v.task.action, good) {
         (Action::Haul, Some(Good::Wood)) => Action::Chop,

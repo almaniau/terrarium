@@ -31,6 +31,10 @@ pub enum Event {
     TrayToggleRendering,
     /// Tray menu: whether the town ever needs anything.
     TrayToggleNeeds,
+    /// Tray menu: sound while playing.
+    TrayToggleSound,
+    /// Tray menu: sound as the wallpaper too.
+    TrayToggleDesktopSound,
     /// Tray menu: Quit.
     TrayQuit,
     /// The window's close button.
@@ -51,6 +55,10 @@ pub enum Effect {
     Raise,
     /// Switch the needs of the town, and remember it.
     ToggleNeeds,
+    /// Switch the sound, and remember it.
+    ToggleSound,
+    /// Switch the sound of the wallpaper, and remember it.
+    ToggleDesktopSound,
     /// Save and exit.
     Quit,
 }
@@ -100,6 +108,8 @@ impl ModeMachine {
         match (self.mode, event) {
             (_, E::TrayQuit) => Effect::Quit,
             (_, E::TrayToggleNeeds) => Effect::ToggleNeeds,
+            (_, E::TrayToggleSound) => Effect::ToggleSound,
+            (_, E::TrayToggleDesktopSound) => Effect::ToggleDesktopSound,
             (_, E::AttachFailed) => {
                 self.wallpaper_ok = false;
                 self.rendering_paused = false;
@@ -146,8 +156,16 @@ pub struct TrayItem {
     pub ticked: bool,
 }
 
+/// The switches in the tray menu, as they stand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Switches {
+    pub needs: bool,
+    pub sound: bool,
+    pub desktop_sound: bool,
+}
+
 /// Tray menu entries, top to bottom, for the current state.
-pub fn tray_menu(rendering_paused: bool, needs: bool) -> [TrayItem; 4] {
+pub fn tray_menu(rendering_paused: bool, on: Switches) -> [TrayItem; 6] {
     let pause = if rendering_paused {
         "Resume drawing"
     } else {
@@ -162,8 +180,16 @@ pub fn tray_menu(rendering_paused: bool, needs: bool) -> [TrayItem; 4] {
         item("Play", Event::TrayPlay),
         item(pause, Event::TrayToggleRendering),
         TrayItem {
-            ticked: needs,
+            ticked: on.needs,
             ..item("Town needs", Event::TrayToggleNeeds)
+        },
+        TrayItem {
+            ticked: on.sound,
+            ..item("Sound", Event::TrayToggleSound)
+        },
+        TrayItem {
+            ticked: on.desktop_sound,
+            ..item("Sound on the desktop", Event::TrayToggleDesktopSound)
         },
         item("Quit", Event::TrayQuit),
     ]
@@ -329,32 +355,50 @@ mod tests {
     }
 
     #[test]
-    fn tray_menu_offers_play_pause_needs_and_quit() {
+    fn tray_menu_offers_play_pause_the_switches_and_quit() {
         let item = |label, event, ticked| TrayItem {
             label,
             event,
             ticked,
         };
         assert_eq!(
-            tray_menu(false, true),
+            tray_menu(
+                false,
+                Switches {
+                    needs: true,
+                    sound: true,
+                    desktop_sound: false
+                }
+            ),
             [
                 item("Play", Event::TrayPlay, false),
                 item("Pause drawing", Event::TrayToggleRendering, false),
                 item("Town needs", Event::TrayToggleNeeds, true),
+                item("Sound", Event::TrayToggleSound, true),
+                item("Sound on the desktop", Event::TrayToggleDesktopSound, false),
                 item("Quit", Event::TrayQuit, false),
             ]
         );
-        let other = tray_menu(true, false);
+        let other = tray_menu(
+            true,
+            Switches {
+                desktop_sound: true,
+                ..Switches::default()
+            },
+        );
         assert_eq!(other[1].label, "Resume drawing");
-        assert!(!other[2].ticked);
+        assert!(!other[2].ticked && !other[3].ticked && other[4].ticked);
     }
 
     #[test]
-    fn the_needs_of_the_town_are_switched_from_anywhere() {
+    fn the_switches_work_from_anywhere() {
         for start in [StartMode::Wallpaper, StartMode::Window] {
             let (mut m, _) = ModeMachine::new(start);
             let was = m.mode();
             assert_eq!(m.handle(Event::TrayToggleNeeds), Effect::ToggleNeeds);
+            assert_eq!(m.handle(Event::TrayToggleSound), Effect::ToggleSound);
+            let desk = m.handle(Event::TrayToggleDesktopSound);
+            assert_eq!(desk, Effect::ToggleDesktopSound);
             assert_eq!(m.mode(), was, "and nothing else changes");
         }
     }

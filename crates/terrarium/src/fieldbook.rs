@@ -195,6 +195,11 @@ impl FieldBook {
         self.open
     }
 
+    /// The page that is open.
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
     /// On the page it was on, or the one with what they are looking for.
     pub fn open(&mut self, sim: &SimState) {
         self.open = true;

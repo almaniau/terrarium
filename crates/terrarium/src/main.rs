@@ -22,6 +22,11 @@ mod render;
 mod settings;
 mod shelf;
 mod shop;
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows plays sound for now")
+)]
+mod sound;
 mod story;
 mod tend;
 mod ui;
@@ -47,7 +52,7 @@ use cards::{Album, Cards};
 use cart::{Offer, Stand};
 use clock::SimClock;
 use debug::DebugOverlay;
-use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
+use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine, Switches};
 use diorama::Diorama;
 use fieldbook::FieldBook;
 use friend::{Friend, Portrait};
@@ -68,6 +73,8 @@ use render::{ChunkCache, MapView};
 use settings::Settings;
 use shelf::{Rack, Shelf};
 use shop::{Bubble, Counter, Panel, Shop};
+use sound::scene::{Ears, Scene, Watch};
+use sound::{Dice, Shot, Speaker};
 use tend::{Tend, Tokens, Yard};
 use ui::{Modal, Mouse, SPEEDS, Side, UiAction, browse};
 
@@ -572,7 +579,9 @@ fn modal_view(
 fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f64)>) -> bool {
     match effect {
         // The needs are switched where the settings are.
-        Effect::None | Effect::ToggleNeeds => false,
+        Effect::None | Effect::ToggleNeeds | Effect::ToggleSound | Effect::ToggleDesktopSound => {
+            false
+        }
         Effect::Attach => {
             if platform::attach_to_desktop() {
                 false
@@ -595,6 +604,18 @@ fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f6
             false
         }
         Effect::Quit => true,
+    }
+}
+
+/// Write down how the switches stand.
+fn keep_switches(now: &Settings, path: &Path) {
+    let kept = Settings::remember(path, |s| {
+        s.needs = now.needs;
+        s.sound = now.sound;
+        s.sound_on_desktop = now.sound_on_desktop;
+    });
+    if let Err(e) = kept {
+        eprintln!("settings: {}: {e}", path.display());
     }
 }
 
@@ -729,6 +750,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     shop.open = args.shop;
     let mut decor_sprites = DecorSprites::default();
     let mut placed: Vec<Piece> = Vec::new();
+    // A picture makes no sound.
+    let mut speaker = args.shot.is_none().then(|| Speaker::start(random_seed()));
+    let mut dice = Dice::new(random_seed());
+    let mut scene = Scene::default();
+    let mut watch = Watch::default();
     prevent_quit();
     loop {
         if let Some(e) = pending.take() {
@@ -738,13 +764,9 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             match signal {
                 Signal::Desktop(e) => {
                     let effect = desk.handle(e);
-                    if effect == Effect::ToggleNeeds {
-                        settings.needs = !settings.needs;
+                    if settings.switch(effect) {
                         sim.set_needs(settings.needs);
-                        let kept = Settings::remember_needs(&settings_path, settings.needs);
-                        if let Err(e) = kept {
-                            eprintln!("settings: {}: {e}", settings_path.display());
-                        }
+                        keep_switches(&settings, &settings_path);
                     }
                     quit |= apply(effect, &mut desk, &mut notice);
                 }
@@ -756,7 +778,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
         }
         link.set_rendering_paused(desk.rendering_paused());
-        link.set_needs(settings.needs);
+        link.set_switches(Switches {
+            needs: settings.needs,
+            sound: settings.sound,
+            desktop_sound: settings.sound_on_desktop,
+        });
         let on_desktop = desk.mode() == Mode::Wallpaper;
         if on_desktop && last_cover_check.elapsed() >= COVER_CHECK_EVERY {
             covered = platform::desktop_covered();
@@ -856,6 +882,28 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             let _ = write_save(&save_path, &sim);
             break;
+        }
+
+        let ears = Ears {
+            on: settings.sound,
+            on_desktop: settings.sound_on_desktop,
+            wallpaper: desk.mode() == Mode::Wallpaper,
+            hidden: !window.renders(),
+            focused: platform::is_focused().unwrap_or(true),
+            catching_up: catch_up.is_some(),
+        };
+        if let Some(s) = &mut speaker {
+            if ears.open() {
+                let loud = Settings::loudness;
+                s.volumes(
+                    loud(settings.ambience_volume),
+                    loud(settings.effects_volume),
+                );
+            } else {
+                s.volumes(0.0, 0.0);
+                scene.rest();
+                watch.rest();
+            }
         }
 
         if window.renders() {
@@ -1072,6 +1120,16 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 }
                 if is_key_pressed(KeyCode::L) {
                     ui_action = Some(UiAction::Wallet);
+                }
+                if playing && is_key_pressed(KeyCode::V) {
+                    settings.sound = !settings.sound;
+                    keep_switches(&settings, &settings_path);
+                    let text = if settings.sound {
+                        "Sound on"
+                    } else {
+                        "Sound off"
+                    };
+                    say = Some(text.into());
                 }
                 if is_key_pressed(KeyCode::B) {
                     ui_action = Some(UiAction::Shop);
@@ -1624,6 +1682,37 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 sources: &sources,
                 posts: &posts,
             };
+            if let Some(speaker) = speaker.as_ref().filter(|_| ears.open()) {
+                let birds = critters.shown().iter();
+                let sight = sound::around::Sight {
+                    cam: &view,
+                    screen,
+                    alpha,
+                    season: cal.season,
+                    dark: darkness,
+                    birds: birds.filter(|c| c.who == art::kit::Critter::Bird).count(),
+                    fires: &sources,
+                };
+                let around = sound::around::around(&sim, &cfg, &sight);
+                let page = if fieldbook.is_open() {
+                    1 + fieldbook.page() as u64
+                } else if let Some(i) = letter {
+                    1_000 + i as u64
+                } else {
+                    u64::from(ledger_open) * 999
+                };
+                let news = watch.news(sound::around::seen(&sim, page), t);
+                let news = news.into_iter().map(|sound| Shot {
+                    sound,
+                    vol: 1.0,
+                    pan: 0.0,
+                    delay: 0.0,
+                });
+                let all = scene.play(&around, t, &mut dice);
+                for shot in all.into_iter().chain(news) {
+                    speaker.play(shot);
+                }
+            }
             let done = lights.draw(&now, &sim.world, &view, screen, t);
             if !done && darkness > 0.0 {
                 draw_rectangle(

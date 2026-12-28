@@ -118,12 +118,27 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     }
 }
 
+/// Blows a second, and how far into each the tool comes down.
+const BLOWS: f64 = 2.5;
+const DOWN: f64 = 0.7;
+
+/// How far villager `id` runs ahead of the clock, in seconds.
+fn ahead(id: u32) -> f64 {
+    f64::from(id.wrapping_mul(2_654_435_761) >> 16) / 65_536.0 * 10.0
+}
+
+/// When the tool of villager `id` next comes down, from `t` on.
+pub fn next_blow(id: u32, t: f64) -> f64 {
+    let ahead = ahead(id);
+    (((t + ahead) * BLOWS - DOWN).ceil() + DOWN) / BLOWS - ahead
+}
+
 /// The frame for a villager doing `act` at time `t`.
 pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
     // Each villager runs a little ahead or behind the clock, so a crowd
     // never moves in step.
-    let phase = f64::from(id.wrapping_mul(2_654_435_761) >> 16) / 65_536.0;
-    let tt = (t + phase * 10.0) as f32;
+    let phase = ahead(id) / 10.0;
+    let tt = (t + ahead(id)) as f32;
     let blink = anim::blink(tt, 3_000 + (id % 7) * 300, 130);
     let breath = anim::breath(tt, 0.55 + phase as f32 * 0.3);
     let mut f = Frame {
@@ -168,7 +183,7 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
                 _ => Prop::Hammer,
             };
             // Raise slowly, strike quickly; the head dips on the blow.
-            let strike = (tt * 2.5).fract() >= 0.7;
+            let strike = (tt * BLOWS as f32).fract() >= DOWN as f32;
             f.prop = Some((tool, usize::from(strike)));
             f.pose.breath = i32::from(strike);
         }
@@ -485,6 +500,23 @@ mod tests {
                         assert!((-1..=1).contains(&f.shift), "{a:?} {p:?} shift");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_next_blow_is_when_the_tool_comes_down() {
+        for id in [0, 1, 17, 90_000] {
+            let down = |t: f64| {
+                let f = frame(Act::Chop, Personality::Gruff, id, Age::Adult, t);
+                f.prop == Some((Prop::Axe, 1))
+            };
+            let mut t = 100.0;
+            for _ in 0..20 {
+                let blow = next_blow(id, t);
+                assert!(blow >= t && blow - t < 0.41, "{id}: {}", blow - t);
+                assert!(!down(blow - 0.01) && down(blow + 0.01), "{id} at {blow}");
+                t = blow + 0.05;
             }
         }
     }

@@ -607,6 +607,23 @@ pub fn wanted_building(
     }
 }
 
+/// Where buildings would go.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Sites {
+    pub all: Vec<(BuildingKind, u32)>,
+    /// The first so many are where the town would rather build. The rest are
+    /// farther off, for want of room there.
+    near: usize,
+}
+
+impl Sites {
+    /// How many of `kind` there are: near, and in all.
+    pub fn count(&self, kind: BuildingKind) -> [usize; 2] {
+        let of = |s: &[(BuildingKind, u32)]| s.iter().filter(|(k, _)| *k == kind).count();
+        [of(&self.all[..self.near]), of(&self.all)]
+    }
+}
+
 /// Where the buildings still to come could all stand, as things are now: the
 /// ones a town of `people` wants, in about the order it gets them, each at
 /// the first site it would take. One without a site is left out. They are
@@ -620,7 +637,7 @@ pub(crate) fn town_sites(
     bought: &[u32],
     (people, beds): (u32, u32),
     cfg: &BuildingConfig,
-) -> Vec<(BuildingKind, u32)> {
+) -> Sites {
     let mut all = buildings.to_vec();
     all.retain(|b| b.kind == BuildingKind::Hut || !bought.contains(&b.id));
     // Those that stand already come off the list.
@@ -656,37 +673,49 @@ pub(crate) fn town_sites(
     let around = Some((camp.tile, AROUND_TOWN));
     let mut open = Reach::new(world, doorstep(world, camp), around, &[]);
     let mut standing = buildings.to_vec();
-    let mut sites = Vec::new();
-    // Sites only get fewer, so the next of a kind is no nearer than the last.
-    let mut start: Vec<(BuildingKind, u32)> = Vec::new();
-    for kind in wanted {
-        let from = start.iter().rfind(|(k, _)| *k == kind).map_or(0, |s| s.1);
-        let reached = |t: u32| {
-            let mut sides = neighbors8(world, t).into_iter();
-            sides.any(|n| open.has(n) && path::beside(world, n, t))
-        };
-        let rings = (from, site_reach(world, cfg));
-        let Some((r, tile)) = first_site(world, camp, &standing, kind, cfg, rings, reached) else {
-            start.push((kind, u32::MAX));
-            continue;
-        };
-        start.push((kind, r));
-        let foot = footprint(world, kind, tile);
-        let detour = !path::way_around(world, &foot);
-        for t in foot {
-            world.set_structure(t as usize, true);
+    let mut sites = Sites::default();
+    let near = site_reach(world, cfg);
+    // Those with no room near are looked at again, farther off.
+    for (nearest, reach) in [(0, near), (near + 1, AROUND_TOWN)] {
+        let mut left = Vec::new();
+        // Sites only get fewer, so the next of a kind is no nearer than the
+        // last.
+        let mut start: Vec<(BuildingKind, u32)> = Vec::new();
+        for kind in wanted {
+            let from = start.iter().rfind(|(k, _)| *k == kind);
+            let rings = (from.map_or(nearest, |s| s.1), reach);
+            let reached = |t: u32| {
+                let mut sides = neighbors8(world, t).into_iter();
+                sides.any(|n| open.has(n) && path::beside(world, n, t))
+            };
+            let site = first_site(world, camp, &standing, kind, cfg, rings, reached);
+            let Some((r, tile)) = site else {
+                start.push((kind, u32::MAX));
+                left.push(kind);
+                continue;
+            };
+            start.push((kind, r));
+            let foot = footprint(world, kind, tile);
+            let detour = !path::way_around(world, &foot);
+            for t in foot {
+                world.set_structure(t as usize, true);
+            }
+            if detour {
+                open = Reach::new(world, doorstep(world, camp), around, &[]);
+            }
+            sites.all.push((kind, tile));
+            standing.push(Building::site(kind, tile));
         }
-        if detour {
-            open = Reach::new(world, doorstep(world, camp), around, &[]);
+        if nearest == 0 {
+            sites.near = sites.all.len();
         }
-        sites.push((kind, tile));
-        standing.push(Building::site(kind, tile));
+        wanted = left;
     }
     sites
 }
 
-pub(crate) fn clear_sites(world: &mut World, sites: &[(BuildingKind, u32)]) {
-    for &(kind, tile) in sites {
+pub(crate) fn clear_sites(world: &mut World, sites: &Sites) {
+    for &(kind, tile) in &sites.all {
         for t in footprint(world, kind, tile) {
             world.set_structure(t as usize, false);
         }

@@ -238,11 +238,12 @@ impl SimState {
         let after = camp::town_sites(world, camp, &with, &bought, (people, beds), b);
         camp::clear_sites(world, &after);
         stand(world, &foot, false);
-        let count = |s: &[(BuildingKind, u32)], k| s.iter().filter(|(q, _)| *q == k).count();
         KINDS.iter().any(|&k| {
             // A home is a home, whoever chose it.
             let is_one = moving.is_none() && k == BuildingKind::Hut && kind == k;
-            count(&after, k) + usize::from(is_one) < count(&before, k)
+            let (now, had) = (after.count(k), before.count(k));
+            let one = usize::from(is_one);
+            now[0] + one < had[0] || now[1] + one < had[1]
         })
     }
 

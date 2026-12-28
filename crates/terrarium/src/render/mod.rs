@@ -6,6 +6,7 @@ pub mod decor;
 pub mod digging;
 pub mod entities;
 pub mod facing;
+pub mod falls;
 pub mod finds;
 pub mod fog;
 pub mod folk;

@@ -257,6 +257,13 @@ pub fn compute(world: &World) -> Passage {
                 if !land(world, far) || level[bank] != level[far] {
                     continue;
                 }
+                // None along water that goes up or down a ledge.
+                if run
+                    .iter()
+                    .any(|&r| world.dug_at(r) && level[r] != level[bank])
+                {
+                    continue;
+                }
                 if region[bank] == region[far]
                     && run.iter().any(|&r| world.dug_at(r))
                     && !is_far(world, &region, bank, far)

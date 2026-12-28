@@ -13,13 +13,13 @@ use super::water_sample::{town, until};
 
 type Tile = (i32, i32);
 
-fn xy(sim: &SimState, t: u32) -> Tile {
+pub(super) fn xy(sim: &SimState, t: u32) -> Tile {
     let w = sim.world.width();
     ((t % w) as i32, (t / w) as i32)
 }
 
 /// The tiles of the mound nearest the fire.
-fn mound(sim: &SimState) -> Vec<u32> {
+pub(super) fn mound(sim: &SimState) -> Vec<u32> {
     let w = sim.world.width();
     let level = |t: u32| sim.world.level_at(t as usize);
     let mut near: Vec<u32> = (0..sim.world.len() as u32).collect();

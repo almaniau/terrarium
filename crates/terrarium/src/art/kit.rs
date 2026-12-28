@@ -328,10 +328,12 @@ pub fn owner(map: &impl GroundMap, seed: u64, px: i32, py: i32) -> Ground {
         noise(fx, fy, seed),
         noise(fx, fy, seed ^ 0xA5A5),
     )
+    .0
 }
 
-/// The ground at an art pixel moved by the two wobble noises `na`, `nb`.
-fn wobbled(map: &impl GroundMap, px: i32, py: i32, na: f32, nb: f32) -> Ground {
+/// The ground at an art pixel moved by the two wobble noises `na`, `nb`, and
+/// the level of the tile it is from.
+fn wobbled(map: &impl GroundMap, px: i32, py: i32, na: f32, nb: f32) -> (Ground, u8) {
     let dx = (na - 0.5) * 2.0 * WOBBLE;
     let dy = (nb - 0.5) * 2.0 * WOBBLE;
     let (x, y) = (px as f32 + 0.5 + dx, py as f32 + 0.5 + dy);
@@ -350,10 +352,10 @@ fn wobbled(map: &impl GroundMap, px: i32, py: i32, na: f32, nb: f32) -> Ground {
         let (across, down) = (map.ground(tx + sx, ty), map.ground(tx, ty + sy));
         let round = u * u + v * v > half * half;
         if round && !across.sunk() && !down.sunk() {
-            return across;
+            return (across, map.level(tx + sx, ty));
         }
     }
-    map.ground(tx, ty)
+    (map.ground(tx, ty), map.level(tx, ty))
 }
 
 /// The height level at an art pixel; ledges wobble a little less.
@@ -365,6 +367,21 @@ fn leveled(map: &impl GroundMap, px: i32, py: i32, n: f32) -> u8 {
         (x / TILE as f32).floor() as i32,
         ((py as f32 + 0.5) / TILE as f32).floor() as i32,
     )
+}
+
+/// Water that falls down a ledge, `k` pixels below its edge in column `x`:
+/// streaks of light in it, and foam where it lands.
+fn fall(water: &[Rgb; 3], foam: Rgb, x: i32, k: i32, seed: u64) -> Rgb {
+    let streak = hash(x.div_euclid(2), 0, seed ^ 0xfa11) % 5;
+    let ends = 3 + (hash(x, 1, seed ^ 0xfa11) % 5) as i32;
+    match streak {
+        _ if k == LEDGE_FACE || (k == LEDGE_FACE - 1 && streak.is_multiple_of(2)) => foam,
+        0 if k <= ends => foam,
+        1 if k > ends => foam,
+        0..=2 => shade(water[2], 14),
+        3 => water[2],
+        _ => water[1],
+    }
 }
 
 /// Distance in pixels to the nearest pixel where `target` holds (two-pass
@@ -466,7 +483,15 @@ pub fn bake_window(
                 ((true, _, _), (tx, ty)) => map.ground(tx, ty),
                 _ => {
                     let (fx, fy) = (x as f32 / 9.0, y as f32 / 9.0);
-                    wobbled(map, x, y, wob_a.noise(fx, fy), wob_b.noise(fx, fy))
+                    let (g, l) = wobbled(map, x, y, wob_a.noise(fx, fy), wob_b.noise(fx, fy));
+                    // Higher water does not hang over the edge.
+                    let (tx, ty) = (x.div_euclid(TILE), y.div_euclid(TILE));
+                    let own = map.ground(tx, ty);
+                    if g.sunk() && !own.sunk() && l > map.level(tx, ty) {
+                        own
+                    } else {
+                        g
+                    }
                 }
             }
         })
@@ -513,6 +538,16 @@ pub fn bake_window(
                         && map.level(tx, (y - k).div_euclid(TILE)) > map.level(tx, ty)
                 })
             };
+            let wet = |x: i32, y: i32| at(x, y).is_water();
+            let tile_wet = |x: i32, y: i32| {
+                map.ground(x.div_euclid(TILE), y.div_euclid(TILE))
+                    .is_water()
+            };
+            let falls = |k: &i32| wet(x, y - k) && tile_wet(x, y - k) && tile_wet(x, y);
+            if let Some(k) = face.filter(|k| g.is_water() && falls(k)) {
+                c.put(x - x0, y - y0, fall(&pal.water, ex.foam, x, k, seed));
+                continue;
+            }
             if let Some(k) = face {
                 let drip = hash(x, 0, seed ^ 0xd1).is_multiple_of(4);
                 let col = if k == 1 && drip {
@@ -600,6 +635,47 @@ pub fn bake_window(
                 && near(&|o| matches!(o, Ground::Sand | Ground::Path | Ground::Soil | Ground::Pit))
             {
                 col = shade(pal.grass[0], -10);
+            }
+            if g.is_water() && !level_calm {
+                let low = |x: i32, y: i32| lv(x, y) < here;
+                let high = |x: i32, y: i32| lv(x, y) > here && wet(x, y);
+                let odd = |of: u32| hash(x, y, seed ^ 0xfa11).is_multiple_of(of);
+                let sides = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+                let rim = |j: i32| {
+                    let out = |&(a, b): &(i32, i32)| low(x + a * j, y + b * j);
+                    let dry = |&(a, b): &(i32, i32)| !tile_wet(x + a * j, y + b * j);
+                    sides.iter().any(|s| out(s) && dry(s))
+                };
+                let below = (1..=4).find(|&k| high(x, y - LEDGE_FACE - k));
+                let beside = (1..=7).find(|&d| high(x - d, y) || high(x + d, y));
+                if rim(1) {
+                    // A bank holds it in where the ground beside is lower.
+                    col = shade(pal.grass[2], 25);
+                } else if rim(2) {
+                    col = pal.grass[0];
+                } else if rim(3) {
+                    col = ex.foam;
+                } else if low(x, y + 1) || low(x, y - 1) || low(x - 1, y) || low(x + 1, y) {
+                    // It bends over the edge.
+                    col = shade(pal.water[2], 22);
+                } else if let Some(k) = below {
+                    // It splashes at the foot.
+                    if k == 1 || !odd(k as u32) {
+                        col = ex.foam;
+                    }
+                } else if let Some(d) = beside {
+                    // Seen from the side it is a narrow slide.
+                    let h = hash(0, y, seed ^ 0xfa12);
+                    let streak = h.is_multiple_of(3) && d > (h >> 8) as i32 % 3;
+                    if (d < 6 && streak) || (d == 6 && !odd(3)) || (d == 7 && odd(2)) {
+                        col = ex.foam;
+                    } else if d < 6 {
+                        col = shade(pal.water[2], if h & 64 == 0 { 14 } else { -8 });
+                    }
+                } else if high(x, y + 1) || (high(x, y + 2) && odd(2)) {
+                    // Behind higher water only a little spray shows.
+                    col = ex.foam;
+                }
             }
             let steps = !g.is_water() && !level_calm;
             // The lit lip on top of a ledge.
@@ -1616,6 +1692,29 @@ mod tests {
             .filter(|&(x, y)| luma(c.rgb(x, y)) > 200.0)
             .count();
         assert!(foam > 20, "no foam on the shore: {foam}");
+    }
+
+    #[test]
+    fn water_falls_over_a_ledge_and_a_bank_holds_it_where_it_does_not() {
+        let rows = ["......", "..~~..", "..~~..", "..~~..", "..~~..", "......"];
+        let levels = ["1111..", "1111..", "1111..", "0000..", "0000..", "0000.."];
+        let levels = levels.map(|r| r.replace('.', "0"));
+        let levels: Vec<&str> = levels.iter().map(String::as_str).collect();
+        for season in SEASONS {
+            let c = bake_ground(&map(&rows, &levels), season, 2);
+            let (pal, ex) = (palette(season), extra(season));
+            // Under the edge there is water and foam, and no earth.
+            let c = &c;
+            let face = || (48..56).flat_map(move |y| (38..58).map(move |x| c.rgb(x, y)));
+            assert!(face().all(|c| !ex.face.contains(&c)), "{season:?}");
+            let foam = face().filter(|&c| c == ex.foam).count();
+            assert!((25..110).contains(&foam), "{season:?}: {foam} of 160");
+            // Beside it the ledge is earth as ever.
+            assert!(ex.face.contains(&c.rgb(20, 51)) || ex.face.contains(&c.rgb(21, 52)));
+            // Right of the upper water the ground is lower: a bank.
+            let bank = (54..66).any(|x| c.rgb(x, 36) == pal.grass[0]);
+            assert!(bank, "{season:?}: it would run out");
+        }
     }
 
     #[test]

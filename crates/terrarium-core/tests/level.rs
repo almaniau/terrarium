@@ -361,7 +361,10 @@ fn platform(s: &mut SimState, (wide, tall): (i32, i32), cfg: &SimConfig) -> Vec<
             .iter()
             .all(|&t| (t as usize) < s.world.len() && level(s, t) == is);
         let tiles = all(0);
-        if !flat || is == 3 || !tiles.iter().all(|t| reach.contains(t)) {
+        // Nothing grows in the middle, nor north and south of it.
+        let mid = |y: i32| (t as i32 + wide / 2 + y * w) as u32;
+        let open = flat && (-4..tall + 5).all(|y| s.can_mark(mid(y), Job::Dig, cfg).is_ok());
+        if !open || is == 3 || !tiles.iter().all(|t| reach.contains(t)) {
             continue;
         }
         if tiles.iter().all(|&t| s.mark_level(t, is + 1, cfg).is_ok())
@@ -393,6 +396,76 @@ fn digging_takes_a_platform_down_and_not_into_a_pond() {
     assert!(all.iter().all(|&t| level(&s, t) == to && !wet(&s, t)));
     assert!(all.iter().all(|&t| s.digs_down(t).is_none()), "flat again");
     nobody_shut_in(&s, "the platform is gone");
+}
+
+/// Dig `tiles`, and let the water in.
+fn water_on(s: &mut SimState, tiles: &[u32], cfg: &SimConfig) {
+    for &t in tiles {
+        assert_eq!(
+            s.mark(t, Job::Dig, cfg),
+            Ok(()),
+            "at {:?}",
+            s.world.xy(t as usize)
+        );
+    }
+    for _ in 0..10 * a_day(cfg) {
+        if tiles.iter().all(|&t| wet(s, t)) {
+            return;
+        }
+        s.camp.food = 400;
+        s.step(cfg);
+    }
+    panic!("no water came");
+}
+
+#[test]
+fn water_runs_over_a_ledge_and_each_part_keeps_its_height() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    let all = platform(&mut s, (5, 4), &cfg);
+    let w = s.world.width();
+    let high = level(&s, all[0]);
+    // From the middle of it over its south edge, and on over the low ground.
+    let run: Vec<u32> = (1..7).map(|y| all[2] + y * w).collect();
+    let heights = |s: &SimState| run.iter().map(|&t| level(s, t)).collect::<Vec<_>>();
+    let was = heights(&s);
+    assert_eq!(was, [high, high, high, high - 1, high - 1, high - 1]);
+    water_on(&mut s, &run, &cfg);
+    assert_eq!(heights(&s), was);
+    nobody_shut_in(&s, "a waterfall");
+    let again = reloaded(&s, &cfg);
+    assert!(run.iter().all(|&t| wet(&again, t)));
+    assert_eq!(heights(&again), was);
+
+    // Beside the water on top the ground does not go down, or it would run
+    // out: there the water goes on.
+    assert_eq!(s.digs_down(run[2] + 1), None);
+    assert_eq!(s.can_mark(run[2] + 1, Job::Dig, &cfg), Ok(()));
+    // Farther off it does.
+    assert_eq!(s.digs_down(all[0]), Some(high - 1));
+
+    // And all of it can be filled in, the edge too.
+    for &t in &run {
+        assert_eq!(s.mark(t, Job::Fill, &cfg), Ok(()));
+    }
+    assert!(until_done(&mut s, &cfg, 6));
+    assert!(run.iter().all(|&t| !wet(&s, t)));
+    assert_eq!(heights(&s), was);
+}
+
+#[test]
+fn no_bridge_crosses_water_at_two_heights() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    let all = platform(&mut s, (3, 1), &cfg);
+    let w = s.world.width();
+    // Up over a narrow bank and down again: too long a way to go around.
+    let run: Vec<u32> = (0..9).map(|y| all[1] + y * w - 4 * w).collect();
+    let was: Vec<u8> = run.iter().map(|&t| level(&s, t)).collect();
+    water_on(&mut s, &run, &cfg);
+    let is: Vec<u8> = run.iter().map(|&t| level(&s, t)).collect();
+    assert_eq!(is, was);
+    nobody_shut_in(&s, "water over a bank");
 }
 
 #[test]

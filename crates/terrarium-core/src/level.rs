@@ -8,7 +8,8 @@
 //! can be built up anywhere.
 //!
 //! Digging on raised ground is leveling too: it goes down a step
-//! (`digs_down`), and only wide flat land becomes a pond (`water`).
+//! (`digs_down`). Wide flat land, and what is beside water already, becomes
+//! water (`water`).
 
 use std::collections::BTreeMap;
 
@@ -91,8 +92,20 @@ impl SimState {
         let level = |t: u32| world.level_at(t as usize);
         let is = level(tile);
         let to = is.checked_sub(1)?;
+        let near = neighbors8(world, tile);
+        // Beside water up here the water goes on: lower ground would let it
+        // run out.
+        let wet = |n: u32| {
+            let i = n as usize;
+            world.terrain_at(i).is_water()
+                || world.dug_at(i)
+                || self.land.mark_at(n) == Some(Job::Dig)
+        };
+        if near.iter().any(|&n| wet(n) && level(n) != to) {
+            return None;
+        }
         let lower = |&n: &u32| level(n) < is && !world.terrain_at(n as usize).is_water();
-        if neighbors8(world, tile).iter().any(lower) {
+        if near.iter().any(lower) {
             return Some(to);
         }
         let mut mound = vec![tile];

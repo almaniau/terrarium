@@ -16,6 +16,7 @@ pub mod critter_sample;
 pub mod critters;
 pub mod decor;
 pub mod decor_sample;
+pub mod falls_sample;
 pub mod fixes_sample;
 pub mod gather;
 pub mod gather_sample;

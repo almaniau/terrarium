@@ -1400,11 +1400,14 @@ mod tests {
         drag(&mut shelf, &mut sim, from + w, from);
         shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
         assert_eq!(sim.land.marks().len(), 1);
-        // And one that begins with a pond digs no steps.
+        // And one that begins with a pond is water all the way, over the
+        // edge and down.
         sim.unmark(from + w);
-        drag(&mut shelf, &mut sim, from + 4 * w, from + w);
-        shelf.shape(mid(&sim, from + w), false, false, &mut sim, &cfg);
-        assert!(sim.land.marks().iter().all(|m| m.job == Job::Dig));
+        drag(&mut shelf, &mut sim, from + 4 * w, from);
+        shelf.shape(mid(&sim, from), false, false, &mut sim, &cfg);
+        for k in 0..5 {
+            assert_eq!(sim.land.mark_at(from + k * w), Some(Job::Dig));
+        }
     }
 
     #[test]

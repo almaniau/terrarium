@@ -141,15 +141,14 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal, spade: Spade) -> &'stati
     match refusal {
         Refusal::Ground if world.terrain_at(i) == Terrain::Mountain => "Solid rock",
         Refusal::Ground => {
-            let level = |t: &u32| world.level_at(*t as usize) == world.level_at(i);
             if world.bridge_at(i) || world.neighbors4(i).any(|n| world.bridge_at(n)) {
                 "Too close to a bridge"
             } else if matches!(spade, Spade::Level(_)) {
                 "Too close to water"
-            } else if camp::neighbors8(world, tile).iter().all(level) {
-                "Not open ground"
+            } else if world.crossing_at(i) != 0 {
+                "Stairs are here"
             } else {
-                "Not level"
+                "Not open ground"
             }
         }
         Refusal::Taken => beside(sim, tile),
@@ -366,7 +365,7 @@ mod tests {
             assert!(words.split(' ').count() <= 5, "{words}");
             assert!(!words.ends_with('.'), "{words}");
         }
-        for expected in ["Not level", "Too close to a house", "Already water"] {
+        for expected in ["Stairs are here", "Too close to a house", "Already water"] {
             assert!(said.contains_key(expected), "{expected}: {said:?}");
         }
         let house = said["Too close to a house"];

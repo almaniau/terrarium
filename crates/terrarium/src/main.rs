@@ -1509,6 +1509,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             let t = get_time();
+            render::falls::draw(&sim, t, &view, screen);
             let marks_found = finds::marks(&sim);
             if render::critters::presence(view.scale) > 0.0 {
                 let d = cal.date;

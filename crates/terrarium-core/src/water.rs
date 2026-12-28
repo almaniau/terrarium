@@ -7,6 +7,9 @@
 //! so nobody digs themself onto an island. Where water would shut somebody
 //! in or take the town's room to grow, none comes.
 //!
+//! Water stays at the height of the ground it was dug into, and where it
+//! meets lower water it falls.
+//!
 //! Digging leaves no earth, and filling in takes none. Older towns may still
 //! have heaps of it, which are in nobody's way and are carted off when asked.
 
@@ -233,11 +236,8 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
     if near.iter().any(|&n| world.structure_at(n as usize)) {
         return Err(Refusal::Taken);
     }
-    // Water lies level, and a bridge needs its banks.
-    let level = |t: usize| world.level_at(t);
-    if near.iter().any(|&n| level(n as usize) != level(i))
-        || world.neighbors4(i).any(|n| world.bridge_at(n))
-    {
+    // A bridge needs its banks. Over a ledge the water falls.
+    if world.neighbors4(i).any(|n| world.bridge_at(n)) {
         return Err(Refusal::Ground);
     }
     Ok(())
@@ -327,9 +327,10 @@ impl SimState {
         if near.len() < 8 {
             return Err(Refusal::OffTheMap);
         }
-        // No lump of land in the water, and no hole in a ledge.
+        // No lump of land in the water. What was dug goes back to what it
+        // was.
         let level = passage::land_level(world, i);
-        if near.iter().any(|&n| world.level_at(n as usize) != level) {
+        if !world.dug_at(i) && near.iter().any(|&n| world.level_at(n as usize) != level) {
             return Err(Refusal::Ground);
         }
         Ok(())

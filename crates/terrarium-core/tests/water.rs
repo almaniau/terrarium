@@ -164,7 +164,7 @@ fn nobody_shut_in(s: &SimState, when: &str) {
 // ------------------------------------------------------------ what can be dug
 
 #[test]
-fn only_open_level_ground_away_from_buildings_is_dug() {
+fn only_open_ground_away_from_buildings_is_dug() {
     let cfg = quiet();
     let (mut yes, mut no) = (0, BTreeSet::new());
     for seed in [3, 42] {
@@ -183,7 +183,6 @@ fn only_open_level_ground_away_from_buildings_is_dug() {
             assert_eq!(s.world.crossing_at(i), 0);
             for n in camp::neighbors8(&s.world, t) {
                 let n = n as usize;
-                assert_eq!(s.world.level_at(n), s.world.level_at(i), "water lies level");
                 assert_ne!(s.world.object_at(n), Some(Object::Structure));
             }
         }

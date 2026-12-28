@@ -17,6 +17,7 @@ use crate::art::canvas::{Canvas, hex};
 use crate::art::kit::{self, O, STAGES, Species, Stage, TREE_LOOKS, TreeArt};
 use crate::art::scenery;
 use crate::art::trouble;
+use crate::art::turf;
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -35,22 +36,16 @@ pub fn sea(season: Season) -> Rgb {
 const SHALLOW: Rgb = [84, 146, 176];
 const RIVER: Rgb = [92, 158, 190];
 const SAND: Rgb = [231, 214, 166];
-const GRASS: Rgb = [138, 186, 104];
-const FOREST_GROUND: Rgb = [112, 160, 88];
 const TREE: Rgb = [64, 118, 72];
 const TREE_HIGHLIGHT: Rgb = [96, 150, 90];
-const HILLS: Rgb = [164, 172, 114];
 const MOUNTAIN: Rgb = [146, 138, 132];
 const SNOW: Rgb = [238, 240, 244];
 const FOAM: Rgb = [206, 230, 236];
 const SOIL: Rgb = [150, 114, 78];
 
-/// Seasonal colors for vegetation. Summer is the base palette.
+/// Seasonal colors for the woods. Summer is the base palette.
 #[derive(Clone, Copy)]
 struct Palette {
-    grass: Rgb,
-    forest_ground: Rgb,
-    hills: Rgb,
     /// Canopy colors; autumn picks one per tree for a mixed look.
     trees: [Rgb; 3],
     highlight: Rgb,
@@ -59,45 +54,36 @@ struct Palette {
 fn palette(season: Season) -> Palette {
     match season {
         Season::Spring => Palette {
-            grass: [132, 194, 100],
-            forest_ground: [108, 168, 86],
-            hills: [160, 178, 112],
             trees: [[62, 128, 70], [70, 136, 74], [62, 128, 70]],
             highlight: [112, 172, 96],
         },
         Season::Summer => Palette {
-            grass: GRASS,
-            forest_ground: FOREST_GROUND,
-            hills: HILLS,
             trees: [TREE; 3],
             highlight: TREE_HIGHLIGHT,
         },
         Season::Autumn => Palette {
-            grass: [170, 178, 98],
-            forest_ground: [150, 150, 84],
-            hills: [172, 162, 108],
             trees: [[190, 108, 52], [206, 152, 60], [132, 118, 56]],
             highlight: [226, 182, 96],
         },
         Season::Winter => Palette {
-            grass: [218, 224, 230],
-            forest_ground: [206, 214, 220],
-            hills: [198, 202, 204],
             trees: [[46, 90, 70], [46, 90, 70], [52, 96, 74]],
             highlight: [236, 240, 244],
         },
     }
 }
 
-fn base_color(t: Terrain, pal: &Palette, season: Season) -> Rgb {
+/// Open ground on the map: the middle tone it has close up, `level` steps up.
+fn open_ground(season: Season, level: u8) -> Rgb {
+    turf::raise(kit::palette(season).grass[1], level, season)
+}
+
+fn base_color(t: Terrain, season: Season, level: u8) -> Rgb {
     match t {
         Terrain::DeepWater => sea(season),
         Terrain::ShallowWater => SHALLOW,
         Terrain::River => RIVER,
         Terrain::Sand => SAND,
-        Terrain::Grass => pal.grass,
-        Terrain::Forest => pal.forest_ground,
-        Terrain::Hills => pal.hills,
+        Terrain::Grass | Terrain::Forest | Terrain::Hills => open_ground(season, level),
         Terrain::Mountain => MOUNTAIN,
         Terrain::Farmland => SOIL,
     }
@@ -112,6 +98,20 @@ fn hash2(x: u32, y: u32) -> u32 {
 #[inline]
 fn shade(c: Rgb, delta: i32) -> Rgb {
     c.map(|v| (i32::from(v) + delta).clamp(0, 255) as u8)
+}
+
+/// The broken ground about quarries: its earth, and the clods in it.
+fn broken(season: Season) -> (Rgb, Rgb) {
+    match season {
+        Season::Winter => (hex(0xc2b8ac), hex(0x978b7e)),
+        _ => (hex(0xb7a98c), hex(0x8f826c)),
+    }
+}
+
+/// `a` with `part` of `b` in it.
+fn mix(a: Rgb, b: Rgb, part: f32) -> Rgb {
+    let at = |i: usize| f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * part;
+    [0, 1, 2].map(|i| at(i).round() as u8)
 }
 
 /// Paints the world's terrain with the cozy world kit, for one season.
@@ -528,11 +528,7 @@ impl Painter {
         let t = TILE_PX as i32;
         let (ww, wh) = (world.width() as i32, world.height() as i32);
         let (mx, my) = world.origin();
-        let (light, dark) = if self.season == Season::Winter {
-            (hex(0xc2b8ac), hex(0x978b7e))
-        } else {
-            (hex(0xb7a98c), hex(0x8f826c))
-        };
+        let (light, dark) = broken(self.season);
         for ty in y0.div_euclid(t)..=(y0 + c.h - 1).div_euclid(t) {
             for tx in x0.div_euclid(t)..=(x0 + c.w - 1).div_euclid(t) {
                 // The middles of the quarry tiles about this one, in texels.
@@ -841,7 +837,8 @@ pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mu
             let water = t.is_water();
 
             // Calm, flat color per tile: shading in a few steps, no dither.
-            let mut base = base_color(t, &pal, season);
+            let level = world.level_at(idx);
+            let mut base = base_color(t, season, level);
             if t == Terrain::Mountain && e == 255 {
                 base = SNOW;
             }
@@ -861,6 +858,9 @@ pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mu
                 };
                 base = shade(base, step);
             }
+            if rocky(world.resource_at(idx)) && t != Terrain::Mountain {
+                base = mix(base, broken(season).0, 0.4);
+            }
             // Woods: one canopy color per patch of a few tiles.
             let (mx, my) = world.map_xy(idx);
             let patch = hash2(mx.div_euclid(3) as u32, my.div_euclid(3) as u32);
@@ -876,7 +876,7 @@ pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mu
                     let corner = (0..4).filter(|&k| side_of[k] && open[k]).count() == 2;
                     let mut c = base;
                     match t {
-                        Terrain::Forest if corner => c = pal.grass,
+                        Terrain::Forest if corner => c = open_ground(season, level),
                         Terrain::Forest if on(open) => c = shade(canopy, -40),
                         Terrain::Forest if px == 1 && py == 1 && open[0] && open[3] => {
                             c = pal.highlight
@@ -1106,7 +1106,7 @@ mod tests {
         for y in 0..t {
             for x in 0..t {
                 let d = (hash2(x as u32, y as u32) & 7) as i32 * 2 - 6;
-                old.put(x, y, shade(GRASS, d));
+                old.put(x, y, shade([138, 186, 104], d));
             }
         }
         let bar = speckle_of(&old, 0, 0, t) / 3.0;
@@ -1399,20 +1399,23 @@ mod tests {
         w.plant_forest(i, 4);
         assert!(w.tree_at(i));
         let t = TILE_PX as i32;
-        let dark = |w: &World| {
-            let c = Painter::new(Season::Summer).paint_window(
+        let paint = |w: &World| {
+            Painter::new(Season::Summer).paint_window(
                 w,
                 &no_paths(w),
                 (x as i32 - 1) * t,
                 (y as i32 - 1) * t,
                 3 * t,
                 3 * t,
-            );
+            )
+        };
+        let bare = paint(&made(|_, _| (128, Terrain::Grass)));
+        let dark = |w: &World| {
+            let c = paint(w);
             let lum = |p: [u8; 3]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
-            let base = lum(c.rgb(0, 0));
             (0..c.h)
                 .flat_map(|yy| (0..c.w).map(move |xx| (xx, yy)))
-                .filter(|&(xx, yy)| lum(c.rgb(xx, yy)) + 30 < base)
+                .filter(|&(xx, yy)| lum(c.rgb(xx, yy)) + 30 < lum(bare.rgb(xx, yy)))
                 .count()
         };
         let full = dark(&w);
@@ -1774,6 +1777,57 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The mean color of each tile of `of`, close up and on the map.
+    fn near_and_far(w: &World, season: Season, of: Terrain) -> ([f64; 3], [f64; 3]) {
+        let (m, side) = map_of(w, season);
+        let (mut near, mut far, mut n) = ([0.0; 3], [0.0; 3], 0.0);
+        let mut chunk = vec![0u8; CHUNK_BYTES];
+        let mut spots = inland(w, of);
+        spots.sort_by_key(|&(x, y)| (y / CHUNK_SIZE, x / CHUNK_SIZE));
+        for s in spots.chunk_by(|a, b| {
+            (a.0 / CHUNK_SIZE, a.1 / CHUNK_SIZE) == (b.0 / CHUNK_SIZE, b.1 / CHUNK_SIZE)
+        }) {
+            let (cx, cy) = (s[0].0 / CHUNK_SIZE, s[0].1 / CHUNK_SIZE);
+            paint_chunk(w, season, cx, cy, &mut chunk);
+            for &(x, y) in s {
+                let (tx, ty) = (x % CHUNK_SIZE * TILE_PX, y % CHUNK_SIZE * TILE_PX);
+                for i in 0..TILE_PX * TILE_PX {
+                    let c = px(&chunk, CHUNK_PX, tx + i % TILE_PX, ty + i / TILE_PX);
+                    (0..3).for_each(|k| near[k] += f64::from(c[k]) / 256.0);
+                }
+                for i in 0..MAP_PX * MAP_PX {
+                    let c = px(&m, side, x * MAP_PX + i % MAP_PX, y * MAP_PX + i / MAP_PX);
+                    let all = (MAP_PX * MAP_PX) as f64;
+                    (0..3).for_each(|k| far[k] += f64::from(c[k]) / all);
+                }
+                n += 1.0;
+            }
+        }
+        (near.map(|v| v / n), far.map(|v| v / n))
+    }
+
+    #[test]
+    fn the_map_has_the_colors_of_the_land_close_up() {
+        let w = world();
+        let seasons = [
+            Season::Spring,
+            Season::Summer,
+            Season::Autumn,
+            Season::Winter,
+        ];
+        let mut wrong = Vec::new();
+        for season in seasons {
+            for t in [Terrain::Grass, Terrain::Hills] {
+                let (near, far) = near_and_far(&w, season, t);
+                let off = (0..3).map(|k| (near[k] - far[k]).abs()).fold(0.0, f64::max);
+                if off > 8.0 {
+                    wrong.push(format!("{season:?} {t:?}: {near:.0?} close, {far:.0?} far"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("; "));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
 
 use super::clips;
-use super::hand::Grain;
+use super::hand::{Grain, Take};
 use super::{Dice, Group};
 
 /// Samples a second, for each ear.
@@ -96,8 +96,6 @@ impl Voice {
         let rate = clips::RATE as f32;
         let samples = g.clip.samples();
         let left = (samples.len() as f32 / rate - g.from).max(0.0);
-        let side = (pan.clamp(-1.0, 1.0) + 1.0) / 2.0 * FRAC_PI_2;
-        let level = g.level * vol * SQRT_2;
         Self {
             samples,
             from: g.from * rate,
@@ -106,7 +104,7 @@ impl Voice {
             age: 0,
             lasts: (g.len.min(left) / g.rate * SECOND) as u32,
             swell: g.swell,
-            ears: [level * side.cos(), level * side.sin()],
+            ears: ears(g.level * vol, pan),
             group,
             low: Lowpass::new(g.hz, g.ring),
             hz: g.hz,
@@ -151,6 +149,33 @@ impl Voice {
     }
 }
 
+/// A struck piece on its way out: made already, and in no room.
+struct Dry {
+    samples: Vec<f32>,
+    wait: u32,
+    at: usize,
+    ears: [f32; 2],
+    group: Group,
+}
+
+impl Dry {
+    fn next(&mut self) -> f32 {
+        if self.wait > 0 {
+            self.wait -= 1;
+            return 0.0;
+        }
+        let x = self.samples.get(self.at).copied().unwrap_or(0.0);
+        self.at += 1;
+        x
+    }
+}
+
+/// How loud it is for each ear, from the left (-1) to the right (1).
+fn ears(level: f32, pan: f32) -> [f32; 2] {
+    let side = (pan.clamp(-1.0, 1.0) + 1.0) / 2.0 * FRAC_PI_2;
+    [level * SQRT_2 * side.cos(), level * SQRT_2 * side.sin()]
+}
+
 /// The volume of a group, on its way to where it should be.
 #[derive(Clone, Copy, Default)]
 struct Volume {
@@ -172,6 +197,7 @@ impl Volume {
 
 pub struct Mixer {
     voices: Vec<Voice>,
+    dry: Vec<Dry>,
     /// By `Group`.
     volumes: [Volume; 2],
     /// Echoes for each ear: how long ago, and how loud.
@@ -203,6 +229,7 @@ impl Mixer {
         };
         Self {
             voices: Vec::new(),
+            dry: Vec::new(),
             volumes: [Volume::default(); 2],
             echoes: [ear(), ear()],
             walls: vec![0.0; size],
@@ -212,10 +239,18 @@ impl Mixer {
         }
     }
 
-    pub fn play(&mut self, grains: &[Grain], group: Group, vol: f32, pan: f32, delay: f32) {
+    pub fn play(&mut self, take: &Take, group: Group, vol: f32, pan: f32, delay: f32) {
         if self.volumes[group as usize].to > 0.0 {
             let voice = |g: &Grain| Voice::new(g, group, vol, pan, delay);
-            self.voices.extend(grains.iter().map(voice));
+            self.voices.extend(take.grains.iter().map(voice));
+            let dry = take.hits.iter().map(|h| Dry {
+                samples: h.sound(),
+                wait: ((delay.max(0.0) + h.at) * SECOND) as u32,
+                at: 0,
+                ears: ears(vol, pan),
+                group,
+            });
+            self.dry.extend(dry);
         }
     }
 
@@ -234,13 +269,14 @@ impl Mixer {
     /// Drop everything.
     pub fn hush(&mut self) {
         self.voices.clear();
+        self.dry.clear();
         self.walls.fill(0.0);
         (self.dull, self.rings) = (0.0, 0);
     }
 
     /// Nothing left to hear.
     pub fn silent(&self) -> bool {
-        self.voices.is_empty() && self.rings == 0
+        self.voices.is_empty() && self.dry.is_empty() && self.rings == 0
     }
 
     /// The next stretch, left and right by turns.
@@ -254,11 +290,18 @@ impl Mixer {
                 sum[1] += x * v.ears[1];
             }
             self.echo(&mut sum);
+            for d in &mut self.dry {
+                let x = d.next() * volumes[d.group as usize];
+                sum[0] += x * d.ears[0];
+                sum[1] += x * d.ears[1];
+            }
             *ears = sum.map(|x| (press(x) * 32_767.0) as i16);
         }
         let volumes = self.volumes;
         self.voices
             .retain(|v| !v.done() && !volumes[v.group as usize].off());
+        self.dry
+            .retain(|d| d.at < d.samples.len() && !volumes[d.group as usize].off());
     }
 
     fn echo(&mut self, sum: &mut [f32; 2]) {
@@ -502,10 +545,14 @@ mod tests {
             let pitch = |x: &Vec<f32>| {
                 let all = (0..220).map(|i| 200.0 + 5.0 * i as f32);
                 let hit = &x[..ms(60.0)];
-                all.max_by(|&a, &b| at(hit, a).total_cmp(&at(hit, b))).unwrap()
+                all.max_by(|&a, &b| at(hit, a).total_cmp(&at(hit, b)))
+                    .unwrap()
             };
             let all: Vec<f32> = takes(s).iter().map(pitch).collect();
-            let (low, high) = (most(&all.iter().map(|p| 1.0 / p).collect::<Vec<_>>()), most(&all));
+            let (low, high) = (
+                most(&all.iter().map(|p| 1.0 / p).collect::<Vec<_>>()),
+                most(&all),
+            );
             assert!(high * low < 1.05, "{s:?}: {all:?}");
         }
     }

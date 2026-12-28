@@ -7,6 +7,7 @@ mod hand;
 mod mixer;
 pub mod scene;
 mod speaker;
+mod struck;
 
 pub use hand::Sound;
 pub use speaker::Speaker;

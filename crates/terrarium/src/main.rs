@@ -1682,11 +1682,13 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 posts: &posts,
             };
             if let Some(speaker) = speaker.as_ref().filter(|_| ears.open()) {
+                let birds = critters.shown().iter();
                 let sight = sound::around::Sight {
                     cam: &view,
                     screen,
                     alpha,
                     dark: darkness,
+                    birds: birds.filter(|c| c.who == art::kit::Critter::Bird).count(),
                     fires: &sources,
                 };
                 let around = sound::around::around(&sim, &cfg, &sight);

@@ -12,8 +12,9 @@
 | Up and down differ by shape and by shade | `land.rs`: up_and_down_are_told_apart_by_shape_and_by_shade |
 | A way up is stairs | `paint.rs`: ramps_are_stairs_through_the_ledge |
 | The cart no longer wipes the marks under it (found on the way) | `level.rs`: marks_under_the_cart_wait_until_it_is_gone |
-| No sound lets through more than 2 kHz | `hand.rs`: grains_are_playable |
+| No sound lets through more than 3 kHz, where squeaks begin | `hand.rs`: grains_are_playable |
+| Birds are heard by day, where there are some | `around.rs`: birds_are_heard_by_day_and_where_there_are_some |
 
-GREEN: 589 sim tests and 701 app tests. Tests that asked for earth, heaps from digging, birds, and crickets were changed or removed with what they were about.
+GREEN: 589 sim tests and 702 app tests. Tests that asked for earth, heaps from digging, and crickets were changed or removed with what they were about.
 
 The save format stays v24.

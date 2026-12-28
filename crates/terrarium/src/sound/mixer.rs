@@ -465,6 +465,7 @@ mod tests {
                 "day in the meadow",
                 Around {
                     wind: 1.0,
+                    birds: 0.8,
                     ..quiet.clone()
                 },
             ),
@@ -472,6 +473,7 @@ mod tests {
                 "day by the coast",
                 Around {
                     waves: 1.0,
+                    birds: 0.6,
                     wind: 0.4,
                     ..quiet.clone()
                 },
@@ -481,6 +483,7 @@ mod tests {
                 Around {
                     wind: 0.6,
                     fire: 0.5,
+                    birds: 0.6,
                     workers: workers.collect(),
                     ..quiet.clone()
                 },

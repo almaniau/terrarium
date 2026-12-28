@@ -7,9 +7,10 @@ use crate::art::acts;
 /// Seconds from one to the next, at the least and at the most.
 const WIND: (f32, f32) = (9.0, 20.0);
 const WAVES: (f32, f32) = (4.5, 8.0);
+const BIRDS: (f32, f32) = (3.5, 10.0);
 const FIRE: (f32, f32) = (0.06, 0.85);
 /// Between one bout of work that is heard and the next.
-const WORK: (f32, f32) = (4.0, 10.0);
+const WORK: (f32, f32) = (3.0, 7.0);
 /// The first of each comes sooner.
 const FIRST: (f32, f32) = (0.1, 1.2);
 /// How far ahead a blow is seen coming (s), at a few frames a second.
@@ -57,6 +58,7 @@ pub struct Around {
     pub wind: f32,
     pub waves: f32,
     pub fire: f32,
+    pub birds: f32,
     pub workers: Vec<Worker>,
 }
 
@@ -72,7 +74,7 @@ struct Bout {
 #[derive(Default)]
 pub struct Scene {
     /// When each of the layers is next heard.
-    layers: [Option<f64>; 3],
+    layers: [Option<f64>; 4],
     bout: Option<Bout>,
     /// When work is next heard.
     work: Option<f64>,
@@ -85,6 +87,7 @@ impl Scene {
             (Sound::Wind, around.wind, WIND),
             (Sound::Wave, around.waves, WAVES),
             (Sound::Fire, around.fire, FIRE),
+            (Sound::Bird, around.birds, BIRDS),
         ];
         let mut out = Vec::new();
         for ((sound, much, every), next) in layers.into_iter().zip(&mut self.layers) {

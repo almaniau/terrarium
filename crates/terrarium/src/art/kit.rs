@@ -12,11 +12,10 @@ use terrarium_core::time::Season;
 
 use super::canvas::{Canvas, Rgb, hex};
 use super::preview::Light;
+use super::turf;
 
 /// Art pixels per tile.
 pub const TILE: i32 = 16;
-/// How much brighter ground is for each step it is higher.
-const HIGHER: i32 = 11;
 /// The shadow at the foot of a ledge's face, from the face on.
 const SHADE: [i32; 5] = [-50, -40, -28, -16, -7];
 /// The shadow high ground throws to its right, from the step on, and to its
@@ -175,29 +174,29 @@ pub fn palette(season: Season) -> Palette {
     let water = [hex(0x3a6fa8), hex(0x4f8cc8), hex(0x73b4dc)];
     match season {
         Season::Spring => Palette {
-            grass: [hex(0x74b45a), hex(0x84c266), hex(0x98cf72)],
+            grass: [hex(0x72b558), hex(0x80c162), hex(0x90cd6d)],
             tuft: hex(0x5f9e4f),
             path: hex(0xecd6aa),
             water,
             canopy: hex(0x5fae5a),
         },
         Season::Summer => Palette {
-            grass: [hex(0x6ea957), hex(0x7bb661), hex(0x89c268)],
+            grass: [hex(0x6cab55), hex(0x78b75d), hex(0x86c366)],
             tuft: hex(0x5a964c),
             path: hex(0xe2c597),
             water,
             canopy: hex(0x4f9a52),
         },
         Season::Autumn => Palette {
-            grass: [hex(0xa6ac5a), hex(0xb4b464), hex(0xc2c070)],
+            grass: [hex(0xa5a855), hex(0xb2b15e), hex(0xbfbb69)],
             tuft: hex(0x8f9150),
             path: hex(0xecd2a4),
             water,
             canopy: hex(0xd9822e),
         },
         Season::Winter => Palette {
-            grass: [hex(0xe6ecf3), hex(0xeff4f9), hex(0xf8fbfe)],
-            tuft: hex(0xc8d2de),
+            grass: [hex(0xc7d5e7), hex(0xd6e2f0), hex(0xe1eaf4)],
+            tuft: hex(0xb5bcc9),
             path: hex(0xb9aa9a),
             water: [hex(0x355f8e), hex(0x4a78a8), hex(0x6a96bf)],
             canopy: hex(0x3f6a55),
@@ -249,7 +248,7 @@ fn extra(season: Season) -> Extra {
     }
 }
 
-fn hash(x: i32, y: i32, seed: u64) -> u32 {
+pub(super) fn hash(x: i32, y: i32, seed: u64) -> u32 {
     let mut h = (x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (y as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
         ^ seed.wrapping_mul(0x1656_67B1_9E37_79F9);
@@ -312,6 +311,47 @@ impl Lattice {
         noise_with(x, y, |i, j| {
             self.vals[((j - self.j0) * self.w + (i - self.i0)) as usize]
         })
+    }
+}
+
+/// Something smooth over a block of texels, worked out at every
+/// [`Coarse::STEP`]th one and blended between them. The steps are fixed to
+/// the map, so blocks that overlap agree.
+struct Coarse {
+    i0: i32,
+    j0: i32,
+    w: i32,
+    vals: Vec<f32>,
+}
+
+impl Coarse {
+    const STEP: i32 = 4;
+
+    fn cover(x0: i32, y0: i32, w: i32, h: i32, f: impl Fn(i32, i32) -> f32) -> Coarse {
+        let k = Self::STEP;
+        let (i0, j0) = (x0.div_euclid(k), y0.div_euclid(k));
+        let (i1, j1) = ((x0 + w).div_euclid(k) + 1, (y0 + h).div_euclid(k) + 1);
+        let vals = (j0..=j1)
+            .flat_map(|j| (i0..=i1).map(move |i| (i * k, j * k)))
+            .map(|(x, y)| f(x, y))
+            .collect();
+        Coarse {
+            i0,
+            j0,
+            w: i1 - i0 + 1,
+            vals,
+        }
+    }
+
+    fn at(&self, x: i32, y: i32) -> f32 {
+        let k = Self::STEP;
+        let (i, j) = (x.div_euclid(k) - self.i0, y.div_euclid(k) - self.j0);
+        let part = |p: i32| p.rem_euclid(k) as f32 / k as f32;
+        let (u, v) = (part(x), part(y));
+        let o = (j * self.w + i) as usize;
+        let below = o + self.w as usize;
+        let row = |o: usize| self.vals[o] + (self.vals[o + 1] - self.vals[o]) * u;
+        row(o) + (row(below) - row(o)) * v
     }
 }
 
@@ -537,6 +577,25 @@ pub fn bake_window(
     let wob_b = Lattice::cover(seed ^ 0xA5A5, 9.0, ax, ay, aw, ah);
     let wob_l = Lattice::cover(seed ^ 0x5151, 9.0, ax, ay, aw, ah);
     let tones = Lattice::cover(seed ^ 0x77, 15.0, x0, y0, w, h);
+    // Broad, soft patches: two sizes of noise, read a little off to the side
+    // by a third, so that no patch has straight sides.
+    let (bx, by, bw, bh) = (x0 - 64, y0 - 64, w + 128, h + 128);
+    let broad = Lattice::cover(seed ^ 0x1b7, 52.0, bx, by, bw, bh);
+    let fine = Lattice::cover(seed ^ 0x2c9, 21.0, bx, by, bw, bh);
+    let bend_x = Lattice::cover(seed ^ 0x3da, 41.0, bx, by, bw, bh);
+    let bend_y = Lattice::cover(seed ^ 0x4eb, 41.0, bx, by, bw, bh);
+    // Never further than these reach past the window.
+    let bent = |x: i32, y: i32| {
+        let (fx, fy) = (x as f32, y as f32);
+        let dx = (bend_x.noise(fx / 41.0, fy / 41.0) - 0.5) * 40.0;
+        let dy = (bend_y.noise(fx / 41.0, fy / 41.0) - 0.5) * 40.0;
+        (fx + dx, fy + dy)
+    };
+    let patches = Coarse::cover(x0, y0, w, h, |x, y| {
+        let (fx, fy) = bent(x, y);
+        let n = 0.76 * broad.noise(fx / 52.0, fy / 52.0) + 0.24 * fine.noise(fx / 21.0, fy / 21.0);
+        (n - 0.5) * 1.5 + 0.5
+    });
     let own: Vec<Ground> = (0..aw * ah)
         .map(|i| {
             let (x, y) = (ax + i % aw, ay + i / aw);
@@ -639,7 +698,10 @@ pub fn bake_window(
                     continue;
                 }
             }
-            let n = tones.noise(x as f32 / 15.0, y as f32 / 15.0);
+            let n = match g {
+                Ground::Grass | Ground::Meadow => patches.at(x, y),
+                _ => tones.noise(x as f32 / 15.0, y as f32 / 15.0),
+            };
             let tone = |cols: &[Rgb; 3], bias: f32| {
                 let v = n + bias;
                 if v < 0.3 {
@@ -737,7 +799,11 @@ pub fn bake_window(
             // Higher ground is a touch brighter, and casts a soft shadow
             // at the foot of its face.
             if !g.is_water() {
-                col = shade(col, HIGHER * i32::from(here));
+                col = if g.green() {
+                    turf::raise(col, here, season)
+                } else {
+                    turf::raise_bare(col, here)
+                };
             }
             if steps {
                 let foot = (1..=SHADE.len() as i32).find(|&k| lv(x, y - LEDGE_FACE - k) > here);
@@ -792,6 +858,50 @@ pub fn bake_window(
             c.put(x - x0, y - y0, col);
             if dim > 0.0 {
                 c.rect_a(x - x0, y - y0, 1, 1, BEHIND, dim);
+            }
+        }
+    }
+
+    // The pattern worked into open ground.
+    let (dx, dy) = turf::STEP;
+    let rows = turf::shape(season);
+    let (sw, sh) = (rows[0].len() as i32, rows.len() as i32);
+    let thick = Lattice::cover(seed ^ 0x5fc, 46.0, bx, by, bw, bh);
+    for cy in (y0 - dy).div_euclid(dy)..=(y0 + h).div_euclid(dy) {
+        for cx in (x0 - dx).div_euclid(dx) - 1..=(x0 + w).div_euclid(dx) {
+            let x = cx * dx + if cy.rem_euclid(2) == 0 { 0 } else { dx / 2 };
+            let y = cy * dy;
+            let (fx, fy) = bent(x, y);
+            let much = thick.noise(fx / 46.0, fy / 46.0);
+            // Spread evenly, so that a share of the land is that share.
+            let much = ((much - 0.5) * 1.7 + 0.5).clamp(0.0, 1.0);
+            if !turf::piece(cx, cy, much, seed) {
+                continue;
+            }
+            // Whole or not at all: clear of edges, ledges, and shadows.
+            let here = lv(x, y);
+            let clear = (-1..=sh)
+                .flat_map(|b| (-1..=sw).map(move |a| (x + a, y + b)))
+                .all(|(a, b)| at(a, b).green() && lv(a, b) == here);
+            let shaded = (1..=LEDGE_FACE + 5).any(|k| lv(x, y - k) > here)
+                || (1..=8).any(|k| lv(x - k, y) > here || lv(x + sw + k, y) > here)
+                || (1..=5).any(|k| lv(x, y + sh + k) > here);
+            if !clear || shaded {
+                continue;
+            }
+            for (b, row) in rows.iter().enumerate() {
+                for (a, p) in row.bytes().enumerate() {
+                    let a = if cy.rem_euclid(2) == 0 {
+                        a as i32
+                    } else {
+                        sw - 1 - a as i32
+                    };
+                    let (px, py) = (x - x0 + a, y - y0 + b as i32);
+                    if p == b'#' && px >= 0 && py >= 0 && px < w && py < h {
+                        let own = c.rgb(px, py);
+                        c.put(px, py, turf::ink(own, season));
+                    }
+                }
             }
         }
     }
@@ -1597,7 +1707,8 @@ mod tests {
             }
         }
         let today = speckle(&old, 0, 0, old.w, old.h);
-        assert!(soft * 3.0 < today, "soft {soft:.1} vs the old {today:.1}");
+        // Three times without the pattern, which is there to be seen.
+        assert!(soft * 2.0 < today, "soft {soft:.1} vs the old {today:.1}");
     }
 
     fn sample() -> TileMap {
@@ -1859,6 +1970,90 @@ mod tests {
         let (_, _, wl) = mean(Season::Winter);
         assert!(ar / ag > sr / sg, "autumn is warmer");
         assert!(wl > sl + 40.0, "winter is snowy");
+    }
+
+    #[test]
+    fn open_ground_keeps_its_tones_at_every_height_and_is_never_pure_white() {
+        let rows = vec!["............"; 12];
+        for season in SEASONS {
+            for level in 0..=3u8 {
+                let row = level.to_string().repeat(12);
+                let levels = vec![row.as_str(); 12];
+                let p = pixels(&bake_ground(&map(&rows, &levels), season, 7));
+                let white = p.iter().filter(|c| c.iter().all(|&v| v >= 254)).count();
+                assert_eq!(white, 0, "{season:?}, {level} up: glare");
+                let mut l: Vec<f32> = p.iter().map(|&c| luma(c)).collect();
+                l.sort_by(f32::total_cmp);
+                let (dark, light) = (l[l.len() / 12], l[l.len() * 11 / 12]);
+                assert!(
+                    light - dark >= 9.0,
+                    "{season:?}, {level} up: {dark:.0} to {light:.0} is flat"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn higher_ground_is_lighter_in_every_season() {
+        let rows = vec!["........"; 8];
+        for season in SEASONS {
+            let mean = |level: u8| {
+                let row = level.to_string().repeat(8);
+                let levels = vec![row.as_str(); 8];
+                let p = pixels(&bake_ground(&map(&rows, &levels), season, 7));
+                p.iter().map(|&c| luma(c)).sum::<f32>() / p.len() as f32
+            };
+            for k in 0..3 {
+                assert!(mean(k + 1) >= mean(k) + 3.0, "{season:?}: {k} and one up");
+            }
+        }
+    }
+
+    /// A field of 24 x 24 tiles with a path through it.
+    fn field() -> TileMap {
+        let mut rows = vec!["........................"; 24];
+        rows[12] = "========================";
+        flat(&rows)
+    }
+
+    #[test]
+    fn a_pattern_grows_on_part_of_the_open_ground_and_leaves_paths_alone() {
+        use crate::art::turf;
+        for season in SEASONS {
+            let c = bake_ground(&field(), season, 7);
+            let grass = palette(season).grass;
+            let inks = grass.map(|g| turf::ink(g, season));
+            assert!(inks.iter().all(|i| !grass.contains(i)), "{season:?}");
+            let inked = pixels(&c).iter().filter(|p| inks.contains(p)).count();
+            let part = inked as f32 / (c.w * c.h) as f32;
+            assert!((0.03..0.14).contains(&part), "{season:?}: {part:.3}");
+            // Some of the land is calm: whole tiles of it.
+            let calm = |tx: i32, ty: i32| {
+                let mut all =
+                    (0..TILE * TILE).map(|i| (tx * TILE + i % TILE, ty * TILE + i / TILE));
+                !all.any(|(x, y)| inks.contains(&c.rgb(x, y)))
+            };
+            let tiles = (0..24 * 24).map(|i| (i % 24, i / 24));
+            let calm = tiles.filter(|&(x, y)| y != 12 && calm(x, y)).count();
+            assert!((60..400).contains(&calm), "{season:?}: {calm} calm tiles");
+            let path = (0..c.w).map(|x| c.rgb(x, 12 * TILE + 8));
+            assert_eq!(path.filter(|p| inks.contains(p)).count(), 0);
+        }
+    }
+
+    #[test]
+    fn the_pattern_goes_on_across_the_border_of_a_chunk() {
+        let m = field();
+        for season in SEASONS {
+            let all = bake_window(&m, season, 9, 0, 0, 300, 180);
+            // Borders through the middle of the pattern's pieces.
+            for (ox, oy) in [(37, 22), (98, 51), (131, 3)] {
+                let part = bake_window(&m, season, 9, ox, oy, 128, 128);
+                for (x, y) in (0..128 * 128).map(|i| (i % 128, i / 128)) {
+                    assert_eq!(part.rgb(x, y), all.rgb(x + ox, y + oy), "{season:?}");
+                }
+            }
+        }
     }
 
     #[test]

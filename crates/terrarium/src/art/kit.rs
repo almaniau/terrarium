@@ -12,6 +12,7 @@ use terrarium_core::time::Season;
 
 use super::canvas::{Canvas, Rgb, hex};
 use super::preview::Light;
+use super::turf;
 
 /// Art pixels per tile.
 pub const TILE: i32 = 16;
@@ -249,7 +250,7 @@ fn extra(season: Season) -> Extra {
     }
 }
 
-fn hash(x: i32, y: i32, seed: u64) -> u32 {
+pub(super) fn hash(x: i32, y: i32, seed: u64) -> u32 {
     let mut h = (x as u32 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (y as u32 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
         ^ seed.wrapping_mul(0x1656_67B1_9E37_79F9);
@@ -497,7 +498,11 @@ pub fn bake_window(
     w: i32,
     h: i32,
 ) -> Canvas {
-    let pal = palette(season);
+    let patterned = turf::strength() > 0;
+    let mut pal = palette(season);
+    if patterned {
+        pal.grass = turf::tones(season, pal.grass);
+    }
     let ex = extra(season);
     // Everything below works in absolute art pixels; the apron block holds
     // the window and its apron.
@@ -537,6 +542,24 @@ pub fn bake_window(
     let wob_b = Lattice::cover(seed ^ 0xA5A5, 9.0, ax, ay, aw, ah);
     let wob_l = Lattice::cover(seed ^ 0x5151, 9.0, ax, ay, aw, ah);
     let tones = Lattice::cover(seed ^ 0x77, 15.0, x0, y0, w, h);
+    // Broad, soft patches: two sizes of noise, read a little off to the side
+    // by a third, so that no patch has straight sides.
+    let (bx, by, bw, bh) = (x0 - 64, y0 - 64, w + 128, h + 128);
+    let broad = Lattice::cover(seed ^ 0x1b7, 52.0, bx, by, bw, bh);
+    let fine = Lattice::cover(seed ^ 0x2c9, 21.0, bx, by, bw, bh);
+    let bend_x = Lattice::cover(seed ^ 0x3da, 41.0, bx, by, bw, bh);
+    let bend_y = Lattice::cover(seed ^ 0x4eb, 41.0, bx, by, bw, bh);
+    // Never further than these reach past the window.
+    let bent = |x: i32, y: i32| {
+        let (fx, fy) = (x as f32, y as f32);
+        let dx = (bend_x.noise(fx / 41.0, fy / 41.0) - 0.5) * 40.0;
+        let dy = (bend_y.noise(fx / 41.0, fy / 41.0) - 0.5) * 40.0;
+        (fx + dx, fy + dy)
+    };
+    let patch = |x: i32, y: i32| {
+        let (fx, fy) = bent(x, y);
+        0.76 * broad.noise(fx / 52.0, fy / 52.0) + 0.24 * fine.noise(fx / 21.0, fy / 21.0)
+    };
     let own: Vec<Ground> = (0..aw * ah)
         .map(|i| {
             let (x, y) = (ax + i % aw, ay + i / aw);
@@ -639,7 +662,10 @@ pub fn bake_window(
                     continue;
                 }
             }
-            let n = tones.noise(x as f32 / 15.0, y as f32 / 15.0);
+            let n = match g {
+                Ground::Grass | Ground::Meadow if patterned => (patch(x, y) - 0.5) * 1.5 + 0.5,
+                _ => tones.noise(x as f32 / 15.0, y as f32 / 15.0),
+            };
             let tone = |cols: &[Rgb; 3], bias: f32| {
                 let v = n + bias;
                 if v < 0.3 {
@@ -737,7 +763,11 @@ pub fn bake_window(
             // Higher ground is a touch brighter, and casts a soft shadow
             // at the foot of its face.
             if !g.is_water() {
-                col = shade(col, HIGHER * i32::from(here));
+                col = if patterned && g.green() {
+                    turf::raise(col, here, season)
+                } else {
+                    shade(col, HIGHER * i32::from(here))
+                };
             }
             if steps {
                 let foot = (1..=SHADE.len() as i32).find(|&k| lv(x, y - LEDGE_FACE - k) > here);
@@ -792,6 +822,51 @@ pub fn bake_window(
             c.put(x - x0, y - y0, col);
             if dim > 0.0 {
                 c.rect_a(x - x0, y - y0, 1, 1, BEHIND, dim);
+            }
+        }
+    }
+
+    if patterned {
+        let (dx, dy) = turf::STEP;
+        let rows = turf::shape(season);
+        let (sw, sh) = (rows[0].len() as i32, rows.len() as i32);
+        let thick = Lattice::cover(seed ^ 0x5fc, 46.0, bx, by, bw, bh);
+        for cy in (y0 - dy).div_euclid(dy)..=(y0 + h).div_euclid(dy) {
+            for cx in (x0 - dx).div_euclid(dx) - 1..=(x0 + w).div_euclid(dx) {
+                let x = cx * dx + if cy.rem_euclid(2) == 0 { 0 } else { dx / 2 };
+                let y = cy * dy;
+                let (fx, fy) = bent(x, y);
+                let much = thick.noise(fx / 46.0, fy / 46.0);
+                // Spread evenly, so that a share of the land is that share.
+                let much = ((much - 0.5) * 1.7 + 0.5).clamp(0.0, 1.0);
+                let Some(by) = turf::piece(cx, cy, much, season, seed) else {
+                    continue;
+                };
+                // Whole or not at all: clear of edges, ledges, and shadows.
+                let here = lv(x, y);
+                let clear = (-1..=sh)
+                    .flat_map(|b| (-1..=sw).map(move |a| (x + a, y + b)))
+                    .all(|(a, b)| at(a, b).green() && lv(a, b) == here);
+                let shaded = (1..=LEDGE_FACE + 5).any(|k| lv(x, y - k) > here)
+                    || (1..=8).any(|k| lv(x - k, y) > here || lv(x + sw + k, y) > here)
+                    || (1..=5).any(|k| lv(x, y + sh + k) > here);
+                if !clear || shaded {
+                    continue;
+                }
+                for (b, row) in rows.iter().enumerate() {
+                    for (a, p) in row.bytes().enumerate() {
+                        let a = if cy.rem_euclid(2) == 0 {
+                            a as i32
+                        } else {
+                            sw - 1 - a as i32
+                        };
+                        let (px, py) = (x - x0 + a, y - y0 + b as i32);
+                        if p == b'#' && px >= 0 && py >= 0 && px < w && py < h {
+                            let own = c.rgb(px, py);
+                            c.put(px, py, turf::ink(own, by, season));
+                        }
+                    }
+                }
             }
         }
     }

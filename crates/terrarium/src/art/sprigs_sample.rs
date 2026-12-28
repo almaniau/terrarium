@@ -1651,7 +1651,7 @@ pub fn shots(path: &Path) -> Result<(), String> {
     let only = std::env::var("TERRARIUM_ART").unwrap_or_default();
     let known = [
         "cart", "visit", "need", "notes", "land", "light", "water", "clear", "level", "fixes",
-        "heights", "falls",
+        "heights", "falls", "turf",
     ]
     .contains(&only.as_str());
     let wants = |what: &str| !known || only == what;
@@ -1676,6 +1676,9 @@ pub fn shots(path: &Path) -> Result<(), String> {
     }
     if wants("falls") {
         all.extend(super::falls_sample::all());
+    }
+    if only == "turf" {
+        all.extend(super::turf_sample::all());
     }
     if wants("heights") {
         all.extend(super::heights_sample::all());

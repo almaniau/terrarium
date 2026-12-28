@@ -304,7 +304,7 @@ impl Painter {
 
     /// Draw the clutter reaching the window at (`x0`, `y0`) onto `c`: the
     /// bits that lie still, or (`swaying`) the bits that sway, upright.
-    fn stamp_clutter(
+    pub fn stamp_clutter(
         &self,
         c: &mut Canvas,
         world: &World,

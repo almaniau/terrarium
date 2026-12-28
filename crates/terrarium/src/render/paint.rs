@@ -18,6 +18,7 @@ use crate::art::kit::{self, O, STAGES, Species, Stage, TREE_LOOKS, TreeArt};
 use crate::art::scenery;
 use crate::art::trouble;
 use crate::art::turf;
+use crate::art::year;
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -294,7 +295,13 @@ impl Painter {
             let tree = &self.trees[art_index(s.look, s.stage)];
             let (ox, oy) = (s.foot.0 - tree.foot.0 - x0, s.foot.1 - tree.foot.1 - y0);
             c.draw(&tree.trunk, ox, oy);
-            c.draw(&tree.canopy, ox, oy);
+            if year::lit(world, self.town, &s) {
+                let mut lit = tree.canopy.clone();
+                year::hang(&mut lit);
+                c.draw(&lit, ox, oy);
+            } else {
+                c.draw(&tree.canopy, ox, oy);
+            }
         }
     }
 
@@ -518,6 +525,16 @@ impl Painter {
                 Stage::Stump => (3, 1),
             };
             c.oval_a(s.foot.0 - x0 + 1, s.foot.1 - y0, rx, ry, O, 0.22);
+        }
+        for s in stands_for(world, self.town, x0, y0, w, h) {
+            year::litter(&mut c, &s, x0, y0, |x, y| {
+                let (tx, ty) = (x.div_euclid(t), y.div_euclid(t));
+                inside(tx, ty) && {
+                    let i = world.idx(tx as u32, ty as u32);
+                    !world.terrain_at(i).is_water()
+                        && world.level_at(i) == world.level_at(s.tile as usize)
+                }
+            });
         }
         c
     }

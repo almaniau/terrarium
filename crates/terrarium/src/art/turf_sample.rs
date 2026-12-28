@@ -16,7 +16,7 @@ use crate::render::paths::worn_paths;
 type Tile = (i32, i32);
 
 /// 20 x 11 tiles from `from`, with all that grows on them.
-fn view(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
+pub(super) fn view(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
     let season = sim.calendar(cfg).season;
     let mut s = scene(sim, cfg, from, 0.0);
     let painter = paint::Painter::with_town(season, Some(sim.camp.tile));
@@ -28,7 +28,7 @@ fn view(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
 }
 
 /// As the game draws it at 8 pixels to a tile.
-fn far(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
+pub(super) fn far(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
     let mut all = Canvas::new(640, 352);
     let part = |i: i32, j: i32| {
         let c = view(sim, cfg, (from.0 + 20 * i, from.1 + 11 * j));

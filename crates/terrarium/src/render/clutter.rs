@@ -15,6 +15,7 @@ use terrarium_core::{Resource, Terrain, World};
 use crate::art::canvas::{Canvas, hex};
 use crate::art::kit::{self, Flower, O, Stage, TREE_LOOKS};
 use crate::art::scenery;
+use crate::art::year;
 use crate::camera::Camera;
 use crate::render::paint::{Stand, TILE_PX};
 
@@ -159,6 +160,9 @@ fn flower_pm(season: Season, near_town: bool, meadow: bool) -> u32 {
         (false, true) => 30,
         (false, false) => 2,
     };
+    if let Some(share) = year::flowers() {
+        return base * share / 100;
+    }
     match season {
         Season::Spring | Season::Summer => base,
         Season::Autumn => base * 3 / 10,
@@ -167,6 +171,9 @@ fn flower_pm(season: Season, near_town: bool, meadow: bool) -> u32 {
 }
 
 fn mushroom_pm(season: Season) -> u32 {
+    if let Some(pm) = year::mushrooms() {
+        return pm;
+    }
     match season {
         Season::Spring => 30,
         Season::Summer => 80,
@@ -404,7 +411,9 @@ fn still(c: Canvas) -> (Canvas, Canvas, (i32, i32)) {
 /// for still bits), and its foot inside them. Both canvases share a size.
 pub fn art(kind: Kind, season: Season) -> (Canvas, Canvas, (i32, i32)) {
     let winter = season == Season::Winter;
-    let grass = if winter {
+    let grass = if (1..=11).contains(&year::look()) && !winter {
+        kit::palette(season).tuft
+    } else if winter {
         hex(0xb8a47a)
     } else if season == Season::Autumn {
         hex(0x9a9a4e)

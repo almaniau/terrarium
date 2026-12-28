@@ -13,6 +13,7 @@ use terrarium_core::time::Season;
 use super::canvas::{Canvas, Rgb, hex};
 use super::preview::Light;
 use super::turf;
+use super::year;
 
 /// Art pixels per tile.
 pub const TILE: i32 = 16;
@@ -171,6 +172,10 @@ pub struct Palette {
 }
 
 pub fn palette(season: Season) -> Palette {
+    year::palette(season_palette(season))
+}
+
+fn season_palette(season: Season) -> Palette {
     let water = [hex(0x3a6fa8), hex(0x4f8cc8), hex(0x73b4dc)];
     match season {
         Season::Spring => Palette {
@@ -596,6 +601,27 @@ pub fn bake_window(
         let n = 0.76 * broad.noise(fx / 52.0, fy / 52.0) + 0.24 * fine.noise(fx / 21.0, fy / 21.0);
         (n - 0.5) * 1.5 + 0.5
     });
+    // Where some ground shows through the snow.
+    let cover = year::cover();
+    let melt = cover.map(|_| {
+        let some = Lattice::cover(seed ^ 0x6ed, 23.0, bx, by, bw, bh);
+        let edge = Lattice::cover(seed ^ 0x7de, 7.0, bx, by, bw, bh);
+        Coarse::cover(x0 - 24, y0 - 24, w + 48, h + 48, move |x, y| {
+            let (fx, fy) = bent(x, y);
+            let n = (some.noise(fx / 23.0, fy / 23.0) - 0.5) * 1.6 + 0.5;
+            n + (edge.noise(x as f32 / 7.0, y as f32 / 7.0) - 0.5) * 0.3
+        })
+    });
+    // How deep in the snow a texel is: below 0 the ground shows. Its edge is
+    // speckled, as thin snow is.
+    let depth = |x: i32, y: i32| match (&cover, &melt) {
+        (Some((share, _)), Some(m)) => {
+            let grain = (hash(x.div_euclid(2), y, seed ^ 0x8cf) % 100) as f32 / 100.0;
+            m.at(x, y) - (1.0 - share) + (grain - 0.5) * 0.30
+        }
+        _ => 1.0,
+    };
+    let shows = |x: i32, y: i32| depth(x, y) < 0.0;
     let own: Vec<Ground> = (0..aw * ah)
         .map(|i| {
             let (x, y) = (ax + i % aw, ay + i / aw);
@@ -716,7 +742,11 @@ pub fn bake_window(
                 !ground_calm
                     && (f(at(x - 1, y)) || f(at(x + 1, y)) || f(at(x, y - 1)) || f(at(x, y + 1)))
             };
+            let bare = g.green() && shows(x, y);
             let mut col = match g {
+                Ground::Grass | Ground::Meadow if bare => tone(&cover.expect("some").1, 0.0),
+                // It is thin toward its edge.
+                Ground::Grass | Ground::Meadow if depth(x, y) < 0.10 => pal.grass[0],
                 Ground::Grass => tone(&pal.grass, 0.0),
                 Ground::Meadow => tone(&pal.grass, 0.14),
                 Ground::Sand => ex.sand[usize::from(n > 0.62)],
@@ -800,7 +830,7 @@ pub fn bake_window(
             // at the foot of its face.
             if !g.is_water() {
                 col = if g.green() {
-                    turf::raise(col, here, season)
+                    turf::raise(col, here, if bare { Season::Autumn } else { season })
                 } else {
                     turf::raise_bare(col, here)
                 };
@@ -882,7 +912,7 @@ pub fn bake_window(
             let here = lv(x, y);
             let clear = (-1..=sh)
                 .flat_map(|b| (-1..=sw).map(move |a| (x + a, y + b)))
-                .all(|(a, b)| at(a, b).green() && lv(a, b) == here);
+                .all(|(a, b)| at(a, b).green() && lv(a, b) == here && !shows(a, b));
             let shaded = (1..=LEDGE_FACE + 5).any(|k| lv(x, y - k) > here)
                 || (1..=8).any(|k| lv(x - k, y) > here || lv(x + sw + k, y) > here)
                 || (1..=5).any(|k| lv(x, y + sh + k) > here);
@@ -1114,6 +1144,7 @@ fn twigs(
     blobs: &[(f32, f32, f32)],
     tones: &[Rgb; 4],
     from: (i32, i32),
+    snow: f32,
     r: &mut SplitMix64,
 ) {
     let inside = |x: i32, y: i32| {
@@ -1168,8 +1199,11 @@ fn twigs(
     // Snow resting along the top of the crown.
     for x in 0..c.w {
         if let Some(y) = (0..c.h).find(|&y| inside(x, y)) {
+            if snow < 1.0 && unit(r) >= snow {
+                continue;
+            }
             c.put(x, y, SNOW);
-            if inside(x, y + 1) && unit(r) < 0.5 {
+            if inside(x, y + 1) && unit(r) < 0.5 * snow {
                 c.put(x, y + 1, SNOW);
             }
         }
@@ -1227,6 +1261,19 @@ fn pine(c: &mut Canvas, base: i32, s: f32, ramp: &[Rgb; 5], snowy: bool) {
     }
 }
 
+/// The first green on bare twigs.
+fn buds(c: &mut Canvas, r: &mut SplitMix64) {
+    let green = [hex(0x9cc45e), hex(0xb8d876), hex(0x7fae50)];
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let twig = c.get(x, y).is_some_and(|p| p[3] > 0) && c.rgb(x, y) != O;
+            if twig && unit(r) < 0.34 {
+                c.put(x, y, green[r.below(3) as usize]);
+            }
+        }
+    }
+}
+
 /// Small accents (blossoms, fruit) on leafy pixels of a canopy.
 fn dots(c: &mut Canvas, r: &mut SplitMix64, ramp: &[Rgb; 5], n: usize, cols: &[Rgb]) {
     let mut put = 0;
@@ -1257,7 +1304,12 @@ pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> T
     let mut r = SplitMix64::new(seed ^ 0x7f3e);
     let mut canopy = Canvas::new(FRAME.0, FRAME.1);
     let mut stem = Canvas::new(FRAME.0, FRAME.1);
-    let ramp = leaves(species, season, seed);
+    let crown = year::crown(species, seed);
+    let ramp = match crown {
+        Some(year::Crown::Leaves(own)) => Some(own),
+        Some(_) => None,
+        None => leaves(species, season, seed),
+    };
     let bark = if species == Species::Birch {
         &BIRCH_BARK
     } else {
@@ -1372,7 +1424,11 @@ pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> T
     match ramp {
         Some(ramp) => {
             lumps(&mut canopy, &placed, &ramp, &mut r);
-            if s >= 0.7 {
+            if s >= 0.7 && crown.is_some() {
+                if species == Species::Fruit && year::fruit() {
+                    dots(&mut canopy, &mut r, &ramp, 5, &APPLE);
+                }
+            } else if s >= 0.7 {
                 match (species, season) {
                     (Species::Fruit, Season::Spring) => {
                         dots(&mut canopy, &mut r, &ramp, 9, &[BLOSSOM[1], BLOSSOM[0]])
@@ -1398,8 +1454,16 @@ pub fn bake_tree(species: Species, season: Season, stage: Stage, seed: u64) -> T
                 &placed,
                 tones,
                 (FOOT.0, FOOT.1 - th_px),
+                match crown {
+                    Some(year::Crown::Bare(snow)) => snow,
+                    Some(_) => 0.0,
+                    None => 1.0,
+                },
                 &mut r,
             );
+            if matches!(crown, Some(year::Crown::Buds)) {
+                buds(&mut canopy, &mut r);
+            }
         }
     }
     TreeArt {

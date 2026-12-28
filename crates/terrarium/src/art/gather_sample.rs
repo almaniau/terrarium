@@ -133,7 +133,11 @@ pub(super) fn with_cart(
             s.things.push((to.1, homes::rim(&whole), corner));
         }
         s.stand(a.trunk.clone(), a.foot, to);
-        s.stand(a.canopy.clone(), a.foot, to);
+        let mut canopy = a.canopy.clone();
+        if super::year::lit(&sim.world, Some(sim.camp.tile), &st) {
+            super::year::hang(&mut canopy);
+        }
+        s.stand(canopy, a.foot, to);
     }
     for b in &sim.buildings {
         let foot = at(structures::foot(b.kind, b.tile, w));

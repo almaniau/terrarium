@@ -56,8 +56,6 @@ pub enum Refusal {
     Today,
     /// No tree to fell there, no rock to clear, or no water to fill in.
     Nothing,
-    /// All the earth that was dug out is used, or spoken for.
-    NoEarth,
     /// The deep sea stays where it is.
     TooDeep,
 }
@@ -98,7 +96,6 @@ impl Refusal {
             Refusal::NoShore => "No shore in reach",
             Refusal::Today => "One a day",
             Refusal::Nothing => "Nothing there",
-            Refusal::NoEarth => "No earth left",
             Refusal::TooDeep => "Too deep",
         }
     }

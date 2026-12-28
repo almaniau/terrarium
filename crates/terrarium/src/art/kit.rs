@@ -15,6 +15,14 @@ use super::preview::Light;
 
 /// Art pixels per tile.
 pub const TILE: i32 = 16;
+/// How much brighter ground is for each step it is higher.
+const HIGHER: i32 = 7;
+/// The shadow at the foot of a ledge's face, from the face on.
+const SHADE: [i32; 5] = [-36, -28, -20, -12, -6];
+/// The shadow high ground throws to its right, from the step on, and to its
+/// left, where the light comes from.
+const CAST: [i32; 8] = [-62, -52, -44, -36, -28, -20, -13, -7];
+const LIT: [i32; 3] = [-34, -18, -8];
 /// Height in art pixels of the face under a ledge.
 pub const LEDGE_FACE: i32 = 8;
 /// The style's outline: warm plum, never black.
@@ -213,11 +221,6 @@ struct Extra {
     soil: [Rgb; 2],
 }
 
-/// The worn earth of a path or ramp in `season`: its middle and its edge.
-pub fn worn(season: Season) -> (Rgb, Rgb) {
-    (palette(season).path, extra(season).path_edge)
-}
-
 fn extra(season: Season) -> Extra {
     let winter = season == Season::Winter;
     Extra {
@@ -400,7 +403,7 @@ fn distance(w: i32, h: i32, target: impl Fn(usize) -> bool) -> Vec<f32> {
 }
 
 /// Art pixels baked around a window and then dropped, so everything a
-/// window's pixels look at (ledges up to 10 px above, the shore's depth
+/// window's pixels look at (ledges up to 13 px above, the shore's depth
 /// bands up to 16 px away, wobbly edges) is the same as in a bigger bake.
 const APRON: i32 = 20;
 
@@ -432,7 +435,7 @@ pub fn bake_window(
     );
     // Per tile: its 3 x 3 block has one ground; its row of 3 has one level;
     // its 3 x 3 block has one level (then no ledge, lip, side, or shadow can
-    // reach its pixels: those look at most 10 px up and 3 px across).
+    // reach its pixels: those look at most 13 px up and 8 px across).
     let mut calm = vec![(false, false, false); (tw * th) as usize];
     for ty in 0..th {
         for tx in 0..tw {
@@ -493,8 +496,8 @@ pub fn bake_window(
         for x in x0..x0 + w {
             let g = at(x, y);
             let here = lv(x, y);
-            // In a calm block every neighbor this pixel looks at (at most 3
-            // px across or 10 px up) has its tile's ground and level.
+            // In a calm block every neighbor this pixel looks at (at most 8
+            // px across or 13 px up) has its tile's ground and level.
             let ((ground_calm, _, level_calm), _) = calm_at(x, y);
             // The face of a ledge, hanging below higher ground: earth that
             // darkens downward, with roots of the lit lip and a few cracks.
@@ -599,7 +602,6 @@ pub fn bake_window(
                 col = shade(pal.grass[0], -10);
             }
             let steps = !g.is_water() && !level_calm;
-            let higher = |d: i32| lv(x - d, y) > here || lv(x + d, y) > here;
             // The lit lip on top of a ledge.
             if steps && lv(x, y + 1) < here {
                 col = shade(pal.grass[2], 25);
@@ -614,26 +616,30 @@ pub fn bake_window(
             // Higher ground is a touch brighter, and casts a soft shadow
             // at the foot of its face.
             if !g.is_water() {
-                col = shade(col, 5 * i32::from(here));
+                col = shade(col, HIGHER * i32::from(here));
             }
             if steps {
-                if lv(x, y - LEDGE_FACE - 1) > here {
-                    col = shade(col, -18);
-                } else if lv(x, y - LEDGE_FACE - 2) > here {
-                    col = shade(col, -9);
+                let foot = (1..=SHADE.len() as i32).find(|&k| lv(x, y - LEDGE_FACE - k) > here);
+                if let Some(k) = foot {
+                    col = shade(col, SHADE[(k - 1) as usize]);
                 }
             }
             // The side of a raised step, seen from above: no face, only a
-            // soft shadow on the low ground beside it, darkest at the step
+            // soft shadow on the low ground beside it, darkest at the step.
+            // The light comes from the upper left, so what is high throws a
+            // wide shadow to its right and only a thin one to its left:
+            // that is what tells a mound from a hollow
             // (a face on a short side reads as a post standing in the field).
             // Only where the low ground runs on south past it: a notch cut
             // into the back of higher ground shows no side at all.
-            if steps
-                && lv(x, y + 1) >= here
-                && lv(x, y + TILE) <= here
-                && let Some(d) = (1..=5).find(|&d| higher(d))
-            {
-                col = shade(col, [-40, -30, -22, -15, -9][(d - 1) as usize]);
+            if steps && lv(x, y + 1) >= here && lv(x, y + TILE) <= here {
+                let west = (1..=CAST.len() as i32).find(|&d| lv(x - d, y) > here);
+                let east = (1..=LIT.len() as i32).find(|&d| lv(x + d, y) > here);
+                match (west, east) {
+                    (Some(d), _) => col = shade(col, CAST[(d - 1) as usize]),
+                    (_, Some(d)) => col = shade(col, LIT[(d - 1) as usize]),
+                    _ => {}
+                }
             }
             // The edge of higher ground seen from behind: a lit lip, and the
             // shadow just past it. It wavers by a pixel, as a cut edge does.

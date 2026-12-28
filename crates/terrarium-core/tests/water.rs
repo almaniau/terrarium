@@ -428,30 +428,20 @@ fn a_bridge_comes_only_where_the_way_around_is_long() {
 // ------------------------------------------------------------ earth and filling
 
 #[test]
-fn the_earth_lies_in_heaps_close_by() {
+fn digging_leaves_no_earth_lying_about() {
     let cfg = quiet();
     let mut s = town(42, 3, &cfg);
-    assert_eq!(s.digs.earth(), 0);
-    let all = ask(&mut s, &block(5, 4), &cfg);
-    assert!(until_done(&mut s, &cfg, 5));
-    assert_eq!(s.digs.earth(), 20, "a tile of earth for each");
-    let w = s.world.width();
-    assert!(
-        (1..=4).contains(&s.digs.heaps().len()),
-        "{:?}",
-        s.digs.heaps()
-    );
-    for h in s.digs.heaps() {
-        assert!(passable(&s.world, h.tile), "nobody is kept from anywhere");
-        assert!(h.earth > 0 && h.earth <= cfg.land.heap_most);
-        assert!(!s.world.dug_at(h.tile as usize));
-        let far = all.iter().map(|&t| chebyshev(w, t, h.tile)).min().unwrap();
-        assert!(far <= cfg.land.heap_far, "{far} away");
+    ask(&mut s, &block(5, 4), &cfg);
+    for _ in 0..5 * a_day(&cfg) {
+        s.camp.food = 400;
+        s.step(&cfg);
+        assert!(s.digs.heaps().is_empty());
     }
+    assert!(s.land.marks().is_empty());
 }
 
 #[test]
-fn filling_uses_the_earth_up_and_needs_some() {
+fn what_is_filled_in_is_as_it_was_before() {
     let cfg = quiet();
     let mut s = town(42, 3, &cfg);
     let all = ask(&mut s, &block(4, 3), &cfg);
@@ -465,16 +455,6 @@ fn filling_uses_the_earth_up_and_needs_some() {
     );
     for &t in &all {
         assert_eq!(s.mark(t, Job::Fill, &cfg), Ok(()));
-    }
-    // Nothing is left over for any other water.
-    let other = (around(&s, 48).into_iter()).find(|&t| {
-        wet(&s, t)
-            && s.world.terrain_at(t as usize) != Terrain::DeepWater
-            && s.world.is_known(t as usize)
-            && !s.world.dug_at(t as usize)
-    });
-    if let Some(t) = other {
-        assert!(s.can_mark(t, Job::Fill, &cfg).is_err());
     }
     // From the shore inwards.
     assert!(until_done(&mut s, &cfg, 5), "left: {:?}", s.land.marks());
@@ -526,12 +506,6 @@ fn shallow_water_the_world_came_with_is_filled_and_the_deep_sea_never() {
                 deep += 1;
             }
         }
-        assert!(
-            far.iter().all(|&t| s.can_mark(t, Job::Fill, &cfg).is_err()),
-            "no earth yet"
-        );
-        ask(&mut s, &block(3, 3), &cfg);
-        assert!(until_done(&mut s, &cfg, 4));
         let reach = in_reach(&s);
         let mut some = Vec::new();
         for t in far {
@@ -568,8 +542,8 @@ fn a_heap_moves_aside_for_whatever_is_put_there() {
     let cfg = quiet();
     let mut s = town(42, 3, &cfg);
     s.overseer.grant(5_000, &cfg.economy);
-    ask(&mut s, &block(3, 2), &cfg);
-    assert!(until_done(&mut s, &cfg, 3));
+    let spot = with_heaps(&cfg).1;
+    s.pile_earth(spot, 6);
     let bench = cfg.catalog.things.iter().find(|t| t.key == "bench");
     let bench = bench.unwrap().id;
     let at = s.digs.heaps()[0].tile;
@@ -585,11 +559,24 @@ fn a_heap_moves_aside_for_whatever_is_put_there() {
     );
 }
 
-/// A town with a pond, the first heap beside it, and what lies in all of them.
+/// A town with two heaps from the time when digging left some, the first of
+/// them, and what lies in both.
 fn with_heaps(cfg: &SimConfig) -> (SimState, u32, u32) {
     let mut s = town(42, 3, cfg);
-    ask(&mut s, &block(5, 4), cfg);
-    assert!(until_done(&mut s, cfg, 5));
+    let reach = in_reach(&s);
+    let open = |s: &SimState, t: u32| {
+        let i = t as usize;
+        let bare = s.world.object_at(i).is_none() && !s.world.decor_at(i);
+        let bare = bare && s.world.resource_at(i) == Resource::None;
+        bare && s.world.crossing_at(i) == 0
+            && s.world.terrain_at(i) != Terrain::Farmland
+            && reach.contains(&t)
+    };
+    let near = around(&s, 20);
+    let mut near = near.into_iter().filter(|&t| open(&s, t));
+    let (a, b) = (near.next().unwrap(), near.nth(40).unwrap());
+    s.pile_earth(a, 9);
+    s.pile_earth(b, 11);
     let (heap, earth) = (s.digs.heaps()[0].tile, s.digs.earth());
     (s, heap, earth)
 }
@@ -632,61 +619,12 @@ fn a_heap_is_carted_off_bit_by_bit_when_asked() {
 }
 
 #[test]
-fn earth_that_is_spoken_for_is_not_carted_off_and_the_other_way_around() {
-    let cfg = quiet();
-    let (mut s, heap, all) = with_heaps(&cfg);
-    let ponds: Vec<u32> = s.digs.dug().map(|(t, _)| t).collect();
-    assert_eq!(ponds.len() as u32, all);
-    // All of it is to go back in.
-    for &t in &ponds {
-        assert_eq!(s.mark(t, Job::Fill, &cfg), Ok(()));
-    }
-    assert_eq!(s.mark(heap, Job::Clear, &cfg), Err(Refusal::NoEarth));
-    for &t in &ponds {
-        s.unmark(t);
-    }
-    // Now that heap is to go, and only the rest can be used.
-    assert_eq!(s.mark(heap, Job::Clear, &cfg), Ok(()));
-    let rest = all - earth_at(&s, heap);
-    let can = ponds
-        .iter()
-        .filter(|&&t| s.mark(t, Job::Fill, &cfg).is_ok());
-    assert_eq!(can.count() as u32, rest);
-    assert!(until_done(&mut s, &cfg, 6), "left: {:?}", s.land.marks());
-    assert_eq!(s.digs.earth(), 0);
-}
-
-#[test]
 fn a_heap_past_where_one_may_dig_can_go_too() {
     let mut cfg = quiet();
     let (mut s, heap, _) = with_heaps(&cfg);
     cfg.land.farthest = chebyshev(s.world.width(), heap, s.camp.tile) - 1;
     assert_eq!(s.can_mark(heap, Job::Dig, &cfg), Err(Refusal::TooFar));
     assert_eq!(s.can_mark(heap, Job::Clear, &cfg), Ok(()));
-}
-
-#[test]
-fn new_earth_does_not_go_on_a_heap_that_is_to_go() {
-    let cfg = quiet();
-    let (mut s, _, _) = with_heaps(&cfg);
-    let heaps: Vec<u32> = s.digs.heaps().iter().map(|h| h.tile).collect();
-    for &t in &heaps {
-        assert_eq!(s.mark(t, Job::Clear, &cfg), Ok(()));
-    }
-    let had: Vec<u32> = heaps.iter().map(|&t| earth_at(&s, t)).collect();
-    let near = around(&s, 40);
-    let more = near
-        .into_iter()
-        .find(|&t| s.mark(t, Job::Dig, &cfg).is_ok());
-    for _ in 0..3 * a_day(&cfg) {
-        s.camp.food = 400;
-        s.step(&cfg);
-        for (&t, &had) in heaps.iter().zip(&had) {
-            assert!(earth_at(&s, t) <= had);
-        }
-    }
-    assert!(more.is_some() && s.land.marks().is_empty());
-    assert_eq!(s.digs.earth(), 1, "only the new one");
 }
 
 #[test]
@@ -722,10 +660,6 @@ fn heaps_are_carted_off_while_the_player_is_away_and_after_a_reload() {
 fn nothing_is_filled_in_that_would_take_the_only_bridge_away() {
     let cfg = quiet();
     let mut s = town(42, 3, &cfg);
-    // Earth to fill with, from a hole somewhere.
-    ask(&mut s, &block(1, 1), &cfg);
-    assert!(until_done(&mut s, &cfg, 2));
-    assert_eq!(s.digs.earth(), 1);
     // Land with water on three sides, a channel across the fourth, and one
     // tile more, without which that would be too short for a bridge.
     let all = ask(&mut s, &block(7, 7), &cfg);
@@ -758,7 +692,6 @@ fn nothing_is_filled_in_that_would_take_the_only_bridge_away() {
         s.step(&cfg);
     }
     assert!(bridge(&s) && wet(&s, more));
-    assert_eq!(s.digs.earth(), 1, "nothing is used up");
     assert!(s.land.marks().is_empty(), "it cannot be");
     nobody_shut_in(&s, "after");
 }

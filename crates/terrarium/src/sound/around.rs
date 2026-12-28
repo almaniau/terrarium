@@ -4,7 +4,6 @@ use macroquad::prelude::{Vec2, vec2};
 use terrarium_core::ai::Stage;
 use terrarium_core::finds::Loot;
 use terrarium_core::terrain::Terrain;
-use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
 use super::scene::{Around, Craft, Seen, Worker};
@@ -17,15 +16,12 @@ use crate::render::paint::TILE_PX;
 
 /// Places looked at for water, across and down.
 const LOOKS: (u32, u32) = (16, 9);
-/// This dark, crickets sing.
-const CRICKETS_FROM: f32 = 0.6;
 
 /// The screen: the camera, its size, and how far between two ticks it is.
 pub struct Sight<'a> {
     pub cam: &'a Camera,
     pub screen: Vec2,
     pub alpha: f32,
-    pub season: Season,
     /// 0 by day, 1 at night.
     pub dark: f32,
     /// How many birds are about.
@@ -71,9 +67,8 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
         0.0
     };
     let fire = |f: &&Source| f.fire && s.pan(vec2(f.at.0, f.at.1) / TILE_PX as f32).is_some();
-    let burns = s.fires.iter().any(|f| fire(&f));
-    let warm = s.season == Season::Summer && s.dark >= CRICKETS_FROM;
     let dry = !sim.raining(cfg) && !sim.showering(cfg);
+    let burns = s.fires.iter().any(|f| fire(&f));
     let w = sim.world.width();
     let worker = |v: &terrarium_core::villager::Villager| {
         let working = matches!(v.task.stage, Stage::Work) && !v.is_child(sim.tick, cfg);
@@ -105,7 +100,6 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
         } else {
             0.0
         },
-        crickets: f32::from(warm && dry) * near.max(0.3),
         birds: if s.birds > 0 && dry && s.dark < 0.5 {
             near * (0.4 + 0.1 * s.birds as f32).min(1.0)
         } else {
@@ -162,7 +156,7 @@ mod tests {
         vec2((sim.camp.tile % w) as f32, (sim.camp.tile / w) as f32) + 0.5
     }
 
-    fn hear(at: Vec2, scale: f32, dark: f32, birds: usize) -> Around {
+    fn hear(at: Vec2, scale: f32, dark: f32) -> Around {
         let (sim, cfg) = town();
         let cam = Camera::new(at, scale);
         let fires = crate::render::light::sources(&sim, std::iter::empty(), 1.0);
@@ -170,9 +164,8 @@ mod tests {
             cam: &cam,
             screen: SCREEN,
             alpha: 0.0,
-            season: Season::Summer,
             dark,
-            birds,
+            birds: 0,
             fires: &fires,
         };
         around(&sim, &cfg, &sight)
@@ -181,19 +174,29 @@ mod tests {
     #[test]
     fn the_fire_is_heard_where_it_burns_and_from_close_by() {
         let at = camp(&town().0);
-        assert_eq!(hear(at, 40.0, 1.0, 0).fire, 1.0);
-        assert!(hear(at, 40.0, 0.0, 0).fire < 0.6, "less by day");
-        assert_eq!(hear(at, 3.0, 1.0, 0).fire, 0.0, "too far");
-        assert_eq!(hear(at + 120.0, 40.0, 1.0, 0).fire, 0.0, "elsewhere");
+        assert_eq!(hear(at, 40.0, 1.0).fire, 1.0);
+        assert!(hear(at, 40.0, 0.0).fire < 0.6, "less by day");
+        assert_eq!(hear(at, 3.0, 1.0).fire, 0.0, "too far");
+        assert_eq!(hear(at + 120.0, 40.0, 1.0).fire, 0.0, "elsewhere");
     }
 
     #[test]
-    fn birds_by_day_and_crickets_by_night() {
-        let at = camp(&town().0);
-        let (day, night) = (hear(at, 40.0, 0.0, 4), hear(at, 40.0, 1.0, 4));
-        assert!(day.birds > 0.5 && day.crickets == 0.0);
-        assert!(night.birds == 0.0 && night.crickets > 0.5);
-        assert_eq!(hear(at, 40.0, 0.0, 0).birds, 0.0, "none about");
+    fn birds_are_heard_by_day_and_where_there_are_some() {
+        let (sim, cfg) = town();
+        let cam = Camera::new(camp(&sim), 40.0);
+        let hear = |dark, birds| {
+            let sight = Sight {
+                cam: &cam,
+                screen: SCREEN,
+                alpha: 0.0,
+                dark,
+                birds,
+                fires: &[],
+            };
+            around(&sim, &cfg, &sight).birds
+        };
+        assert!(hear(0.0, 4) > 0.5);
+        assert_eq!((hear(1.0, 4), hear(0.0, 0)), (0.0, 0.0));
     }
 
     #[test]
@@ -214,14 +217,12 @@ mod tests {
             cam,
             screen: SCREEN,
             alpha: 0.0,
-            season: Season::Winter,
             dark: 1.0,
             birds: 0,
             fires: &[],
         };
         let coast = around(&sim, &cfg, &sight(&cam));
         assert!(coast.waves > 0.3 && coast.wind < 0.9, "{coast:?}");
-        assert_eq!(coast.crickets, 0.0, "not in winter");
     }
 
     #[test]
@@ -237,7 +238,6 @@ mod tests {
                 cam: &cam,
                 screen: SCREEN,
                 alpha: 0.0,
-                season: Season::Summer,
                 dark: 0.0,
                 birds: 0,
                 fires: &[],

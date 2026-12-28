@@ -4,23 +4,29 @@
 //! Marks and the work on them are those of `land`. Tiles marked for the same
 //! height that touch are one piece, and all of it changes at once when all
 //! of it is worked and nobody stands on it. Ramps up what is a ledge now
-//! come by themselves (`passage`). Ground taken off goes on the heaps of
-//! `water`, and ground put on comes from there.
+//! come by themselves (`passage`). It takes time and no earth, so anything
+//! can be built up anywhere.
+//!
+//! Digging on raised ground is leveling too: it goes down a step
+//! (`digs_down`), and only wide flat land becomes a pond (`water`).
 
 use std::collections::BTreeMap;
 
 use crate::camp::{chebyshev, neighbors8};
 use crate::config::SimConfig;
-use crate::land::{Job, Land, Mark};
+use crate::land::{Job, Land};
 use crate::passage::{self, Object};
 use crate::place::Refusal;
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
-use crate::water;
 use crate::world::World;
 
 /// The highest land there is.
 pub const TOP: u8 = passage::LEDGE_CUTS.len() as u8;
+
+/// Raised ground of at most this many tiles is a mound, all of which digging
+/// takes down. On anything wider that is so along its edge only.
+const MOUND: usize = 64;
 
 /// What the ground has to say against bringing `tile` to height `to` (or to
 /// any at all).
@@ -74,6 +80,37 @@ pub(crate) fn is_over(world: &World, tile: u32, to: Option<u8>) -> bool {
 }
 
 impl SimState {
+    /// The height digging brings `tile` to, if it is raised ground: at the
+    /// edge of a step down, or on a mound. None where a pond would come.
+    pub fn digs_down(&self, tile: u32) -> Option<u8> {
+        let world = &self.world;
+        let i = tile as usize;
+        if i >= world.len() || world.terrain_at(i).is_water() || world.dug_at(i) {
+            return None;
+        }
+        let level = |t: u32| world.level_at(t as usize);
+        let is = level(tile);
+        let to = is.checked_sub(1)?;
+        let lower = |&n: &u32| level(n) < is && !world.terrain_at(n as usize).is_water();
+        if neighbors8(world, tile).iter().any(lower) {
+            return Some(to);
+        }
+        let mut mound = vec![tile];
+        let mut next = 0;
+        while let Some(&t) = mound.get(next) {
+            next += 1;
+            for n in world.neighbors4(t as usize).map(|n| n as u32) {
+                if level(n) > is || mound.len() > MOUND {
+                    return None;
+                }
+                if level(n) == is && !mound.contains(&n) {
+                    mound.push(n);
+                }
+            }
+        }
+        (mound.len() <= MOUND).then_some(to)
+    }
+
     /// What the ground on `tile` has to say against bringing it to `to`, or
     /// with None to any height. Quick, and says nothing about earth.
     pub fn ground_for_leveling(
@@ -107,15 +144,11 @@ impl SimState {
         if to > TOP || to == is {
             return Err(Refusal::Nothing);
         }
-        let spoken_for = self.earth_spoken_for() + u32::from(to.saturating_sub(is));
-        if to > is && spoken_for > self.digs.earth() {
-            return Err(Refusal::NoEarth);
-        }
         self.has_room_for_marks(cfg)
     }
 
     /// Ask for `tile` to be brought to the height `to`. It costs nothing but
-    /// somebody's time, and earth if that is higher up.
+    /// somebody's time.
     pub fn mark_level(&mut self, tile: u32, to: u8, cfg: &SimConfig) -> Result<(), Refusal> {
         self.can_level(tile, to, cfg)?;
         let steps = self.world.level_at(tile as usize).abs_diff(to);
@@ -123,23 +156,6 @@ impl SimState {
         self.land.put(tile, Job::Level, rounds);
         self.land.heights.insert(tile, to);
         Ok(())
-    }
-
-    /// Tiles' worth of earth that what is marked will use up or take away.
-    pub(crate) fn earth_spoken_for(&self) -> u32 {
-        let up = |m: &Mark| {
-            let is = self.world.level_at(m.tile as usize);
-            u32::from(self.land.height_at(m.tile).unwrap_or(is).saturating_sub(is))
-        };
-        let marks = self.land.marks().iter();
-        marks
-            .map(|m| match m.job {
-                Job::Fill => 1,
-                Job::Level => up(m),
-                Job::Clear => self.digs.earth_at(m.tile),
-                _ => 0,
-            })
-            .sum()
     }
 }
 
@@ -183,15 +199,8 @@ pub(crate) fn settle_pieces(s: &mut SimState, ready: &[u32], cfg: &SimConfig) {
 }
 
 /// Bring `piece` to the height `to`. False where that would shut somebody
-/// in or take the town's room to grow, or there is no earth for it.
+/// in or take the town's room to grow.
 fn bring(s: &mut SimState, piece: &[u32], to: u8, cfg: &SimConfig) -> bool {
-    let was: Vec<u8> = (piece.iter())
-        .map(|&t| s.world.level_at(t as usize))
-        .collect();
-    let up: u32 = was.iter().map(|&l| u32::from(to.saturating_sub(l))).sum();
-    if up > s.digs.earth() {
-        return false;
-    }
     let change = |w: &mut World| {
         for &t in piece {
             let i = t as usize;
@@ -205,12 +214,8 @@ fn bring(s: &mut SimState, piece: &[u32], to: u8, cfg: &SimConfig) -> bool {
         return false;
     };
     s.world = new;
-    for (&t, was) in piece.iter().zip(was) {
+    for &t in piece {
         s.land.keep_clear(t);
-        for _ in was..to {
-            water::use_earth(s, t);
-        }
-        water::pour(s, t, u32::from(was.saturating_sub(to)), cfg);
     }
     true
 }

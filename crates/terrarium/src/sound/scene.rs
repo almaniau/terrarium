@@ -5,13 +5,12 @@ use super::{Dice, Shot, Sound};
 use crate::art::acts;
 
 /// Seconds from one to the next, at the least and at the most.
-const WIND: (f32, f32) = (5.0, 13.0);
+const WIND: (f32, f32) = (9.0, 20.0);
 const WAVES: (f32, f32) = (4.5, 8.0);
+const BIRDS: (f32, f32) = (3.5, 10.0);
 const FIRE: (f32, f32) = (0.06, 0.85);
-const CRICKETS: (f32, f32) = (0.7, 2.6);
-const BIRDS: (f32, f32) = (3.0, 14.0);
 /// Between one bout of work that is heard and the next.
-const WORK: (f32, f32) = (4.0, 10.0);
+const WORK: (f32, f32) = (3.0, 7.0);
 /// The first of each comes sooner.
 const FIRST: (f32, f32) = (0.1, 1.2);
 /// How far ahead a blow is seen coming (s), at a few frames a second.
@@ -59,7 +58,6 @@ pub struct Around {
     pub wind: f32,
     pub waves: f32,
     pub fire: f32,
-    pub crickets: f32,
     pub birds: f32,
     pub workers: Vec<Worker>,
 }
@@ -76,7 +74,7 @@ struct Bout {
 #[derive(Default)]
 pub struct Scene {
     /// When each of the layers is next heard.
-    layers: [Option<f64>; 5],
+    layers: [Option<f64>; 4],
     bout: Option<Bout>,
     /// When work is next heard.
     work: Option<f64>,
@@ -89,7 +87,6 @@ impl Scene {
             (Sound::Wind, around.wind, WIND),
             (Sound::Wave, around.waves, WAVES),
             (Sound::Fire, around.fire, FIRE),
-            (Sound::Cricket, around.crickets, CRICKETS),
             (Sound::Bird, around.birds, BIRDS),
         ];
         let mut out = Vec::new();
@@ -276,7 +273,7 @@ mod tests {
     fn only_what_is_there_is_heard() {
         let coast = Around {
             waves: 1.0,
-            birds: 0.5,
+            wind: 0.5,
             ..Around::default()
         };
         let all = listen(&coast, 300.0);
@@ -287,11 +284,11 @@ mod tests {
             count(Sound::Wave)
         );
         assert!(
-            (10..=60).contains(&count(Sound::Bird)),
+            (10..=60).contains(&count(Sound::Wind)),
             "{}",
-            count(Sound::Bird)
+            count(Sound::Wind)
         );
-        assert_eq!(count(Sound::Wave) + count(Sound::Bird), all.len());
+        assert_eq!(count(Sound::Wave) + count(Sound::Wind), all.len());
     }
 
     #[test]

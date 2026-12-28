@@ -40,7 +40,6 @@ use macroquad::miniquad::conf::Icon;
 use macroquad::prelude::*;
 use terrarium_core::away::CatchUp;
 use terrarium_core::camp::BuildingKind;
-use terrarium_core::land::Job;
 use terrarium_core::place::Refusal;
 use terrarium_core::rng::SplitMix64;
 use terrarium_core::save::{self, LoadOutcome};
@@ -1688,7 +1687,6 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     cam: &view,
                     screen,
                     alpha,
-                    season: cal.season,
                     dark: darkness,
                     birds: birds.filter(|c| c.who == art::kit::Critter::Bird).count(),
                     fires: &sources,
@@ -1844,18 +1842,17 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     boards.name_animal(art::notes::name(w), top, (layout.s, night), screen);
                 }
                 let refused = shape.filter(|s| !s.marked).zip(shelf.spade());
-                if let Some((s, r, spade)) = refused.and_then(|(s, d)| Some((s, s.can.err()?, d))) {
+                if let Some((s, r, spade)) = refused.and_then(|(s, d)| {
+                    Some((
+                        s,
+                        s.can.err()?,
+                        s.to.map_or(d, |to| render::digging::Spade::Level(Some(to))),
+                    ))
+                }) {
                     let (x, y) = sim.world.xy(s.tile as usize);
                     let top = view.world_to_screen(vec2(x as f32 + 0.5, y as f32), screen);
                     let why = render::digging::why(&sim, s.tile, r, spade);
                     boards.say_why(why, top, (layout.s, night), screen);
-                }
-                // The one thing that keeps a heap of earth from going.
-                let kept = |s: &shelf::Shape| s.job == Job::Clear && s.can == Err(Refusal::NoEarth);
-                if let Some(s) = shape.filter(|s| !s.marked && kept(s)) {
-                    let (x, y) = sim.world.xy(s.tile as usize);
-                    let top = view.world_to_screen(vec2(x as f32 + 0.5, y as f32), screen);
-                    boards.say_why("Needed for other marks", top, (layout.s, night), screen);
                 }
                 rack.draw(&shelf, &layout, (&sim, &cfg), mouse, night);
                 if modal.is_none() && catch_up.is_none() {

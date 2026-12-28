@@ -19,6 +19,7 @@ pub mod decor_sample;
 pub mod fixes_sample;
 pub mod gather;
 pub mod gather_sample;
+pub mod heights_sample;
 pub mod homes;
 pub mod kit;
 pub mod land;

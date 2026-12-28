@@ -123,6 +123,39 @@ pub fn strokes(job: Job) -> &'static [(i32, i32, i32, i32)] {
     }
 }
 
+/// Which way ground goes that is brought to another height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Way {
+    Up,
+    Down,
+}
+
+/// Dark behind the arrows, so that they show on snow as well as on grass.
+pub const ARROW: [Rgb; 2] = [hex(0xfff6dc), hex(0x4a3038)];
+
+/// The color over ground that goes up, as if the sun were on it, or down,
+/// as if it lay in the shade.
+pub fn way_wash(way: Way) -> (Rgb, f32) {
+    match way {
+        Way::Up => (EVEN, 0.3),
+        Way::Down => (EARTH[2], 0.34),
+    }
+}
+
+/// A big arrow on each tile, up or down, light on a dark edge.
+pub fn arrow(way: Way) -> Vec<((i32, i32, i32, i32), Rgb)> {
+    // Half its width in each row, from the tip on.
+    let rows = [1, 2, 3, 4, 1, 1, 1, 1];
+    let at = |i: usize| match way {
+        Way::Up => 4 + i as i32,
+        Way::Down => 11 - i as i32,
+    };
+    let rows = || rows.iter().enumerate().map(|(i, &half)| (at(i), half));
+    let edge = rows().map(|(y, half)| ((7 - half, y - 1, 2 * half + 2, 3), ARROW[1]));
+    let fill = rows().map(|(y, half)| ((8 - half, y, 2 * half, 1), ARROW[0]));
+    edge.chain(fill).collect()
+}
+
 /// The color of those.
 pub fn stroke(job: Job) -> Rgb {
     match job {
@@ -307,6 +340,30 @@ mod tests {
             let inside =
                 |&(x, y, w, h): &(i32, i32, i32, i32)| x >= 1 && y >= 1 && x + w <= n && y + h <= n;
             assert!(strokes(job).iter().all(inside));
+        }
+    }
+
+    #[test]
+    fn up_and_down_are_told_apart_by_shape_and_by_shade() {
+        let on = |ground: Rgb, way: Way| {
+            let mut c = Canvas::filled(16, 16, ground);
+            let (tint, solid) = way_wash(way);
+            c.rect_a(0, 0, 16, 16, tint, solid);
+            for ((x, y, w, h), color) in arrow(way) {
+                assert!(x >= 1 && y >= 1 && x + w <= 15 && y + h <= 15);
+                c.rect(x, y, w, h, color);
+            }
+            c
+        };
+        for ground in [hex(0x8fb573), hex(0xe6edf2), hex(0xf2d9b4)] {
+            let (up, down) = (on(ground, Way::Up), on(ground, Way::Down));
+            assert!(delta_e(up.rgb(1, 1), down.rgb(1, 1)) > 12.0);
+            // The one is the other upside down.
+            let light = |c: &Canvas, y: i32| (0..16).filter(|&x| c.rgb(x, y) == ARROW[0]).count();
+            for y in 0..16 {
+                assert_eq!(light(&up, y), light(&down, 15 - y));
+            }
+            assert!(light(&up, 7) > light(&up, 4), "it points up");
         }
     }
 

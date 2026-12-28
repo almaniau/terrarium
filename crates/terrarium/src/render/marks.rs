@@ -4,6 +4,7 @@
 //! dug, filled in, or leveled, the bare earth where that is worked, and the heaps of earth. Where they are is plain data, so
 //! it is tested without a window.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 
 use macroquad::prelude::*;
@@ -13,7 +14,7 @@ use terrarium_core::time::Season;
 
 use crate::art::canvas::{Canvas, Rgb};
 use crate::art::kit::{Stage, TREE_LOOKS};
-use crate::art::land;
+use crate::art::land::{self, Way};
 use crate::camera::Camera;
 use crate::render::decor::ground_tint;
 use crate::render::paint::{GROVE, Stand, TILE_PX, stand_at, tree_on};
@@ -47,6 +48,8 @@ pub struct Lot {
     pub tile: (i32, i32),
     pub sides: [bool; 4],
     pub job: Job,
+    /// It goes up or down, and does not become a pond or fill one.
+    pub way: Option<Way>,
     /// It is worked and lies bare, and on which sides that ends.
     pub bare: Option<[bool; 4]>,
 }
@@ -65,11 +68,19 @@ impl Lot {
             (x + n, y, 1, n),
         ];
         let strings = strings.into_iter().zip(self.sides).filter(|s| s.1);
-        let (tint, solid) = land::wash(self.job);
+        let (tint, solid) = self
+            .way
+            .map_or_else(|| land::wash(self.job), land::way_wash);
         let tint = ((x, y, n, n), tint, solid);
-        let strokes = land::strokes(self.job).iter();
-        let ink = land::stroke(self.job);
-        let strokes = strokes.map(move |&(a, b, w, h)| ((x + a, y + b, w, h), ink, 1.0));
+        let strokes = match self.way {
+            Some(way) => land::arrow(way),
+            None => {
+                let ink = land::stroke(self.job);
+                land::strokes(self.job).iter().map(|&r| (r, ink)).collect()
+            }
+        };
+        let strokes = strokes.into_iter();
+        let strokes = strokes.map(move |((a, b, w, h), ink)| ((x + a, y + b, w, h), ink, 1.0));
         (self.bare.is_none().then_some(tint).into_iter())
             .chain(strokes)
             .chain(strings.map(|(r, _)| (r, land::string(self.job), 1.0)))
@@ -149,10 +160,23 @@ pub fn lots(sim: &SimState, from: Vec2, to: Vec2) -> Vec<Lot> {
                 tile,
                 sides: sides.map(|s| !same(by(s), own)),
                 job: m.job,
+                way: sim
+                    .land
+                    .height_at(m.tile)
+                    .and_then(|to| way(sim, m.tile, to)),
                 bare: bare(own).then(|| sides.map(|s| !bare(by(s)))),
             }
         })
         .collect()
+}
+
+/// Which way `tile` goes to get to the height `to`.
+fn way(sim: &SimState, tile: u32, to: u8) -> Option<Way> {
+    match to.cmp(&sim.world.level_at(tile as usize)) {
+        Ordering::Greater => Some(Way::Up),
+        Ordering::Less => Some(Way::Down),
+        Ordering::Equal => None,
+    }
 }
 
 /// What is asked for on a tile, and to which height it is to go.
@@ -344,6 +368,10 @@ impl MarkSprites {
         let ok = shape.marked || shape.can.is_ok();
         let tint = match shape.job {
             // As it would look there.
+            Job::Dig if ok && shape.to.is_some() => {
+                let [r, g, b] = land::way_wash(Way::Down).0;
+                Color::from_rgba(r, g, b, 255)
+            }
             Job::Dig | Job::Fill | Job::Level if ok => {
                 let [r, g, b] = land::string(shape.job);
                 Color::from_rgba(r, g, b, 255)
@@ -352,6 +380,14 @@ impl MarkSprites {
         };
         let ground = Color { a: 0.45, ..tint };
         draw_rectangle(a.x, a.y, cam.scale, cam.scale, ground);
+        let to = shape.to.filter(|_| ok && !shape.marked);
+        if let Some(way) = to.and_then(|to| way(sim, shape.tile, to)) {
+            for ((x, y, w, h), [r, g, b]) in land::arrow(way) {
+                let at = a + vec2(x as f32, y as f32) * cam.scale / TILE;
+                let size = vec2(w as f32, h as f32) * cam.scale / TILE;
+                draw_rectangle(at.x, at.y, size.x, size.y, Color::from_rgba(r, g, b, 255));
+            }
+        }
         if shape.job == Job::Plant && !shape.marked {
             let s = sapling(sim, shape.tile);
             let ok = shape.can.is_ok();
@@ -421,12 +457,11 @@ mod tests {
     }
 
     #[test]
-    fn the_earth_lies_in_a_heap_that_grows() {
-        let (cfg, mut sim, _) = with_pond();
+    fn a_heap_is_as_big_as_the_earth_in_it() {
+        let (_, mut sim, at) = with_pond();
         let mut wide = 0;
-        for _ in 0..3 * cfg.time.ticks_per_day {
-            sim.camp.food = 400;
-            sim.step(&cfg);
+        for _ in 0..6 {
+            sim.pile_earth(at, 1);
             let Some(h) = sim.digs.heaps().first() else {
                 continue;
             };
@@ -438,13 +473,9 @@ mod tests {
             let What::Heap(size) = heap.what else {
                 unreachable!()
             };
-            assert!(size >= wide);
+            assert!(size > wide);
             wide = size;
-            if sim.digs.earth() == 6 {
-                break;
-            }
         }
-        assert_eq!(sim.digs.earth(), 6, "all of it is dug");
         assert!(wide > 2 && land::heap_w(wide) > land::heap_w(1));
         assert!((1..=99).all(|e| land::heap_w(e) <= land::HEAP_MOST));
     }
@@ -534,10 +565,15 @@ mod tests {
         assert_eq!(found[1].sides, [true, true, false, true]);
         assert_eq!(found[2].sides, [true, true, true, true]);
         assert!(found.iter().all(|l| l.bare.is_none()));
+        // An arrow on each of them says that they go down.
+        assert!(found.iter().all(|l| l.way == Some(Way::Down)));
+        let arrow = |l: &Lot| l.parts().filter(|p| p.1 == land::ARROW[0]).count();
+        assert!(found.iter().all(|l| arrow(l) == 8));
         // Lighter than what is to be dug: it stays ground.
         let solid = |l: &Lot| l.parts().next().unwrap().2;
         let dig = Lot {
             job: Job::Dig,
+            way: None,
             ..found[0]
         };
         assert!(solid(&found[0]) < solid(&dig));

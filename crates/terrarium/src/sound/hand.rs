@@ -1,6 +1,7 @@
-//! Every sound is something handled: cloth, a book, leather, a creak, a pot.
-//! It is slowed down or sped up, and no two takes are alike. No tones, no
-//! tunes, and no chimes: those sound like every game made by a machine.
+//! Every sound is something handled: cloth, a book, leather, wood. It is
+//! slowed down and muffled until it is round and soft, or rings for a moment
+//! like a little wooden bar, and no two takes are alike. Cheery, but with no
+//! squeaks, no jingle, and no tunes: the dice pick the pitch.
 
 use super::clips::Clip;
 use super::{Dice, Group};
@@ -17,7 +18,6 @@ pub enum Sound {
     Hammer,
     Dig,
     Bird,
-    Cricket,
     Fire,
     Wave,
     Wind,
@@ -26,9 +26,7 @@ pub enum Sound {
 impl Sound {
     pub fn group(self) -> Group {
         match self {
-            Sound::Bird | Sound::Cricket | Sound::Fire | Sound::Wave | Sound::Wind => {
-                Group::Ambience
-            }
+            Sound::Bird | Sound::Fire | Sound::Wave | Sound::Wind => Group::Ambience,
             _ => Group::Effects,
         }
     }
@@ -47,6 +45,10 @@ pub struct Grain {
     pub len: f32,
     pub hz: f32,
     pub swell: Option<f32>,
+    /// How much it rings at `hz` (1: not at all), and what `hz` has slid to
+    /// by its end, as a factor.
+    pub ring: f32,
+    pub bend: f32,
 }
 
 /// To the end of the recording.
@@ -63,147 +65,204 @@ fn grain(d: &mut Dice, clips: &[Clip], rate: (f32, f32), level: f32, at: f32, hz
         len: ALL_OF_IT,
         hz,
         swell: None,
+        ring: 1.0,
+        bend: 1.0,
     }
 }
 
 /// How loud each sound is, so that none stands out.
 fn trim(sound: Sound) -> f32 {
     match sound {
-        Sound::Place | Sound::Dig => 0.64,
-        Sound::Mark => 2.2,
-        Sound::Coins => 3.0,
-        Sound::Treasure => 0.61,
-        Sound::Cart => 0.73,
-        Sound::Page => 1.4,
-        Sound::Chop => 0.34,
-        Sound::Hammer => 0.46,
-        Sound::Bird => 2.6,
-        Sound::Cricket => 1.0,
-        Sound::Fire => 5.0,
-        Sound::Wave => 0.7,
-        Sound::Wind => 0.9,
+        Sound::Place => 0.464,
+        Sound::Mark => 0.400,
+        Sound::Coins => 0.489,
+        Sound::Treasure => 0.493,
+        Sound::Cart => 0.336,
+        Sound::Page => 1.696,
+        Sound::Chop => 0.182,
+        Sound::Hammer => 0.200,
+        Sound::Dig => 0.450,
+        Sound::Bird => 0.375,
+        Sound::Fire => 2.587,
+        Sound::Wave => 0.754,
+        Sound::Wind => 0.566,
     }
 }
+
+/// Pitches that go together in any order (Hz), so that whatever is heard next
+/// to each other sounds friendly. Which one comes is up to the dice: no tunes.
+const NOTES: [f32; 9] = [
+    392.0, 440.0, 523.0, 587.0, 659.0, 784.0, 880.0, 1_047.0, 1_175.0,
+];
+
+/// Some of `NOTES`.
+type Notes = std::ops::Range<usize>;
+const LOW: Notes = 0..3;
+const MIDDLE: Notes = 2..6;
+const HIGH: Notes = 5..9;
+
+fn note(d: &mut Dice, of: Notes) -> f32 {
+    NOTES[of.start + d.below(of.len())] * d.between(0.992, 1.008)
+}
+
+/// A tap that rings at `hz` for a moment. With `bend` it slides, like a bubble.
+fn tok(d: &mut Dice, hz: f32, ring: f32, level: f32, at: f32, bend: f32) -> Grain {
+    use Clip::*;
+    Grain {
+        len: 0.2,
+        ring,
+        bend,
+        ..grain(d, &[BookPlace1, BookPlace3], (1.1, 1.3), level, at, hz)
+    }
+}
+
+/// A little wooden bar that is struck: its own pitch, and the higher one that
+/// wood has on top.
+fn bar(d: &mut Dice, hz: f32, level: f32, at: f32) -> [Grain; 2] {
+    let low = tok(d, hz, 24.0, level, at, 1.0);
+    let top = (hz * 2.76).min(HIGHEST);
+    [low, tok(d, top, 12.0, 0.3 * level, at, 1.0)]
+}
+
+/// The highest pitch any sound lets through (Hz). Above it things squeak.
+const HIGHEST: f32 = 3_000.0;
 
 /// One take of `sound`.
 pub fn take(sound: Sound, d: &mut Dice) -> Vec<Grain> {
     use Clip::*;
     let mut out = match sound {
+        // It is set down, and gives a little hop.
         Sound::Place => {
-            let soft = d.between(0.05, 0.09);
-            let books = [BookPlace1, BookPlace2, BookPlace3];
-            vec![
-                grain(d, &books, (0.72, 0.86), 0.5, 0.0, 3_200.0),
-                grain(d, &[Cloth2, Cloth4], (0.9, 1.2), 0.13, soft, 2_600.0),
-            ]
+            let (a, b) = (note(d, MIDDLE), note(d, MIDDLE));
+            let hop = d.between(0.085, 0.11);
+            let mut all = vec![grain(
+                d,
+                &[BookPlace1, BookPlace2],
+                (0.7, 0.8),
+                0.4,
+                0.0,
+                1_300.0,
+            )];
+            all.extend(bar(d, a, 0.16, 0.005));
+            all.extend(bar(d, b, 0.1, hop));
+            all
         }
+        // A bubble, on another pitch each time.
         Sound::Mark => {
-            let clips = [Leather, SmallLeather1];
-            vec![grain(d, &clips, (1.25, 1.5), 0.42, 0.0, 2_800.0)]
+            let hz = note(d, MIDDLE);
+            vec![tok(d, hz, 12.0, 0.3, 0.0, 1.6)]
         }
+        // Beads hop into a purse.
         Sound::Coins => {
-            let purse = d.between(0.12, 0.2);
-            vec![
-                grain(d, &[Coins2], (0.72, 0.86), 0.2, 0.0, 4_800.0),
-                grain(d, &[SmallLeather1], (0.8, 1.0), 0.2, purse, 2_500.0),
-            ]
+            let (mut all, mut at) = (Vec::new(), 0.0);
+            for i in 0..3 {
+                let hz = note(d, HIGH);
+                all.extend(bar(d, hz, 0.2 - 0.04 * i as f32, at));
+                at += d.between(0.06, 0.09);
+            }
+            all.push(grain(d, &[SmallLeather1], (0.8, 0.95), 0.12, at, 1_800.0));
+            all
         }
-        // A lid creaks, thuds back, and there it lies.
-        Sound::Treasure => vec![
-            grain(d, &[Creak1, Creak2], (0.7, 0.8), 0.2, 0.0, 3_000.0),
-            grain(d, &[BookPlace2], (0.6, 0.6), 0.42, 0.85, 1_800.0),
-            grain(d, &[Coins1], (0.66, 0.75), 0.24, 1.15, 4_600.0),
-            grain(d, &[MetalPot], (0.8, 0.8), 0.1, 1.3, 2_200.0),
-        ],
+        // A lid goes up, and beads bounce about, closer and closer.
+        Sound::Treasure => {
+            let mut all = vec![
+                grain(d, &[Cloth2, Cloth4], (0.8, 0.95), 0.18, 0.0, 2_200.0),
+                grain(d, &[BookPlace2], (0.7, 0.75), 0.3, 0.3, 1_200.0),
+            ];
+            let (mut at, mut gap) = (0.42, d.between(0.17, 0.2));
+            for i in 0..8 {
+                let hz = note(d, 3..9);
+                all.extend(bar(d, hz, 0.2 - 0.015 * i as f32, at));
+                at += gap;
+                gap *= d.between(0.8, 0.88);
+            }
+            all
+        }
+        // Hooves at a trot that slow down and stop, and a hop of the load.
         Sound::Cart => {
-            let (stops, sways) = (d.between(0.9, 1.1), d.between(1.7, 1.9));
-            vec![
-                grain(d, &[Creak2], (0.55, 0.65), 0.22, 0.0, 2_600.0),
-                grain(d, &[Door], (0.8, 0.8), 0.34, stops, 1_700.0),
-                grain(d, &[Creak3], (0.6, 0.7), 0.16, sways, 2_400.0),
-                grain(d, &[BookPlace1], (0.6, 0.6), 0.3, 2.3, 1_500.0),
-            ]
+            let (mut all, mut at, mut gap) = (Vec::new(), 0.0, d.between(0.13, 0.15));
+            for i in 0..8 {
+                let hz = [523.0, 659.0][i % 2] * d.between(0.98, 1.02);
+                all.push(tok(d, hz, 10.0, 0.24 - 0.012 * i as f32, at, 1.0));
+                at += gap;
+                gap *= 1.1;
+            }
+            let hz = note(d, MIDDLE);
+            all.push(grain(d, &[Leather], (0.8, 0.9), 0.2, at + 0.05, 1_300.0));
+            all.extend(bar(d, hz, 0.16, at + 0.12));
+            all
         }
         Sound::Page => {
             let clips = [BookFlip2, BookFlip3];
-            vec![grain(d, &clips, (0.8, 0.95), 0.24, 0.0, 4_600.0)]
+            vec![grain(d, &clips, (0.8, 0.95), 0.24, 0.0, 2_800.0)]
         }
+        // The axe bites, and a chip hops away.
         Sound::Chop => {
-            let (level, hz) = (d.between(0.26, 0.5), d.between(2_200.0, 3_400.0));
-            vec![grain(d, &[Clip::Chop], (0.66, 0.84), level, 0.0, hz)]
+            let level = d.between(0.3, 0.42);
+            let (hz, chip) = (note(d, LOW), note(d, HIGH));
+            let hops = d.between(0.1, 0.15);
+            vec![
+                grain(d, &[Clip::Chop], (0.7, 0.8), 0.7 * level, 0.0, 1_600.0),
+                tok(d, hz, 12.0, 0.7 * level, 0.0, 1.0),
+                tok(d, chip, 9.0, 0.14 * level, hops, 1.0),
+            ]
         }
         Sound::Hammer => {
-            let level = d.between(0.2, 0.36);
-            vec![
-                grain(d, &[BookClose, BookPlace3], (1.7, 2.0), level, 0.0, 4_200.0),
-                grain(d, &[MetalLatch], (0.85, 1.0), 0.05, 0.004, 4_200.0),
-            ]
+            let (hz, level) = (note(d, 4..7), d.between(0.2, 0.28));
+            bar(d, hz, level, 0.0).to_vec()
         }
-        // The spade goes in, and the earth lands.
+        // The spade goes in, and the earth plops down.
         Sound::Dig => {
-            let (cuts, falls) = (d.between(0.26, 0.38), d.between(0.2, 0.34));
-            let lands = d.between(0.5, 0.68);
+            let (cuts, falls) = (d.between(0.2, 0.28), d.between(0.24, 0.34));
+            let (lands, hz) = (d.between(0.4, 0.5), note(d, LOW));
             vec![
-                grain(d, &[Cloth1, Cloth3], (0.8, 1.0), cuts, 0.0, 2_400.0),
-                grain(d, &[Step1, Step2], (0.7, 0.9), falls, lands, 1_500.0),
+                grain(d, &[Cloth1, Cloth3], (0.8, 0.95), cuts, 0.0, 1_900.0),
+                grain(d, &[Step1, Step2], (0.7, 0.85), falls, lands, 1_100.0),
+                tok(d, hz, 8.0, 0.4 * falls, lands, 0.7),
             ]
         }
-        // A creak, three times as fast.
+        // Two to four quick pips, each sliding up a little.
         Sound::Bird => {
-            let clip = [Creak1, Creak2, Creak3][d.below(3)];
-            let (rate, level) = (d.between(2.6, 3.4), d.between(0.05, 0.15));
-            let mut at = 0.0;
-            let calls = 1 + d.below(3);
-            let call = |i: usize| {
-                let level = level * d.between(0.6, 1.0);
-                let g = grain(d, &[clip], (rate * 0.94, rate * 1.08), level, at, 7_000.0);
-                at += d.between(0.11, 0.3);
-                Grain {
-                    from: 0.02 + 0.05 * i as f32,
-                    len: d.between(0.18, 0.34),
-                    ..g
-                }
-            };
-            (0..calls).map(call).collect()
+            let (hz, level) = (d.between(1_250.0, 1_750.0), d.between(0.1, 0.2));
+            let (mut all, mut at) = (Vec::new(), 0.0);
+            for _ in 0..2 + d.below(3) {
+                let (hz, bend) = (hz * d.between(0.9, 1.12), d.between(1.15, 1.4));
+                all.push(tok(d, hz, 16.0, level, at, bend));
+                at += d.between(0.09, 0.16);
+            }
+            all
         }
-        Sound::Cricket => {
-            let (rate, level) = (d.between(1.5, 1.7), d.between(0.2, 0.34));
-            let chirps = 2 + d.below(3);
-            let chirp = |i: usize| {
-                let level = level * d.between(0.6, 1.0);
-                let at = i as f32 * d.between(0.062, 0.07);
-                Grain {
-                    len: 0.07,
-                    ..grain(d, &[BookFlip3], (rate, rate), level, at, 7_000.0)
-                }
-            };
-            (0..chirps).map(chirp).collect()
-        }
+        // A soft pop in the embers, now and then a round one.
         Sound::Fire => {
-            let (level, hz) = (d.between(0.02, 0.075), d.between(1_400.0, 3_600.0));
-            let clips = [MetalClick, BookFlip2, BookOpen, SmallLeather2];
-            let g = grain(d, &clips, (0.6, 1.5), level, 0.0, hz);
-            vec![Grain {
-                from: d.between(0.0, 0.03),
-                len: d.between(0.03, 0.1),
-                ..g
-            }]
+            let level = d.between(0.03, 0.08);
+            if d.roll() < 0.2 {
+                let hz = note(d, MIDDLE);
+                vec![tok(d, hz, 6.0, 0.25 * level, 0.0, 1.2)]
+            } else {
+                let hz = d.between(800.0, 2_200.0);
+                let clips = [BookFlip2, BookOpen, SmallLeather2];
+                let g = grain(d, &clips, (0.7, 1.2), level, 0.0, hz);
+                vec![Grain {
+                    from: d.between(0.0, 0.03),
+                    len: d.between(0.03, 0.08),
+                    ..g
+                }]
+            }
         }
         Sound::Wave => {
-            let foam = d.between(0.7, 1.1);
-            let (sea, wash) = ([Cloth1, Cloth3], [ClothBelt2]);
+            let foam = d.between(0.6, 0.9);
+            let (sea, wash) = ([Cloth1, Cloth3], [Cloth4, Cloth2]);
             vec![
-                swell(grain(d, &sea, (0.17, 0.23), 0.5, 0.0, 1_000.0), 0.45),
-                swell(grain(d, &wash, (0.2, 0.26), 0.1, foam, 2_200.0), 0.4),
+                swell(grain(d, &sea, (0.2, 0.26), 0.4, 0.0, 900.0), 0.4),
+                swell(grain(d, &wash, (0.22, 0.28), 0.2, foam, 2_000.0), 0.35),
             ]
         }
         Sound::Wind => {
-            let leaves = d.between(0.4, 1.0);
-            let (air, rustle) = ([Cloth4, Cloth3], [ClothBelt1, BookFlip1]);
-            vec![
-                swell(grain(d, &air, (0.2, 0.28), 0.34, 0.0, 1_100.0), 0.5),
-                swell(grain(d, &rustle, (0.35, 0.5), 0.05, leaves, 2_600.0), 0.5),
-            ]
+            let hz = d.between(800.0, 1_200.0);
+            vec![swell(
+                grain(d, &[Cloth4, Cloth3], (0.2, 0.26), 0.34, 0.0, hz),
+                0.5,
+            )]
         }
     };
     for g in &mut out {
@@ -220,7 +279,7 @@ fn swell(g: Grain, share: f32) -> Grain {
 }
 
 #[cfg(test)]
-pub(super) const ALL: [Sound; 14] = [
+pub(super) const ALL: [Sound; 13] = [
     Sound::Place,
     Sound::Mark,
     Sound::Coins,
@@ -231,7 +290,6 @@ pub(super) const ALL: [Sound; 14] = [
     Sound::Hammer,
     Sound::Dig,
     Sound::Bird,
-    Sound::Cricket,
     Sound::Fire,
     Sound::Wave,
     Sound::Wind,
@@ -261,7 +319,7 @@ mod tests {
                 assert!((0.1..=4.0).contains(&g.rate), "{s:?} {g:?}");
                 assert!(g.level > 0.0 && g.level < 1.0, "{s:?} {g:?}");
                 assert!(g.at >= 0.0 && g.from >= 0.0 && g.len > 0.0, "{s:?} {g:?}");
-                assert!((400.0..=7_500.0).contains(&g.hz), "{s:?} {g:?}");
+                assert!((250.0..=HIGHEST).contains(&g.hz), "{s:?} {g:?}");
                 let whole = g.clip.samples().len() as f32 / super::super::clips::RATE as f32;
                 assert!(g.from < whole, "{s:?} starts past the end of {:?}", g.clip);
             }
@@ -272,7 +330,7 @@ mod tests {
     fn what_the_world_does_by_itself_is_ambience() {
         for s in ALL {
             use Sound::*;
-            let alone = matches!(s, Bird | Cricket | Fire | Wave | Wind);
+            let alone = matches!(s, Bird | Fire | Wave | Wind);
             assert_eq!(s.group() == Group::Ambience, alone, "{s:?}");
         }
     }

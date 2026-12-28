@@ -185,7 +185,7 @@ fn find(
 #[test]
 fn only_open_ground_that_is_not_that_high_yet_is_leveled() {
     let cfg = quiet();
-    let (mut yes, mut no) = (0, BTreeSet::new());
+    let (mut yes, mut up, mut no) = (0, 0, BTreeSet::new());
     for seed in [3, 42] {
         let mut s = town(seed, 6, &cfg);
         let before = s.hash();
@@ -199,7 +199,7 @@ fn only_open_ground_that_is_not_that_high_yet_is_leveled() {
                 }
                 yes += 1;
                 assert_ne!(level(&s, t), to);
-                assert!(to < level(&s, t), "there is no earth to raise it with");
+                up += u32::from(to > level(&s, t));
                 assert!(s.world.is_known(i) && !wet(&s, t) && s.world.object_at(i).is_none());
                 assert!(!s.world.decor_at(i) && s.world.terrain_at(i) != Terrain::Farmland);
                 let near = camp::neighbors8(&s.world, t);
@@ -216,8 +216,8 @@ fn only_open_ground_that_is_not_that_high_yet_is_leveled() {
         assert!(s.can_level(u32::MAX, 0, &cfg).is_err());
         assert_eq!(s.hash(), before, "asking changes nothing");
     }
-    assert!(yes > 200, "{yes}");
-    for why in ["Nothing", "NoEarth", "Water", "Taken", "Wild", "TooFar"] {
+    assert!(yes > 200 && up > 200, "{yes}, {up} of them up");
+    for why in ["Nothing", "Water", "Taken", "Wild", "TooFar"] {
         assert!(no.contains(why), "{why} never said: {no:?}");
     }
 }
@@ -267,7 +267,7 @@ fn a_step_with_a_ramp_on_it_can_go_too() {
 // ------------------------------------------------------------ what is done
 
 #[test]
-fn a_piece_comes_down_all_at_once_when_it_is_all_worked_and_leaves_its_earth() {
+fn a_piece_comes_down_all_at_once_when_it_is_all_worked() {
     let cfg = quiet();
     let mut s = town(42, 3, &cfg);
     let (all, to) = ask(&mut s, (4, 3), true, &cfg);
@@ -294,8 +294,7 @@ fn a_piece_comes_down_all_at_once_when_it_is_all_worked_and_leaves_its_earth() {
             assert_eq!(level(&s, t), was[t as usize], "nothing else moved");
         }
     }
-    assert_eq!(s.digs.earth(), all.len() as u32, "a tile of earth for each");
-    assert!(s.digs.heaps().iter().all(|h| !all.contains(&h.tile)));
+    assert_eq!(s.digs, Digs::default(), "no earth is left lying about");
     assert!(all.iter().all(|&t| s.land.is_cleared(t)));
     nobody_shut_in(&s, "it is down");
     let reach = in_reach(&s);
@@ -303,36 +302,125 @@ fn a_piece_comes_down_all_at_once_when_it_is_all_worked_and_leaves_its_earth() {
 }
 
 #[test]
-fn raising_takes_earth_and_what_goes_back_up_is_as_it_was() {
+fn raising_takes_no_earth_and_what_goes_back_up_is_as_it_was() {
     let cfg = quiet();
     let mut s = town(42, 3, &cfg);
-    let (all, to) = ask(&mut s, (4, 3), true, &cfg);
+    // Nothing was ever dug, and ground goes up all the same.
+    let (all, to) = ask(&mut s, (4, 3), false, &cfg);
     assert!(until_done(&mut s, &cfg, 6));
+    assert!(all.iter().all(|&t| level(&s, t) == to));
     assert!(s.world.leveled().len() == all.len());
-    let earth = s.digs.earth();
     for &t in &all {
-        s.mark_level(t, to + 1, &cfg).unwrap();
+        s.mark_level(t, to - 1, &cfg).unwrap();
     }
-    // All the earth is spoken for now.
-    let spare = around(&s, 40);
-    let more = spare.iter().find(|&&t| {
-        level(&s, t) < 3 && s.can_level(t, level(&s, t) + 1, &cfg) == Err(Refusal::NoEarth)
-    });
-    assert!(more.is_some());
-    assert!(spare.iter().all(|&t| {
-        let up = level(&s, t) + 1;
-        s.can_level(t, up, &cfg).is_err()
-    }));
-    assert_eq!(s.digs.earth(), earth, "none is used before it is done");
     assert!(until_done(&mut s, &cfg, 6));
-    assert!(all.iter().all(|&t| level(&s, t) == to + 1));
-    assert_eq!(s.digs, Digs::default());
+    assert!(all.iter().all(|&t| level(&s, t) == to - 1));
     assert!(s.world.leveled().is_empty(), "that is how it always was");
-    nobody_shut_in(&s, "back up");
+    nobody_shut_in(&s, "back down");
 }
 
 #[test]
-fn two_steps_take_twice_the_work_and_give_twice_the_earth() {
+fn marks_under_the_cart_wait_until_it_is_gone() {
+    let mut cfg = quiet();
+    cfg.land.dig_ticks *= 1_000;
+    let mut s = town(42, 3, &cfg);
+    // All the ground around where it stops is to go up.
+    let mut came = false;
+    for t in around(&s, 9) {
+        if level(&s, t) < 3 {
+            let _ = s.mark_level(t, level(&s, t) + 1, &cfg);
+        }
+    }
+    let had: Vec<u32> = s.land.marks().iter().map(|m| m.tile).collect();
+    for _ in 0..8 * a_day(&cfg) {
+        s.camp.food = 400;
+        s.step(&cfg);
+        let Some(stop) = s.trade.visit().map(|v| v.stop) else {
+            continue;
+        };
+        if had.contains(&stop) {
+            came = true;
+            assert!(s.land.mark_at(stop).is_some(), "wiped by the cart");
+        }
+    }
+    assert!(came, "no cart on marked ground");
+}
+
+/// Raise a block in the middle of flat ground, and its tiles.
+fn platform(s: &mut SimState, (wide, tall): (i32, i32), cfg: &SimConfig) -> Vec<u32> {
+    let (w, reach) = (s.world.width() as i32, in_reach(s));
+    for t in around(s, 40) {
+        let all = |by: i32| {
+            let shape = block(wide + 2 * by, tall + 2 * by).into_iter();
+            shape
+                .map(|(x, y)| (t as i32 + x - by + (y - by) * w) as u32)
+                .collect::<Vec<_>>()
+        };
+        let is = level(s, t);
+        let flat = all(6)
+            .iter()
+            .all(|&t| (t as usize) < s.world.len() && level(s, t) == is);
+        let tiles = all(0);
+        if !flat || is == 3 || !tiles.iter().all(|t| reach.contains(t)) {
+            continue;
+        }
+        if tiles.iter().all(|&t| s.mark_level(t, is + 1, cfg).is_ok())
+            && until_done(s, cfg, 8)
+            && level(s, t) == is + 1
+        {
+            return tiles;
+        }
+        for t in tiles {
+            s.unmark(t);
+        }
+    }
+    panic!("nowhere for a platform");
+}
+
+#[test]
+fn digging_takes_a_platform_down_and_not_into_a_pond() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    let all = platform(&mut s, (5, 4), &cfg);
+    let to = level(&s, all[0]) - 1;
+    // Its middle too, where a pond would have fit.
+    for &t in &all {
+        assert_eq!(s.digs_down(t), Some(to));
+        assert_eq!(s.ground_for_digging(t, &cfg), Ok(()));
+        assert_eq!(s.mark_level(t, to, &cfg), Ok(()));
+    }
+    assert!(until_done(&mut s, &cfg, 8));
+    assert!(all.iter().all(|&t| level(&s, t) == to && !wet(&s, t)));
+    assert!(all.iter().all(|&t| s.digs_down(t).is_none()), "flat again");
+    nobody_shut_in(&s, "the platform is gone");
+}
+
+#[test]
+fn digging_goes_down_at_an_edge_and_makes_ponds_on_wide_flat_land() {
+    let cfg = quiet();
+    let (mut edges, mut flat) = (0, 0);
+    for seed in [3, 42] {
+        let s = town(seed, 3, &cfg);
+        for t in around(&s, 40) {
+            let is = level(&s, t);
+            let near = camp::neighbors8(&s.world, t);
+            let lower = near.iter().any(|&n| level(&s, n) < is && !wet(&s, n));
+            match s.digs_down(t) {
+                Some(to) => assert!(!wet(&s, t) && to + 1 == is),
+                None => assert!(wet(&s, t) || !lower || is == 0),
+            }
+            edges += u32::from(lower && !wet(&s, t));
+            flat += u32::from(s.digs_down(t).is_none() && s.ground_for_digging(t, &cfg).is_ok());
+        }
+    }
+    assert!(
+        edges > 100 && flat > 100,
+        "{edges} at an edge, {flat} for ponds"
+    );
+}
+
+#[test]
+fn two_steps_take_twice_the_work() {
     let cfg = quiet();
     let mut found = false;
     for seed in [3, 7, 42, 99] {
@@ -347,7 +435,6 @@ fn two_steps_take_twice_the_work_and_give_twice_the_earth() {
         assert_eq!(s.land.marks()[0].left, cfg.land.dig_units * steps);
         assert!(until_done(&mut s, &cfg, 6));
         if level(&s, t) == 0 {
-            assert_eq!(s.digs.earth(), u32::from(steps));
             found = true;
         }
     }

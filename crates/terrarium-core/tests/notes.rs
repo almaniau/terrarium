@@ -661,8 +661,9 @@ fn a_v20_save_opens_as_it_was_with_an_empty_book() {
     let mut s = loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made.
     assert_eq!((s.tick, s.villagers.len()), (13_736, 9));
-    assert_eq!(s.world.hash(), 0x5AB1_5EAA_1386_4E85);
-    assert_eq!(s.hash(), 0xEF25_8587_93F2_282F, "nothing noted yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xA416_6C85_7CF5_D18B);
+    assert_eq!(s.hash(), 0xBFAB_3B30_918B_0B82, "nothing noted yet");
     assert_eq!(s.overseer.sprigs(), 5_536);
     assert!(s.troubles.now().is_some(), "the fields are dry");
     assert_eq!(s.notes, Notes::default());

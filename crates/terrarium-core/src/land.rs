@@ -122,6 +122,7 @@ impl Growth {
 pub struct LandConfig {
     pub farthest: u32,
     pub most: u32,
+    pub roam: u32,
     pub share: u32,
     pub food_pct: u32,
     pub rock_units: u8,
@@ -325,7 +326,48 @@ impl SimState {
             return Err(Refusal::TooFar);
         }
         self.sync_structures();
+        let rev = self.world.passage_rev();
+        if self.rt.lands.as_ref().is_none_or(|l| l.0 != rev) {
+            self.rt.lands = Some((rev, self.lands()));
+        }
+        if self.rt.lands.as_ref().is_some_and(|l| !l.1[i]) {
+            return Err(Refusal::Beyond);
+        }
         Ok(())
+    }
+
+    /// Per tile: somebody could get there or right beside it, once what grows
+    /// and stands in the way is gone. Still water is filled in from its
+    /// shore, so all of it is as near as that.
+    pub fn lands(&self) -> Vec<bool> {
+        let world = &self.world;
+        let fire = self.camp.tile as usize;
+        let mut on = vec![false; world.len()];
+        on[fire] = true;
+        let mut next = vec![fire];
+        while let Some(i) = next.pop() {
+            for n in world.neighbors4(i) {
+                if !on[n] && world.step_ok(i, n) {
+                    on[n] = true;
+                    next.push(n);
+                }
+            }
+        }
+        let still = |i: usize| world.terrain_at(i).is_water() && !world.river_at(i);
+        let mut near = on.clone();
+        next.extend((0..on.len()).filter(|&i| on[i]));
+        while let Some(i) = next.pop() {
+            for n in world.neighbors4(i) {
+                // From still water only on to more of it, not ashore.
+                if !near[n] && (on[i] || still(n)) {
+                    near[n] = true;
+                    if still(n) {
+                        next.push(n);
+                    }
+                }
+            }
+        }
+        near
     }
 
     pub(crate) fn has_room_for_marks(&self, cfg: &SimConfig) -> Result<(), Refusal> {
@@ -504,8 +546,10 @@ fn open_up(s: &mut SimState, tile: u32) {
         s.land.keep_clear(i as u32);
         let floor = |&n: &usize| {
             let w = &s.world;
-            let bare = |n: usize| w.terrain_at(n) == Terrain::Forest && !w.tree_at(n);
-            bare(n) && !w.neighbors4(n).any(|m| w.tree_at(m))
+            // None that shows: a house may stand where one was.
+            let tree = |n: usize| w.object_at(n) == Some(Object::Tree);
+            let bare = w.terrain_at(n) == Terrain::Forest && w.object_at(n).is_none();
+            bare && !w.neighbors4(n).any(tree)
         };
         let more: Vec<usize> = s.world.neighbors4(i).filter(floor).collect();
         next.extend(more);

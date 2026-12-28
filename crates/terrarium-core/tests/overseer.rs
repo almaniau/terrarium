@@ -200,7 +200,8 @@ fn a_v10_save_turns_its_influence_into_sprigs() {
         (s.tick, s.villagers.len(), s.buildings.len()),
         (9_500, 9, 5)
     );
-    assert_eq!(s.world.hash(), 0x3AEC_D3BE_13E8_132C);
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xD3D3_C307_C327_A19A);
     assert_eq!(
         (s.camp.tile, s.camp.food, s.camp.wood, s.camp.stone),
         (82_739, 70, 17, 28)

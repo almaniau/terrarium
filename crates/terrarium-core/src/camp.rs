@@ -323,7 +323,7 @@ pub(crate) fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
             .all(|&t| buildable(world, t) && world.level_at(t as usize) == level)
         && around(world, kind, tile).into_iter().all(|r| {
             let i = r as usize;
-            !world.terrain_at(i).is_water() && !world.bridge_at(i) && !world.dug_at(i)
+            !world.terrain_at(i).is_water() && !world.deck_at(i) && !world.dug_at(i)
         })
         && neighbors8(world, tile).into_iter().any(|n| {
             !covers(world, kind, tile, n)

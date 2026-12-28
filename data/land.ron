@@ -5,6 +5,9 @@
     // How far from the fire anything can be marked, in tiles, and how much.
     farthest: 48,
     most: 300,
+    // Water may cut land off, but never so much that fewer tiles than this can
+    // be walked to from the fire.
+    roam: 3000,
     // At most one in this many of the town is at it at once.
     share: 3,
     // They wait while there is less food in store than this much of what the

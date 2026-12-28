@@ -56,6 +56,10 @@ pub struct World {
     /// are dropped. Not saved or hashed.
     #[serde(skip)]
     passage_rev: u64,
+    /// Per kind, bumped whenever a tile begins to offer it. Not saved or
+    /// hashed.
+    #[serde(skip)]
+    offered_rev: [u64; 3],
     /// Bumped when land becomes known, for the fog.
     #[serde(skip)]
     known_rev: u32,
@@ -87,6 +91,21 @@ pub struct World {
     /// elevation. Saved beside the land's own block (v24).
     #[serde(skip)]
     leveled: BTreeMap<u32, u8>,
+    /// Every tile a bridge covers, or will once it is paid for. Set by the sim
+    /// from what is placed; not saved or hashed.
+    #[serde(skip)]
+    decks: BTreeMap<u32, Deck>,
+}
+
+/// A tile of a bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Deck {
+    /// `passage::BRIDGE_EW` or `BRIDGE_NS`: which way it runs.
+    pub way: u8,
+    /// The level of its banks.
+    pub level: u8,
+    /// It is paid for, and can be walked over.
+    pub open: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,6 +114,14 @@ enum Decor {
     None,
     Flat,
     Stands,
+}
+
+/// What a search for the nearest thing asks about.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Look {
+    /// Whether to look over a chunk at all.
+    Chunk(u32),
+    Tile(u32),
 }
 
 /// Gatherable things a villager searches for.
@@ -153,6 +180,7 @@ impl World {
             decor: Vec::new(),
             decorated: 0,
             passage_rev: 0,
+            offered_rev: [0; 3],
             known_rev: 0,
             passage_dirty: false,
             woods_changed: Vec::new(),
@@ -161,6 +189,7 @@ impl World {
             planted: Vec::new(),
             dug: Vec::new(),
             leveled: Default::default(),
+            decks: Default::default(),
         };
         w.passage.clear = clear;
         w.validate()?;
@@ -208,6 +237,9 @@ impl World {
         self.passage_rev = self.passage_rev.wrapping_add(1);
         self.chunk_rev = vec![0; (self.chunks_x() * self.chunks_y()) as usize];
         self.avail = vec![[0; 3]; self.chunk_rev.len()];
+        for rev in &mut self.offered_rev {
+            *rev = rev.wrapping_add(1);
+        }
         for i in 0..n {
             let f = self.flags(i);
             let c = self.chunk_of(i);
@@ -274,9 +306,30 @@ impl World {
                     *count -= 1;
                 } else if a && !b {
                     *count += 1;
+                    self.offered_rev[k] = self.offered_rev[k].wrapping_add(1);
                 }
             }
         }
+    }
+
+    /// Changes whenever a tile begins to offer `kind`.
+    pub(crate) fn offered_rev(&self, kind: ResKind) -> u64 {
+        self.offered_rev[kind as usize]
+    }
+
+    /// Whether any tile of chunk `chunk` offers `kind` and passes `pred`.
+    pub(crate) fn chunk_offers(
+        &self,
+        chunk: u32,
+        kind: ResKind,
+        mut pred: impl FnMut(u32) -> bool,
+    ) -> bool {
+        let (cx, cy) = (chunk % self.chunks_x(), chunk / self.chunks_x());
+        let (x0, y0) = (cx * CHUNK_SIZE, cy * CHUNK_SIZE);
+        (y0..y0 + CHUNK_SIZE)
+            .flat_map(|y| (x0..x0 + CHUNK_SIZE).map(move |x| (x, y)))
+            .map(|(x, y)| self.idx(x, y))
+            .any(|i| self.offers(i, kind) && pred(i as u32))
     }
 
     pub fn offers(&self, i: usize, kind: ResKind) -> bool {
@@ -292,6 +345,20 @@ impl World {
         from: u32,
         radius: u32,
         mut pred: impl FnMut(u32) -> bool,
+    ) -> Option<u32> {
+        self.nearest_offering_in(kind, from, radius, |look| match look {
+            Look::Chunk(_) => true,
+            Look::Tile(t) => pred(t),
+        })
+    }
+
+    /// `nearest_offering`, where `pred` can pass over whole chunks.
+    pub(crate) fn nearest_offering_in(
+        &self,
+        kind: ResKind,
+        from: u32,
+        radius: u32,
+        mut pred: impl FnMut(Look) -> bool,
     ) -> Option<u32> {
         let (fx, fy) = self.xy(from as usize);
         let cs = CHUNK_SIZE;
@@ -322,6 +389,9 @@ impl World {
             if best.is_some_and(|(bd, _)| d > bd) {
                 break;
             }
+            if !pred(Look::Chunk(cy * self.chunks_x() + cx)) {
+                continue;
+            }
             for y in cy * cs..(cy + 1) * cs {
                 for x in cx * cs..(cx + 1) * cs {
                     let dist = x.abs_diff(fx).max(y.abs_diff(fy));
@@ -330,7 +400,10 @@ impl World {
                     }
                     let t = y * self.width + x;
                     let cand = (dist, t);
-                    if best.is_none_or(|b| cand < b) && self.offers(t as usize, kind) && pred(t) {
+                    if best.is_none_or(|b| cand < b)
+                        && self.offers(t as usize, kind)
+                        && pred(Look::Tile(t))
+                    {
                         best = Some(cand);
                     }
                 }
@@ -638,7 +711,7 @@ impl World {
         self.passage.cross[idx]
     }
 
-    /// A river tile with a bridge over it.
+    /// A bridge leads over this tile. It can be walked.
     pub fn bridge_at(&self, idx: usize) -> bool {
         self.passage.cross[idx] & (passage::BRIDGE_NS | passage::BRIDGE_EW) != 0
     }
@@ -717,6 +790,75 @@ impl World {
     /// level it is on.
     pub fn leveled(&self) -> &BTreeMap<u32, u8> {
         &self.leveled
+    }
+
+    /// A river too big to fill in, with its water at a height of its own.
+    pub fn river_at(&self, idx: usize) -> bool {
+        self.terrain[idx].is_water() && !self.dug_at(idx) && self.leveled_to(idx).is_some()
+    }
+
+    /// Let a river run over this tile with its water at `level`.
+    pub fn run_river(&mut self, idx: usize, level: u8) {
+        self.drown(idx);
+        self.set_terrain(idx, Terrain::River);
+        if self.leveled.insert(idx as u32, level).is_none() {
+            // The town builds around it with care.
+            self.decorated += 1;
+        }
+        self.passage_dirty = true;
+    }
+
+    /// The level of the land, or of the water where there is some, whatever
+    /// leads over it.
+    pub fn surface_at(&self, idx: usize) -> u8 {
+        if self.terrain[idx].is_water() && !self.dug_at(idx) {
+            self.leveled_to(idx).unwrap_or(0)
+        } else if self.terrain[idx].is_water() {
+            passage::land_level(self, idx)
+        } else {
+            self.level_at(idx)
+        }
+    }
+
+    /// Every tile a bridge covers, or will once it is paid for.
+    pub(crate) fn decks(&self) -> &BTreeMap<u32, Deck> {
+        &self.decks
+    }
+
+    /// A bridge is here, or its site.
+    pub fn deck_at(&self, idx: usize) -> bool {
+        self.decks.contains_key(&(idx as u32))
+    }
+
+    /// Lay a bridge, or its site, over `tiles`. The ways over it are there at
+    /// once, exactly as `passage::compute` would find them; the trees at its
+    /// ends go with `look_at_ways`.
+    pub(crate) fn lay_deck(&mut self, tiles: &[u32], deck: Deck) {
+        for &t in tiles {
+            self.decks.insert(t, deck);
+            if deck.open {
+                self.passage.cross[t as usize] |= deck.way;
+                self.passage.level[t as usize] = deck.level;
+            }
+        }
+        self.passage_rev = self.passage_rev.wrapping_add(1);
+    }
+
+    pub(crate) fn lift_deck(&mut self, tiles: &[u32]) {
+        for &t in tiles {
+            let i = t as usize;
+            self.decks.remove(&t);
+            self.passage.cross[i] &= !(passage::BRIDGE_EW | passage::BRIDGE_NS);
+            self.passage.level[i] = self.surface_at(i);
+        }
+        self.passage_rev = self.passage_rev.wrapping_add(1);
+    }
+
+    /// `refresh_passage`, after a bridge came or went: the trees at its ends
+    /// make way.
+    pub(crate) fn look_at_ways(&mut self) {
+        self.passage_dirty = true;
+        self.refresh_passage();
     }
 
     /// Bring this ground to `level`. Ground at the level it always had
@@ -805,7 +947,7 @@ impl World {
     /// every meadow and crossing joined to the rest. The world is tried out
     /// with them and left as it was.
     pub(crate) fn can_wood(&mut self, idx: usize, others: &[u32]) -> bool {
-        if self.passage.cross[idx] != 0 || self.neighbors4(idx).any(|n| self.bridge_at(n)) {
+        if self.passage.cross[idx] != 0 || self.neighbors4(idx).any(|n| self.deck_at(n)) {
             return false;
         }
         let mut was = Vec::with_capacity(others.len() + 1);
@@ -915,20 +1057,35 @@ impl World {
 
     /// Dry land, or a bridge.
     pub(crate) fn dry_at(&self, i: usize) -> bool {
-        let t = self.terrain[i];
-        crate::path::tile_cost(t).is_some() && (t != Terrain::River || self.bridge_at(i))
+        !self.terrain[i].is_water() || self.bridge_at(i)
     }
 
     /// The land itself allows a step from `a` to its neighbor `b`: no
-    /// water, no river without a bridge, no ledge without a ramp, and never
-    /// a diagonal. Things standing on tiles are not counted.
+    /// water without a bridge, no ledge without a ramp, nobody over the rails
+    /// of a bridge, and never a diagonal. Things standing on tiles are not
+    /// counted.
     pub fn step_ok(&self, a: usize, b: usize) -> bool {
-        if !self.dry_at(b) {
+        if !self.dry_at(b) || self.railed(a, b) || self.railed(b, a) {
             return false;
         }
         let ((ax, ay), (bx, by)) = (self.xy(a), self.xy(b));
         let (la, lb) = (self.level_at(a), self.level_at(b));
         (ax == bx || ay == by) && (la == lb || self.ramp_between(a, b))
+    }
+
+    /// `a` is on a bridge, over the water, and its neighbor `b` is on the
+    /// other side of the rail.
+    fn railed(&self, a: usize, b: usize) -> bool {
+        let way = self.passage.cross[a] & (passage::BRIDGE_NS | passage::BRIDGE_EW);
+        if way == 0 || !self.terrain[a].is_water() {
+            return false;
+        }
+        let along = if a.abs_diff(b) == 1 {
+            passage::BRIDGE_EW
+        } else {
+            passage::BRIDGE_NS
+        };
+        way != along && !self.bridge_at(b)
     }
 
     /// Rebuild levels, ramps, bridges, and the cuts through the woods if the

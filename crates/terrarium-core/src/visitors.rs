@@ -228,6 +228,11 @@ impl Visitors {
         self.gate
     }
 
+    /// Where they all are.
+    pub(crate) fn tiles(&self) -> impl Iterator<Item = u32> + '_ {
+        self.here.iter().map(|v| v.tile)
+    }
+
     /// Somebody is on `t`, or about to be.
     pub(crate) fn stands_on(&self, t: u32) -> bool {
         let mut all = self.here.iter();

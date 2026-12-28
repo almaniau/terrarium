@@ -616,7 +616,8 @@ fn v7_saves_load_exactly() {
     // neighbors, in v9, which counts the cuts through the woods, in v11,
     // where Sprigs replace influence, and in v16, which says who is bringing
     // things home; the land did not.
-    assert_eq!(s.hash(), 0xE81A_2936_9DA6_F11A);
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.hash(), 0x60DF_AF07_51A1_A997);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!(s.tick, 9500);
     assert_eq!(loaded.saved_at_unix, 1_796_130_000);

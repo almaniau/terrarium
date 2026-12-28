@@ -19,6 +19,9 @@ pub enum Sale {
     Season(Season),
     /// Built by the town, one after another, for what you pay towards it.
     Project,
+    /// Over water, paid for in the same way: any of them, any number of
+    /// times, one after another.
+    Bridge,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -36,6 +39,10 @@ pub struct Thing {
     /// Lies on the ground: villagers walk over it.
     #[serde(default)]
     pub flat: bool,
+    /// The most tiles of water a bridge goes over. `size` is what one tile of
+    /// it takes: one long and two abreast.
+    #[serde(default)]
+    pub span: u32,
     pub sale: Sale,
 }
 
@@ -44,6 +51,11 @@ impl Thing {
     pub fn size(&self, turn: u8) -> (u32, u32) {
         let (w, d) = self.size;
         if turn % 2 == 1 { (d, w) } else { (w, d) }
+    }
+
+    /// Its site is free, and it is paid for bit by bit.
+    pub fn in_parts(&self) -> bool {
+        matches!(self.sale, Sale::Project | Sale::Bridge)
     }
 }
 
@@ -70,6 +82,12 @@ impl CatalogConfig {
             if !(1..=3).contains(&t.size.0) || !(1..=2).contains(&t.size.1) {
                 return Err(format!("{name} must be 1 to 3 tiles wide and 1 or 2 deep"));
             }
+            let bridge = t.sale == Sale::Bridge;
+            if bridge != (t.span > 0) || bridge && (!t.flat || t.size != (1, 2) || t.turns != 2) {
+                return Err(format!(
+                    "{name}: a bridge, and nothing else, has a span, lies flat, is two abreast, and turns two ways"
+                ));
+            }
             let before = &self.things[..i];
             if before.iter().any(|o| o.id == t.id || o.key == t.key) {
                 return Err(format!("{name}: its id or key is used twice"));
@@ -89,10 +107,11 @@ impl CatalogConfig {
         Ok(())
     }
 
-    /// What is still to be paid for a placed project; 0 for all else.
+    /// What is still to be paid for a placed project or bridge; 0 for all
+    /// else.
     pub fn missing(&self, p: &Placed) -> u32 {
-        let project = self.thing(p.item).filter(|t| t.sale == Sale::Project);
-        project.map_or(0, |t| t.price.saturating_sub(p.paid))
+        let part = self.thing(p.item).filter(|t| t.in_parts());
+        part.map_or(0, |t| t.price.saturating_sub(p.paid))
     }
 
     pub fn thing(&self, id: u16) -> Option<&Thing> {
@@ -135,8 +154,18 @@ impl SimState {
 
     /// The project that still needs paying for.
     pub fn under_way(&self, cfg: &SimConfig) -> Option<&Placed> {
-        let placed = self.overseer.placed.iter();
-        placed.into_iter().find(|p| cfg.catalog.missing(p) > 0)
+        self.half_paid(Sale::Project, cfg)
+    }
+
+    /// The bridge that still needs paying for.
+    pub fn bridge_under_way(&self, cfg: &SimConfig) -> Option<&Placed> {
+        self.half_paid(Sale::Bridge, cfg)
+    }
+
+    pub(crate) fn half_paid(&self, sale: Sale, cfg: &SimConfig) -> Option<&Placed> {
+        let of = |p: &&Placed| cfg.catalog.thing(p.item).is_some_and(|t| t.sale == sale);
+        let mut placed = self.overseer.placed.iter().filter(of);
+        placed.find(|p| cfg.catalog.missing(p) > 0)
     }
 
     /// For sale now: always, today, this season, or because you have bought
@@ -148,12 +177,15 @@ impl SimState {
         if thing.sale == Sale::Project {
             return self.under_way(cfg).is_none() && self.next_project(cfg) == Some(id);
         }
+        if thing.sale == Sale::Bridge {
+            return self.bridge_under_way(cfg).is_none();
+        }
         self.overseer.owned.contains(&id)
             || match thing.sale {
                 Sale::Always => true,
                 Sale::Special => self.specials(cfg).contains(&id),
                 Sale::Season(season) => self.calendar(cfg).season == season,
-                Sale::Project => false,
+                Sale::Project | Sale::Bridge => false,
             }
     }
 }
@@ -175,6 +207,7 @@ mod tests {
         assert_eq!(of(|s| *s == Sale::Special), 8);
         assert_eq!(of(|s| matches!(s, Sale::Season(_))), 4);
         assert_eq!(of(|s| *s == Sale::Project), 4);
+        assert_eq!(of(|s| *s == Sale::Bridge), 5);
         for season in [
             Season::Spring,
             Season::Summer,
@@ -204,6 +237,9 @@ mod tests {
             |c| c.things[0].name = " ".into(),
             |c| c.things[0].size = (4, 1),
             |c| c.things.retain(|t| t.sale != Sale::Always),
+            |c| c.things[0].span = 3,
+            |c| c.things.last_mut().unwrap().span = 0,
+            |c| c.things.last_mut().unwrap().flat = false,
             |c| c.specials = 5,
             |c| c.most = 0,
             |c| c.undo = 0,

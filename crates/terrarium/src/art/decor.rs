@@ -5,6 +5,7 @@
 
 use terrarium_core::time::Season;
 
+use super::bridges::{self, Style};
 use super::buildings::{BRASS, GLASS, GLINT, ROOF, STONE, WATER, WOOD, gable, line};
 use super::canvas::{Canvas, Rgb, hex};
 use super::gather::{self, Wares};
@@ -51,6 +52,12 @@ pub enum Item {
     FlowerStall,
     CraftStall,
     BookStand,
+    // Bridges, paid for bit by bit like the projects.
+    LogBridge,
+    RopeBridge,
+    StoneBridge,
+    BrickBridge,
+    CoveredBridge,
 }
 
 use Item::*;
@@ -83,6 +90,13 @@ pub const PROJECTS: [Item; 4] = [Fountain, Pavilion, Windmill, ClockTower];
 pub const STALLS: [Item; 3] = [FruitStall, FlowerStall, CraftStall];
 /// For sale from later on.
 pub const LATER: [Item; 1] = [BookStand];
+pub const BRIDGES: [Item; 5] = [
+    LogBridge,
+    RopeBridge,
+    StoneBridge,
+    BrickBridge,
+    CoveredBridge,
+];
 
 /// Which sides carry on into the next tile.
 pub const N: u8 = 1;
@@ -109,8 +123,10 @@ pub struct Dress {
     /// Which way it faces, or which color a flower bed has.
     pub turn: u8,
     pub joins: u8,
-    /// 0 to `DONE`, for town projects.
+    /// 0 to `DONE`, for town projects and bridges.
     pub stage: u8,
+    /// Tiles of water under a bridge.
+    pub long: u8,
     /// Where turning sails and running water are, 0 to `BEATS` - 1.
     pub beat: u8,
     /// What a clock shows: the hour (0 to 11) and the minute.
@@ -126,6 +142,7 @@ impl Dress {
             turn: 0,
             joins: 0,
             stage: DONE,
+            long: 3,
             beat: 0,
             time: (10, 10),
         }
@@ -165,6 +182,7 @@ impl Item {
         let shop = ALWAYS.iter().chain(&SPECIALS).chain(&SEASONAL);
         let all = shop.chain(&PROJECTS).chain(&STALLS);
         all.chain(&LATER)
+            .chain(&BRIDGES)
             .copied()
             .nth(usize::from(id.checked_sub(1)?))
     }
@@ -174,12 +192,18 @@ impl Item {
         matches!(self, Windmill | Fountain)
     }
 
-    /// Lies on the ground, under whoever walks there.
+    /// Lies on the ground, under whoever walks there. Of a bridge that is its
+    /// deck: what is before those on it stands.
     pub fn flat(self) -> bool {
-        matches!(
+        let path = matches!(
             self,
             DirtPath | GravelPath | StonePath | BrickPath | SteppingStones
-        )
+        );
+        path || self.bridge()
+    }
+
+    pub fn bridge(self) -> bool {
+        BRIDGES.contains(&self)
     }
 
     /// The two run into each other when they lie side by side: any path
@@ -201,14 +225,18 @@ impl Item {
         match self {
             FlowerBed => 4,
             Bench | RailFence | PicketFence => 2,
+            _ if self.bridge() => 2,
             _ => 1,
         }
     }
 
-    /// Tiles wide and deep.
+    /// Tiles wide and deep. A bridge is as long as the water is wide: this is
+    /// one tile of it.
     pub fn size(self, turn: u8) -> (i32, i32) {
         match self {
             Bench if turn % 2 == 1 => (1, 2),
+            _ if self.bridge() && turn % 2 == 1 => (2, 1),
+            _ if self.bridge() => (1, 2),
             Bench | Swing | PaperLanterns | CandleArch => (2, 1),
             PicnicTable | Fountain | Pavilion | Windmill | ClockTower => (2, 2),
             FruitStall | FlowerStall | CraftStall => (3, 1),
@@ -225,8 +253,8 @@ impl Item {
     }
 }
 
-const SNOW: Rgb = hex(0xf4f8fc);
-const ICE: Rgb = hex(0xcfe4f2);
+pub(super) const SNOW: Rgb = hex(0xf4f8fc);
+pub(super) const ICE: Rgb = hex(0xcfe4f2);
 const IRON: [Rgb; 3] = [hex(0x7d8fa3), hex(0x566679), hex(0x3f4b5d)];
 const GLOW: [Rgb; 2] = [hex(0xfff0b4), hex(0xffcf6a)];
 const PAINT: [Rgb; 3] = [hex(0xfffaf0), hex(0xe6dccd), hex(0xbfb3a8)];
@@ -292,7 +320,7 @@ pub(super) fn edge(c: &mut Canvas) {
 }
 
 /// Snow on every top: under each outline that has open air over it.
-fn snow(c: &mut Canvas) {
+pub(super) fn snow(c: &mut Canvas) {
     for x in 0..c.w {
         for y in 0..c.h - 1 {
             let top = solid(c, x, y) && !solid(c, x, y - 1) && c.rgb(x, y) == O;
@@ -1180,6 +1208,7 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
         return under_way(item, d.season, d.stage);
     }
     let season = d.season;
+    let bridge = |style| bridges::whole(style, d.turn, d.long.into(), d.stage, season);
     match item {
         DirtPath | GravelPath | StonePath | BrickPath => path(item, d),
         SteppingStones => stepping_stones(season),
@@ -1204,6 +1233,11 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
         FlowerStall => stall(Wares::Flowers, season),
         CraftStall => stall(Wares::Crafts, season),
         BookStand => book_stand(season),
+        LogBridge => bridge(Style::Log),
+        RopeBridge => bridge(Style::Rope),
+        StoneBridge => bridge(Style::Stone),
+        BrickBridge => bridge(Style::Brick),
+        CoveredBridge => bridge(Style::Covered),
     }
 }
 
@@ -1255,6 +1289,18 @@ pub fn show(c: &mut Canvas, item: Item, season: Season, mid: i32, base: i32) {
 /// grass: enough of it to see how it looks in use.
 pub fn card(item: Item, season: Season) -> Canvas {
     let mut c = Canvas::filled(CARD.0, CARD.1, kit::palette(season).grass[1]);
+    if let Some(style) = Style::of(item) {
+        // Over a brook from one side of the card to the other.
+        let water = kit::palette(season).water;
+        c.rect(11, 0, CARD.0 - 22, CARD.1, water[1]);
+        for x in [11, CARD.0 - 13] {
+            c.rect(x, 0, 2, CARD.1, water[0]);
+        }
+        let a = bridges::whole(style, 0, 2, DONE, season).canvas;
+        let up = if style == Style::Covered { 17 } else { 28 };
+        c.draw_a(&a, (CARD.0 - a.w) / 2, -up, 1.0);
+        return c;
+    }
     if item.project() {
         // Too tall for a card: it shows from the top down.
         let a = bake(item, Dress::new(season));
@@ -1287,6 +1333,7 @@ mod tests {
     use crate::art::canvas::delta_e;
     use crate::art::kit::SEASONS;
 
+    /// Everything but bridges, which are not drawn tile by tile.
     fn all() -> impl Iterator<Item = super::Item> {
         ALWAYS
             .into_iter()
@@ -1317,8 +1364,9 @@ mod tests {
         let things = &cfg.catalog.things;
         let shown: Vec<_> = things.iter().filter_map(|t| Item::of(t.id)).collect();
         let count = |i| shown.iter().filter(|&&x| x == i).count();
-        assert!(all().all(|i| count(i) == 1), "each once");
-        assert_eq!(shown.len(), all().count());
+        let mut every = all().chain(BRIDGES);
+        assert!(every.all(|i| count(i) == 1), "each once");
+        assert_eq!(shown.len(), all().count() + BRIDGES.len());
         for t in things {
             let item = Item::of(t.id).unwrap();
             let name: String = format!("{item:?}").to_lowercase();
@@ -1335,10 +1383,11 @@ mod tests {
                 Sale::Special => &SPECIALS,
                 Sale::Season(_) => &SEASONAL,
                 Sale::Project => &PROJECTS,
+                Sale::Bridge => &BRIDGES,
             };
             assert!(list.contains(&item), "{name}");
         }
-        assert_eq!((Item::of(0), Item::of(32)), (None, None));
+        assert_eq!((Item::of(0), Item::of(37)), (None, None));
     }
 
     #[test]

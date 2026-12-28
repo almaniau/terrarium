@@ -1573,7 +1573,10 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             gathering.prepare(&sim, planned.as_ref());
             gathering.settle(&sim, get_frame_time());
             let laid = gather::laid(&sim);
-            let guests = render::visitors::seen(&sim, &cfg, alpha, cal.season);
+            let mut guests = render::visitors::seen(&sim, &cfg, alpha, cal.season);
+            for g in &mut guests {
+                g.foot += decor::on_deck(&placed, g.foot - vec2(0.0, render::folk::FEET));
+            }
             if render::lod::map_alpha(view.scale) < 1.0 {
                 for l in laid.iter().filter(|l| l.bit.flat()) {
                     gathering.draw(l, t, WHITE, &view, screen);

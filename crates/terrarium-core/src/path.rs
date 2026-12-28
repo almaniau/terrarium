@@ -21,7 +21,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 
 use crate::camp::{chebyshev, neighbors8};
 use crate::terrain::Terrain;
-use crate::world::World;
+use crate::world::{ResKind, World};
 
 /// Cost to enter a tile on a straight step, or None if impassable.
 pub fn tile_cost(t: Terrain) -> Option<u32> {
@@ -39,10 +39,7 @@ pub fn tile_cost(t: Terrain) -> Option<u32> {
 /// standing on it (no tree, boulder, bush, or building).
 pub fn passable(world: &World, idx: u32) -> bool {
     let i = idx as usize;
-    let t = world.terrain_at(i);
-    tile_cost(t).is_some()
-        && (t != Terrain::River || world.bridge_at(i))
-        && world.object_at(i).is_none()
+    world.dry_at(i) && world.object_at(i).is_none()
 }
 
 /// Cost of stepping from `from` into the adjacent `to`, or None if the step
@@ -137,12 +134,22 @@ pub struct Pathfinder {
     label_rev: Option<u64>,
     /// What each label was joined to as land was found (itself until then).
     joined: Vec<u32>,
+    /// Searches that gave up, and after how many nodes. They are forgotten
+    /// with the paths: this changes speed, never a result.
+    given_up: HashMap<(u32, u32), u32>,
     /// Walk component and object pairs with no way between them even through
     /// the trees, and the `passage_rev` that was found under.
     hopeless: HashSet<(Start, u32)>,
     hopeless_rev: u64,
+    /// Whether there is any of a kind in a chunk that can be got to from a
+    /// walk component, and what that was found under (`gets_any`).
+    in_reach: [HashMap<(u32, u32), bool>; 3],
+    in_reach_rev: [(u64, u64); 3],
     pub stats: PathStats,
 }
+
+/// So many searches that gave up are remembered at once.
+const GIVEN_UP: usize = 1 << 14;
 
 /// Where a look for trees to clear starts: every tile of a walk component
 /// gives the same answer.
@@ -336,8 +343,11 @@ impl Pathfinder {
             label: Vec::new(),
             joined: Vec::new(),
             label_rev: None,
+            given_up: HashMap::new(),
             hopeless: HashSet::new(),
             hopeless_rev: 0,
+            in_reach: Default::default(),
+            in_reach_rev: [(0, 0); 3],
             stats: PathStats::default(),
         }
     }
@@ -345,6 +355,7 @@ impl Pathfinder {
     pub fn invalidate(&mut self) {
         self.cache.clear();
         self.cache_order.clear();
+        self.given_up.clear();
     }
 
     /// Path from `from` to `to` as steps to take, last step first (so callers
@@ -442,11 +453,23 @@ impl Pathfinder {
             self.stats.cache_hits += 1;
             return Some(p.clone());
         }
+        if self.given_up.get(&key).is_some_and(|&n| max_nodes <= n) {
+            self.stats.cache_hits += 1;
+            self.stats.failures += 1;
+            return None;
+        }
         self.stats.searches += 1;
         let result = if self.apart(world, from, goal) {
             None
         } else {
-            self.search(world, from, goal, max_nodes)
+            let found = self.search(world, from, goal, max_nodes);
+            if found.is_none() && self.cache_cap > 0 {
+                if self.given_up.len() >= GIVEN_UP {
+                    self.given_up.clear();
+                }
+                self.given_up.insert(key, max_nodes);
+            }
+            found
         };
         match &result {
             Some(p) => self.remember(key.0, key.1, p.clone()),
@@ -486,6 +509,31 @@ impl Pathfinder {
     /// Somebody at `from` could walk to a tile beside `object`.
     pub(crate) fn reaches(&mut self, world: &World, from: u32, object: u32) -> bool {
         !self.apart(world, from, Goal::Beside(object))
+    }
+
+    /// Somebody at `from` could walk to something in `chunk` that offers
+    /// `kind`. Remembered until a way opens or closes or more of it grows:
+    /// this changes speed, never a result.
+    pub(crate) fn gets_any(&mut self, world: &World, from: u32, kind: ResKind, chunk: u32) -> bool {
+        self.keep_labels(world);
+        let home = self.home(from);
+        if home == NO_LABEL {
+            return true;
+        }
+        let (k, rev) = (
+            kind as usize,
+            (world.passage_rev(), world.offered_rev(kind)),
+        );
+        if self.in_reach_rev[k] != rev {
+            self.in_reach[k].clear();
+            self.in_reach_rev[k] = rev;
+        }
+        if let Some(&any) = self.in_reach[k].get(&(home, chunk)) {
+            return any;
+        }
+        let any = world.chunk_offers(chunk, kind, |t| self.reaches(world, from, t));
+        self.in_reach[k].insert((home, chunk), any);
+        any
     }
 
     /// Somebody at `from` could walk to `tile` itself.
@@ -878,6 +926,39 @@ mod tests {
     }
 
     #[test]
+    fn what_is_remembered_of_a_patch_of_land_is_what_a_look_at_it_finds() {
+        let cfg = crate::SimConfig::embedded().unwrap().with_fast_clock();
+        let mut s = crate::SimState::new(5, &cfg).unwrap();
+        let mut pf = Pathfinder::new(s.world.len(), 0);
+        let kinds = [ResKind::Food, ResKind::Wood, ResKind::Stone];
+        let chunks = s.world.chunks_x() * s.world.chunks_y();
+        let (mut some, mut none) = (0, 0);
+        for _ in 0..8 {
+            // Trees fall, berries ripen, and land is found.
+            for _ in 0..400 {
+                s.step(&cfg);
+            }
+            let from = s.villagers[0].tile;
+            for (kind, chunk) in kinds
+                .into_iter()
+                .flat_map(|k| (0..chunks).map(move |c| (k, c)))
+            {
+                let mut afresh = |t| pf.reaches(&s.world, from, t);
+                let is = s.world.chunk_offers(chunk, kind, &mut afresh);
+                for _ in 0..2 {
+                    assert_eq!(
+                        pf.gets_any(&s.world, from, kind, chunk),
+                        is,
+                        "{kind:?} {chunk}"
+                    );
+                }
+                (some, none) = (some + u32::from(is), none + u32::from(!is));
+            }
+        }
+        assert!(some > 100 && none > 100, "{some} and {none}");
+    }
+
+    #[test]
     fn a_goal_walled_off_fails_without_searching() {
         let mut w = flat(32, 32);
         // A pond ring around (20, 20).
@@ -1019,6 +1100,28 @@ mod tests {
             p.iter().any(|&t| t / 32 >= 20),
             "must go around the wall's end"
         );
+    }
+
+    #[test]
+    fn a_search_that_gave_up_is_not_made_again_unless_it_may_look_farther() {
+        let mut w = flat(64, 64);
+        for y in 0..63 {
+            w.set_terrain(w.idx(32, y), Terrain::DeepWater);
+        }
+        let (from, to) = (w.idx(30, 2) as u32, w.idx(34, 2) as u32);
+        let mut pf = Pathfinder::new(w.len(), 16);
+        assert!(pf.find(&w, from, to, 100).is_none());
+        let n = pf.stats.nodes_expanded;
+        assert!(pf.find(&w, from, to, 100).is_none());
+        assert!(pf.find(&w, from, to, 50).is_none());
+        assert_eq!(pf.stats.nodes_expanded, n, "looked again");
+        assert_eq!(pf.stats.failures, 3);
+        assert!(pf.find(&w, from, to, 100_000).is_some(), "the long way");
+        // With a way through, it looks again.
+        assert!(pf.find(&w, to, from, 100).is_none());
+        w.set_terrain(w.idx(32, 2), Terrain::Grass);
+        w.refresh_passage();
+        assert!(pf.find(&w, to, from, 100).is_some());
     }
 
     #[test]

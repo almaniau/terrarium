@@ -93,11 +93,10 @@ impl WorldGround {
                 } else {
                     ground_of(t)
                 });
-                // A bridge carries its banks' level, but the river under it
-                // is drawn as water.
-                dug.push(world.dug_at(i));
-                let low = t.is_water() && !world.dug_at(i);
-                level.push(if low { 0 } else { world.level_at(i) });
+                // The river as it is, whatever goes over it: its bends are as
+                // round as those of dug water.
+                dug.push(world.dug_at(i) || world.river_at(i));
+                level.push(world.surface_at(i));
             }
         }
         WorldGround {
@@ -291,9 +290,7 @@ mod tests {
         let mut n = [0u64; 3];
         for i in 0..w.len() {
             let (x, y) = w.xy(i);
-            // A bridge stands at its banks' height; the river under it
-            // lies flat like all water.
-            let l = if w.bridge_at(i) { 0 } else { w.level_at(i) };
+            let l = w.surface_at(i);
             assert!(l <= 3);
             assert_eq!(
                 all.level(x as i32, y as i32),

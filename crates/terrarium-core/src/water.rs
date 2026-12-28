@@ -20,7 +20,7 @@ use crate::config::SimConfig;
 use crate::land::{Job, Land};
 use crate::passage::{self, Object};
 use crate::path::{self, passable};
-use crate::place::{Cover, Refusal, mark, open_ground};
+use crate::place::{Cover, Loss, Refusal, mark, open_ground};
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
 use crate::world::World;
@@ -246,7 +246,7 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
         return Err(Refusal::Taken);
     }
     // A bridge needs its banks. Over a ledge the water falls.
-    if world.neighbors4(i).any(|n| world.bridge_at(n)) {
+    if world.neighbors4(i).any(|n| world.deck_at(n)) {
         return Err(Refusal::Ground);
     }
     Ok(())
@@ -295,7 +295,8 @@ impl SimState {
         let chokes = !cuts_off && self.chokes_town(&all, Cover::Water, cfg);
         self.world.end_trial(before);
         if cuts_off {
-            // A bridge may do. That takes a real try.
+            // Land may be cut off, if nobody needs to get there. That takes
+            // a real try.
             return self.try_water(&all, |w| flood(w, &all), cfg).map(|_| ());
         }
         if chokes {
@@ -308,13 +309,13 @@ impl SimState {
     pub(crate) fn may_fill(&self, tile: u32) -> Result<(), Refusal> {
         let (world, i) = (&self.world, tile as usize);
         let land = world.terrain_at(i);
-        if land == Terrain::DeepWater {
+        if land == Terrain::DeepWater || world.river_at(i) {
             return Err(Refusal::TooDeep);
         }
         if !land.is_water() && !world.dug_at(i) {
             return Err(Refusal::Nothing);
         }
-        if world.bridge_at(i) {
+        if world.deck_at(i) {
             return Err(Refusal::Taken);
         }
         let near = neighbors8(world, tile);
@@ -325,23 +326,24 @@ impl SimState {
     }
 
     /// The world with its water changed on `tiles`, if nobody is worse off
-    /// for it: everybody and everything that could be walked to still can
-    /// be, over bridges if need be, and the town has its room to grow.
+    /// for it: everybody, every building, and every field that could be walked
+    /// to still can be, and the town has its room to grow. What else lies
+    /// beyond the water is for a bridge to lead to.
     fn try_water(
         &mut self,
         tiles: &[u32],
         change: impl FnOnce(&mut World),
         cfg: &SimConfig,
     ) -> Result<World, Refusal> {
-        self.try_land(tiles, tiles, change, cfg)
+        self.try_land((tiles, tiles), Loss::Land, change, cfg)
     }
 
     /// The same for any change of the land on `tiles`, of which `gone` need
     /// not be walked on any more.
     pub(crate) fn try_land(
         &mut self,
-        tiles: &[u32],
-        gone: &[u32],
+        (tiles, gone): (&[u32], &[u32]),
+        loss: Loss,
         change: impl FnOnce(&mut World),
         cfg: &SimConfig,
     ) -> Result<World, Refusal> {
@@ -355,7 +357,7 @@ impl SimState {
         new.refresh_passage();
         std::mem::swap(&mut self.world, &mut new);
         let after = self.walked();
-        let cuts_off = self.shut_out(gone, &used, &before, &after, cfg);
+        let cuts_off = self.shut_out(gone, &used, &before, &after, loss, cfg);
         let chokes = !cuts_off
             && room.is_some_and(|had| {
                 let has = self.room_to_grow(tiles, cfg).unwrap_or_default();
@@ -393,7 +395,7 @@ pub(crate) fn is_over(world: &World, tile: u32, job: Job) -> bool {
     if job == Job::Dig {
         return ground_allows(world, tile).is_err();
     }
-    !world.terrain_at(i).is_water() && !world.dug_at(i)
+    world.deck_at(i) || !world.terrain_at(i).is_water() && !world.dug_at(i)
 }
 
 // ------------------------------------------------------------ what is done

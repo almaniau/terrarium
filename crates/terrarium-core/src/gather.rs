@@ -680,8 +680,8 @@ impl SimState {
 
 // ----------------------------------------------------------------- the clock
 
-/// Those who come to `d` when it starts by itself: somebody free, and the
-/// free ones they know best, then those nearest.
+/// Those who come to `d` when it starts by itself: somebody free, awake if
+/// anybody is, and the free ones they know best, then those nearest.
 fn company(s: &SimState, d: &KindDef, n: usize, day: i64, cfg: &SimConfig) -> Vec<u32> {
     let (w, c) = (s.world.width(), &cfg.gatherings);
     let free: Vec<&Villager> = s
@@ -689,11 +689,12 @@ fn company(s: &SimState, d: &KindDef, n: usize, day: i64, cfg: &SimConfig) -> Ve
         .iter()
         .filter(|v| may_come(v, d) && chebyshev(w, v.tile, s.camp.tile) <= c.reach)
         .collect();
-    let hosts: Vec<&Villager> = free
-        .iter()
-        .copied()
-        .filter(|v| !v.is_child(s.tick, cfg) && v.task.action != Action::Sleep)
-        .collect();
+    let mut hosts = free.clone();
+    hosts.retain(|v| !v.is_child(s.tick, cfg));
+    // With everybody in bed, one of those who would get up for it does.
+    if hosts.iter().any(|v| v.task.action != Action::Sleep) {
+        hosts.retain(|v| v.task.action != Action::Sleep);
+    }
     if hosts.is_empty() || free.len() < c.fewest as usize {
         return Vec::new();
     }

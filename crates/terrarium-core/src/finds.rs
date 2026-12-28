@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::camp;
 use crate::config::SimConfig;
 use crate::overseer::Source;
-use crate::path::passable;
+use crate::path::{Reach, passable};
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::terrain::Terrain;
@@ -321,12 +321,13 @@ pub(crate) fn in_sight(world: &World, tile: usize) -> bool {
 }
 
 /// A random free tile of `land` (any but the beach for None) `within` so
-/// many tiles of the camp (anywhere for None).
+/// many tiles of the camp (anywhere for None), out of those in `reach`.
 fn somewhere(
     s: &SimState,
     rng: &mut SplitMix64,
     land: Option<Land>,
     within: Option<u32>,
+    reach: &Reach,
 ) -> Option<u32> {
     let w = &s.world;
     let (cx, cy) = w.xy(s.camp.tile as usize);
@@ -341,19 +342,21 @@ fn somewhere(
         let t = w.idx(x, y);
         let here = land_at(w, t)?;
         let fits = land.map_or(here != Land::Beach, |l| l == here);
-        (fits && in_sight(w, t) && !s.finds.taken(t as u32)).then_some(t as u32)
+        let free = fits && in_sight(w, t) && !s.finds.taken(t as u32);
+        (free && reach.has(t as u32)).then_some(t as u32)
     })
 }
 
 /// A free tile on the shore nearest the camp.
-fn on_shore(s: &SimState, rng: &mut SplitMix64, within: u32) -> Option<u32> {
+fn on_shore(s: &SimState, rng: &mut SplitMix64, within: u32, reach: &Reach) -> Option<u32> {
     let w = &s.world;
     let (cx, cy) = w.xy(s.camp.tile as usize);
     let mut sand: Vec<(u32, u32)> = Vec::new();
     for y in cy.saturating_sub(within)..=(cy + within).min(w.height() - 1) {
         for x in cx.saturating_sub(within)..=(cx + within).min(w.width() - 1) {
             let t = w.idx(x, y);
-            if land_at(w, t) == Some(Land::Beach) && in_sight(w, t) && !s.finds.taken(t as u32) {
+            let free = land_at(w, t) == Some(Land::Beach) && !s.finds.taken(t as u32);
+            if free && in_sight(w, t) && reach.has(t as u32) {
                 sand.push((x.abs_diff(cx).max(y.abs_diff(cy)), t as u32));
             }
         }
@@ -472,8 +475,12 @@ fn new_day(s: &mut SimState, day: i64, cfg: &FindsConfig) {
     s.finds.shown = 0;
     s.finds.next = s.tick;
     let mut rng = stream(s.seed, day, TREASURE);
-    if s.finds.treasure.is_none() && rng.below(100) < cfg.treasure.chance_pct {
-        let tile = somewhere(s, &mut rng, None, Some(cfg.treasure.within));
+    let reach = s.walked();
+    let new = s.finds.treasure.is_none() && rng.below(100) < cfg.treasure.chance_pct;
+    // Nobody gets to one beyond a river whose bridge is gone.
+    let lost = s.finds.treasure.is_some_and(|t| !reach.has(t.tile));
+    if new || lost {
+        let tile = somewhere(s, &mut rng, None, Some(cfg.treasure.within), &reach);
         s.finds.treasure = tile.map(|tile| Treasure { tile, dug: 0 });
     }
 }
@@ -485,16 +492,17 @@ fn turn_up(s: &mut SimState, cfg: &FindsConfig) {
     s.finds.shown += 1;
     let mut rng = stream(s.seed, s.finds.day.unwrap_or(0), n);
     let worth = roll_worth(&mut rng, cfg);
+    let reach = s.walked();
     if n < cfg.shore.count {
-        let tile = on_shore(s, &mut rng, cfg.shore.within);
+        let tile = on_shore(s, &mut rng, cfg.shore.within, &reach);
         if place(s, tile, worth, cfg) {
             return;
         }
     }
     let near = Some(cfg.near.within);
     let land = INLAND[rng.below(INLAND.len() as u32) as usize];
-    let tile =
-        somewhere(s, &mut rng, Some(land), near).or_else(|| somewhere(s, &mut rng, None, near));
+    let tile = somewhere(s, &mut rng, Some(land), near, &reach)
+        .or_else(|| somewhere(s, &mut rng, None, near, &reach));
     place(s, tile, worth, cfg);
 }
 
@@ -505,7 +513,9 @@ fn moved(s: &SimState, tile: u32, land: Option<Land>, within: u32) -> Option<u32
         return None;
     }
     let mut rng = stream(s.seed ^ u64::from(tile), s.finds.day.unwrap_or(0), 0);
-    somewhere(s, &mut rng, land, Some(within)).or_else(|| somewhere(s, &mut rng, land, None))
+    let reach = s.walked();
+    somewhere(s, &mut rng, land, Some(within), &reach)
+        .or_else(|| somewhere(s, &mut rng, land, None, &reach))
 }
 
 fn uncover(s: &mut SimState, cfg: &FindsConfig) {

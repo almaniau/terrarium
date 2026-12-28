@@ -1,7 +1,7 @@
 # Plan: rivers that divide the island, and bridges worth saving for
 
 **Source**: the user, 2026-12-28: bridges of different styles and prices, a cheap one among them; longer than one tile; none by themselves; a big investment; a map more like Animal Crossing's, with a reason for bridges.
-**Status**: approved for pictures ("Yes, draw them", 2026-12-28). B1 is drawn: `target/bridge-pictures/` (rivers, bridges, close), by `art/bridge_sample.rs` (`TERRARIUM_ART=bridges`). Waits for the choice of a course: A two rivers (town keeps 36% of the island), B close by (8%), C one river, forked (53%).
+**Status**: B1 to B4 are done on branch `bridges` (course A, two rivers, chosen by the user from the pictures). Evidence: `.claude/tdd/bridges.tdd.md`. B5, putting it in the user's game, waits for their yes. The closer sounds lie below it on the same branch and would go in with it.
 **Size**: large. It changes the map, the ways people walk, the shop, and saves.
 
 ## What is there today (a copy of the user's town, 2026-12-28)

@@ -8,6 +8,7 @@
 use noise::{NoiseFn, Perlin};
 
 use crate::config::{NoiseLayer, WorldGenConfig};
+use crate::rivers;
 use crate::rng::SplitMix64;
 use crate::terrain::{Resource, Terrain};
 use crate::world::{Layers, World, WorldError};
@@ -47,6 +48,9 @@ pub fn generate(seed: u64, cfg: &WorldGenConfig) -> Result<World, WorldError> {
         .collect();
 
     carve_rivers(&mut terrain, &elevation, w, h, cfg, &mut river_rng);
+    for i in rivers::fords(&terrain, w) {
+        terrain[i] = rivers::ford_ground(elevation[i], moisture[i], cfg);
+    }
     let (resource, amount) = place_resources(&terrain, w, h, cfg, &mut resource_rng);
     let wood = terrain
         .iter()

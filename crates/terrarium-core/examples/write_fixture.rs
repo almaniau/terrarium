@@ -147,6 +147,28 @@ fn main() {
         s.land.marks().len(),
         s.land.planted().count()
     );
+    // Water and leveled ground worth saving (v23+, v24+).
+    s.land = Default::default();
+    let some = near.iter().filter(|t| *t % 3 > 0);
+    for (k, &t) in some.enumerate() {
+        let i = t as usize;
+        let marks = s.land.marks().len();
+        if marks < 8 {
+            let _ = s.mark(t, Job::Dig, &cfg);
+        } else if marks < 12 && k % 2 == 0 && s.world.level_at(i) < 3 {
+            let _ = s.mark_level(t, s.world.level_at(i) + 1, &cfg);
+        }
+    }
+    while s.digs.dug().filter(|d| d.1).count() < 4 || s.world.leveled().len() < 2 {
+        s.camp.food = 400;
+        s.step(&cfg);
+    }
+    println!(
+        "dug {}, leveled {}, marked {}",
+        s.digs.dug().count(),
+        s.world.leveled().len(),
+        s.land.marks().len()
+    );
     let saved_at = s.clock.unix_at(s.tick, &cfg.time) as u64;
     let bytes = save::encode(&s, saved_at).unwrap();
     let path = format!(

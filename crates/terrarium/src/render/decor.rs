@@ -6,10 +6,10 @@
 use std::collections::HashMap;
 
 use macroquad::prelude::*;
-use terrarium_core::catalog::Sale;
 use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
+use crate::art::bridges::{self, Style};
 use crate::art::decor::{self, BEATS, DONE, Dress, E, FACE, Item, Light, N, S, W};
 use crate::art::homes;
 use crate::art::sheet::{Sheet, Slot};
@@ -35,8 +35,10 @@ pub struct Piece {
     pub tile: u32,
     pub turn: u8,
     pub joins: u8,
-    /// How far along a town project is; `DONE` for all else.
+    /// How far along a town project or a bridge is; `DONE` for all else.
     pub stage: u8,
+    /// Tiles of water under a bridge.
+    pub long: u8,
     /// Which picture of those that move.
     pub beat: u8,
     /// What a clock shows.
@@ -47,8 +49,6 @@ pub struct Piece {
 
 impl Piece {
     pub fn new(id: u32, item: Item, tile: u32, turn: u8, w: u32) -> Piece {
-        let (wide, deep) = item.size(turn);
-        let at = vec2((tile % w) as f32, (tile / w) as f32);
         Piece {
             id,
             item,
@@ -56,14 +56,63 @@ impl Piece {
             turn,
             joins: 0,
             stage: DONE,
+            long: 1,
             beat: 0,
             time: (0, 0),
-            foot: at + vec2(wide as f32 * 0.5, deep as f32),
+            foot: Vec2::ZERO,
+        }
+        .over(1, w)
+    }
+
+    /// A bridge over `long` tiles of water.
+    fn over(mut self, long: u8, w: u32) -> Piece {
+        self.long = long;
+        let (wide, deep) = self.size();
+        let at = vec2((self.tile % w) as f32, (self.tile / w) as f32);
+        self.foot = at + vec2(wide as f32 * 0.5, deep as f32);
+        self
+    }
+
+    /// Tiles wide and deep.
+    pub fn size(&self) -> (i32, i32) {
+        let long = i32::from(self.long);
+        match self.item.size(self.turn) {
+            _ if !self.item.bridge() => self.item.size(self.turn),
+            (1, wide) => (long, wide),
+            (wide, _) => (wide, long),
+        }
+    }
+
+    fn dress(&self, look: Look) -> Dress {
+        Dress {
+            turn: self.turn,
+            joins: self.joins,
+            stage: self.stage,
+            long: self.long,
+            beat: self.beat,
+            ..Dress::new(look)
         }
     }
 
     fn key(&self) -> Key {
-        Key::Placed(self.item, self.turn, self.joins, self.stage, self.beat)
+        // Nothing that joins is a bridge.
+        let joins = if self.item.bridge() {
+            self.long
+        } else {
+            self.joins
+        };
+        Key::Placed(self.item, self.turn, joins, self.stage, self.beat)
+    }
+
+    /// What stands before those on a bridge.
+    fn over_key(&self) -> Key {
+        Key::Over(self.item, self.turn, self.long, self.stage)
+    }
+
+    /// Where on the ground what stands before those on a bridge stands: in
+    /// front of anybody on it, and behind whoever passes south of it.
+    pub fn over_base(&self) -> f32 {
+        self.foot.y + 0.1
     }
 
     fn moves(&self) -> bool {
@@ -84,7 +133,7 @@ fn clock(minute: u32) -> (u8, u8) {
 /// How far along a project is that cost `paid` so far.
 fn stage(item: u16, paid: u32, cfg: &SimConfig) -> u8 {
     let thing = cfg.catalog.thing(item);
-    let Some(t) = thing.filter(|t| t.sale == Sale::Project) else {
+    let Some(t) = thing.filter(|t| t.in_parts()) else {
         return DONE;
     };
     let part = u64::from(paid) * u64::from(DONE) / u64::from(t.price.max(1));
@@ -100,11 +149,17 @@ pub fn held(
     moving: Option<u32>,
 ) -> Option<Piece> {
     let was = sim.overseer.placed.iter().find(|p| Some(p.id) == moving);
-    let mut p = Piece::new(0, Item::of(item)?, tile, turn, sim.world.width());
+    let w = sim.world.width();
+    // Where it cannot go it looks as if it went over a small river.
+    let long = sim.bridge_long(item, tile, turn, cfg).unwrap_or(HELD);
+    let mut p = Piece::new(0, Item::of(item)?, tile, turn, w).over(long, w);
     p.stage = was.map_or(DONE, |w| stage(w.item, w.paid, cfg));
     p.time = clock(sim.calendar(cfg).minute_of_day);
     Some(p)
 }
+
+/// A bridge in hand is this long where there is nothing for it to go over.
+pub const HELD: u8 = 3;
 
 /// Keep the sails turning and the water running.
 pub fn stir(pieces: &mut [Piece], t: f64) {
@@ -131,10 +186,11 @@ pub fn pieces(
         .iter()
         .filter(|p| Some(p.id) != hidden && cfg.catalog.thing(p.item).is_some())
         .filter_map(|p| {
+            let long = sim.bridge_long(p.item, p.tile, p.turn, cfg).unwrap_or(1);
             Some(Piece {
                 stage: stage(p.item, p.paid, cfg),
                 time,
-                ..Piece::new(p.id, Item::of(p.item)?, p.tile, p.turn, w)
+                ..Piece::new(p.id, Item::of(p.item)?, p.tile, p.turn, w).over(long, w)
             })
         })
         .collect();
@@ -165,8 +221,12 @@ pub fn pieces(
 /// A picture on the sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Key {
-    /// An item, its turn and joins, its stage, and its beat.
+    /// An item, its turn and joins (how long a bridge is), its stage, and its
+    /// beat.
     Placed(Item, u8, u8, u8, u8),
+    /// What is before those on a bridge: its turn, how long it is, and its
+    /// stage.
+    Over(Item, u8, u8, u8),
     /// What the clock tower shows.
     Face((u8, u8)),
 }
@@ -242,18 +302,29 @@ impl DecorSprites {
             }
             // Every picture of what moves at once, so none is late.
             let beats = if p.moves() { BEATS } else { 1 };
-            let dress = Dress {
-                turn: p.turn,
-                joins: p.joins,
-                stage: p.stage,
-                ..Dress::new(look)
-            };
+            let dress = p.dress(look);
             // What is being built counts as whole, so its panel stays put.
             let whole = Dress {
                 stage: DONE,
                 ..dress
             };
             let tall = decor::tall(p.item, whole);
+            if let Some(style) = Style::of(p.item) {
+                let keys = [p.key(), p.over_key()];
+                let all = bridges::parts(style, p.turn, p.long.into(), p.stage, look.season());
+                for (key, a) in keys.into_iter().zip(all) {
+                    let c = &a.canvas;
+                    self.sheet
+                        .insert_with(key, c.w, c.h, |s, x, y| s.draw(c, x, y));
+                    let extra = Extra {
+                        foot: a.foot,
+                        tall,
+                        lights: a.lights,
+                    };
+                    self.extra.insert(key, extra);
+                }
+                continue;
+            }
             for beat in 0..beats {
                 let p = Piece { beat, ..*p };
                 let a = decor::bake(p.item, Dress { beat, ..dress });
@@ -274,14 +345,7 @@ impl DecorSprites {
     pub fn prepare_rim(&mut self, p: &Piece) {
         let Some(look) = self.look else { return };
         self.rims.entry(p.key()).or_insert_with(|| {
-            let dress = Dress {
-                turn: p.turn,
-                joins: p.joins,
-                stage: p.stage,
-                beat: p.beat,
-                ..Dress::new(look)
-            };
-            let c = homes::rim(&decor::bake(p.item, dress).canvas);
+            let c = homes::rim(&decor::bake(p.item, p.dress(look)).canvas);
             let t = Texture2D::from_rgba8(c.w as u16, c.h as u16, &c.rgba());
             t.set_filter(FilterMode::Nearest);
             t
@@ -353,8 +417,18 @@ impl DecorSprites {
         );
     }
 
+    /// Of a bridge, what people walk on: the rest is drawn by `draw_over`,
+    /// after them.
     pub fn draw(&self, p: &Piece, tint: Color, cam: &Camera, screen: Vec2) {
-        let key = p.key();
+        self.draw_key(p, p.key(), tint, cam, screen);
+    }
+
+    /// What stands before those on a bridge.
+    pub fn draw_over(&self, p: &Piece, tint: Color, cam: &Camera, screen: Vec2) {
+        self.draw_key(p, p.over_key(), tint, cam, screen);
+    }
+
+    fn draw_key(&self, p: &Piece, key: Key, tint: Color, cam: &Camera, screen: Vec2) {
         let (Some(slot), Some(extra)) = (self.sheet.get(&key), self.extra.get(&key)) else {
             return;
         };
@@ -385,11 +459,19 @@ impl DecorSprites {
         let ink = |c: f32| 0.7 + 0.3 * c;
         let tint = Color::new(ink(tint.r), ink(tint.g), ink(tint.b), 0.8);
         self.draw(p, tint, cam, screen);
+        if p.item.bridge() {
+            self.draw_over(p, tint, cam, screen);
+        }
     }
 
     /// The lights `p` gives off: where, in tiles, and how far they reach.
     pub fn lights(&self, p: &Piece) -> Vec<(Vec2, f32)> {
-        let Some(extra) = self.extra.get(&p.key()) else {
+        let key = if p.item.bridge() {
+            p.over_key()
+        } else {
+            p.key()
+        };
+        let Some(extra) = self.extra.get(&key) else {
             return Vec::new();
         };
         let (t, (fx, fy)) = (TILE_PX as f32, extra.foot);
@@ -431,11 +513,45 @@ pub fn draw_shadow(p: &Piece, cam: &Camera, screen: Vec2) {
         return;
     }
     let unit = cam.scale / t;
-    let (wide, _) = p.item.size(p.turn);
+    let (wide, _) = p.size();
     let c = cam.world_to_screen(p.foot, screen) + vec2(2.0, -3.0) * unit;
     let most = if p.item.stall() { 22.0 } else { 14.0 };
     let half = (wide as f32 * 8.0 - 1.0).min(most) * unit;
     draw_ellipse(c.x, c.y, half, 3.0 * unit, 0.0, SHADOW);
+}
+
+/// How far from where they are somebody at `p` (in tiles) is drawn because
+/// they walk over one of the bridges among `placed`: between its rails, and as
+/// high as its deck is there.
+pub fn on_deck(placed: &[Piece], p: Vec2) -> Vec2 {
+    /// Tiles of either bank over which they fall in.
+    const EASE: f32 = 0.75;
+    let bridges = placed.iter().filter(|b| b.stage == DONE);
+    for (b, style) in bridges.filter_map(|b| Some((b, Style::of(b.item)?))) {
+        let (wide, deep) = b.size();
+        let half = vec2(wide as f32, deep as f32) * 0.5;
+        // From the middle of the deck.
+        let off = p - (b.foot - vec2(0.0, half.y));
+        let ns = b.turn % 2 == 1;
+        let (along, across) = if ns { (off.y, off.x) } else { (off.x, off.y) };
+        let (long, lane) = if ns {
+            (half.y, half.x)
+        } else {
+            (half.x, half.y)
+        };
+        let past = along.abs() - long;
+        if past >= EASE || across.abs() > lane {
+            continue;
+        }
+        let on = (1.0 - past.max(0.0) / EASE).min(1.0);
+        if ns {
+            return vec2(-0.36 * across * on, 0.0);
+        }
+        let x = ((along + long) * TILE_PX as f32) as i32 + bridges::LAND;
+        let up = bridges::lift(style, b.long.into(), x) as f32 / TILE_PX as f32;
+        return vec2(0.0, (-0.4 * across - 0.15) * on - up);
+    }
+    Vec2::ZERO
 }
 
 /// No picture is taller than this many tiles: the windmill's sails.
@@ -443,10 +559,18 @@ const TALLEST: f32 = 5.5;
 
 /// Whether any of `p` can be seen between `min` and `max` (in tiles).
 pub fn in_view(p: &Piece, min: Vec2, max: Vec2) -> bool {
-    p.foot.x + 2.0 >= min.x
-        && p.foot.x - 2.0 <= max.x
-        && p.foot.y >= min.y
-        && p.foot.y - TALLEST <= max.y
+    // A bridge reaches onto both banks.
+    let (wide, deep) = p.size();
+    let side = (wide as f32 * 0.5 + 1.0).max(2.0);
+    let (up, down) = if p.item.bridge() {
+        (deep as f32 + 2.5, 1.0)
+    } else {
+        (TALLEST, 0.0)
+    };
+    p.foot.x + side >= min.x
+        && p.foot.x - side <= max.x
+        && p.foot.y + down >= min.y
+        && p.foot.y - up <= max.y
 }
 
 /// The placed thing a click at `at` (in tiles) means: what is on that tile,
@@ -483,7 +607,7 @@ pub fn ground_tint(ok: bool) -> Color {
 
 /// The tiles under `p`, tinted to show whether it can go there.
 fn draw_ground(p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
-    let (wide, deep) = p.item.size(p.turn);
+    let (wide, deep) = p.size();
     let size = vec2(wide as f32, deep as f32);
     let a = cam.world_to_screen(p.foot - vec2(size.x * 0.5, size.y), screen);
     let tint = if ok { GOOD } else { BAD };
@@ -495,6 +619,7 @@ fn draw_ground(p: &Piece, ok: bool, cam: &Camera, screen: Vec2) {
 mod tests {
     use super::*;
     use std::time::Instant;
+    use terrarium_core::catalog::Sale;
     use terrarium_core::overseer::Placed;
 
     /// A town with a full wallet, and everything for sale.
@@ -792,6 +917,55 @@ mod tests {
         assert_eq!(beats.len(), usize::from(decor::BEATS));
         assert!(at(Item::ClockTower, 3).tells_time());
         assert!(!at(Item::ClockTower, 2).tells_time() && !at(Item::Lamp, 3).tells_time());
+    }
+
+    #[test]
+    fn whoever_crosses_a_bridge_walks_between_its_rails() {
+        for item in decor::BRIDGES {
+            for (turn, long) in [(0, 1), (0, 3), (1, 3), (0, 5)] {
+                let at = 20 * 64 + 20;
+                let whole = Piece::new(1, item, at, turn, 64).over(long, 64);
+                assert_eq!(
+                    whole.size(),
+                    [(long.into(), 2), (2, long.into())][usize::from(turn)]
+                );
+                let (wide, deep) = whole.size();
+                let on = |x: f32, y: f32| on_deck(&[whole], vec2(20.0 + x, 20.0 + y));
+                // Along either lane from bank to bank, in small steps.
+                for lane in [0.5, 1.5] {
+                    let n = i32::from(long);
+                    let along: Vec<Vec2> = (-20..=(n + 2) * 10)
+                        .map(|k| k as f32 * 0.1)
+                        .map(|k| if turn == 1 { on(lane, k) } else { on(k, lane) })
+                        .collect();
+                    assert_eq!((along[0], along[along.len() - 1]), (Vec2::ZERO, Vec2::ZERO));
+                    let jump = along
+                        .windows(2)
+                        .map(|p| p[0].distance(p[1]))
+                        .fold(0.0, f32::max);
+                    assert!(jump < 0.2, "{item:?} {turn} {long}: jumps by {jump}");
+                    // Their feet are on the deck, before the far rail and
+                    // behind the near one.
+                    let mid = along[along.len() / 2];
+                    if turn == 1 {
+                        assert!((lane + mid.x - 1.0).abs() < 0.45);
+                    } else {
+                        assert!(lane + mid.y + 0.35 < 2.0 && lane + mid.y > -0.3, "{mid}");
+                    }
+                }
+                // Nobody beside it is moved, nor anybody at its site.
+                assert_eq!(on(-0.5, -0.8), Vec2::ZERO);
+                assert_eq!(on(wide as f32 + 0.5, deep as f32 + 0.8), Vec2::ZERO);
+                let site = Piece { stage: 2, ..whole };
+                assert_eq!(on_deck(&[site], vec2(21.0, 21.0)), Vec2::ZERO);
+                // What is before them is drawn after those on it, and before
+                // whoever walks south of it.
+                let feet = |y: f32| 20.0 + y + crate::render::folk::FEET;
+                let near = if turn == 1 { deep as f32 - 0.5 } else { 1.5 };
+                assert!(whole.over_base() > feet(near + on(0.5, near).y));
+                assert!(whole.over_base() < feet(deep as f32 + 0.5));
+            }
+        }
     }
 
     /// The tallest thing there is can be clicked up to its top, and shows

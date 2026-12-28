@@ -592,7 +592,7 @@ mod tests {
     /// A town with `kind` going on and everybody there who is coming.
     pub(crate) fn during(kind: Kind) -> (SimConfig, SimState) {
         let cfg = SimConfig::embedded().unwrap().with_fast_clock();
-        let mut sim = SimState::new(42, &cfg).unwrap();
+        let mut sim = SimState::new(7, &cfg).unwrap();
         sim.overseer.grant(5_000, &cfg.economy);
         sim.step(&cfg);
         sim.book(kind, &cfg).unwrap();

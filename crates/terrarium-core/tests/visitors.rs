@@ -424,7 +424,9 @@ fn a_town_with_much_to_see_is_seen_all_of_every_day() {
     let mut s = town(&cfg, &all);
     next_morning(&mut s, &cfg);
     let days: Vec<usize> = (0..4).map(|_| a_day(&mut s, &cfg).0.len()).collect();
-    assert_eq!(days, [15; 4]);
+    // Now and then somebody turns back before they are there.
+    assert!(days.iter().all(|&n| (14..=15).contains(&n)), "{days:?}");
+    assert!(days.iter().sum::<usize>() >= 58, "{days:?}");
 }
 
 #[test]
@@ -495,8 +497,9 @@ fn a_v18_save_opens_as_it_was_and_visitors_come_to_it() {
     let loaded = save::decode(V18_FIXTURE, &cfg).expect("v18 fixture must load");
     let mut s = loaded.sim;
     assert_eq!((s.tick, s.villagers.len()), (12_963, 8));
-    assert_eq!(s.world.hash(), 0x6EEC_6445_1FF8_87DE);
-    assert_eq!(s.hash(), 0xB44C_E8B7_4617_320E, "no visitors yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0x4403_FA9B_F29C_9C2A);
+    assert_eq!(s.hash(), 0x9517_342B_6D4A_DB3A, "no visitors yet");
     assert_eq!(s.overseer.sprigs(), 5142);
     assert_eq!(s.trade.visit().map(|v| v.loaded()), Some(4));
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();

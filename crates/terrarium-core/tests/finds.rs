@@ -374,7 +374,8 @@ fn a_v11_save_keeps_everything_and_gets_its_first_finds() {
         (s.tick, s.villagers.len(), s.buildings.len()),
         (9_500, 9, 5)
     );
-    assert_eq!(s.world.hash(), 0x3AEC_D3BE_13E8_132C);
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xD3D3_C307_C327_A19A);
     assert_eq!(s.mailbox.len(), 2);
     assert_eq!(s.player.pending().count(), 1);
     assert!(s.finds.items().is_empty());
@@ -397,7 +398,8 @@ fn a_v15_save_pays_out_what_was_planted() {
     let mut s = loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made.
     assert_eq!((s.tick, s.villagers.len()), (9_500, 9));
-    assert_eq!(s.world.hash(), 0xFB99_BE1E_23F8_5877);
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xB8A2_39FC_D634_5C4D);
     assert_eq!(s.overseer.sprigs(), 881 + 40);
     assert_eq!(earned(&s, &cfg, Source::Plantings), 20, "only the gain");
     assert_eq!(s.finds.items().len(), 7, "what lay about still does");

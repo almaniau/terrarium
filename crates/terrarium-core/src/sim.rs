@@ -41,16 +41,18 @@ const SIM_SALT: u64 = 0x5133_D00D_0000_0001;
 const BAND_SALT: u64 = 0xBA4D_0000_0000_0002;
 const SPATIAL_CELL: u32 = 16;
 
-/// Mark the campfire (when `*synced` is None) and the buildings from
-/// `*synced` on as structures.
+/// Mark the campfire (when `*synced` is None) and the buildings that are new
+/// since then as structures; all of them when a way came or went, as after
+/// loading.
 fn mark_structures(
     world: &mut World,
     camp: &Camp,
     buildings: &[Building],
-    synced: &mut Option<usize>,
+    synced: &mut Option<(usize, u64)>,
 ) {
     let from = match *synced {
-        Some(n) => n.min(buildings.len()),
+        Some((n, rev)) if rev == world.passage_rev() => n.min(buildings.len()),
+        Some(_) => 0,
         None => {
             world.set_structure(camp.tile as usize, true);
             0
@@ -62,12 +64,11 @@ fn mark_structures(
         // end of a ramp or bridge, which stay as they are.
         for t in camp::footprint(world, b.kind, b.tile) {
             let i = t as usize;
-            if !world.terrain_at(i).is_water() && world.crossing_at(i) == 0 {
-                world.set_structure(i, true);
-            }
+            let bare = !world.terrain_at(i).is_water() && world.crossing_at(i) == 0;
+            world.set_structure(i, bare);
         }
     }
-    *synced = Some(buildings.len());
+    *synced = Some((buildings.len(), world.passage_rev()));
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -160,9 +161,12 @@ pub(crate) struct Runtime {
     /// ones villagers finish this tick.
     sites: Vec<u32>,
     /// Buildings already marked as structures in the world: a count is enough,
-    /// as new ones come last. None marks them all again (one was moved or
-    /// taken away), and the campfire too.
-    pub(crate) structures: Option<usize>,
+    /// as new ones come last, with the world's `passage_rev` then. None marks
+    /// them all again (one was moved or taken away), and the campfire too.
+    pub(crate) structures: Option<(usize, u64)>,
+    /// The land people can get to by the ways there are, once what grows and
+    /// stands on it is gone, and the `passage_rev` it was looked at.
+    pub(crate) lands: Option<(u64, Vec<bool>)>,
     /// Tiles the trader's cart closes off.
     pub(crate) cart: Vec<u32>,
     /// Catching up on time the player was away.
@@ -189,6 +193,7 @@ impl SimState {
         let rng = SplitMix64::new(seed ^ SIM_SALT);
         let mut s = Self::with_band(seed, 0, world, rng, cfg);
         s.move_into_grid(cfg)?;
+        crate::rivers::run(&mut s, cfg);
         Ok(s)
     }
 
@@ -561,6 +566,9 @@ impl SimState {
         if self.world.is_decorated() {
             let placed = |&i: &u32| self.world.decor_at(i as usize);
             t.extend((0..self.world.len() as u32).filter(placed));
+            // A bridge needs the ground at its ends too.
+            let decks = self.world.decks().keys();
+            t.extend(decks.flat_map(|&d| camp::neighbors8(&self.world, d)));
         }
         t.sort_unstable();
         t.dedup();

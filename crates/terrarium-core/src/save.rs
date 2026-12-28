@@ -91,7 +91,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 24;
+pub const FORMAT_VERSION: u32 = 25;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -484,7 +484,9 @@ fn decode_body(
         21 => postcard::from_bytes::<SaveV21>(body)?.into_loaded(),
         22 => postcard::from_bytes::<SaveV22>(body)?.into_loaded(),
         23 => postcard::from_bytes::<SaveV23>(body)?.into_loaded(),
-        24 => {
+        // The same shape: up to v24 bridges came by themselves, and brooks
+        // parted the land.
+        24 | 25 => {
             let s: SaveV24 = postcard::from_bytes(body)?;
             let mut loaded = s.before.into_loaded();
             let sim = &mut loaded.sim;
@@ -500,6 +502,9 @@ fn decode_body(
     loaded.sim.validate()?;
     if version < 10 && regions {
         loaded.sim.move_into_grid(cfg)?;
+    }
+    if version < 25 && regions {
+        loaded.sim.take_free_bridges(cfg);
     }
     loaded.sim.settle_placed(cfg);
     let sim = &mut loaded.sim;

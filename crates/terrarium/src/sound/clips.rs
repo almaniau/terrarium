@@ -27,17 +27,13 @@ macro_rules! clips {
 }
 
 clips! {
-    BookClose = "book_close", BookFlip1 = "book_flip1", BookFlip2 = "book_flip2",
-    BookFlip3 = "book_flip3", BookOpen = "book_open", BookPlace1 = "book_place1",
-    BookPlace2 = "book_place2", BookPlace3 = "book_place3", Chop = "chop",
-    Cloth1 = "cloth1", Cloth2 = "cloth2", Cloth3 = "cloth3", Cloth4 = "cloth4",
-    ClothBelt1 = "cloth_belt", ClothBelt2 = "cloth_belt2", Creak1 = "creak1",
-    Creak2 = "creak2", Creak3 = "creak3", Door = "door_close4", Leather = "drop_leather",
-    Step1 = "footstep04", Step2 = "footstep07", Coins1 = "handle_coins",
-    Coins2 = "handle_coins2", SmallLeather1 = "handle_small_leather",
-    SmallLeather2 = "handle_small_leather2", MetalClick = "metal_click",
-    MetalLatch = "metal_latch", MetalPot = "metal_pot2",
-}
+BookFlip2 = "book_flip2",
+BookFlip3 = "book_flip3", BookOpen = "book_open", BookPlace1 = "book_place1",
+BookPlace2 = "book_place2", BookPlace3 = "book_place3", Chop = "chop",
+Cloth1 = "cloth1", Cloth2 = "cloth2", Cloth3 = "cloth3", Cloth4 = "cloth4",
+Leather = "drop_leather",
+Step1 = "footstep04", Step2 = "footstep07", SmallLeather1 = "handle_small_leather",
+SmallLeather2 = "handle_small_leather2", }
 
 const HEADER: usize = 44;
 

@@ -221,11 +221,6 @@ struct Extra {
     soil: [Rgb; 2],
 }
 
-/// The worn earth of a path or ramp in `season`: its middle and its edge.
-pub fn worn(season: Season) -> (Rgb, Rgb) {
-    (palette(season).path, extra(season).path_edge)
-}
-
 fn extra(season: Season) -> Extra {
     let winter = season == Season::Winter;
     Extra {

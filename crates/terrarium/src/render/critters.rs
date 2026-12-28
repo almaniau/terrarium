@@ -554,6 +554,7 @@ impl Critters {
             .map(|(i, b)| (i, b.at.0 / TILE, b.base / TILE))
     }
 
+    #[cfg(test)]
     pub fn shown(&self) -> &[Shown] {
         &self.shown
     }

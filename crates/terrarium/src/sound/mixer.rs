@@ -11,6 +11,11 @@ pub const OUT_RATE: u32 = 44_100;
 const SECOND: f32 = OUT_RATE as f32;
 /// How fast a sound is there once it starts (s).
 const ATTACK: f32 = 0.002;
+/// What is too low to hear only takes up room: this much of each new sample
+/// is taken for that.
+const RUMBLE: f32 = 0.012;
+/// A pitch that slides moves on after this many samples.
+const SLIDE: u32 = 32;
 /// The share of a sound after which it fades.
 const HOLD: f32 = 0.6;
 /// Going from silence to the volume things were made at takes this long (s).
@@ -35,18 +40,25 @@ struct Lowpass {
 }
 
 impl Lowpass {
-    fn new(hz: f32) -> Self {
-        let w = TAU * hz / SECOND;
-        let (sin, cos) = w.sin_cos();
-        // As flat as it gets up to `hz`.
-        let alpha = sin / (2.0 * 1.035);
-        let a0 = 1.0 + alpha;
-        Self {
-            b: (1.0 - cos) / 2.0 / a0,
-            a: [-2.0 * cos / a0, (1.0 - alpha) / a0],
+    fn new(hz: f32, ring: f32) -> Self {
+        let mut low = Self {
+            b: 0.0,
+            a: [0.0; 2],
             x: [0.0; 2],
             y: [0.0; 2],
-        }
+        };
+        low.tune(hz, ring);
+        low
+    }
+
+    /// Without a ring, as flat as it gets up to `hz`.
+    fn tune(&mut self, hz: f32, ring: f32) {
+        let w = TAU * hz / SECOND;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * 1.035 * ring);
+        let a0 = 1.0 + alpha;
+        self.b = (1.0 - cos) / 2.0 / a0;
+        self.a = [-2.0 * cos / a0, (1.0 - alpha) / a0];
     }
 
     fn next(&mut self, x: f32) -> f32 {
@@ -73,6 +85,10 @@ struct Voice {
     ears: [f32; 2],
     group: Group,
     low: Lowpass,
+    hz: f32,
+    ring: f32,
+    bend: f32,
+    rumble: f32,
 }
 
 impl Voice {
@@ -92,7 +108,11 @@ impl Voice {
             swell: g.swell,
             ears: [level * side.cos(), level * side.sin()],
             group,
-            low: Lowpass::new(g.hz),
+            low: Lowpass::new(g.hz, g.ring),
+            hz: g.hz,
+            ring: g.ring,
+            bend: g.bend,
+            rumble: 0.0,
         }
     }
 
@@ -115,11 +135,17 @@ impl Voice {
             self.wait -= 1;
             return 0.0;
         }
+        if self.bend != 1.0 && self.age.is_multiple_of(SLIDE) {
+            let gone = self.age as f32 / self.lasts as f32;
+            self.low.tune(self.hz * self.bend.powf(gone), self.ring);
+        }
         let at = self.from + self.age as f32 * self.step;
         let (i, part) = (at as usize, at.fract());
         let sample = |i: usize| self.samples.get(i).copied().unwrap_or(0.0);
         let x = sample(i) * (1.0 - part) + sample(i + 1) * part;
-        let y = self.low.next(x) * self.shape();
+        let y = self.low.next(x);
+        self.rumble += RUMBLE * (y - self.rumble);
+        let y = (y - self.rumble) * self.shape();
         self.age += 1;
         y
     }
@@ -439,7 +465,6 @@ mod tests {
                 "day in the meadow",
                 Around {
                     wind: 1.0,
-                    birds: 0.8,
                     ..quiet.clone()
                 },
             ),
@@ -448,7 +473,6 @@ mod tests {
                 Around {
                     waves: 1.0,
                     wind: 0.4,
-                    birds: 0.6,
                     ..quiet.clone()
                 },
             ),
@@ -457,7 +481,6 @@ mod tests {
                 Around {
                     wind: 0.6,
                     fire: 0.5,
-                    birds: 0.6,
                     workers: workers.collect(),
                     ..quiet.clone()
                 },
@@ -467,7 +490,6 @@ mod tests {
                 Around {
                     wind: 0.6,
                     fire: 1.0,
-                    crickets: 1.0,
                     ..quiet
                 },
             ),

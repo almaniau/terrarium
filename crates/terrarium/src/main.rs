@@ -1466,7 +1466,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             let view = view.snapped(screen, screen_dpi_scale());
             let cal = sim.calendar(&cfg);
             // Beyond the world lies the same open sea as in it.
-            let deep = sea(cal.season);
+            let look = art::year::Look::today(&sim, &cfg);
+            let deep = sea(look);
             clear_background(Color::from_rgba(deep[0], deep[1], deep[2], 255));
             // What was placed, with the thing in hand where it would go.
             let aim = (playing && buying && !over_ui(mouse_now))
@@ -1491,8 +1492,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 _ => None,
             };
             decor::stir(&mut placed, get_time());
-            decor_sprites.prepare(cal.season, &placed);
-            decor_sprites.prepare(cal.season, ghost.as_slice());
+            decor_sprites.prepare(look, &placed);
+            decor_sprites.prepare(look, ghost.as_slice());
             decor_sprites.upload();
             decor_sprites.soften(&view);
             let budget = if first_frame {
@@ -1506,7 +1507,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             // A well in hand shows what it would water.
             let well = house.filter(|a| a.kind == BuildingKind::Well && a.can.is_ok());
             chunks.set_fields(needs::fields(&sim, &cfg, well.map(|a| a.tile)));
-            chunks.update(&sim.world, cal.season, &worn.on, &view, screen, budget);
+            chunks.update(&sim.world, look, &worn.on, &view, screen, budget);
             chunks.draw(&view, screen);
             let t = get_time();
             render::falls::draw(&sim, t, &view, screen);
@@ -1518,6 +1519,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     camp: sim.camp.tile,
                     paths: &worn.on,
                     season: cal.season,
+                    look,
                     day: terrarium_core::time::days_from_civil(d.year, d.month, d.day),
                     minute: cal.minute_of_day,
                 };
@@ -1543,7 +1545,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     &sim.world,
                     &worn.on,
                     Some(sim.camp.tile),
-                    cal.season,
+                    look,
                     min.x as i32 - 1,
                     min.y as i32 - 1,
                     max.x as i32 + 1,
@@ -1552,7 +1554,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 // Nothing grows over a find.
                 let mut bits = bits;
                 bits.retain(|b| !marks_found.iter().any(|m| m.tile == b.tile));
-                clutter_sprites.prepare(cal.season);
+                clutter_sprites.prepare(look);
                 clutter_sprites.draw(&bits, t as f32, &view, screen);
             }
             let (from, to) = view.visible_world(screen);
@@ -1611,7 +1613,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
             let fair = sight == Some(terrarium_core::visitors::Sees::Fair);
             visitor_sprites.prepare(&guests, &laid, fair);
-            map.update(&sim.world, cal.season, &view);
+            map.update(&sim.world, look, &view);
             map.draw(&view, screen);
             find_sprites.draw(&marks_found, sim.world.width(), &view, screen);
             // As it is now: a click may have changed the home.
@@ -1648,7 +1650,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 &mut folk,
                 &mut tree_sprites,
                 &mut structure_sprites,
-                cal.season,
+                look,
                 (&marks_found, &find_sprites),
                 (&decor_sprites, &placed),
                 (&laid, &gathering),
@@ -1671,7 +1673,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                 .filter(|p| !far && decor::in_view(p, from - 12.0, to + 12.0));
             let own = own.flat_map(|p| decor_sprites.lights(p));
             let on = render::light::presence(view.scale);
-            let sources = render::light::sources(&sim, own, on);
+            let mut sources = render::light::sources(&sim, own, on);
+            sources.extend(render::light::firs(&sim, look, (from - 4.0, to + 4.0), on));
             let others = guests.iter().map(|g| g.foot);
             let others = others.chain(trader.iter().map(|c| c.trader.foot));
             let posts = render::light::posts(&sim, alpha, |v| gathering.shift(v.id), others);

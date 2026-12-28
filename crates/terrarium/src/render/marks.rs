@@ -10,11 +10,11 @@ use std::collections::{BTreeSet, HashMap};
 use macroquad::prelude::*;
 use terrarium_core::SimState;
 use terrarium_core::land::{Growth, Job};
-use terrarium_core::time::Season;
 
 use crate::art::canvas::{Canvas, Rgb};
 use crate::art::kit::{Stage, TREE_LOOKS};
 use crate::art::land::{self, Way};
+use crate::art::year::Look;
 use crate::camera::Camera;
 use crate::render::decor::ground_tint;
 use crate::render::paint::{GROVE, Stand, TILE_PX, stand_at, tree_on};
@@ -296,26 +296,26 @@ struct Baked {
     foot: (i32, i32),
 }
 
-/// The pictures of all that, for one season.
+/// The pictures of all that, for one day.
 #[derive(Default)]
 pub struct MarkSprites {
-    season: Option<Season>,
+    look: Option<Look>,
     baked: HashMap<What, Baked>,
 }
 
 impl MarkSprites {
-    pub fn prepare(&mut self, season: Season) {
-        if self.season == Some(season) {
+    pub fn prepare(&mut self, look: Look) {
+        if self.look == Some(look) {
             return;
         }
-        self.season = Some(season);
+        self.look = Some(look);
         self.baked.clear();
         let looks = GROVE.iter().enumerate().flat_map(|(k, &species)| {
-            let one = move |look| (What::ToCome(k * TREE_LOOKS + look), species, look);
+            let one = move |v| (What::ToCome(k * TREE_LOOKS + v), species, v);
             (0..TREE_LOOKS).map(one)
         });
-        for (what, species, look) in looks {
-            self.bake(what, land::sapling(species, look, season));
+        for (what, species, v) in looks {
+            self.bake(what, land::sapling(species, v, look));
         }
         self.bake(What::Ribbon, land::ribbon());
         self.bake(What::Flag, land::flag());

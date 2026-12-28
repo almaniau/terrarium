@@ -12,6 +12,7 @@ use crate::art::acts::{self, Act, Age, Emote};
 use crate::art::book::{HEIGHT, Seat, WIDTH};
 use crate::art::homes::{self, Warmth};
 use crate::art::ui_kit::Icon;
+use crate::art::year::{Falling, Look};
 use crate::camera::Camera;
 use crate::friend::wish_icon;
 use crate::render::cart::{self, CartSprites, Seen};
@@ -25,7 +26,7 @@ use crate::render::light::{self, Window};
 use crate::render::lod::{self, Level, Tier};
 use crate::render::marks::{self, MarkSprites};
 use crate::render::needs;
-use crate::render::paint::{self, Stand, TILE_PX};
+use crate::render::paint::{self, Painter, Stand, TILE_PX};
 use crate::render::sights::{self, Sights};
 use crate::render::structures::StructureSprites;
 use crate::render::trees::TreeSprites;
@@ -46,7 +47,7 @@ const SHIRTS: [Color; 8] = [
     Color::new(0.58, 0.32, 0.66, 1.0),
     Color::new(0.92, 0.52, 0.22, 1.0),
     Color::new(0.24, 0.62, 0.64, 1.0),
-    Color::new(0.86, 0.86, 0.82, 1.0),
+    Color::new(0.85, 0.36, 0.55, 1.0),
 ];
 const ROOF: Color = Color::new(0.60, 0.32, 0.20, 1.0);
 const WALL: Color = Color::new(0.88, 0.78, 0.60, 1.0);
@@ -277,7 +278,7 @@ pub fn draw(
     folk: &mut Folk,
     trees: &mut TreeSprites,
     structures: &mut StructureSprites,
-    season: terrarium_core::time::Season,
+    look: Look,
     (found, find_sprites): (&[Mark], &FindSprites),
     things: (&DecorSprites, &[Piece]),
     (laid, gathering): (&[Laid], &GatherSprites),
@@ -288,6 +289,7 @@ pub fn draw(
     mark_sprites: &mut MarkSprites,
     (windows, dark): (&[Window], f32),
 ) -> Vec<usize> {
+    let season = look.season();
     let w = sim.world.width();
     let tier = lod::tier(cam.scale);
     if tier == Tier::Far {
@@ -343,7 +345,7 @@ pub fn draw(
     }
     // At full size the woods' trees are sprites, sorted with everyone else.
     let mut stands: Vec<Stand> = if lod::chunk_level(cam.real_scale()) == Level::Full {
-        trees.prepare(season);
+        trees.prepare(look);
         paint::stands(
             &sim.world,
             Some(sim.camp.tile),
@@ -356,11 +358,12 @@ pub fn draw(
         Vec::new()
     };
     finds::clear_saplings(&mut stands, found);
+    let wears = |s: &Stand| Painter::index(&sim.world, Some(sim.camp.tile), look, s);
     let glows = |s: &Stand| lit_tiles.contains(&s.tile);
     stands
         .iter()
         .filter(|s| glows(s))
-        .for_each(|s| trees.prepare_rim(s));
+        .for_each(|s| trees.prepare_rim(wears(s)));
     // Rocks and the store have no picture of their own to light up.
     for &tile in lit_tiles
         .iter()
@@ -369,7 +372,7 @@ pub fn draw(
         light_up(tile, w, cam, screen);
     }
     items.extend(stands.iter().enumerate().map(|(i, s)| tree_drawn(i, s)));
-    mark_sprites.prepare(season);
+    mark_sprites.prepare(look);
     for lot in marks::lots(sim, min, max) {
         if let Some(earth) = lot.earth() {
             mark_sprites.draw(&earth, cam, screen);
@@ -539,9 +542,9 @@ pub fn draw(
             }
             Thing::Tree(i) => {
                 if glows(&stands[i]) {
-                    trees.draw_rim(&stands[i], t as f32, cam, screen);
+                    trees.draw_rim(&stands[i], wears(&stands[i]), t as f32, cam, screen);
                 }
-                trees.draw(&stands[i], t as f32, cam, screen);
+                trees.draw(&stands[i], wears(&stands[i]), t as f32, cam, screen);
             }
             Thing::Building(i) => {
                 let b = &sim.buildings[i];
@@ -704,10 +707,12 @@ pub fn draw(
         draw_rectangle_lines(a.x, a.y, size.x, size.y, 2.0, SELECT);
     }
 
-    // Autumn leaves drift down from the broadleaf trees in view.
+    // Petals and leaves drift down from the broadleaf trees in view.
     let texel = cam.scale / TILE_PX as f32;
-    for s in &stands {
-        if let Some(((x, y), c)) = crate::render::clutter::leaf(s, season, t as f32) {
+    let falling = Falling::on(look);
+    let most = falling.most();
+    for (s, k) in stands.iter().flat_map(|s| (0..most).map(move |k| (s, k))) {
+        if let Some(((x, y), c)) = crate::render::clutter::leaf(s, &falling, t as f32, k) {
             let p = cam.on_pixel(vec2(x, y) / TILE_PX as f32, screen);
             draw_rectangle(
                 p.x,
@@ -980,12 +985,17 @@ mod tests {
     fn far_off_villagers_wear_no_grass_colored_shirts() {
         use crate::art::canvas::delta_e;
         use crate::art::kit;
-        use terrarium_core::time::Season;
-        let ground: Vec<[u8; 3]> = [Season::Spring, Season::Summer, Season::Autumn]
-            .into_iter()
-            .flat_map(|s| {
-                let p = kit::palette(s);
-                p.grass.into_iter().chain([p.tuft])
+        use terrarium_core::time::Hemisphere;
+        // Any day of the year, grass and snow alike.
+        let ground: Vec<[u8; 3]> = (1..=12)
+            .flat_map(|m| (1..=31).step_by(3).map(move |d| (m, d)))
+            .map(|(m, d)| Look::on(m, d, Hemisphere::North))
+            .flat_map(|l| {
+                let p = kit::palette(l);
+                p.grass
+                    .into_iter()
+                    .chain(p.bare)
+                    .chain([p.tuft, p.bare_tuft])
             })
             .collect();
         for id in 0..8 {

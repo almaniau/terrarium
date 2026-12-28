@@ -18,7 +18,7 @@ use crate::art::kit::{self, O, STAGES, Species, Stage, TREE_LOOKS, TreeArt};
 use crate::art::scenery;
 use crate::art::trouble;
 use crate::art::turf;
-use crate::art::year;
+use crate::art::year::{self, Falling, Look};
 
 /// Texels per tile in the baked chunk texture.
 pub const TILE_PX: u32 = 16;
@@ -28,65 +28,81 @@ pub const CHUNK_BYTES: usize = (CHUNK_PX * CHUNK_PX * 4) as usize;
 
 type Rgb = [u8; 3];
 
-/// The open sea's color in a season: the terrain's deepest water, the far
+/// The open sea's color on a day: the terrain's deepest water, the far
 /// map's open sea, and the background beyond the world are all this, so
 /// the world has no visible edge at any zoom.
-pub fn sea(season: Season) -> Rgb {
-    kit::palette(season).water[0]
+pub fn sea(look: impl Into<Look>) -> Rgb {
+    kit::palette(look).water[0]
 }
 const SHALLOW: Rgb = [84, 146, 176];
 const RIVER: Rgb = [92, 158, 190];
 const SAND: Rgb = [231, 214, 166];
-const TREE: Rgb = [64, 118, 72];
-const TREE_HIGHLIGHT: Rgb = [96, 150, 90];
 const MOUNTAIN: Rgb = [146, 138, 132];
 const SNOW: Rgb = [238, 240, 244];
 const FOAM: Rgb = [206, 230, 236];
 const SOIL: Rgb = [150, 114, 78];
 
-/// Seasonal colors for the woods. Summer is the base palette.
+/// The colors of the map on one day.
 #[derive(Clone, Copy)]
 struct Palette {
-    /// Canopy colors; autumn picks one per tree for a mixed look.
+    look: Look,
+    sea: Rgb,
+    /// The middle tones of open ground: bare, and under snow.
+    open: (Rgb, Rgb),
+    /// The earth about quarries.
+    broken: Rgb,
+    /// One canopy color per patch of trees.
     trees: [Rgb; 3],
     highlight: Rgb,
 }
 
-fn palette(season: Season) -> Palette {
-    match season {
-        Season::Spring => Palette {
-            trees: [[62, 128, 70], [70, 136, 74], [62, 128, 70]],
-            highlight: [112, 172, 96],
-        },
-        Season::Summer => Palette {
-            trees: [TREE; 3],
-            highlight: TREE_HIGHLIGHT,
-        },
-        Season::Autumn => Palette {
-            trees: [[190, 108, 52], [206, 152, 60], [132, 118, 56]],
-            highlight: [226, 182, 96],
-        },
-        Season::Winter => Palette {
-            trees: [[46, 90, 70], [46, 90, 70], [52, 96, 74]],
-            highlight: [236, 240, 244],
-        },
+fn palette(look: Look) -> Palette {
+    // Bare twigs, and the pines among the other trees.
+    const TWIGS: Rgb = hex(0x93746e);
+    const PINES: Rgb = hex(0x32624a);
+    let own = |k: usize| {
+        let seed = kit::tree_seed(Species::Oak, k);
+        let c = year::crown(Species::Oak, seed, look);
+        let leaf = |i: usize| year::mix(c.leaves[i], c.blossom[i], c.bloom);
+        (
+            year::mix(TWIGS, leaf(2), c.full),
+            year::mix(TWIGS, leaf(3), c.full),
+        )
+    };
+    let dim = |c: Rgb| year::mix([0; 3], c, 0.86);
+    let light = year::mix(dim(own(0).1), PINES, 0.15);
+    let land = kit::palette(look);
+    Palette {
+        look,
+        sea: land.water[0],
+        open: (land.bare[1], land.grass[1]),
+        broken: broken(look).0,
+        trees: [0, 1, 2].map(|k| year::mix(dim(own(k).0), PINES, 0.15)),
+        highlight: year::mix(light, SNOW, look.cold()),
     }
 }
 
-/// Open ground on the map: the middle tone it has close up, `level` steps up.
-fn open_ground(season: Season, level: u8) -> Rgb {
-    turf::raise(kit::palette(season).grass[1], level, season)
-}
+impl Palette {
+    /// Open ground: the middle tone it has close up, `level` steps up.
+    fn open_ground(&self, level: u8) -> Rgb {
+        let bare = turf::raise(self.open.0, level, self.look.bare());
+        if !self.look.white() {
+            return bare;
+        }
+        let snow = turf::raise(self.open.1, level, Season::Winter);
+        year::mix(bare, snow, self.look.cover())
+    }
 
-fn base_color(t: Terrain, season: Season, level: u8) -> Rgb {
-    match t {
-        Terrain::DeepWater => sea(season),
-        Terrain::ShallowWater => SHALLOW,
-        Terrain::River => RIVER,
-        Terrain::Sand => SAND,
-        Terrain::Grass | Terrain::Forest | Terrain::Hills => open_ground(season, level),
-        Terrain::Mountain => MOUNTAIN,
-        Terrain::Farmland => SOIL,
+    fn base_color(&self, t: Terrain, level: u8) -> Rgb {
+        match t {
+            Terrain::DeepWater => self.sea,
+            Terrain::ShallowWater => SHALLOW,
+            Terrain::River => RIVER,
+            Terrain::Sand => SAND,
+            Terrain::Grass | Terrain::Forest | Terrain::Hills => self.open_ground(level),
+            Terrain::Mountain => MOUNTAIN,
+            Terrain::Farmland => SOIL,
+        }
     }
 }
 
@@ -102,24 +118,19 @@ fn shade(c: Rgb, delta: i32) -> Rgb {
 }
 
 /// The broken ground about quarries: its earth, and the clods in it.
-fn broken(season: Season) -> (Rgb, Rgb) {
-    match season {
-        Season::Winter => (hex(0xc2b8ac), hex(0x978b7e)),
-        _ => (hex(0xb7a98c), hex(0x8f826c)),
-    }
+fn broken(look: Look) -> (Rgb, Rgb) {
+    let by = |warm: u32, winter: u32| year::mix(hex(warm), hex(winter), look.cold());
+    (by(0xb7a98c, 0xc2b8ac), by(0x8f826c, 0x978b7e))
 }
 
-/// `a` with `part` of `b` in it.
-fn mix(a: Rgb, b: Rgb, part: f32) -> Rgb {
-    let at = |i: usize| f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * part;
-    [0, 1, 2].map(|i| at(i).round() as u8)
-}
-
-/// Paints the world's terrain with the cozy world kit, for one season.
+/// Paints the world's terrain with the cozy world kit, as it looks on
+/// one day.
 pub struct Painter {
+    look: Look,
     season: Season,
     rules: GroundRules,
-    /// Every look of every kind of tree at every stage (`art_index`).
+    /// Every look of every kind of tree at every stage (`art_index`), and
+    /// after them, while there are any, the firs with lights.
     trees: Vec<TreeArt>,
     /// The camp, for the fruit trees around it.
     town: Option<u32>,
@@ -282,6 +293,20 @@ impl Painter {
     /// How many tree looks there are (`Stand::look` is below this).
     pub const TREE_LOOKS_ALL: usize = GROVE.len() * TREE_LOOKS * STAGES.len();
 
+    /// Which of the tree table a tree wears on this day.
+    pub fn index(world: &World, town: Option<u32>, look: Look, s: &Stand) -> usize {
+        if year::lit(world, town, look, s) {
+            Painter::TREE_LOOKS_ALL + s.look % TREE_LOOKS
+        } else {
+            art_index(s.look, s.stage)
+        }
+    }
+
+    /// The whole tree table.
+    pub fn tree_arts(&self) -> &[TreeArt] {
+        &self.trees
+    }
+
     /// Entry `k` of the tree table: see `art_index`.
     pub fn tree_art(&self, k: usize) -> &TreeArt {
         &self.trees[k]
@@ -292,21 +317,15 @@ impl Painter {
     /// are not sprites. Their shadows are already part of the ground.
     pub fn stamp_trees(&self, c: &mut Canvas, world: &World, x0: i32, y0: i32) {
         for s in stands_for(world, self.town, x0, y0, c.w, c.h) {
-            let tree = &self.trees[art_index(s.look, s.stage)];
+            let tree = &self.trees[Painter::index(world, self.town, self.look, &s)];
             let (ox, oy) = (s.foot.0 - tree.foot.0 - x0, s.foot.1 - tree.foot.1 - y0);
             c.draw(&tree.trunk, ox, oy);
-            if year::lit(world, self.town, &s) {
-                let mut lit = tree.canopy.clone();
-                year::hang(&mut lit);
-                c.draw(&lit, ox, oy);
-            } else {
-                c.draw(&tree.canopy, ox, oy);
-            }
+            c.draw(&tree.canopy, ox, oy);
         }
     }
 
-    pub fn new(season: Season) -> Painter {
-        Painter::with_town(season, None)
+    pub fn new(look: impl Into<Look>) -> Painter {
+        Painter::with_town(look, None)
     }
 
     /// Draw the clutter reaching the window at (`x0`, `y0`) onto `c`: the
@@ -323,7 +342,7 @@ impl Painter {
         let t = TILE_PX as i32;
         let (tx0, ty0) = (x0.div_euclid(t) - 1, y0.div_euclid(t) - 1);
         let (tx1, ty1) = ((x0 + c.w).div_euclid(t) + 1, (y0 + c.h).div_euclid(t) + 1);
-        let bits = clutter::scatter(world, paths, self.town, self.season, tx0, ty0, tx1, ty1);
+        let bits = clutter::scatter(world, paths, self.town, self.look, tx0, ty0, tx1, ty1);
         for b in bits.iter().filter(|b| b.kind.sways() == swaying) {
             let (base, top, foot) = &self.clutter[b.kind.index()];
             let (ox, oy) = (b.foot.0 - foot.0 - x0, b.foot.1 - foot.1 - y0);
@@ -332,33 +351,40 @@ impl Painter {
         }
     }
 
-    pub fn season(&self) -> Season {
-        self.season
+    pub fn look(&self) -> Look {
+        self.look
     }
 
     /// A painter whose woods know where town is, so trees near it bear
     /// fruit.
-    pub fn with_town(season: Season, town: Option<u32>) -> Painter {
+    pub fn with_town(look: impl Into<Look>, town: Option<u32>) -> Painter {
+        let look = look.into();
         // Hand-drawn where the art has the frame, else baked; in
         // `art_index` order: by stage, then species, then variant.
         let art = assets::embedded();
-        let trees = STAGES
+        let mut trees: Vec<TreeArt> = STAGES
             .iter()
             .flat_map(|&st| {
                 GROVE
                     .iter()
-                    .flat_map(move |&sp| (0..TREE_LOOKS).map(move |v| art.tree(sp, season, st, v)))
+                    .flat_map(move |&sp| (0..TREE_LOOKS).map(move |v| art.tree(sp, look, st, v)))
             })
             .collect();
+        for k in (0..TREE_LOOKS).filter(|_| look.lights) {
+            let mut fir = art.tree(Species::Pine, look, Stage::Full, k);
+            year::hang(&mut fir.canopy);
+            trees.push(fir);
+        }
         Painter {
-            season,
+            look,
+            season: look.season(),
             rules: GroundRules::embedded(),
             trees,
             town,
             fields: Vec::new(),
             clutter: clutter::KINDS
                 .iter()
-                .map(|&k| clutter::art(k, season))
+                .map(|&k| clutter::art(k, look))
                 .collect(),
         }
     }
@@ -439,15 +465,7 @@ impl Painter {
         let (mx, my) = world.origin();
         let (px, py) = (mx as i32 * t, my as i32 * t);
         let ground = ground.shifted(-(mx as i32), -(my as i32));
-        let mut c = kit::bake_window(
-            &ground,
-            self.season,
-            self.rules.seed,
-            x0 - px,
-            y0 - py,
-            w,
-            h,
-        );
+        let mut c = kit::bake_window(&ground, self.look, self.rules.seed, x0 - px, y0 - py, w, h);
         let (ww, wh) = (world.width() as i32, world.height() as i32);
         let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < ww && y < wh;
 
@@ -517,7 +535,8 @@ impl Painter {
 
         // Trees are sprites at full size (`stamp_trees` adds their bodies
         // for the small sizes), but their shadows lie on the ground.
-        for s in stands_for(world, self.town, x0, y0, w, h) {
+        let all = stands_for(world, self.town, x0, y0, w, h);
+        for s in &all {
             let (rx, ry) = match s.stage {
                 Stage::Full => (7, 3),
                 Stage::Young => (5, 2),
@@ -526,8 +545,9 @@ impl Painter {
             };
             c.oval_a(s.foot.0 - x0 + 1, s.foot.1 - y0, rx, ry, O, 0.22);
         }
-        for s in stands_for(world, self.town, x0, y0, w, h) {
-            year::litter(&mut c, &s, x0, y0, |x, y| {
+        let falling = Falling::on(self.look);
+        for s in &all {
+            year::litter(&mut c, s, &falling, x0, y0, |x, y| {
                 let (tx, ty) = (x.div_euclid(t), y.div_euclid(t));
                 inside(tx, ty) && {
                     let i = world.idx(tx as u32, ty as u32);
@@ -545,7 +565,7 @@ impl Painter {
         let t = TILE_PX as i32;
         let (ww, wh) = (world.width() as i32, world.height() as i32);
         let (mx, my) = world.origin();
-        let (light, dark) = broken(self.season);
+        let (light, dark) = broken(self.look);
         for ty in y0.div_euclid(t)..=(y0 + c.h - 1).div_euclid(t) {
             for tx in x0.div_euclid(t)..=(x0 + c.w - 1).div_euclid(t) {
                 // The middles of the quarry tiles about this one, in texels.
@@ -823,17 +843,19 @@ pub fn map_side(world: &World) -> u32 {
 /// Paints the whole map: flat, calm colors, forests merged into outlined
 /// blobs, and one clean line along every shore. No dither, so nothing
 /// speckles when it is drawn small.
-pub fn paint_map(world: &World, season: Season, out: &mut [u8]) {
+pub fn paint_map(world: &World, look: impl Into<Look>, out: &mut [u8]) {
+    let look = look.into();
     for cy in 0..world.chunks_y() {
         for cx in 0..world.chunks_x() {
-            paint_map_chunk(world, season, cx, cy, out);
+            paint_map_chunk(world, look, cx, cy, out);
         }
     }
 }
 
 /// Repaints one chunk's part of the map (after the world changed there).
-pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
-    let pal = palette(season);
+pub fn paint_map_chunk(world: &World, look: impl Into<Look>, cx: u32, cy: u32, out: &mut [u8]) {
+    let look = look.into();
+    let pal = palette(look);
     let side = map_side(world);
     assert_eq!(out.len(), (side * world.height() * MAP_PX * 4) as usize);
     let (ww, wh) = (world.width(), world.height());
@@ -855,7 +877,7 @@ pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mu
 
             // Calm, flat color per tile: shading in a few steps, no dither.
             let level = world.level_at(idx);
-            let mut base = base_color(t, season, level);
+            let mut base = pal.base_color(t, level);
             if t == Terrain::Mountain && e == 255 {
                 base = SNOW;
             }
@@ -876,7 +898,7 @@ pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mu
                 base = shade(base, step);
             }
             if rocky(world.resource_at(idx)) && t != Terrain::Mountain {
-                base = mix(base, broken(season).0, 0.4);
+                base = year::mix(base, pal.broken, 0.4);
             }
             // Woods: one canopy color per patch of a few tiles.
             let (mx, my) = world.map_xy(idx);
@@ -893,7 +915,7 @@ pub fn paint_map_chunk(world: &World, season: Season, cx: u32, cy: u32, out: &mu
                     let corner = (0..4).filter(|&k| side_of[k] && open[k]).count() == 2;
                     let mut c = base;
                     match t {
-                        Terrain::Forest if corner => c = open_ground(season, level),
+                        Terrain::Forest if corner => c = pal.open_ground(level),
                         Terrain::Forest if on(open) => c = shade(canopy, -40),
                         Terrain::Forest if px == 1 && py == 1 && open[0] && open[3] => {
                             c = pal.highlight
@@ -943,6 +965,8 @@ pub fn icon_rgba<const N: usize>(size: u32) -> [u8; N] {
 
 #[cfg(test)]
 mod tests {
+    use terrarium_core::time::Hemisphere;
+
     use super::*;
     use crate::art::kit::{self, FACE, O};
     use terrarium_core::worldgen::generate;
@@ -957,7 +981,7 @@ mod tests {
     }
 
     /// A chunk as the small sizes see it, tree bodies included.
-    fn paint_chunk(w: &World, season: Season, cx: u32, cy: u32, out: &mut [u8]) {
+    fn paint_chunk(w: &World, season: impl Into<Look>, cx: u32, cy: u32, out: &mut [u8]) {
         let mut ground = vec![0u8; CHUNK_BYTES];
         Painter::new(season).paint_chunk(w, &no_paths(w), cx, cy, &mut ground, out);
     }
@@ -1074,6 +1098,101 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Days when the land is between two looks: petals, leaves on the
+    /// ground, a dusting, and thaw.
+    fn between() -> [Look; 4] {
+        [(4, 14), (11, 14), (12, 3), (2, 20)].map(|(m, d)| Look::on(m, d, Hemisphere::North))
+    }
+
+    #[test]
+    fn chunks_join_without_a_seam_under_petals_leaves_and_half_melted_snow() {
+        let w = world();
+        let paths = no_paths(&w);
+        let half = CHUNK_PX as i32 / 2;
+        let (x0, y0) = (w.width() as i32 * 8 - half, w.height() as i32 * 8 - half);
+        for look in between() {
+            let p = Painter::new(look);
+            let wide = p.paint_window(&w, &paths, x0, y0, 2 * half, 2 * half);
+            for (dx, dy) in [(0, 0), (half, 0), (0, half), (half, half)] {
+                let c = p.paint_window(&w, &paths, x0 + dx, y0 + dy, half, half);
+                for (x, y) in (0..half * half).map(|i| (i % half, i / half)) {
+                    let there = wide.rgb(x + dx, y + dy);
+                    assert_eq!(c.rgb(x, y), there, "{look:?} +{dx}+{dy} at ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_land_changes_a_little_every_day_and_never_all_at_once() {
+        let w = world();
+        let paths = no_paths(&w);
+        let (x0, y0) = (w.width() as i32 * 8, w.height() as i32 * 8);
+        let n = 96;
+        let at = |m, d| {
+            let p = Painter::new(Look::on(m, d, Hemisphere::North));
+            p.paint_window(&w, &paths, x0, y0, n, n)
+        };
+        // Through the thaw, the greening, the turning, and the first snow.
+        let runs = [((2, 14), 14), ((3, 22), 8), ((9, 26), 8), ((11, 26), 5)];
+        for ((m, from), days) in runs.into_iter().chain([((12, 1), 10)]) {
+            let mut last = at(m, from);
+            for d in from + 1..from + days {
+                let now = at(m, d);
+                let changed = (0..n * n)
+                    .map(|i| (i % n, i / n))
+                    .filter(|&(x, y)| {
+                        let (a, b) = (last.rgb(x, y), now.rgb(x, y));
+                        (0..3).any(|k| a[k].abs_diff(b[k]) > 14)
+                    })
+                    .count() as i32;
+                assert!(changed * 4 < n * n, "{m}/{d}: {changed} of {}", n * n);
+                last = now;
+            }
+        }
+    }
+
+    #[test]
+    fn only_grown_firs_near_town_have_lights_and_only_around_the_new_year() {
+        let w = world();
+        // A town by the first grown fir there is.
+        let fir = |s: &&Stand| s.look / TREE_LOOKS == 2 && s.stage == Stage::Full;
+        let town = whole(&w, None).iter().find(fir).unwrap().tile;
+        let all = whole(&w, Some(town));
+        let on = |m, d| Look::on(m, d, Hemisphere::North);
+        let lit = |look: Look| -> Vec<&Stand> {
+            let is = |s: &&Stand| year::lit(&w, Some(town), look, s);
+            all.iter().filter(is).collect()
+        };
+        assert!(lit(on(12, 9)).is_empty() && lit(on(1, 6)).is_empty());
+        let firs = lit(on(12, 26));
+        assert!(!firs.is_empty(), "no fir near town has lights");
+        let p = Painter::with_town(on(12, 26), Some(town));
+        for s in &firs {
+            assert_eq!((s.look / TREE_LOOKS, s.stage), (2, Stage::Full));
+            let (a, b) = (w.xy(s.tile as usize), w.xy(town as usize));
+            let far = a.0.abs_diff(b.0).max(a.1.abs_diff(b.1));
+            assert!(far <= year::LIT_RADIUS);
+            // Its picture is the plain fir with bulbs on it, and a star.
+            let (plain, dressed) = (
+                p.tree_art(art_index(s.look, s.stage)),
+                p.tree_art(Painter::index(&w, Some(town), on(12, 26), s)),
+            );
+            let clear = |c: &Canvas| c.rgba().as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+            let (a, b): (Vec<u8>, Vec<u8>) = (clear(&plain.canopy), clear(&dressed.canopy));
+            assert!(a.iter().zip(&b).all(|(a, b)| a <= b), "a hole in the fir");
+            let more = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+            assert!(more <= 5, "{more} texels stand out");
+            assert_ne!(plain.canopy.rgba(), dressed.canopy.rgba());
+        }
+        // Every other tree keeps its own look.
+        let same = all
+            .iter()
+            .filter(|s| Painter::index(&w, Some(town), on(12, 26), s) == art_index(s.look, s.stage))
+            .count();
+        assert_eq!(same + firs.len(), all.len());
     }
 
     /// Mean color change between side-by-side texels in a square.
@@ -1766,7 +1885,7 @@ mod tests {
         assert!(lum(&wi) > lum(&s));
     }
 
-    fn map_of(w: &World, season: Season) -> (Vec<u8>, u32) {
+    fn map_of(w: &World, season: impl Into<Look>) -> (Vec<u8>, u32) {
         let side = map_side(w);
         let mut m = vec![0u8; (side * side * 4) as usize];
         paint_map(w, season, &mut m);
@@ -1797,7 +1916,7 @@ mod tests {
     }
 
     /// The mean color of each tile of `of`, close up and on the map.
-    fn near_and_far(w: &World, season: Season, of: Terrain) -> ([f64; 3], [f64; 3]) {
+    fn near_and_far(w: &World, season: Look, of: Terrain) -> ([f64; 3], [f64; 3]) {
         let (m, side) = map_of(w, season);
         let (mut near, mut far, mut n) = ([0.0; 3], [0.0; 3], 0.0);
         let mut chunk = vec![0u8; CHUNK_BYTES];
@@ -1835,7 +1954,7 @@ mod tests {
             Season::Winter,
         ];
         let mut wrong = Vec::new();
-        for season in seasons {
+        for season in seasons.map(Look::from).into_iter().chain(between()) {
             for t in [Terrain::Grass, Terrain::Hills] {
                 let (near, far) = near_and_far(&w, season, t);
                 let off = (0..3).map(|k| (near[k] - far[k]).abs()).fold(0.0, f64::max);

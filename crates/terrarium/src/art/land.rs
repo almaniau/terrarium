@@ -11,6 +11,7 @@ use super::canvas::{Canvas, Rgb, hex};
 use super::kit::{self, O, Species, Stage, tree_seed};
 use super::props;
 use super::scenery;
+use super::year::Look;
 use crate::shelf::Tool;
 
 const RIBBON: [Rgb; 2] = [hex(0xd8463f), hex(0xa32f38)];
@@ -27,8 +28,8 @@ const STEEL: [Rgb; 2] = [hex(0xd6dde4), hex(0x8c98a6)];
 /// A picture, and the point of it that is where the thing meets the ground.
 pub type Footed = (Canvas, (i32, i32));
 
-pub fn tree(species: Species, look: usize, season: Season, stage: Stage) -> Footed {
-    let a = kit::bake_tree(species, season, stage, tree_seed(species, look));
+pub fn tree(species: Species, look: usize, on: impl Into<Look>, stage: Stage) -> Footed {
+    let a = kit::bake_tree(species, on, stage, tree_seed(species, look));
     let mut c = a.trunk;
     c.draw(&a.canopy, 0, 0);
     (c, a.foot)
@@ -67,8 +68,8 @@ pub fn stake() -> Footed {
 }
 
 /// A sapling tied to its stake.
-pub fn sapling(species: Species, look: usize, season: Season) -> Footed {
-    let (mut c, foot) = tree(species, look, season, Stage::Sapling);
+pub fn sapling(species: Species, look: usize, on: impl Into<Look>) -> Footed {
+    let (mut c, foot) = tree(species, look, on, Stage::Sapling);
     let (s, at) = stake();
     c.draw(&s, foot.0 - at.0, foot.1 - at.1);
     (c, foot)

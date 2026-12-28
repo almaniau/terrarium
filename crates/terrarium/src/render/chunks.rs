@@ -1,12 +1,11 @@
 //! Chunk texture cache: bake each 32x32-tile chunk once, re-bake only when
-//! its look changes (its revision, the season, or the land and worn paths
+//! its look changes (its revision, the day, or the land and worn paths
 //! around it), draw only chunks on screen. Each chunk has a full, a half,
 //! and a quarter-size texture so it is never shrunk on screen; far out,
 //! [`MapView`] draws the whole world instead. Full-size textures (1 MiB
 //! each) are capped, least recently drawn dropped first.
 
 use macroquad::prelude::*;
-use terrarium_core::time::Season;
 use terrarium_core::{CHUNK_SIZE, World};
 
 use super::ground::margin_key;
@@ -14,6 +13,7 @@ use super::lod::{self, Level};
 use super::paint::{
     CHUNK_BYTES, CHUNK_PX, Field, MAP_PX, Painter, map_side, paint_map, paint_map_chunk,
 };
+use crate::art::year::Look;
 use crate::camera::Camera;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -27,7 +27,7 @@ pub struct ChunkStats {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BakeKey {
     rev: u32,
-    season: Season,
+    look: Look,
     margin: u64,
     /// The fields in it that look different this week.
     fields: u64,
@@ -153,7 +153,7 @@ impl ChunkCache {
     pub fn update(
         &mut self,
         world: &World,
-        season: Season,
+        look: Look,
         paths: &[bool],
         cam: &Camera,
         screen: Vec2,
@@ -168,9 +168,9 @@ impl ChunkCache {
         if self
             .painter
             .as_ref()
-            .is_none_or(|p| p.season() != season || p.town() != self.town)
+            .is_none_or(|p| p.look() != look || p.town() != self.town)
         {
-            let mut p = Painter::with_town(season, self.town);
+            let mut p = Painter::with_town(look, self.town);
             p.set_fields(&self.fields);
             self.painter = Some(p);
         }
@@ -188,7 +188,7 @@ impl ChunkCache {
                 keep[i] = level == Level::Full;
                 let key = BakeKey {
                     rev: world.chunk_revision(cx, cy),
-                    season,
+                    look,
                     margin: margin_key(world, paths, cx, cy),
                     fields: fields_key(&self.fields, world.width(), (cx, cy)),
                 };
@@ -292,7 +292,7 @@ fn upload(slot: &mut Option<Texture2D>, side: u32, bytes: &[u8], filter: FilterM
 pub struct MapView {
     pixels: Vec<u8>,
     texture: Option<Texture2D>,
-    season: Option<Season>,
+    look: Option<Look>,
     revs: Vec<u32>,
     chunks_x: u32,
     size: Vec2,
@@ -304,34 +304,34 @@ impl MapView {
         Self {
             pixels: vec![0; (side * world.height() * MAP_PX * 4) as usize],
             texture: None,
-            season: None,
+            look: None,
             revs: vec![0; (world.chunks_x() * world.chunks_y()) as usize],
             chunks_x: world.chunks_x(),
             size: vec2(world.width() as f32, world.height() as f32),
         }
     }
 
-    /// Keeps the map current, only while it can be seen: a new season
+    /// Keeps the map current, only while it can be seen: a new day
     /// repaints it all, a changed chunk repaints just that chunk.
-    pub fn update(&mut self, world: &World, season: Season, cam: &Camera) {
+    pub fn update(&mut self, world: &World, look: Look, cam: &Camera) {
         if lod::map_alpha(cam.scale) <= 0.0 {
             return;
         }
         let mut changed = false;
-        if self.season != Some(season) {
-            paint_map(world, season, &mut self.pixels);
+        if self.look != Some(look) {
+            paint_map(world, look, &mut self.pixels);
             for (i, r) in self.revs.iter_mut().enumerate() {
                 let i = i as u32;
                 *r = world.chunk_revision(i % self.chunks_x, i / self.chunks_x);
             }
-            self.season = Some(season);
+            self.look = Some(look);
             changed = true;
         } else {
             for (i, r) in self.revs.iter_mut().enumerate() {
                 let (cx, cy) = (i as u32 % self.chunks_x, i as u32 / self.chunks_x);
                 let now = world.chunk_revision(cx, cy);
                 if *r != now {
-                    paint_map_chunk(world, season, cx, cy, &mut self.pixels);
+                    paint_map_chunk(world, look, cx, cy, &mut self.pixels);
                     *r = now;
                     changed = true;
                 }

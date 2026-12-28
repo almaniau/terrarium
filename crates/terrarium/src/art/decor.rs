@@ -6,10 +6,11 @@
 use terrarium_core::time::Season;
 
 use super::buildings::{BRASS, GLASS, GLINT, ROOF, STONE, WATER, WOOD, gable, line};
-use super::canvas::{Canvas, Rgb, hex, luma};
+use super::canvas::{Canvas, Rgb, hex};
 use super::gather::{self, Wares};
 use super::kit::{self, O, Species, Stage, TILE};
 use super::notes;
+use super::year::{self, Look};
 
 /// Everything that can be bought or built, in the shop's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,6 +104,8 @@ pub const BEATS: u8 = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dress {
     pub season: Season,
+    /// The day, for what grows.
+    pub look: Look,
     /// Which way it faces, or which color a flower bed has.
     pub turn: u8,
     pub joins: u8,
@@ -115,9 +118,11 @@ pub struct Dress {
 }
 
 impl Dress {
-    pub fn new(season: Season) -> Dress {
+    pub fn new(look: impl Into<Look>) -> Dress {
+        let look = look.into();
         Dress {
-            season,
+            season: look.season(),
+            look,
             turn: 0,
             joins: 0,
             stage: DONE,
@@ -640,7 +645,7 @@ fn lamp(season: Season) -> DecorArt {
 }
 
 /// One of the woods' trees, or the blossom tree, full grown.
-fn tree(item: Item, season: Season) -> DecorArt {
+fn tree(item: Item, on: Look) -> DecorArt {
     let (species, look) = match item {
         Oak => (Species::Oak, 0),
         Pine => (Species::Pine, 0),
@@ -648,29 +653,17 @@ fn tree(item: Item, season: Season) -> DecorArt {
         FruitTree => (Species::Fruit, 0),
         _ => (Species::Oak, 2),
     };
-    let t = kit::bake_tree(species, season, Stage::Full, kit::tree_seed(species, look));
-    let mut canopy = t.canopy;
-    let pinks = match season {
-        Season::Spring => Some([0x9c4a78, 0xd9749f, 0xf4a6c8, 0xfbd0e0, 0xfff2f6]),
-        Season::Summer => Some([0x7c4a6c, 0xb0688f, 0xd78fb0, 0xeab4c8, 0xf8dce4]),
-        Season::Autumn => Some([0x7a2f44, 0xb04660, 0xd8687a, 0xf09498, 0xfcc4bc]),
-        Season::Winter => None,
-    };
-    if let (BlossomTree, Some(ramp)) = (item, pinks) {
-        for y in 0..canopy.h {
-            for x in 0..canopy.w {
-                let p = canopy.rgb(x, y);
-                if solid(&canopy, x, y) && p != O {
-                    let k = ((luma(p) - 60.0) / 32.0).clamp(0.0, 4.0) as usize;
-                    canopy.put(x, y, hex(ramp[k]));
-                }
-            }
-        }
+    let seed = kit::tree_seed(species, look);
+    let mut crown = year::crown(species, seed, on);
+    if item == BlossomTree {
+        crown.leaves = on.pinks();
+        crown.bloom = 0.0;
     }
+    let t = kit::dress_tree(species, on, Stage::Full, seed, &crown);
     let mut c = Canvas::new(t.trunk.w, t.foot.1 + 4);
     c.draw(&t.trunk, 0, 0);
-    c.draw(&canopy, 0, 0);
-    if item == BlossomTree && season != Season::Winter {
+    c.draw(&t.canopy, 0, 0);
+    if item == BlossomTree && on.season() != Season::Winter {
         for (x, y) in [(10, 47), (13, 48), (19, 48), (22, 46), (21, 48)] {
             c.put(x, y, hex(0xf4a6c8));
         }
@@ -1195,7 +1188,7 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
         FlowerBed => flower_bed(d),
         Bench => bench(d),
         Lamp => lamp(season),
-        Oak | Pine | Birch | FruitTree | BlossomTree => tree(item, season),
+        Oak | Pine | Birch | FruitTree | BlossomTree => tree(item, d.look),
         Signpost => signpost(season),
         Birdbath => birdbath(season),
         Swing => swing(season),

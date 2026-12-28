@@ -13,9 +13,9 @@ use terrarium_core::time::Season;
 use terrarium_core::{Resource, Terrain, World};
 
 use crate::art::canvas::{Canvas, hex};
-use crate::art::kit::{self, Flower, O, Stage, TREE_LOOKS};
+use crate::art::kit::{self, Flower, O, Stage};
 use crate::art::scenery;
-use crate::art::year;
+use crate::art::year::{Falling, Look};
 use crate::camera::Camera;
 use crate::render::paint::{Stand, TILE_PX};
 
@@ -153,33 +153,14 @@ fn stony(world: &World, i: usize) -> bool {
 }
 
 /// Chances per thousand tiles; `meadow` is where flowers gather.
-fn flower_pm(season: Season, near_town: bool, meadow: bool) -> u32 {
+fn flower_pm(look: Look, near_town: bool, meadow: bool) -> u32 {
     let base = match (near_town, meadow) {
         (true, true) => 210,
         (true, false) => 40,
         (false, true) => 30,
         (false, false) => 2,
     };
-    if let Some(share) = year::flowers() {
-        return base * share / 100;
-    }
-    match season {
-        Season::Spring | Season::Summer => base,
-        Season::Autumn => base * 3 / 10,
-        Season::Winter => 0,
-    }
-}
-
-fn mushroom_pm(season: Season) -> u32 {
-    if let Some(pm) = year::mushrooms() {
-        return pm;
-    }
-    match season {
-        Season::Spring => 30,
-        Season::Summer => 80,
-        Season::Autumn => 260,
-        Season::Winter => 0,
-    }
+    base * look.flowers() / 100
 }
 
 /// Bloom offsets in a cluster, two texels apart at least.
@@ -193,18 +174,19 @@ pub fn scatter(
     world: &World,
     paths: &[bool],
     town: Option<u32>,
-    season: Season,
+    look: impl Into<Look>,
     tx0: i32,
     ty0: i32,
     tx1: i32,
     ty1: i32,
 ) -> Vec<Bit> {
+    let look = look.into();
     let (ww, wh) = (world.width() as i32, world.height() as i32);
     let mut out = Vec::new();
     for ty in ty0.max(0)..=ty1.min(wh - 1) {
         for tx in tx0.max(0)..=tx1.min(ww - 1) {
             let i = world.idx(tx as u32, ty as u32);
-            on_tile(world, paths, town, season, i, &mut |b| out.push(b));
+            on_tile(world, paths, town, look, i, &mut |b| out.push(b));
         }
     }
     out.sort_by_key(|b| (b.foot.1, b.foot.0));
@@ -216,11 +198,11 @@ pub fn flower_at(
     world: &World,
     paths: &[bool],
     town: Option<u32>,
-    season: Season,
+    look: impl Into<Look>,
     tile: u32,
 ) -> Option<(i32, i32)> {
     let mut at = None;
-    on_tile(world, paths, town, season, tile as usize, &mut |b| {
+    on_tile(world, paths, town, look.into(), tile as usize, &mut |b| {
         if matches!(b.kind, Kind::Flower(_)) {
             at = at.or(Some(b.foot));
         }
@@ -233,10 +215,11 @@ fn on_tile(
     world: &World,
     paths: &[bool],
     town: Option<u32>,
-    season: Season,
+    look: Look,
     i: usize,
     put: &mut impl FnMut(Bit),
 ) {
+    let season = look.season();
     let (tx, ty) = world.xy(i);
     let (tx, ty) = (tx as i32, ty as i32);
     let ts = TILE_PX as i32;
@@ -287,7 +270,7 @@ fn on_tile(
     });
     if by_water && (green || t == Terrain::Sand) && pm(2) < 400 {
         put(bit(Kind::Reed, spot(12)));
-    } else if t == Terrain::Forest && pm(3) < mushroom_pm(season) {
+    } else if t == Terrain::Forest && pm(3) < look.mushrooms() {
         put(bit(Kind::Mushroom, spot(13)));
     } else if t == Terrain::Forest && pm(7) < 20 {
         let k = [0, 1, 2, 2][(mix(r ^ 27) % 4) as usize];
@@ -299,8 +282,8 @@ fn on_tile(
     } else if !water(t) && t != Terrain::Forest && (pm(6) < 1 || pm(6) < 70 && stony(world, i)) {
         put(bit(Kind::Rock((mix(r ^ 26) % 5) as u8), spot(16)));
     } else if matches!(t, Terrain::Grass | Terrain::Hills)
-        && pm(4) < flower_pm(season, near_town, true)
-        && pm(4) < flower_pm(season, near_town, patch(mx, my, 8, MEADOW) > 560)
+        && pm(4) < flower_pm(look, near_town, true)
+        && pm(4) < flower_pm(look, near_town, patch(mx, my, 8, MEADOW) > 560)
     {
         let q = mix(r ^ 14);
         // Each drift has its own flower, with a stranger here and there.
@@ -407,19 +390,12 @@ fn still(c: Canvas) -> (Canvas, Canvas, (i32, i32)) {
     (c.clone(), Canvas::new(c.w, c.h), foot)
 }
 
-/// A bit's look in `season`: its base, the part above that sways (empty
+/// A bit's look on a day: its base, the part above that sways (empty
 /// for still bits), and its foot inside them. Both canvases share a size.
-pub fn art(kind: Kind, season: Season) -> (Canvas, Canvas, (i32, i32)) {
-    let winter = season == Season::Winter;
-    let grass = if (1..=11).contains(&year::look()) && !winter {
-        kit::palette(season).tuft
-    } else if winter {
-        hex(0xb8a47a)
-    } else if season == Season::Autumn {
-        hex(0x9a9a4e)
-    } else {
-        kit::palette(season).tuft
-    };
+pub fn art(kind: Kind, look: impl Into<Look>) -> (Canvas, Canvas, (i32, i32)) {
+    let look = look.into();
+    let season = look.season();
+    let grass = kit::palette(look).bare_tuft;
     match kind {
         Kind::Flower(f) => {
             let (petal, middle) = kit::flower_colors(f);
@@ -486,20 +462,20 @@ pub fn art(kind: Kind, season: Season) -> (Canvas, Canvas, (i32, i32)) {
     }
 }
 
-/// A leaf falling from a tree at `t`, if one is in the air: where it is in
-/// world texels, and its color. Only broadleaf trees (not pines), only
-/// full or young ones, only in autumn, and only some trees at a time.
-pub fn leaf(stand: &Stand, season: Season, t: f32) -> Option<((f32, f32), Rgb)> {
-    if season != Season::Autumn
-        || stand.look / TREE_LOOKS == 2
-        || !matches!(stand.stage, Stage::Full | Stage::Young)
-    {
+/// Petal or leaf `k` falling from a tree at `t`, if it is in the air: where
+/// it is in world texels, and its color. Only broadleaf trees (not pines),
+/// only full or young ones, only while the year has any (`Falling`),
+/// and of leaves only on some trees at a time.
+pub fn leaf(stand: &Stand, falling: &Falling, t: f32, k: u32) -> Option<((f32, f32), Rgb)> {
+    if !matches!(stand.stage, Stage::Full | Stage::Young) {
         return None;
     }
-    let r = mix(stand.tile ^ 0x1eaf);
-    if !r.is_multiple_of(3) {
+    let f = falling.from(stand.look).filter(|f| k < f.air)?;
+    let own = mix(stand.tile ^ 0x1eaf);
+    if !own.is_multiple_of(f.of) {
         return None;
     }
+    let r = if k == 0 { own } else { mix(own ^ k) };
     let period = 4.0 + ((r >> 4) % 3) as f32;
     let life = 2.6;
     let phase = ((r >> 8) % 1000) as f32 / 1000.0 * period;
@@ -517,7 +493,7 @@ pub fn leaf(stand: &Stand, season: Season, t: f32) -> Option<((f32, f32), Rgb)> 
         };
     let x = fx + ((r >> 12) % 9) as f32 - 4.0 + 3.0 * (u * 3.0).sin();
     let y = top + p * (fy - top);
-    let color = [hex(0xe0803a), hex(0xd04a3a), hex(0xe8b84a)][((r >> 16) % 3) as usize];
+    let color = f.colors[((r >> 16) % 3) as usize];
     Some(((x, y), color))
 }
 
@@ -525,7 +501,7 @@ pub fn leaf(stand: &Stand, season: Season, t: f32) -> Option<((f32, f32), Rgb)> 
 /// on the next, so a top can lean over a still base.
 #[derive(Default)]
 pub struct ClutterSprites {
-    season: Option<Season>,
+    look: Option<Look>,
     atlas: Option<Texture2D>,
     /// Per kind (`Kind::index`): left edge, size, and foot.
     looks: Vec<(f32, Vec2, (i32, i32))>,
@@ -533,12 +509,12 @@ pub struct ClutterSprites {
 }
 
 impl ClutterSprites {
-    /// Bake the season's looks into one texture, once per season.
-    pub fn prepare(&mut self, season: Season) {
-        if self.season == Some(season) {
+    /// Bake the day's looks into one texture, once a day.
+    pub fn prepare(&mut self, look: Look) {
+        if self.look == Some(look) {
             return;
         }
-        let arts: Vec<_> = KINDS.iter().map(|&k| art(k, season)).collect();
+        let arts: Vec<_> = KINDS.iter().map(|&k| art(k, look)).collect();
         let w: i32 = arts.iter().map(|a| a.0.w + 1).sum();
         let h = arts.iter().map(|a| a.0.h).max().unwrap_or(1);
         let mut sheet = Canvas::new(w, 2 * h);
@@ -555,7 +531,7 @@ impl ClutterSprites {
         tex.set_filter(FilterMode::Nearest);
         self.atlas = Some(tex);
         self.row = h as f32;
-        self.season = Some(season);
+        self.look = Some(look);
     }
 
     /// Draw the swaying bits among `bits` at `t` seconds, at most
@@ -610,6 +586,7 @@ fn everywhere(world: &World, paths: &[bool], town: Option<u32>, season: Season) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::kit::TREE_LOOKS;
     use crate::render::paint::stands;
     use terrarium_core::worldgen::generate;
     use terrarium_core::{SimConfig, SimState};
@@ -1001,8 +978,37 @@ mod tests {
     }
 
     #[test]
+    fn petals_drift_from_trees_in_blossom_and_only_while_they_blossom() {
+        let w = world();
+        let town = (w.height() / 2) * w.width() + w.width() / 2;
+        let (x1, y1) = (w.width() as i32 - 1, w.height() as i32 - 1);
+        let all = stands(&w, Some(town), 0, 0, x1, y1);
+        let on = |m, d| Look::on(m, d, terrarium_core::time::Hemisphere::North);
+        let aloft = |look: Look| {
+            let falling = &Falling::on(look);
+            let at = |t: u32| {
+                let each = all.iter().flat_map(|s| (0..3).map(move |k| (s, k)));
+                let up = each.filter_map(move |(s, k)| {
+                    leaf(s, falling, t as f32 * 0.5, k).map(|(_, c)| (s, c))
+                });
+                up.collect::<Vec<_>>()
+            };
+            (0..30).flat_map(at).collect::<Vec<_>>()
+        };
+        let petals = aloft(on(4, 14));
+        assert!(!petals.is_empty(), "no petal ever falls");
+        for (s, c) in petals {
+            assert_ne!(s.look / TREE_LOOKS, 2, "a pine in blossom");
+            assert!(c[0] > c[1] && c[2] > c[1], "{c:02x?} is no petal");
+        }
+        assert!(aloft(on(5, 14)).is_empty() && aloft(on(1, 14)).is_empty());
+        assert!(!aloft(on(11, 14)).is_empty(), "no leaf falls in November");
+    }
+
+    #[test]
     fn leaves_fall_from_broadleaf_trees_in_autumn_only() {
         let w = world();
+        let [summer, autumn] = [Season::Summer, Season::Autumn].map(|s| Falling::on(s.into()));
         let all = stands(&w, None, 0, 0, w.width() as i32 - 1, w.height() as i32 - 1);
         let broad: Vec<&Stand> = all
             .iter()
@@ -1015,8 +1021,8 @@ mod tests {
             let t = k as f32 * 0.25;
             let mut airborne = 0;
             for s in &broad {
-                assert!(leaf(s, Season::Summer, t).is_none(), "a summer leaf");
-                if let Some(((x, y), _)) = leaf(s, Season::Autumn, t) {
+                assert!(leaf(s, &summer, t, 0).is_none(), "a summer leaf");
+                if let Some(((x, y), _)) = leaf(s, &autumn, t, 0) {
                     airborne += 1;
                     assert!(
                         (x - s.foot.0 as f32).abs() <= 10.0,
@@ -1025,15 +1031,12 @@ mod tests {
                     );
                     let fy = s.foot.1 as f32;
                     assert!(y >= fy - 34.0 && y <= fy + 1.0, "{y} vs foot {fy}");
-                    assert_eq!(leaf(s, Season::Autumn, t), leaf(s, Season::Autumn, t));
+                    assert_eq!(leaf(s, &autumn, t, 0), leaf(s, &autumn, t, 0));
                 }
             }
             airborne_most = airborne_most.max(airborne);
             for s in &pines {
-                assert!(
-                    leaf(s, Season::Autumn, t).is_none(),
-                    "pines keep their needles"
-                );
+                assert!(leaf(s, &autumn, t, 0).is_none(), "pines keep their needles");
             }
         }
         assert!(airborne_most > 0, "no leaf ever falls");

@@ -3,7 +3,12 @@
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
+mod wave;
+#[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub use wave::SoundOut;
 
 use crate::desktop::{Event, Switches};
 use crate::settings::Hotkey;
@@ -66,6 +71,21 @@ impl DesktopLink {
         self.tray.set_switches(on);
         #[cfg(not(windows))]
         let _ = on;
+    }
+}
+
+/// The speakers. Never there where not supported.
+#[cfg(not(windows))]
+pub struct SoundOut;
+
+#[cfg(not(windows))]
+impl SoundOut {
+    pub fn open(_rate: u32, _block: usize) -> Option<Self> {
+        None
+    }
+
+    pub fn write(&mut self, _block: &[i16]) -> bool {
+        false
     }
 }
 

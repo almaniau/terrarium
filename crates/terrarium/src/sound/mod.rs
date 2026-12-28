@@ -1,6 +1,7 @@
 //! What the town sounds like: handled objects, never tones (see `hand`), at
 //! a pace the ear can rest in (see `scene`), mixed here without a library.
 
+pub mod around;
 mod clips;
 mod hand;
 mod mixer;

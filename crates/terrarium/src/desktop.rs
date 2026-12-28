@@ -108,7 +108,8 @@ impl ModeMachine {
         match (self.mode, event) {
             (_, E::TrayQuit) => Effect::Quit,
             (_, E::TrayToggleNeeds) => Effect::ToggleNeeds,
-            (_, E::TrayToggleSound | E::TrayToggleDesktopSound) => Effect::None,
+            (_, E::TrayToggleSound) => Effect::ToggleSound,
+            (_, E::TrayToggleDesktopSound) => Effect::ToggleDesktopSound,
             (_, E::AttachFailed) => {
                 self.wallpaper_ok = false;
                 self.rendering_paused = false;
@@ -182,8 +183,14 @@ pub fn tray_menu(rendering_paused: bool, on: Switches) -> [TrayItem; 6] {
             ticked: on.needs,
             ..item("Town needs", Event::TrayToggleNeeds)
         },
-        item("Sound", Event::TrayToggleSound),
-        item("Sound on the desktop", Event::TrayToggleDesktopSound),
+        TrayItem {
+            ticked: on.sound,
+            ..item("Sound", Event::TrayToggleSound)
+        },
+        TrayItem {
+            ticked: on.desktop_sound,
+            ..item("Sound on the desktop", Event::TrayToggleDesktopSound)
+        },
         item("Quit", Event::TrayQuit),
     ]
 }

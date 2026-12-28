@@ -2,6 +2,26 @@
 //! quiet in between.
 
 use super::{Dice, Shot, Sound};
+use crate::art::acts;
+
+/// Seconds from one to the next, at the least and at the most.
+const WIND: (f32, f32) = (5.0, 13.0);
+const WAVES: (f32, f32) = (4.5, 8.0);
+const FIRE: (f32, f32) = (0.06, 0.85);
+const CRICKETS: (f32, f32) = (0.7, 2.6);
+const BIRDS: (f32, f32) = (3.0, 14.0);
+/// Between one bout of work that is heard and the next.
+const WORK: (f32, f32) = (4.0, 10.0);
+/// The first of each comes sooner.
+const FIRST: (f32, f32) = (0.1, 1.2);
+/// How far ahead a blow is seen coming (s), at a few frames a second.
+const AHEAD: f64 = 0.12;
+/// Blows are this far apart (s).
+const BLOW: f64 = 0.4;
+/// Now and then somebody takes a breath.
+const BREATH: f32 = 0.2;
+/// Marks closer together than this are one sound (s).
+const STROKE: f64 = 0.14;
 
 /// Work that makes a sound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +30,19 @@ pub enum Craft {
     Hammer,
     Mine,
     Dig,
+}
+
+impl Craft {
+    /// What is heard, on every how many blows, and how many in a bout. Every
+    /// blow would be a rattle.
+    fn bout(self) -> (Sound, u32, usize) {
+        match self {
+            Craft::Chop => (Sound::Chop, 2, 3),
+            Craft::Hammer => (Sound::Hammer, 1, 3),
+            Craft::Mine => (Sound::Hammer, 2, 2),
+            Craft::Dig => (Sound::Dig, 3, 2),
+        }
+    }
 }
 
 /// Somebody at work on the screen, and how far to the left or right.
@@ -31,18 +64,103 @@ pub struct Around {
     pub workers: Vec<Worker>,
 }
 
+/// One villager who is heard at work, for a few blows.
+struct Bout {
+    id: u32,
+    craft: Craft,
+    left: usize,
+    next: f64,
+}
+
 /// The pace of it all.
 #[derive(Default)]
-pub struct Scene {}
+pub struct Scene {
+    /// When each of the layers is next heard.
+    layers: [Option<f64>; 5],
+    bout: Option<Bout>,
+    /// When work is next heard.
+    work: Option<f64>,
+}
 
 impl Scene {
-    /// What starts between the last call and `t` (seconds, as animations count).
-    pub fn play(&mut self, _around: &Around, _t: f64, _dice: &mut Dice) -> Vec<Shot> {
-        Vec::new()
+    /// What starts by `t` (seconds, as animations count).
+    pub fn play(&mut self, around: &Around, t: f64, dice: &mut Dice) -> Vec<Shot> {
+        let layers = [
+            (Sound::Wind, around.wind, WIND),
+            (Sound::Wave, around.waves, WAVES),
+            (Sound::Fire, around.fire, FIRE),
+            (Sound::Cricket, around.crickets, CRICKETS),
+            (Sound::Bird, around.birds, BIRDS),
+        ];
+        let mut out = Vec::new();
+        for ((sound, much, every), next) in layers.into_iter().zip(&mut self.layers) {
+            if much <= 0.0 {
+                *next = None;
+                continue;
+            }
+            let due = *next.get_or_insert_with(|| t + f64::from(dice.between(FIRST.0, FIRST.1)));
+            if t >= due {
+                out.push(Shot {
+                    sound,
+                    vol: much,
+                    pan: dice.between(-0.7, 0.7),
+                    delay: 0.0,
+                });
+                // Less of it is also heard less often.
+                let gap = dice.between(every.0, every.1) / much.max(0.5);
+                *next = Some(t + f64::from(gap));
+            }
+        }
+        out.extend(self.blow(&around.workers, t, dice));
+        out
+    }
+
+    /// The next blow of whoever is heard at work.
+    fn blow(&mut self, workers: &[Worker], t: f64, dice: &mut Dice) -> Option<Shot> {
+        if self.bout.is_none() && !workers.is_empty() {
+            let first = || t + f64::from(FIRST.1);
+            if t < *self.work.get_or_insert_with(first) {
+                return None;
+            }
+            let w = workers[dice.below(workers.len())];
+            self.bout = Some(Bout {
+                id: w.id,
+                craft: w.craft,
+                left: w.craft.bout().2 + dice.below(3),
+                next: acts::next_blow(w.id, t),
+            });
+        }
+        let b = self.bout.as_mut()?;
+        let who = workers.iter().find(|w| w.id == b.id && w.craft == b.craft);
+        let Some(who) = who.filter(|_| b.left > 0) else {
+            self.bout = None;
+            self.work = Some(t + f64::from(dice.between(WORK.0, WORK.1)));
+            return None;
+        };
+        // Missed, after a long frame: the one after it.
+        if b.next < t - AHEAD {
+            b.next = acts::next_blow(b.id, t);
+        }
+        if b.next > t + AHEAD {
+            return None;
+        }
+        let (sound, every, _) = b.craft.bout();
+        let shot = Shot {
+            sound,
+            vol: dice.between(0.7, 1.0),
+            pan: who.pan,
+            delay: (b.next - t).max(0.0) as f32,
+        };
+        let blows = every + u32::from(dice.roll() < BREATH);
+        b.next = acts::next_blow(b.id, b.next + BLOW * (f64::from(blows) - 0.5));
+        b.left -= 1;
+        Some(shot)
     }
 
     /// Begin afresh: nothing that would have been is caught up on.
-    pub fn rest(&mut self) {}
+    pub fn rest(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// What the player might hear about, as it stands.
@@ -61,15 +179,39 @@ pub struct Seen {
 
 /// Notices what changed.
 #[derive(Default)]
-pub struct Watch {}
+pub struct Watch {
+    last: Option<Seen>,
+    marked: Option<f64>,
+}
 
 impl Watch {
-    pub fn news(&mut self, _now: Seen, _t: f64) -> Vec<Sound> {
-        Vec::new()
+    pub fn news(&mut self, now: Seen, t: f64) -> Vec<Sound> {
+        let Some(was) = self.last.replace(now) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut hear = |sound, changed: bool| {
+            if changed {
+                out.push(sound);
+            }
+        };
+        hear(Sound::Coins, now.sprigs > was.sprigs);
+        hear(Sound::Place, now.laid != was.laid);
+        hear(Sound::Cart, now.cart && !was.cart);
+        hear(Sound::Treasure, now.treasure > was.treasure);
+        hear(Sound::Page, now.page != 0 && now.page != was.page);
+        let marks = now.marks > was.marks && self.marked.is_none_or(|m| t - m >= STROKE);
+        hear(Sound::Mark, marks);
+        if marks {
+            self.marked = Some(t);
+        }
+        out
     }
 
     /// What happened unheard stays unheard.
-    pub fn rest(&mut self) {}
+    pub fn rest(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// Whether anything is heard at all.
@@ -89,7 +231,12 @@ pub struct Ears {
 
 impl Ears {
     pub fn open(self) -> bool {
-        true
+        let here = if self.wallpaper {
+            self.on_desktop
+        } else {
+            self.focused
+        };
+        self.on && here && !self.hidden && !self.catching_up
     }
 }
 

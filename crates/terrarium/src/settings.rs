@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::desktop::Effect;
+
 /// Where the game shows itself at startup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartMode {
@@ -163,9 +165,24 @@ impl Settings {
         settings.save(path)
     }
 
+    /// Flip the switch `effect` is about. False if it is about none.
+    pub fn switch(&mut self, effect: Effect) -> bool {
+        match effect {
+            Effect::ToggleNeeds => self.needs = !self.needs,
+            Effect::ToggleSound => self.sound = !self.sound,
+            Effect::ToggleDesktopSound => {
+                self.sound_on_desktop = !self.sound_on_desktop;
+                // Asked for there, it has to be on at all.
+                self.sound |= self.sound_on_desktop;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// How much louder or softer than it was made a volume is.
     pub fn loudness(volume: u32) -> f32 {
-        volume as f32
+        (volume as f32 / PLAIN_VOLUME as f32).powf(1.5)
     }
 
     /// Desktop frame rate, lower on battery.
@@ -580,5 +597,16 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(loud.sanitized().ambience_volume, 100);
+    }
+
+    #[test]
+    fn a_switch_flips_only_its_own_setting() {
+        let mut s = Settings::default();
+        assert!(!s.switch(Effect::Quit));
+        assert!(s.switch(Effect::ToggleSound) && !s.sound && s.needs);
+        assert!(s.switch(Effect::ToggleDesktopSound));
+        assert!(s.sound && s.sound_on_desktop, "it brings the sound with it");
+        assert!(s.switch(Effect::ToggleDesktopSound) && s.sound && !s.sound_on_desktop);
+        assert!(s.switch(Effect::ToggleNeeds) && !s.needs);
     }
 }

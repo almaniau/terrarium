@@ -3,7 +3,7 @@
 use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
 
 use super::clips;
-use super::hand::Grain;
+use super::hand::{Grain, Take};
 use super::{Dice, Group};
 
 /// Samples a second, for each ear.
@@ -96,8 +96,6 @@ impl Voice {
         let rate = clips::RATE as f32;
         let samples = g.clip.samples();
         let left = (samples.len() as f32 / rate - g.from).max(0.0);
-        let side = (pan.clamp(-1.0, 1.0) + 1.0) / 2.0 * FRAC_PI_2;
-        let level = g.level * vol * SQRT_2;
         Self {
             samples,
             from: g.from * rate,
@@ -106,7 +104,7 @@ impl Voice {
             age: 0,
             lasts: (g.len.min(left) / g.rate * SECOND) as u32,
             swell: g.swell,
-            ears: [level * side.cos(), level * side.sin()],
+            ears: ears(g.level * vol, pan),
             group,
             low: Lowpass::new(g.hz, g.ring),
             hz: g.hz,
@@ -151,6 +149,33 @@ impl Voice {
     }
 }
 
+/// A struck piece on its way out: made already, and in no room.
+struct Dry {
+    samples: Vec<f32>,
+    wait: u32,
+    at: usize,
+    ears: [f32; 2],
+    group: Group,
+}
+
+impl Dry {
+    fn next(&mut self) -> f32 {
+        if self.wait > 0 {
+            self.wait -= 1;
+            return 0.0;
+        }
+        let x = self.samples.get(self.at).copied().unwrap_or(0.0);
+        self.at += 1;
+        x
+    }
+}
+
+/// How loud it is for each ear, from the left (-1) to the right (1).
+fn ears(level: f32, pan: f32) -> [f32; 2] {
+    let side = (pan.clamp(-1.0, 1.0) + 1.0) / 2.0 * FRAC_PI_2;
+    [level * SQRT_2 * side.cos(), level * SQRT_2 * side.sin()]
+}
+
 /// The volume of a group, on its way to where it should be.
 #[derive(Clone, Copy, Default)]
 struct Volume {
@@ -172,6 +197,7 @@ impl Volume {
 
 pub struct Mixer {
     voices: Vec<Voice>,
+    dry: Vec<Dry>,
     /// By `Group`.
     volumes: [Volume; 2],
     /// Echoes for each ear: how long ago, and how loud.
@@ -203,6 +229,7 @@ impl Mixer {
         };
         Self {
             voices: Vec::new(),
+            dry: Vec::new(),
             volumes: [Volume::default(); 2],
             echoes: [ear(), ear()],
             walls: vec![0.0; size],
@@ -212,10 +239,18 @@ impl Mixer {
         }
     }
 
-    pub fn play(&mut self, grains: &[Grain], group: Group, vol: f32, pan: f32, delay: f32) {
+    pub fn play(&mut self, take: &Take, group: Group, vol: f32, pan: f32, delay: f32) {
         if self.volumes[group as usize].to > 0.0 {
             let voice = |g: &Grain| Voice::new(g, group, vol, pan, delay);
-            self.voices.extend(grains.iter().map(voice));
+            self.voices.extend(take.grains.iter().map(voice));
+            let dry = take.hits.iter().map(|h| Dry {
+                samples: h.sound(),
+                wait: ((delay.max(0.0) + h.at) * SECOND) as u32,
+                at: 0,
+                ears: ears(vol, pan),
+                group,
+            });
+            self.dry.extend(dry);
         }
     }
 
@@ -234,13 +269,14 @@ impl Mixer {
     /// Drop everything.
     pub fn hush(&mut self) {
         self.voices.clear();
+        self.dry.clear();
         self.walls.fill(0.0);
         (self.dull, self.rings) = (0.0, 0);
     }
 
     /// Nothing left to hear.
     pub fn silent(&self) -> bool {
-        self.voices.is_empty() && self.rings == 0
+        self.voices.is_empty() && self.dry.is_empty() && self.rings == 0
     }
 
     /// The next stretch, left and right by turns.
@@ -254,11 +290,18 @@ impl Mixer {
                 sum[1] += x * v.ears[1];
             }
             self.echo(&mut sum);
+            for d in &mut self.dry {
+                let x = d.next() * volumes[d.group as usize];
+                sum[0] += x * d.ears[0];
+                sum[1] += x * d.ears[1];
+            }
             *ears = sum.map(|x| (press(x) * 32_767.0) as i16);
         }
         let volumes = self.volumes;
         self.voices
             .retain(|v| !v.done() && !volumes[v.group as usize].off());
+        self.dry
+            .retain(|d| d.at < d.samples.len() && !volumes[d.group as usize].off());
     }
 
     fn echo(&mut self, sum: &mut [f32; 2]) {
@@ -419,6 +462,109 @@ mod tests {
         assert!(m.silent());
         play(&mut m, shot(Sound::Place), &mut dice);
         assert!(top(&hear(&mut m, 0.5)) > 60);
+    }
+
+    /// Eight takes of `s`, for one ear, from where each is first heard.
+    fn takes(s: Sound) -> Vec<Vec<f32>> {
+        let (mut m, mut dice) = (mixer(), Dice::new(21));
+        let mut one = || {
+            play(&mut m, shot(s), &mut dice);
+            let x = hear(&mut m, 4.0);
+            let x: Vec<f32> = x.iter().step_by(2).map(|&v| f32::from(v)).collect();
+            let from = x.iter().position(|v| v.abs() > 0.05 * most(&x)).unwrap();
+            x[from..].to_vec()
+        };
+        (0..8).map(|_| one()).collect()
+    }
+
+    fn most(x: &[f32]) -> f32 {
+        x.iter().fold(0.0, |a, v| a.max(v.abs()))
+    }
+
+    fn ms(n: f32) -> usize {
+        (n * SECOND / 1000.0) as usize
+    }
+
+    /// How much of `x` is at `hz`.
+    fn at(x: &[f32], hz: f32) -> f32 {
+        let wave = |(i, v): (usize, &f32)| {
+            let fade = 0.5 - 0.5 * (TAU * i as f32 / x.len() as f32).cos();
+            let (s, c) = (TAU * hz * i as f32 / SECOND).sin_cos();
+            (v * fade * s, v * fade * c)
+        };
+        let sum = |a: (f32, f32), b: (f32, f32)| (a.0 + b.0, a.1 + b.1);
+        let (s, c) = x.iter().enumerate().map(wave).fold((0.0, 0.0), sum);
+        s * s + c * c
+    }
+
+    /// The share of `x` that is higher than `hz`.
+    fn above(x: &[f32], hz: f32) -> f32 {
+        let all = |from: f32| -> f32 {
+            let steps = (0..).map(|i| from + 50.0 * i as f32);
+            steps.take_while(|&f| f < 10_000.0).map(|f| at(x, f)).sum()
+        };
+        all(hz) / all(100.0)
+    }
+
+    fn middle(mut all: Vec<f32>) -> f32 {
+        all.sort_by(f32::total_cmp);
+        all[all.len() / 2]
+    }
+
+    #[test]
+    fn what_the_player_does_answers_at_once() {
+        use Sound::*;
+        for s in [Place, Mark, Coins, Cart, Chop, Hammer] {
+            let rise = |x: &Vec<f32>| {
+                let hit = &x[..ms(50.0)];
+                let there = hit.iter().position(|v| v.abs() > 0.9 * most(hit));
+                there.unwrap() as f32 * 1000.0 / SECOND
+            };
+            let rise = middle(takes(s).iter().map(rise).collect());
+            assert!(rise < 6.0, "{s:?} takes {rise} ms");
+        }
+    }
+
+    #[test]
+    fn a_hit_has_an_edge_and_no_squeak() {
+        use Sound::*;
+        for s in [Place, Mark, Coins, Cart, Chop, Hammer, Dig] {
+            let all = takes(s);
+            let edge = |x: &Vec<f32>| above(&x[..ms(10.0)], 2_000.0);
+            let edge = middle(all.iter().map(edge).collect());
+            assert!(edge > 0.01, "{s:?} is dull: {edge}");
+            let after = |x: &Vec<f32>| above(&x[ms(25.0)..ms(60.0)], 3_000.0);
+            let after = middle(all.iter().map(after).collect());
+            assert!(after < 0.04, "{s:?} squeaks: {after}");
+        }
+    }
+
+    #[test]
+    fn what_means_something_sounds_the_same_each_time() {
+        for s in [Sound::Place, Sound::Mark, Sound::Coins, Sound::Cart] {
+            let pitch = |x: &Vec<f32>| {
+                let all = (0..220).map(|i| 200.0 + 5.0 * i as f32);
+                let hit = &x[..ms(60.0)];
+                all.max_by(|&a, &b| at(hit, a).total_cmp(&at(hit, b)))
+                    .unwrap()
+            };
+            let all: Vec<f32> = takes(s).iter().map(pitch).collect();
+            let (low, high) = (
+                most(&all.iter().map(|p| 1.0 / p).collect::<Vec<_>>()),
+                most(&all),
+            );
+            assert!(high * low < 1.05, "{s:?}: {all:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_player_does_leaves_no_echo() {
+        let (mut m, mut dice) = (mixer(), Dice::new(3));
+        for s in [Sound::Hammer, Sound::Mark, Sound::Place] {
+            play(&mut m, shot(s), &mut dice);
+            hear(&mut m, 0.36);
+            assert!(m.silent(), "{s:?} rings on");
+        }
     }
 
     /// Writes what the game would play, to listen to: every sound eight

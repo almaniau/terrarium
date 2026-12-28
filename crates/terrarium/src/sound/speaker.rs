@@ -118,8 +118,8 @@ fn run(rx: &Receiver<Word>, mut dice: Dice) {
 fn take(word: Word, mixer: &mut Mixer, dice: &mut Dice) {
     match word {
         Word::Play(s) => {
-            let grains = hand::take(s.sound, dice);
-            mixer.play(&grains, s.sound.group(), s.vol, s.pan, s.delay);
+            let take = hand::take(s.sound, dice);
+            mixer.play(&take, s.sound.group(), s.vol, s.pan, s.delay);
         }
         Word::Volumes(ambience, effects) => mixer.volumes(ambience, effects),
     }

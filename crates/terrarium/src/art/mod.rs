@@ -7,6 +7,7 @@ pub mod anim;
 pub mod assets;
 pub mod atlas;
 pub mod book;
+pub mod bridge_sample;
 pub mod buildings;
 pub mod canvas;
 pub mod cart;

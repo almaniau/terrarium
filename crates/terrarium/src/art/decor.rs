@@ -273,7 +273,7 @@ fn block(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, ramp: &[Rgb]) {
 
 /// A plum line around whatever has none yet (a shape already edged in plum
 /// keeps its thin line).
-fn edge(c: &mut Canvas) {
+pub(super) fn edge(c: &mut Canvas) {
     let mut line = Vec::new();
     for y in 0..c.h {
         for x in 0..c.w {

@@ -2,7 +2,6 @@
 //! villagers, drawn without a window.
 
 use macroquad::math::Vec2;
-use terrarium_core::land::Job;
 use terrarium_core::{SimConfig, SimState};
 
 use super::canvas::Canvas;
@@ -14,7 +13,7 @@ use super::light_sample::at_hour;
 use super::preview::Light;
 use super::water_sample::{town, until};
 use crate::render::falls;
-use crate::shelf::{Shelf, Spot};
+use crate::shelf::{Shelf, Spot, Tool};
 
 type Tile = (i32, i32);
 
@@ -31,11 +30,11 @@ fn view(sim: &SimState, cfg: &SimConfig, from: Tile, t: f64) -> Canvas {
     s.render(Light::Day).crop(0, 0, 1280, 720)
 }
 
-/// Drags with Dig over `stops`, one after the other, with the mouse held.
+/// Drags with Water over `stops`, one after the other, with the mouse held.
 fn drag(sim: &mut SimState, cfg: &SimConfig, stops: &[Tile]) {
     let mut shelf = Shelf::default();
     shelf.press(Spot::Land, sim, cfg);
-    shelf.press(Spot::Shape(Job::Dig), sim, cfg);
+    shelf.press(Spot::Shape(Tool::Water), sim, cfg);
     let mid = |p: Tile| Vec2::new(p.0 as f32 + 0.5, p.1 as f32 + 0.5);
     for (i, &p) in stops.iter().enumerate() {
         shelf.shape(mid(p), i == 0, i + 1 < stops.len(), sim, cfg);
@@ -53,13 +52,13 @@ pub fn all() -> Vec<(String, Canvas)> {
     let ((x0, x1), (y0, y1)) = (of(|p| p.0), of(|p| p.1));
     let (x, y) = ((x0 + x1) / 2, (y0 + y1) / 2);
     let from = (x - VIEW.0 / 2, y - VIEW.1 / 2);
-    // From the low ground to the south up over the mound, and down again on
-    // both sides of it.
+    // From the low ground to the south up over the mound, down again on its
+    // east side, and to its west edge, where it falls on dry ground.
     for dx in 0..2 {
         let run: Vec<Tile> = (y0..=y1 + 4).rev().map(|b| (x + dx, b)).collect();
         drag(&mut sim, &cfg, &run);
     }
-    for (b, end) in [(y, x1 + 4), (y + 1, x0 - 4)] {
+    for (b, end) in [(y, x1 + 4), (y + 1, x0)] {
         let step = (end - x).signum();
         let row: Vec<Tile> = (0..=(end - x).abs()).map(|k| (x + k * step, b)).collect();
         // It begins on water that is asked for: from outside in, then.

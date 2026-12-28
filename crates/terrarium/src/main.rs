@@ -1843,13 +1843,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     boards.name_animal(art::notes::name(w), top, (layout.s, night), screen);
                 }
                 let refused = shape.filter(|s| !s.marked).zip(shelf.spade());
-                if let Some((s, r, spade)) = refused.and_then(|(s, d)| {
-                    Some((
-                        s,
-                        s.can.err()?,
-                        s.to.map_or(d, |to| render::digging::Spade::Level(Some(to))),
-                    ))
-                }) {
+                if let Some((s, r, spade)) = refused.and_then(|(s, d)| Some((s, s.can.err()?, d))) {
                     let (x, y) = sim.world.xy(s.tile as usize);
                     let top = view.world_to_screen(vec2(x as f32 + 0.5, y as f32), screen);
                     let why = render::digging::why(&sim, s.tile, r, spade);

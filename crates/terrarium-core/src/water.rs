@@ -8,7 +8,7 @@
 //! in or take the town's room to grow, none comes.
 //!
 //! Water stays at the height of the ground it was dug into, and where it
-//! meets lower water it falls.
+//! ends at an edge it falls, on lower water or on dry ground.
 //!
 //! Digging leaves no earth, and filling in takes none. Older towns may still
 //! have heaps of it, which are in nobody's way and are carted off when asked.
@@ -20,7 +20,7 @@ use crate::config::SimConfig;
 use crate::land::{Job, Land};
 use crate::passage::{self, Object};
 use crate::path::{self, passable};
-use crate::place::{Cover, Refusal, land_allows, mark};
+use crate::place::{Cover, Refusal, mark, open_ground};
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
 use crate::world::World;
@@ -151,12 +151,20 @@ fn flood(world: &mut World, tiles: &[u32]) {
     sort_water(world);
 }
 
-/// These are dry land again.
+/// These are dry land again. What was dug has its height; water the world
+/// came with takes that of the lowest ground beside it, so no lump is left.
 fn fill(world: &mut World, tiles: &[u32]) {
     for &t in tiles {
         let i = t as usize;
+        let own = world.dug_at(i);
+        let dry = |&n: &usize| !world.terrain_at(n).is_water();
+        let beside = world.neighbors4(i).filter(dry);
+        let to = beside.map(|n| passage::land_level(world, n)).min();
         world.set_dug(i, false);
         world.set_terrain(i, Terrain::Grass);
+        if let Some(to) = to.filter(|_| !own) {
+            world.set_level(i, to);
+        }
     }
     sort_water(world);
 }
@@ -228,7 +236,8 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
     if world.dug_at(i) && !world.terrain_at(i).is_water() {
         return Err(Refusal::Taken);
     }
-    land_allows(world, tile)?;
+    // Stairs may go: others come where some are needed.
+    open_ground(world, tile)?;
     let near = neighbors8(world, tile);
     if near.len() < 8 {
         return Err(Refusal::OffTheMap);
@@ -246,17 +255,7 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
 impl SimState {
     /// What the ground on `tile` has to say against digging there. Quick:
     /// whether a hole would block somebody's way takes `can_mark`.
-    /// Raised ground goes down a step instead (`digs_down`).
     pub fn ground_for_digging(&self, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
-        let i = tile as usize;
-        let down = i < self.world.len()
-            && self.world.level_at(i).checked_sub(1).is_some_and(|to| {
-                self.ground_for_leveling(tile, Some(to), cfg).is_ok()
-                    && self.digs_down(tile).is_some()
-            });
-        if down {
-            return Ok(());
-        }
         if chebyshev(self.world.width(), tile, self.camp.tile) > cfg.land.farthest {
             return Err(Refusal::TooFar);
         }
@@ -267,11 +266,6 @@ impl SimState {
         ground_allows(&self.world, tile)?;
         if self.trade.takes_up(tile, self.tick) {
             return Err(Refusal::Taken);
-        }
-        // Its banks are about to move.
-        let moves = |&n: &u32| self.land.mark_at(n) == Some(Job::Level);
-        if neighbors8(&self.world, tile).iter().any(moves) {
-            return Err(Refusal::Ground);
         }
         Ok(())
     }
@@ -326,12 +320,6 @@ impl SimState {
         let near = neighbors8(world, tile);
         if near.len() < 8 {
             return Err(Refusal::OffTheMap);
-        }
-        // No lump of land in the water. What was dug goes back to what it
-        // was.
-        let level = passage::land_level(world, i);
-        if !world.dug_at(i) && near.iter().any(|&n| world.level_at(n as usize) != level) {
-            return Err(Refusal::Ground);
         }
         Ok(())
     }

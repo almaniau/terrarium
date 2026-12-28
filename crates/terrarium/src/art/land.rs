@@ -11,6 +11,7 @@ use super::canvas::{Canvas, Rgb, hex};
 use super::kit::{self, O, Species, Stage, tree_seed};
 use super::props;
 use super::scenery;
+use crate::shelf::Tool;
 
 const RIBBON: [Rgb; 2] = [hex(0xd8463f), hex(0xa32f38)];
 pub const PEG: [Rgb; 2] = [hex(0xe0b888), hex(0x9a6e4a)];
@@ -237,11 +238,12 @@ fn mound(w: i32) -> Canvas {
     c
 }
 
-/// An axe in a stump, a rock, a sapling, a spade, a heap of earth, and a step in the land: what the town can be asked for,
-/// as it stands on the shelf.
-pub fn model(job: Job, season: Season) -> Canvas {
-    match job {
-        Job::Fell => {
+/// An axe in a stump, a rock, a sapling, a pond and a spade, and a step in
+/// the land with the way it goes: what the town can be asked for, as it
+/// stands on the shelf.
+pub fn model(tool: Tool, season: Season) -> Canvas {
+    match tool {
+        Tool::Fell => {
             let (stump, _) = tree(Species::Oak, 0, season, Stage::Stump);
             let mut c = Canvas::new(20, 18);
             c.draw(&stump.crop(8, 38, 18, 9), 0, 9);
@@ -250,12 +252,12 @@ pub fn model(job: Job, season: Season) -> Canvas {
             axe.draw(&mut c, 6, 11 - axe.h(), &|ch| art.color(ch));
             c.scaled(2)
         }
-        Job::Clear => scenery::boulder(0, false, season, None, true).scaled(2),
-        Job::Plant => {
+        Tool::Clear => scenery::boulder(0, false, season, None, true).scaled(2),
+        Tool::Plant => {
             let (c, _) = sapling(Species::Birch, 1, season);
             c.crop(6, 24, 22, 23).scaled(2)
         }
-        Job::Dig => {
+        Tool::Water => {
             // A pond in the grass, and the spade that made it.
             let grass = kit::palette(season).grass;
             let mut c = Canvas::new(26, 19);
@@ -272,29 +274,42 @@ pub fn model(job: Job, season: Season) -> Canvas {
             c.draw(&spade(), 17, -1);
             c.scaled(2)
         }
-        Job::Fill => mound(22).scaled(2),
-        // High ground, low ground, and the spade that makes them one.
-        Job::Level => {
-            let grass = kit::palette(season).grass;
-            let mut c = Canvas::new(26, 19);
-            // The low side runs under all of it.
-            c.rect(0, 12, 26, 7, O);
-            c.rect(1, 13, 24, 2, grass[2]);
-            c.rect(1, 15, 24, 3, EARTH[1]);
-            c.rect(1, 17, 24, 1, EARTH[2]);
-            // The high side, its face to us.
-            c.rect(0, 5, 13, 13, O);
-            c.rect(1, 6, 11, 3, grass[2]);
-            c.rect(1, 9, 11, 1, grass[0]);
-            c.rect(1, 10, 11, 8, EARTH[0]);
-            c.rect(1, 14, 11, 1, EARTH[1]);
-            c.rect(1, 17, 11, 1, EARTH[2]);
-            c.rect(4, 12, 2, 1, EARTH[2]);
-            c.rect(8, 15, 2, 1, EARTH[2]);
-            c.draw(&spade(), 16, -1);
-            c.scaled(2)
-        }
+        Tool::Raise => step(Way::Up, season).scaled(2),
+        Tool::Lower => step(Way::Down, season).scaled(2),
     }
+}
+
+/// A block that stands up out of the ground, or a gap in high ground, and
+/// a big arrow over it for the way it goes.
+fn step(way: Way, season: Season) -> Canvas {
+    let grass = kit::palette(season).grass;
+    let mut c = Canvas::new(26, 19);
+    // The low ground runs under all of it.
+    c.rect(0, 13, 26, 6, O);
+    c.rect(1, 14, 24, 3, grass[0]);
+    c.rect(1, 17, 24, 1, EARTH[2]);
+    let mut block = |x: i32, y: i32, w: i32| {
+        c.rect(x, y, w, 19 - y, O);
+        c.rect(x + 1, y + 1, w - 2, 2, grass[2]);
+        c.rect(x + 1, y + 3, w - 2, 1, grass[0]);
+        c.rect(x + 1, y + 4, w - 2, 14 - y, EARTH[0]);
+        c.rect(x + 1, 16, w - 2, 2, EARTH[2]);
+    };
+    let (ax, ay) = match way {
+        Way::Up => {
+            block(3, 10, 20);
+            (5, -3)
+        }
+        Way::Down => {
+            block(0, 5, 8);
+            block(18, 5, 8);
+            (5, 1)
+        }
+    };
+    for ((x, y, w, h), color) in arrow(way) {
+        c.rect(ax + x, ay + y, w, h, color);
+    }
+    c
 }
 
 /// All of it: a rock, a sapling, and a spade.
@@ -368,13 +383,17 @@ mod tests {
     }
 
     #[test]
-    fn digging_shows_water_on_the_shelf_and_leveling_none() {
-        let blue = |job: Job| {
-            let c = model(job, Season::Summer);
-            let is = |p: &[u8]| p[3] > 0 && p[2] > p[0].saturating_add(40);
-            c.rgba().chunks(4).filter(|p| is(p)).count()
+    fn only_water_shows_water_on_the_shelf_and_a_step_shows_its_way() {
+        let count = |tool: Tool, is: fn(&[u8]) -> bool| {
+            let c = model(tool, Season::Summer);
+            c.rgba().chunks(4).filter(|p| p[3] > 0 && is(p)).count()
         };
-        assert!(blue(Job::Dig) > 60);
-        assert_eq!(blue(Job::Level), 0);
+        let blue = |p: &[u8]| p[2] > p[0].saturating_add(40);
+        let light = |p: &[u8]| p[..3] == ARROW[0];
+        assert!(count(Tool::Water, blue) > 60);
+        for tool in [Tool::Raise, Tool::Lower] {
+            assert_eq!(count(tool, blue), 0);
+            assert!(count(tool, light) > 60, "{tool:?} has no arrow");
+        }
     }
 }

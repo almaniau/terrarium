@@ -206,7 +206,6 @@ fn only_open_ground_that_is_not_that_high_yet_is_leveled() {
                 assert_eq!(near.len(), 8);
                 for n in near {
                     assert!(!s.world.structure_at(n as usize), "right beside a house");
-                    assert!(!wet(&s, n) || level(&s, n) == to, "water stays level");
                 }
                 assert!(s.world.neighbors4(i).all(|n| !s.world.bridge_at(n)));
                 assert!(chebyshev(s.world.width(), t, s.camp.tile) <= cfg.land.farthest);
@@ -233,10 +232,6 @@ fn a_height_belongs_to_leveling_and_goes_with_its_mark() {
     assert_eq!(s.land.height_at(t), Some(to));
     assert_eq!(s.can_level(t, to, &cfg), Err(Refusal::Taken));
     assert_eq!(s.can_mark(t, Job::Dig, &cfg), Err(Refusal::Taken));
-    // Not even beside it: a pond needs level banks.
-    for n in camp::neighbors8(&s.world, t) {
-        assert!(s.can_mark(n, Job::Dig, &cfg).is_err());
-    }
     for &t in &all {
         assert!(s.unmark(t));
         assert_eq!(s.land.height_at(t), None);
@@ -381,20 +376,16 @@ fn platform(s: &mut SimState, (wide, tall): (i32, i32), cfg: &SimConfig) -> Vec<
 }
 
 #[test]
-fn digging_takes_a_platform_down_and_not_into_a_pond() {
+fn a_platform_goes_down_again_its_middle_too() {
     let cfg = quiet();
     let mut s = town(42, 3, &cfg);
     let all = platform(&mut s, (5, 4), &cfg);
     let to = level(&s, all[0]) - 1;
-    // Its middle too, where a pond would have fit.
     for &t in &all {
-        assert_eq!(s.digs_down(t), Some(to));
-        assert_eq!(s.ground_for_digging(t, &cfg), Ok(()));
         assert_eq!(s.mark_level(t, to, &cfg), Ok(()));
     }
     assert!(until_done(&mut s, &cfg, 8));
     assert!(all.iter().all(|&t| level(&s, t) == to && !wet(&s, t)));
-    assert!(all.iter().all(|&t| s.digs_down(t).is_none()), "flat again");
     nobody_shut_in(&s, "the platform is gone");
 }
 
@@ -437,12 +428,13 @@ fn water_runs_over_a_ledge_and_each_part_keeps_its_height() {
     assert!(run.iter().all(|&t| wet(&again, t)));
     assert_eq!(heights(&again), was);
 
-    // Beside the water on top the ground does not go down, or it would run
-    // out: there the water goes on.
-    assert_eq!(s.digs_down(run[2] + 1), None);
-    assert_eq!(s.can_mark(run[2] + 1, Job::Dig, &cfg), Ok(()));
-    // Farther off it does.
-    assert_eq!(s.digs_down(all[0]), Some(high - 1));
+    // The ground beside it goes up or down, and the water stays as it is.
+    let bank = run[1] + 1;
+    assert_eq!(s.mark_level(bank, high - 1, &cfg), Ok(()));
+    assert!(until_done(&mut s, &cfg, 6));
+    assert_eq!(level(&s, bank), high - 1);
+    assert_eq!(heights(&s), was);
+    assert!(run.iter().all(|&t| wet(&s, t)));
 
     // And all of it can be filled in, the edge too.
     for &t in &run {
@@ -469,27 +461,21 @@ fn no_bridge_crosses_water_at_two_heights() {
 }
 
 #[test]
-fn digging_goes_down_at_an_edge_and_makes_ponds_on_wide_flat_land() {
+fn water_may_take_the_place_of_stairs_and_others_come() {
     let cfg = quiet();
-    let (mut edges, mut flat) = (0, 0);
-    for seed in [3, 42] {
-        let s = town(seed, 3, &cfg);
-        for t in around(&s, 40) {
-            let is = level(&s, t);
-            let near = camp::neighbors8(&s.world, t);
-            let lower = near.iter().any(|&n| level(&s, n) < is && !wet(&s, n));
-            match s.digs_down(t) {
-                Some(to) => assert!(!wet(&s, t) && to + 1 == is),
-                None => assert!(wet(&s, t) || !lower || is == 0),
-            }
-            edges += u32::from(lower && !wet(&s, t));
-            flat += u32::from(s.digs_down(t).is_none() && s.ground_for_digging(t, &cfg).is_ok());
-        }
-    }
-    assert!(
-        edges > 100 && flat > 100,
-        "{edges} at an edge, {flat} for ponds"
-    );
+    let mut s = town(42, 3, &cfg);
+    let all = platform(&mut s, (5, 4), &cfg);
+    let on_stairs = |s: &SimState| {
+        let on = |t: &&u32| s.world.crossing_at(**t as usize) != 0;
+        all.iter().filter(on).copied().collect::<Vec<_>>()
+    };
+    let stairs = on_stairs(&s);
+    assert!(!stairs.is_empty(), "no way up");
+    water_on(&mut s, &stairs, &cfg);
+    let now = on_stairs(&s);
+    assert!(!now.is_empty(), "no other way up");
+    assert!(stairs.iter().all(|t| !now.contains(t)));
+    nobody_shut_in(&s, "water where the stairs were");
 }
 
 #[test]

@@ -25,7 +25,7 @@ const EDGE: i32 = 4;
 /// A texel smaller than this on the screen (px) shows none of it.
 const SMALLEST: f32 = 1.0;
 
-/// Where the lower water is, seen from the higher.
+/// Where the lower ground is, seen from the water.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
     South,
@@ -64,9 +64,10 @@ pub fn falls(sim: &SimState) -> impl Iterator<Item = Fall> + '_ {
         // Nothing is dug at the very edge of the world, so all these are
         // there.
         let at = move |d: i64| (i as i64 + d) as usize;
+        // On water or on dry ground.
         let lower = move |a: i64, b: i64| {
-            let there = at(a + b) < world.len();
-            there && surface(world, at(a + b)).is_some_and(|l| l < is)
+            let there = at(a + b);
+            there < world.len() && !world.bridge_at(there) && world.level_at(there) < is
         };
         let up = move |a: i64| at(a) < world.len() && surface(world, at(a)) == Some(is);
         let down = w as i64;
@@ -175,7 +176,9 @@ mod tests {
                     let (x, y) = (x - 5 * TILE, y - 2 * TILE);
                     assert!(w > 0 && h > 0);
                     let inside = match way {
-                        Way::South => x >= 0 && x + w <= TILE && y >= TILE && y + h <= TILE + 11,
+                        Way::South => {
+                            x >= 0 && x + w <= TILE && y >= TILE && y + h <= TILE + LEDGE_FACE + 3
+                        }
                         Way::East => y >= 0 && y + h <= TILE && x >= TILE && x + w <= TILE + 9,
                         Way::West => y >= 0 && y + h <= TILE && x + w <= 0 && x >= -9,
                     };

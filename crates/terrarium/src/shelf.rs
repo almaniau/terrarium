@@ -1410,6 +1410,37 @@ mod tests {
     }
 
     #[test]
+    fn clear_takes_a_heap_of_earth_wherever_one_points_at_it() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Clear);
+        let near = camp_ground(&sim, 30);
+        let mut dug = 0;
+        for t in near {
+            dug += u32::from(dug < 12 && sim.mark(t, Job::Dig, &cfg).is_ok());
+        }
+        for _ in 0..4 * cfg.time.ticks_per_day {
+            sim.camp.food = 400;
+            sim.step(&cfg);
+        }
+        let big = sim.digs.heaps().iter().max_by_key(|h| h.earth).unwrap();
+        let (heap, w) = (big.tile, sim.world.width());
+        assert!(big.earth > 3);
+        let free = |sim: &SimState, t: u32| {
+            sim.world.object_at(t as usize).is_none() && sim.digs.earth_at(t) == 0
+        };
+        for t in [heap, heap - w, heap - 1, heap + 1] {
+            if t == heap || free(&sim, t) && free(&sim, t + w) {
+                let aim = shelf.aim_shape(mid(&sim, t), &mut sim, &cfg).unwrap();
+                assert_eq!((aim.tile, aim.can), (heap, Ok(())), "from {t}");
+            }
+        }
+        let at = mid(&sim, heap);
+        click(&mut shelf, at, &mut sim, &cfg);
+        assert_eq!(sim.land.mark_at(heap), Some(Job::Clear));
+        click(&mut shelf, at, &mut sim, &cfg);
+        assert_eq!(sim.land.mark_at(heap), None);
+    }
+
+    #[test]
     fn going_back_from_the_land_goes_one_step_at_a_time() {
         let (cfg, mut sim, mut shelf) = with_job(Job::Clear);
         assert!(shelf.back());

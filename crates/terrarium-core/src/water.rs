@@ -75,6 +75,12 @@ impl Digs {
         self.heaps.iter().map(|h| h.earth).sum()
     }
 
+    /// How much earth lies in a heap on `tile`.
+    pub fn earth_at(&self, tile: u32) -> u32 {
+        let at = self.heaps.binary_search_by_key(&tile, |h| h.tile);
+        at.map_or(0, |i| self.heaps[i].earth)
+    }
+
     fn slot(&self, tile: u32) -> Result<usize, usize> {
         self.dug.binary_search_by_key(&tile, |d| d.tile)
     }

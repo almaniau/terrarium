@@ -64,6 +64,7 @@ pub enum Action {
     DigOut,
     FillIn,
     Level,
+    CartOff,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -105,6 +106,7 @@ impl Action {
             Action::DigOut => "Digging",
             Action::FillIn => "Filling in",
             Action::Level => "Leveling ground",
+            Action::CartOff => "Clearing earth",
         }
     }
 
@@ -508,7 +510,8 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         | Action::Plant
         | Action::DigOut
         | Action::FillIn
-        | Action::Level => return None,
+        | Action::Level
+        | Action::CartOff => return None,
     };
     if base == 0 {
         return None;
@@ -1091,7 +1094,8 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         | Action::Plant
         | Action::DigOut
         | Action::FillIn
-        | Action::Level => false,
+        | Action::Level
+        | Action::CartOff => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -1436,7 +1440,8 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
         | Action::Plant
         | Action::DigOut
         | Action::FillIn
-        | Action::Level => {
+        | Action::Level
+        | Action::CartOff => {
             v.task.stage = Stage::Work;
             if let Some(job) = Job::of(v.task.action) {
                 v.task.timer = round_ticks(v, job, ctx);
@@ -1619,7 +1624,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             }
         }
         Action::Fell => shape_on(v, Job::Fell, ctx),
-        Action::Clear => shape_on(v, Job::Clear, ctx),
+        Action::Clear | Action::CartOff => shape_on(v, Job::Clear, ctx),
         Action::Plant => shape_on(v, Job::Plant, ctx),
         Action::DigOut => shape_on(v, Job::Dig, ctx),
         Action::FillIn => shape_on(v, Job::Fill, ctx),

@@ -585,6 +585,137 @@ fn a_heap_moves_aside_for_whatever_is_put_there() {
     );
 }
 
+/// A town with a pond, the first heap beside it, and what lies in all of them.
+fn with_heaps(cfg: &SimConfig) -> (SimState, u32, u32) {
+    let mut s = town(42, 3, cfg);
+    ask(&mut s, &block(5, 4), cfg);
+    assert!(until_done(&mut s, cfg, 5));
+    let (heap, earth) = (s.digs.heaps()[0].tile, s.digs.earth());
+    (s, heap, earth)
+}
+
+fn earth_at(s: &SimState, tile: u32) -> u32 {
+    s.digs.earth_at(tile)
+}
+
+#[test]
+fn a_heap_is_carted_off_bit_by_bit_when_asked() {
+    let cfg = quiet();
+    let (mut s, heap, all) = with_heaps(&cfg);
+    let (mut had, stone) = (earth_at(&s, heap), s.camp.stone);
+    let rest = all - had;
+    assert!(had > 1);
+    assert_eq!(s.mark(heap, Job::Clear, &cfg), Ok(()));
+    let mut at_it = false;
+    for _ in 0..2 * a_day(&cfg) {
+        s.camp.food = 400;
+        s.step(&cfg);
+        at_it |= s.villagers.iter().any(|v| v.task.action == Action::CartOff);
+        let now = earth_at(&s, heap);
+        assert!(now == had || now + 1 == had, "{had} to {now} at once");
+        had = now;
+        if s.land.marks().is_empty() {
+            break;
+        }
+    }
+    assert!(at_it && s.land.marks().is_empty());
+    assert_eq!((had, s.digs.earth()), (0, rest), "the others stay");
+    assert!(s.camp.stone <= stone + 8, "earth is no stone");
+    let bare = around(&s, 20).into_iter().find(|&t| {
+        let i = t as usize;
+        s.world.is_known(i) && s.world.object_at(i).is_none() && earth_at(&s, t) == 0
+    });
+    assert_eq!(
+        s.mark(bare.unwrap(), Job::Clear, &cfg),
+        Err(Refusal::Nothing)
+    );
+}
+
+#[test]
+fn earth_that_is_spoken_for_is_not_carted_off_and_the_other_way_around() {
+    let cfg = quiet();
+    let (mut s, heap, all) = with_heaps(&cfg);
+    let ponds: Vec<u32> = s.digs.dug().map(|(t, _)| t).collect();
+    assert_eq!(ponds.len() as u32, all);
+    // All of it is to go back in.
+    for &t in &ponds {
+        assert_eq!(s.mark(t, Job::Fill, &cfg), Ok(()));
+    }
+    assert_eq!(s.mark(heap, Job::Clear, &cfg), Err(Refusal::NoEarth));
+    for &t in &ponds {
+        s.unmark(t);
+    }
+    // Now that heap is to go, and only the rest can be used.
+    assert_eq!(s.mark(heap, Job::Clear, &cfg), Ok(()));
+    let rest = all - earth_at(&s, heap);
+    let can = ponds
+        .iter()
+        .filter(|&&t| s.mark(t, Job::Fill, &cfg).is_ok());
+    assert_eq!(can.count() as u32, rest);
+    assert!(until_done(&mut s, &cfg, 6), "left: {:?}", s.land.marks());
+    assert_eq!(s.digs.earth(), 0);
+}
+
+#[test]
+fn a_heap_past_where_one_may_dig_can_go_too() {
+    let mut cfg = quiet();
+    let (mut s, heap, _) = with_heaps(&cfg);
+    cfg.land.farthest = chebyshev(s.world.width(), heap, s.camp.tile) - 1;
+    assert_eq!(s.can_mark(heap, Job::Dig, &cfg), Err(Refusal::TooFar));
+    assert_eq!(s.can_mark(heap, Job::Clear, &cfg), Ok(()));
+}
+
+#[test]
+fn new_earth_does_not_go_on_a_heap_that_is_to_go() {
+    let cfg = quiet();
+    let (mut s, _, _) = with_heaps(&cfg);
+    let heaps: Vec<u32> = s.digs.heaps().iter().map(|h| h.tile).collect();
+    for &t in &heaps {
+        assert_eq!(s.mark(t, Job::Clear, &cfg), Ok(()));
+    }
+    let had: Vec<u32> = heaps.iter().map(|&t| earth_at(&s, t)).collect();
+    let near = around(&s, 40);
+    let more = near
+        .into_iter()
+        .find(|&t| s.mark(t, Job::Dig, &cfg).is_ok());
+    for _ in 0..3 * a_day(&cfg) {
+        s.camp.food = 400;
+        s.step(&cfg);
+        for (&t, &had) in heaps.iter().zip(&had) {
+            assert!(earth_at(&s, t) <= had);
+        }
+    }
+    assert!(more.is_some() && s.land.marks().is_empty());
+    assert_eq!(s.digs.earth(), 1, "only the new one");
+}
+
+#[test]
+fn heaps_are_carted_off_while_the_player_is_away_and_after_a_reload() {
+    let cfg = quiet();
+    let (mut s, _, _) = with_heaps(&cfg);
+    let heaps: Vec<u32> = s.digs.heaps().iter().map(|h| h.tile).collect();
+    for &t in &heaps {
+        s.mark(t, Job::Clear, &cfg).unwrap();
+    }
+    let mut lived = reloaded(&s, &cfg);
+    assert_eq!((&lived.land, &lived.digs), (&s.land, &s.digs));
+    steps(&mut lived, &cfg, a_day(&cfg) / 2);
+    let mut b = reloaded(&lived, &cfg);
+    for _ in 0..a_day(&cfg) {
+        lived.step(&cfg);
+        b.step(&cfg);
+    }
+    assert_eq!(lived.hash(), b.hash());
+    let stone = s.camp.stone;
+    for _ in 0..4 {
+        s.camp.food = 400;
+        s.quiet_day(&cfg);
+    }
+    assert_eq!(s.digs.earth(), 0, "left: {:?}", s.land.marks());
+    assert!(s.land.marks().is_empty());
+    assert!(s.camp.stone <= stone + 60);
+}
+
 // ------------------------------------------------------------ the ways stay open
 
 #[test]

@@ -101,3 +101,24 @@ impl Drop for SoundOut {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Silence, so nobody hears the test. Not every computer has speakers.
+    #[test]
+    #[ignore = "needs speakers"]
+    fn blocks_go_out_as_fast_as_they_are_heard() {
+        let mut out = SoundOut::open(44_100, 1024).expect("speakers");
+        let since = Instant::now();
+        for _ in 0..86 {
+            assert!(out.write(&[0; 2048]));
+        }
+        let took = since.elapsed().as_secs_f32();
+        assert!((1.7..2.3).contains(&took), "two seconds took {took}");
+        let since = Instant::now();
+        drop(out);
+        assert!(since.elapsed() < Duration::from_millis(300));
+    }
+}

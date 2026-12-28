@@ -33,6 +33,14 @@ pub struct Settings {
     pub autostart: bool,
     /// Now and then the town needs something. The tray menu switches it.
     pub needs: bool,
+    /// Sound while playing. The tray menu and V switch it.
+    pub sound: bool,
+    /// Sound as the wallpaper too. Off unless the player turns it on.
+    pub sound_on_desktop: bool,
+    /// How loud the world is, 0 to 100...
+    pub ambience_volume: u32,
+    /// ...and people at work and what the player does.
+    pub effects_volume: u32,
     /// Which defaults the file was written under. Files from before the
     /// field existed read as 0.
     #[serde(default)]
@@ -41,6 +49,8 @@ pub struct Settings {
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+T";
 pub const MAX_FPS: u32 = 60;
+/// The volume at which sounds are as loud as they were made.
+pub const PLAIN_VOLUME: u32 = 60;
 /// The settings version this build writes.
 pub const VERSION: u32 = 1;
 /// The desktop and battery rates the game wrote for itself before version 1.
@@ -57,6 +67,10 @@ impl Default for Settings {
             battery_fps: 10,
             autostart: false,
             needs: true,
+            sound: true,
+            sound_on_desktop: false,
+            ambience_volume: PLAIN_VOLUME,
+            effects_volume: PLAIN_VOLUME,
             version: VERSION,
         }
     }
@@ -69,6 +83,8 @@ impl Settings {
         self = self.upgraded();
         self.wallpaper_fps = self.wallpaper_fps.clamp(1, MAX_FPS);
         self.battery_fps = self.battery_fps.clamp(1, self.wallpaper_fps);
+        self.ambience_volume = self.ambience_volume.min(100);
+        self.effects_volume = self.effects_volume.min(100);
         if Hotkey::parse(&self.hotkey).is_err() {
             self.hotkey = DEFAULT_HOTKEY.into();
         }
@@ -136,18 +152,20 @@ impl Settings {
         std::fs::rename(&tmp, path)
     }
 
-    /// Remember in the file at `path` whether the town needs things, and
-    /// change nothing else in it. A file that cannot be read stays as it is.
-    pub fn remember_needs(path: &Path, on: bool) -> std::io::Result<()> {
-        let (settings, note) = Self::load(path);
+    /// Make one change in the file at `path`, and leave the rest of it. A
+    /// file that cannot be read stays as it is.
+    pub fn remember(path: &Path, change: impl FnOnce(&mut Self)) -> std::io::Result<()> {
+        let (mut settings, note) = Self::load(path);
         if note.is_some() {
             return Ok(());
         }
-        let settings = Self {
-            needs: on,
-            ..settings
-        };
+        change(&mut settings);
         settings.save(path)
+    }
+
+    /// How much louder or softer than it was made a volume is.
+    pub fn loudness(volume: u32) -> f32 {
+        volume as f32
     }
 
     /// Desktop frame rate, lower on battery.
@@ -335,6 +353,10 @@ mod tests {
             battery_fps: 4,
             autostart: true,
             needs: false,
+            sound: false,
+            sound_on_desktop: true,
+            ambience_volume: 12,
+            effects_volume: 90,
             version: VERSION,
         };
         assert_eq!(Settings::from_ron(&s.to_ron()).unwrap(), s);
@@ -355,14 +377,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.ron");
         std::fs::write(&path, "(wallpaper_fps: 24, version: 1)").unwrap();
-        Settings::remember_needs(&path, false).unwrap();
+        Settings::remember(&path, |s| s.needs = false).unwrap();
         let (s, note) = Settings::load(&path);
         assert_eq!((s.needs, s.wallpaper_fps, note), (false, 24, None));
-        Settings::remember_needs(&path, true).unwrap();
+        Settings::remember(&path, |s| s.needs = true).unwrap();
         assert!(Settings::load(&path).0.needs);
         // A hand edit gone wrong is not written over.
         std::fs::write(&path, "(wallpaper_fps: oops").unwrap();
-        Settings::remember_needs(&path, false).unwrap();
+        Settings::remember(&path, |s| s.needs = false).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text, "(wallpaper_fps: oops");
         let _ = std::fs::remove_dir_all(&dir);
@@ -544,5 +566,19 @@ mod tests {
         assert_eq!(h.to_string(), "Ctrl+Alt+T");
         let h = Hotkey::parse("win+shift+ctrl+alt+f3").unwrap();
         assert_eq!(h.to_string(), "Ctrl+Alt+Shift+Win+F3");
+    }
+
+    #[test]
+    fn sound_is_for_playing_and_not_for_the_wallpaper() {
+        let s = Settings::from_ron("(needs: false)").unwrap();
+        assert!(s.sound && !s.sound_on_desktop, "also in older files");
+        assert_eq!(Settings::loudness(PLAIN_VOLUME), 1.0);
+        assert_eq!(Settings::loudness(0), 0.0);
+        assert!(Settings::loudness(100) > 2.0);
+        let loud = Settings {
+            ambience_volume: 900,
+            ..Settings::default()
+        };
+        assert_eq!(loud.sanitized().ambience_volume, 100);
     }
 }

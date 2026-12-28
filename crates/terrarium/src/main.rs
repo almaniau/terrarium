@@ -22,6 +22,11 @@ mod render;
 mod settings;
 mod shelf;
 mod shop;
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows plays sound for now")
+)]
+mod sound;
 mod story;
 mod tend;
 mod ui;
@@ -47,7 +52,7 @@ use cards::{Album, Cards};
 use cart::{Offer, Stand};
 use clock::SimClock;
 use debug::DebugOverlay;
-use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine};
+use desktop::{Effect, Event as DeskEvent, Mode, ModeMachine, Switches};
 use diorama::Diorama;
 use fieldbook::FieldBook;
 use friend::{Friend, Portrait};
@@ -572,7 +577,9 @@ fn modal_view(
 fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f64)>) -> bool {
     match effect {
         // The needs are switched where the settings are.
-        Effect::None | Effect::ToggleNeeds => false,
+        Effect::None | Effect::ToggleNeeds | Effect::ToggleSound | Effect::ToggleDesktopSound => {
+            false
+        }
         Effect::Attach => {
             if platform::attach_to_desktop() {
                 false
@@ -741,7 +748,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     if effect == Effect::ToggleNeeds {
                         settings.needs = !settings.needs;
                         sim.set_needs(settings.needs);
-                        let kept = Settings::remember_needs(&settings_path, settings.needs);
+                        let kept = Settings::remember(&settings_path, |s| s.needs = settings.needs);
                         if let Err(e) = kept {
                             eprintln!("settings: {}: {e}", settings_path.display());
                         }
@@ -756,7 +763,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             }
         }
         link.set_rendering_paused(desk.rendering_paused());
-        link.set_needs(settings.needs);
+        link.set_switches(Switches {
+            needs: settings.needs,
+            sound: settings.sound,
+            desktop_sound: settings.sound_on_desktop,
+        });
         let on_desktop = desk.mode() == Mode::Wallpaper;
         if on_desktop && last_cover_check.elapsed() >= COVER_CHECK_EVERY {
             covered = platform::desktop_covered();

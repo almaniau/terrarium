@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::Signal;
-use crate::desktop::{Event, tray_menu};
+use crate::desktop::{Event, Switches, tray_menu};
 use crate::settings::Hotkey;
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -31,6 +31,8 @@ struct Ctx {
     tx: Sender<Signal>,
     paused: Arc<AtomicBool>,
     needs: Arc<AtomicBool>,
+    sound: Arc<AtomicBool>,
+    desktop_sound: Arc<AtomicBool>,
     icon: HICON,
     taskbar_created: u32,
 }
@@ -44,6 +46,8 @@ pub struct Tray {
     hwnd: Arc<AtomicIsize>,
     paused: Arc<AtomicBool>,
     needs: Arc<AtomicBool>,
+    sound: Arc<AtomicBool>,
+    desktop_sound: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -52,17 +56,21 @@ impl Tray {
         let (tx, rx) = channel();
         let hwnd = Arc::new(AtomicIsize::new(0));
         let paused = Arc::new(AtomicBool::new(false));
-        let needs = Arc::new(AtomicBool::new(true));
-        let (h, p, n) = (hwnd.clone(), paused.clone(), needs.clone());
+        let off = || Arc::new(AtomicBool::new(false));
+        let (needs, sound, desktop_sound) = (off(), off(), off());
+        let (h, p) = (hwnd.clone(), paused.clone());
+        let switches = [needs.clone(), sound.clone(), desktop_sound.clone()];
         let thread = std::thread::Builder::new()
             .name("tray".into())
-            .spawn(move || run(tx, h, p, n, hotkey, icon_rgba))
+            .spawn(move || run(tx, h, p, switches, hotkey, icon_rgba))
             .ok();
         Self {
             rx,
             hwnd,
             paused,
             needs,
+            sound,
+            desktop_sound,
             thread,
         }
     }
@@ -75,8 +83,11 @@ impl Tray {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
-    pub fn set_needs(&self, on: bool) {
-        self.needs.store(on, Ordering::Relaxed);
+    pub fn set_switches(&self, on: Switches) {
+        self.needs.store(on.needs, Ordering::Relaxed);
+        self.sound.store(on.sound, Ordering::Relaxed);
+        self.desktop_sound
+            .store(on.desktop_sound, Ordering::Relaxed);
     }
 }
 
@@ -102,7 +113,7 @@ fn run(
     tx: Sender<Signal>,
     hwnd_out: Arc<AtomicIsize>,
     paused: Arc<AtomicBool>,
-    needs: Arc<AtomicBool>,
+    [needs, sound, desktop_sound]: [Arc<AtomicBool>; 3],
     hotkey: Hotkey,
     icon_rgba: Vec<u8>,
 ) {
@@ -144,6 +155,8 @@ fn run(
                 tx: tx.clone(),
                 paused,
                 needs,
+                sound,
+                desktop_sound,
                 icon,
                 taskbar_created,
             })
@@ -256,13 +269,20 @@ fn send(event: Event) {
 
 /// SAFETY: `hwnd` is the tray window.
 unsafe fn show_menu(hwnd: HWND) {
-    let (paused, needs) = CTX.with(|c| {
-        c.borrow().as_ref().map_or((false, true), |x| {
-            let on = |b: &AtomicBool| b.load(Ordering::Relaxed);
-            (on(&x.paused), on(&x.needs))
-        })
+    let (paused, switches) = CTX.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map_or((false, Switches::default()), |x| {
+                let on = |b: &AtomicBool| b.load(Ordering::Relaxed);
+                let switches = Switches {
+                    needs: on(&x.needs),
+                    sound: on(&x.sound),
+                    desktop_sound: on(&x.desktop_sound),
+                };
+                (on(&x.paused), switches)
+            })
     });
-    let items = tray_menu(paused, needs);
+    let items = tray_menu(paused, switches);
     // SAFETY: menu handles are created and destroyed here; label buffers
     // outlive the AppendMenuW calls.
     unsafe {

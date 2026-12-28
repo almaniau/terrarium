@@ -5,7 +5,7 @@ mod tray;
 #[cfg(windows)]
 mod windows;
 
-use crate::desktop::Event;
+use crate::desktop::{Event, Switches};
 use crate::settings::Hotkey;
 
 /// What the tray and the hotkey tell the game.
@@ -60,10 +60,10 @@ impl DesktopLink {
         let _ = paused;
     }
 
-    /// Keeps the tick beside the needs of the town in step.
-    pub fn set_needs(&self, on: bool) {
+    /// Keeps the ticks beside the switches in step.
+    pub fn set_switches(&self, on: Switches) {
         #[cfg(windows)]
-        self.tray.set_needs(on);
+        self.tray.set_switches(on);
         #[cfg(not(windows))]
         let _ = on;
     }

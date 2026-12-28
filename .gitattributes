@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.sav binary
 *.aseprite binary
+*.wav binary

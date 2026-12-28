@@ -118,6 +118,11 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     }
 }
 
+/// When the tool of villager `_id` next comes down, from `t` on.
+pub fn next_blow(_id: u32, t: f64) -> f64 {
+    t
+}
+
 /// The frame for a villager doing `act` at time `t`.
 pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
     // Each villager runs a little ahead or behind the clock, so a crowd
@@ -485,6 +490,23 @@ mod tests {
                         assert!((-1..=1).contains(&f.shift), "{a:?} {p:?} shift");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_next_blow_is_when_the_tool_comes_down() {
+        for id in [0, 1, 17, 90_000] {
+            let down = |t: f64| {
+                let f = frame(Act::Chop, Personality::Gruff, id, Age::Adult, t);
+                f.prop == Some((Prop::Axe, 1))
+            };
+            let mut t = 100.0;
+            for _ in 0..20 {
+                let blow = next_blow(id, t);
+                assert!(blow >= t && blow - t < 0.41, "{id}: {}", blow - t);
+                assert!(!down(blow - 0.01) && down(blow + 0.01), "{id} at {blow}");
+                t = blow + 0.05;
             }
         }
     }

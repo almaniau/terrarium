@@ -556,10 +556,16 @@ fn meant(job: Job, tile: u32, sim: &SimState) -> u32 {
         sim.land.mark_at(t).is_some() || i < sim.world.len() && sim.world.object_at(i) == Some(what)
     };
     let south = tile + sim.world.width();
-    if !there(tile) && there(south) {
-        south
-    } else {
-        tile
+    if there(tile) {
+        return tile;
+    }
+    let heap = |t: u32| job == Job::Clear && sim.digs.earth_at(t) > 0;
+    // A heap is wider than its tile as well.
+    let near = [tile, south, tile.wrapping_sub(1), tile + 1];
+    match near.into_iter().find(|&t| heap(t)) {
+        _ if there(south) => south,
+        Some(t) => t,
+        None => tile,
     }
 }
 

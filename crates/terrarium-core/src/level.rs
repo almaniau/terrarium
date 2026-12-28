@@ -125,7 +125,7 @@ impl SimState {
         Ok(())
     }
 
-    /// Tiles' worth of earth that what is marked will use up.
+    /// Tiles' worth of earth that what is marked will use up or take away.
     pub(crate) fn earth_spoken_for(&self) -> u32 {
         let up = |m: &Mark| {
             let is = self.world.level_at(m.tile as usize);
@@ -136,6 +136,7 @@ impl SimState {
             .map(|m| match m.job {
                 Job::Fill => 1,
                 Job::Level => up(m),
+                Job::Clear => self.digs.earth_at(m.tile),
                 _ => 0,
             })
             .sum()

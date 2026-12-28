@@ -23,6 +23,7 @@ use crate::time::{Calendar, Season};
 use crate::trade::{self, Trade};
 use crate::troubles::Troubles;
 use crate::villager::{Good, NEED_MAX, NeedKind, STEP, Villager};
+use crate::water::Digs;
 use crate::world::{ResKind, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -211,6 +212,7 @@ pub struct Ctx<'a> {
     pub(crate) troubles: &'a mut Troubles,
     pub(crate) notes: &'a mut Notes,
     pub(crate) land: &'a mut Land,
+    pub(crate) digs: &'a mut Digs,
     /// How many are seeing to it now.
     pub(crate) hands: u32,
     /// There is a book for the notes to go into.
@@ -812,7 +814,11 @@ fn shape(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
         return false;
     };
     drop(can);
-    begin(v, job.action(), s, Some(t));
+    let action = match job {
+        Job::Clear if ctx.digs.earth_at(t) > 0 => Action::CartOff,
+        _ => job.action(),
+    };
+    begin(v, action, s, Some(t));
     ctx.hands += 1;
     claim(ctx, t, v.id);
     request_path(v, t, Leg::Target, ctx);
@@ -843,6 +849,12 @@ fn shape_on(v: &mut Villager, job: Job, ctx: &mut Ctx) {
                 let got = ctx.world.chop(i);
                 more = got && ctx.world.tree_at(i);
                 got.then_some(Good::Wood)
+            }
+            Job::Clear if v.task.action == Action::CartOff => {
+                more = ctx.land.worked(t) > 0;
+                ctx.digs.cart_off(t, if more { 1 } else { u32::MAX });
+                more &= ctx.digs.earth_at(t) > 0;
+                None
             }
             Job::Clear => {
                 let got = ctx.world.take_resource(i).is_some();

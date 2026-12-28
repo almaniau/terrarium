@@ -421,6 +421,105 @@ mod tests {
         assert!(top(&hear(&mut m, 0.5)) > 60);
     }
 
+    /// Eight takes of `s`, for one ear, from where each is first heard.
+    fn takes(s: Sound) -> Vec<Vec<f32>> {
+        let (mut m, mut dice) = (mixer(), Dice::new(21));
+        let mut one = || {
+            play(&mut m, shot(s), &mut dice);
+            let x = hear(&mut m, 4.0);
+            let x: Vec<f32> = x.iter().step_by(2).map(|&v| f32::from(v)).collect();
+            let from = x.iter().position(|v| v.abs() > 0.05 * most(&x)).unwrap();
+            x[from..].to_vec()
+        };
+        (0..8).map(|_| one()).collect()
+    }
+
+    fn most(x: &[f32]) -> f32 {
+        x.iter().fold(0.0, |a, v| a.max(v.abs()))
+    }
+
+    fn ms(n: f32) -> usize {
+        (n * SECOND / 1000.0) as usize
+    }
+
+    /// How much of `x` is at `hz`.
+    fn at(x: &[f32], hz: f32) -> f32 {
+        let wave = |(i, v): (usize, &f32)| {
+            let fade = 0.5 - 0.5 * (TAU * i as f32 / x.len() as f32).cos();
+            let (s, c) = (TAU * hz * i as f32 / SECOND).sin_cos();
+            (v * fade * s, v * fade * c)
+        };
+        let sum = |a: (f32, f32), b: (f32, f32)| (a.0 + b.0, a.1 + b.1);
+        let (s, c) = x.iter().enumerate().map(wave).fold((0.0, 0.0), sum);
+        s * s + c * c
+    }
+
+    /// The share of `x` that is higher than `hz`.
+    fn above(x: &[f32], hz: f32) -> f32 {
+        let all = |from: f32| -> f32 {
+            let steps = (0..).map(|i| from + 50.0 * i as f32);
+            steps.take_while(|&f| f < 10_000.0).map(|f| at(x, f)).sum()
+        };
+        all(hz) / all(100.0)
+    }
+
+    fn middle(mut all: Vec<f32>) -> f32 {
+        all.sort_by(f32::total_cmp);
+        all[all.len() / 2]
+    }
+
+    #[test]
+    fn what_the_player_does_answers_at_once() {
+        use Sound::*;
+        for s in [Place, Mark, Coins, Cart, Chop, Hammer] {
+            let rise = |x: &Vec<f32>| {
+                let hit = &x[..ms(50.0)];
+                let there = hit.iter().position(|v| v.abs() > 0.9 * most(hit));
+                there.unwrap() as f32 * 1000.0 / SECOND
+            };
+            let rise = middle(takes(s).iter().map(rise).collect());
+            assert!(rise < 6.0, "{s:?} takes {rise} ms");
+        }
+    }
+
+    #[test]
+    fn a_hit_has_an_edge_and_no_squeak() {
+        use Sound::*;
+        for s in [Place, Mark, Coins, Cart, Chop, Hammer, Dig] {
+            let all = takes(s);
+            let edge = |x: &Vec<f32>| above(&x[..ms(10.0)], 2_000.0);
+            let edge = middle(all.iter().map(edge).collect());
+            assert!(edge > 0.01, "{s:?} is dull: {edge}");
+            let after = |x: &Vec<f32>| above(&x[ms(25.0)..ms(60.0)], 3_000.0);
+            let after = middle(all.iter().map(after).collect());
+            assert!(after < 0.04, "{s:?} squeaks: {after}");
+        }
+    }
+
+    #[test]
+    fn what_means_something_sounds_the_same_each_time() {
+        for s in [Sound::Place, Sound::Mark, Sound::Coins, Sound::Cart] {
+            let pitch = |x: &Vec<f32>| {
+                let all = (0..220).map(|i| 200.0 + 5.0 * i as f32);
+                let hit = &x[..ms(60.0)];
+                all.max_by(|&a, &b| at(hit, a).total_cmp(&at(hit, b))).unwrap()
+            };
+            let all: Vec<f32> = takes(s).iter().map(pitch).collect();
+            let (low, high) = (most(&all.iter().map(|p| 1.0 / p).collect::<Vec<_>>()), most(&all));
+            assert!(high * low < 1.05, "{s:?}: {all:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_player_does_leaves_no_echo() {
+        let (mut m, mut dice) = (mixer(), Dice::new(3));
+        for s in [Sound::Hammer, Sound::Mark, Sound::Place] {
+            play(&mut m, shot(s), &mut dice);
+            hear(&mut m, 0.36);
+            assert!(m.silent(), "{s:?} rings on");
+        }
+    }
+
     /// Writes what the game would play, to listen to: every sound eight
     /// times, and a minute of each scene. `TERRARIUM_SOUND` is the folder.
     #[test]

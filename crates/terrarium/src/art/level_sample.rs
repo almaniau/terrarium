@@ -10,7 +10,7 @@ use super::acts::Prop;
 use super::book::View;
 use super::canvas::Canvas;
 use super::kit::TILE;
-use super::land;
+use super::land::{self, Way};
 use super::land_sample::{marked, scene};
 use super::light_sample::at_hour;
 use super::preview::Light;
@@ -20,6 +20,7 @@ use super::sprigs_sample::{
 use super::ui_kit::{self as ui, Skin};
 use super::water_sample::{town, until};
 use crate::render::digging::{Ground, Spade, Step};
+use crate::shelf::Tool;
 
 type Tile = (i32, i32);
 
@@ -34,8 +35,8 @@ impl Plot {
 }
 
 fn tools(u: &mut Canvas, on: usize, season: Season, k: &Skin) {
-    let all = Job::ALL.map(|j| land::model(j, season));
-    let names = ["Fell", "Clear", "Plant", "Dig", "Fill in", "Level"];
+    let all = Tool::ALL.map(|t| land::model(t, season));
+    let names = ["Fell", "Clear", "Plant", "Water", "Raise", "Lower"];
     shelf(u, 376, k);
     for (i, (a, says)) in all.iter().zip(names).enumerate() {
         let x = 170 + i as i32 * 60;
@@ -60,7 +61,7 @@ fn steps(c: &mut Canvas, sim: &SimState, cfg: &SimConfig, from: Tile) {
     let g = Ground::of(
         sim,
         cfg,
-        Spade::Level(None),
+        Spade::Step(Way::Up),
         corner,
         corner + Vec2::new(19.0, 11.0),
     );

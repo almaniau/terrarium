@@ -13,13 +13,13 @@ use super::water_sample::{town, until};
 
 type Tile = (i32, i32);
 
-fn xy(sim: &SimState, t: u32) -> Tile {
+pub(super) fn xy(sim: &SimState, t: u32) -> Tile {
     let w = sim.world.width();
     ((t % w) as i32, (t / w) as i32)
 }
 
 /// The tiles of the mound nearest the fire.
-fn mound(sim: &SimState) -> Vec<u32> {
+pub(super) fn mound(sim: &SimState) -> Vec<u32> {
     let w = sim.world.width();
     let level = |t: u32| sim.world.level_at(t as usize);
     let mut near: Vec<u32> = (0..sim.world.len() as u32).collect();
@@ -38,7 +38,7 @@ fn mound(sim: &SimState) -> Vec<u32> {
                     .collect::<Vec<_>>(),
             );
         }
-        if (6..40).contains(&all.len()) && sim.digs_down(t).is_some() {
+        if (6..40).contains(&all.len()) && level(t) > 0 {
             return all;
         }
     }
@@ -60,7 +60,7 @@ pub fn all() -> Vec<(String, Canvas)> {
     let mut out = vec![("heights-1-mound".into(), view(&sim, &cfg, from))];
     let mut asked = sim.clone();
     for &t in &tiles {
-        if let Some(to) = asked.digs_down(t) {
+        if let Some(to) = asked.world.level_at(t as usize).checked_sub(1) {
             let _ = asked.mark_level(t, to, &cfg);
         }
     }

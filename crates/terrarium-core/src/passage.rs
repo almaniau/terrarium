@@ -107,16 +107,23 @@ pub(crate) fn natural_level(world: &World, i: usize) -> u8 {
     LEDGE_CUTS.iter().filter(|&&c| mean >= u32::from(c)).count() as u8
 }
 
-/// Within one stretch of land, from `a` to `b` takes more than `WALK_AROUND`
-/// steps.
-fn is_far(world: &World, region: &[u32], a: usize, b: usize) -> bool {
+/// From `a` to `b` takes more than `WALK_AROUND` steps, within one stretch
+/// of land and over the ramps in `cross`.
+fn is_far(world: &World, region: &[u32], cross: &[u8], a: usize, b: usize) -> bool {
+    let w = world.width() as usize;
+    let ramp = |i: usize, n: usize| match n {
+        _ if n == i + 1 => cross[i] & RAMP_E != 0,
+        _ if n + 1 == i => cross[i] & RAMP_W != 0,
+        _ if n == i + w => cross[i] & RAMP_S != 0,
+        _ => cross[i] & RAMP_N != 0,
+    };
     let mut seen = std::collections::HashSet::from([a]);
     let mut edge = vec![a];
     for _ in 0..WALK_AROUND {
         let mut next = Vec::new();
         for i in edge {
             for n in world.neighbors4(i) {
-                if region[n] == region[a] && seen.insert(n) {
+                if (region[n] == region[i] || ramp(i, n)) && seen.insert(n) {
                     if n == b {
                         return false;
                     }
@@ -134,6 +141,9 @@ fn land(world: &World, i: usize) -> bool {
     let t = world.terrain_at(i);
     tile_cost(t).is_some() && t != Terrain::River
 }
+
+/// What makes a crossing the last to be picked.
+const LATE: u32 = 1000;
 
 /// A way across: a ramp between two neighbors, or a bridge over a short
 /// run of river between two banks on the same level.
@@ -200,6 +210,7 @@ pub fn compute(world: &World) -> Passage {
     // now), so a loaded world finds exactly the ones it was saved with.
     let blocked = |i: usize| u32::from(world.tile_hash_at(i) % 100 < TREE_PCT);
     let at = |x: usize, y: usize| y * w + x;
+    let no_ramps = vec![0u8; n];
     let mut cands = Vec::new();
     for y in 0..h {
         for x in 0..w {
@@ -257,15 +268,24 @@ pub fn compute(world: &World) -> Passage {
                 if !land(world, far) || level[bank] != level[far] {
                     continue;
                 }
-                if region[bank] == region[far]
-                    && run.iter().any(|&r| world.dug_at(r))
-                    && !is_far(world, &region, bank, far)
+                // None along water that goes up or down a ledge.
+                if run
+                    .iter()
+                    .any(|&r| world.dug_at(r) && level[r] != level[bank])
                 {
                     continue;
                 }
+                let dug = run.iter().any(|&r| world.dug_at(r));
+                let joined = region[bank] == region[far];
+                if dug && joined && !is_far(world, &region, &no_ramps, bank, far) {
+                    continue;
+                }
+                // Around the end of dug water that runs over a ledge, stairs
+                // do before a bridge does.
+                let late = if dug && !joined { LATE } else { 0 };
                 cands.push(Candidate {
                     key: (
-                        run.len() as u32 - 1,
+                        run.len() as u32 - 1 + late,
                         blocked(bank) + blocked(far),
                         world.tile_hash_at(at(x, y)),
                     ),
@@ -333,7 +353,8 @@ pub fn compute(world: &World) -> Passage {
         let (kind, a, b) = pair(c);
         let crowded = (cy.saturating_sub(1)..=cy + 1)
             .any(|y| (cx.saturating_sub(1)..=cx + 1).any(|x| near.contains(&(kind, a, b, x, y))));
-        if !crowded {
+        let needless = c.key.0 >= LATE && !is_far(world, &region, &cross, c.a, c.b);
+        if !crowded && !needless {
             accept(c, &mut cross, &mut level, &mut near);
         }
     }

@@ -200,6 +200,15 @@ pub(crate) fn settle(world: &mut World, tiles: &[u32], flat: Option<bool>) {
 
 /// What the land has to say against a thing on `t`.
 pub(crate) fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
+    open_ground(world, t)?;
+    if world.crossing_at(t as usize) != 0 {
+        return Err(Refusal::Ground);
+    }
+    Ok(())
+}
+
+/// The same, but for a ramp or a bridge there.
+pub(crate) fn open_ground(world: &World, t: u32) -> Result<(), Refusal> {
     let i = t as usize;
     let land = world.terrain_at(i);
     if !world.is_known(i) {
@@ -217,8 +226,7 @@ pub(crate) fn land_allows(world: &World, t: u32) -> Result<(), Refusal> {
     if world.object_at(i).is_some() {
         return Err(Refusal::Wild);
     }
-    if world.crossing_at(i) != 0
-        || world.dug_at(i)
+    if world.dug_at(i)
         || !matches!(
             land,
             Terrain::Grass | Terrain::Sand | Terrain::Forest | Terrain::Hills

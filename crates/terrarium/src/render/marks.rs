@@ -368,10 +368,6 @@ impl MarkSprites {
         let ok = shape.marked || shape.can.is_ok();
         let tint = match shape.job {
             // As it would look there.
-            Job::Dig if ok && shape.to.is_some() => {
-                let [r, g, b] = land::way_wash(Way::Down).0;
-                Color::from_rgba(r, g, b, 255)
-            }
             Job::Dig | Job::Fill | Job::Level if ok => {
                 let [r, g, b] = land::string(shape.job);
                 Color::from_rgba(r, g, b, 255)

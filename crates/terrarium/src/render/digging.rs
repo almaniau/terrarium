@@ -4,11 +4,13 @@
 
 use macroquad::prelude::*;
 use terrarium_core::camp::{self, BuildingKind};
+use terrarium_core::level::TOP;
 use terrarium_core::passage::Object;
 use terrarium_core::place::Refusal;
 use terrarium_core::{SimConfig, SimState, Terrain};
 
 use crate::art::canvas::{Rgb, hex};
+use crate::art::land::Way;
 use crate::camera::Camera;
 use crate::render::decor::ground_tint;
 use crate::render::lod;
@@ -34,8 +36,10 @@ pub struct Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spade {
     Dig,
-    /// Bring ground to this height, or to one still to be picked.
-    Level(Option<u8>),
+    /// Bring ground a step up or down.
+    Step(Way),
+    /// Bring ground to this height.
+    Level(u8),
 }
 
 /// Some ground, as somebody with a spade sees it.
@@ -62,9 +66,13 @@ impl Ground {
         };
         let refused = |i: usize| match spade {
             Spade::Dig => sim.ground_for_digging(i as u32, cfg).is_err(),
+            // The lowest ground is not in the way of anybody.
+            Spade::Step(Way::Down) if world.level_at(i) == 0 => false,
+            Spade::Step(Way::Up) if world.level_at(i) == TOP => true,
+            Spade::Step(_) => sim.ground_for_leveling(i as u32, cfg).is_err(),
             // What is that high already is as it should be.
             Spade::Level(to) => {
-                to != Some(world.level_at(i)) && sim.ground_for_leveling(i as u32, to, cfg).is_err()
+                to != world.level_at(i) && sim.ground_for_leveling(i as u32, cfg).is_err()
             }
         };
         let mut out = Ground::default();
@@ -141,15 +149,10 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal, spade: Spade) -> &'stati
     match refusal {
         Refusal::Ground if world.terrain_at(i) == Terrain::Mountain => "Solid rock",
         Refusal::Ground => {
-            let level = |t: &u32| world.level_at(*t as usize) == world.level_at(i);
             if world.bridge_at(i) || world.neighbors4(i).any(|n| world.bridge_at(n)) {
                 "Too close to a bridge"
-            } else if matches!(spade, Spade::Level(_)) {
-                "Too close to water"
-            } else if camp::neighbors8(world, tile).iter().all(level) {
-                "Not open ground"
             } else {
-                "Not level"
+                "Not open ground"
             }
         }
         Refusal::Taken => beside(sim, tile),
@@ -167,6 +170,8 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal, spade: Spade) -> &'stati
         Refusal::CutsOff => "Blocks the way",
         Refusal::TownNeedsIt => "The town needs this",
         Refusal::TooMany => "Too much asked for",
+        Refusal::Nothing if spade == Spade::Step(Way::Up) => "As high as it goes",
+        Refusal::Nothing if spade == Spade::Step(Way::Down) => "As low as it goes",
         other => other.message(),
     }
 }
@@ -290,11 +295,7 @@ mod tests {
                 assert!(!red(t), "nobody would dig there");
                 continue;
             }
-            // Raised ground goes down a step.
-            let can = match sim.digs_down(t) {
-                Some(to) => sim.can_level(t, to, &cfg),
-                None => sim.can_mark(t, Job::Dig, &cfg),
-            };
+            let can = sim.can_mark(t, Job::Dig, &cfg);
             match (red(t), can) {
                 (true, can) => {
                     assert!(can.is_err(), "{t} is red and can be dug");
@@ -366,7 +367,7 @@ mod tests {
             assert!(words.split(' ').count() <= 5, "{words}");
             assert!(!words.ends_with('.'), "{words}");
         }
-        for expected in ["Not level", "Too close to a house", "Already water"] {
+        for expected in ["A tree is here", "Too close to a house", "Already water"] {
             assert!(said.contains_key(expected), "{expected}: {said:?}");
         }
         let house = said["Too close to a house"];
@@ -406,7 +407,7 @@ mod tests {
             kept.look(&sim, &cfg, dig, (from + 3.0, to + 3.0), 2.5),
             "time went by"
         );
-        let other = Spade::Level(None);
+        let other = Spade::Step(Way::Up);
         assert!(kept.look(&sim, &cfg, other, (from + 3.0, to + 3.0), 2.6));
     }
 
@@ -418,7 +419,7 @@ mod tests {
         let mut said = std::collections::BTreeSet::new();
         let mut open = 0;
         for height in [None, Some(0), Some(1)] {
-            let spade = Spade::Level(height);
+            let spade = height.map_or(Spade::Step(Way::Up), Spade::Level);
             let g = Ground::of(&sim, &cfg, spade, from, to);
             let near = |t: &u32| chebyshev(w, *t, sim.camp.tile) <= 28;
             for t in (0..sim.world.len() as u32).filter(near).collect::<Vec<_>>() {
@@ -451,6 +452,5 @@ mod tests {
         for expected in ["A tree is here", "Too close to a house"] {
             assert!(said.contains(expected), "{expected}: {said:?}");
         }
-        assert!(!said.contains("Not level"), "that is what it is for");
     }
 }

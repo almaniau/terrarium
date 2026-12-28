@@ -12,7 +12,7 @@ use super::canvas::Canvas;
 use super::gather_sample::{self, VIEW, corner};
 use super::land_sample::of_town;
 use super::light_sample::{at_hour, view};
-use crate::shelf::{Shelf, Spot};
+use crate::shelf::{Shelf, Spot, Tool};
 
 /// A pond that is wanted, and the channel out of it.
 const POND: [&str; 7] = [
@@ -99,7 +99,7 @@ pub fn all() -> Vec<(String, Canvas)> {
     let from = corner(&sim, (at.1 + 3) as u32 * w + (at.0 + 5) as u32);
     let mut shelf = Shelf::default();
     shelf.press(Spot::Land, &mut sim, &cfg);
-    shelf.press(Spot::Shape(Job::Dig), &mut sim, &cfg);
+    shelf.press(Spot::Shape(Tool::Water), &mut sim, &cfg);
     let center = |x: i32, y: i32| Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
     for ((x, y), n) in rows(at) {
         shelf.shape(center(x, y), true, true, &mut sim, &cfg);
@@ -136,7 +136,7 @@ pub fn all() -> Vec<(String, Canvas)> {
     let mut less = sim.clone();
     let mut again = Shelf::default();
     again.press(Spot::Land, &mut less, &cfg);
-    again.press(Spot::Shape(Job::Fill), &mut less, &cfg);
+    again.press(Spot::Shape(Tool::Water), &mut less, &cfg);
     for ((x, y), n) in rows(at).skip(4) {
         again.shape(center(x, y), true, true, &mut less, &cfg);
         again.shape(center(x + n - 1, y), false, false, &mut less, &cfg);

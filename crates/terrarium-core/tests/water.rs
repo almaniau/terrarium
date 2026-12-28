@@ -91,8 +91,15 @@ fn ask(s: &mut SimState, shape: &[(i32, i32)], cfg: &SimConfig) -> Vec<u32> {
             .iter()
             .map(|(x, y)| (t as i32 + x + y * w) as u32)
             .collect();
-        let open =
-            |&t: &u32| reach.contains(&t) && s.world.terrain_at(t as usize) == Terrain::Grass;
+        let level = |t: u32| s.world.level_at(t as usize);
+        // On flat ground, away from any ledge.
+        let flat = |t: u32| {
+            let near = camp::neighbors8(&s.world, t);
+            near.iter().all(|&n| level(n) == level(t))
+        };
+        let open = |&t: &u32| {
+            reach.contains(&t) && s.world.terrain_at(t as usize) == Terrain::Grass && flat(t)
+        };
         if !all.iter().all(open) {
             continue;
         }
@@ -164,7 +171,7 @@ fn nobody_shut_in(s: &SimState, when: &str) {
 // ------------------------------------------------------------ what can be dug
 
 #[test]
-fn only_open_level_ground_away_from_buildings_is_dug() {
+fn only_open_ground_away_from_buildings_is_dug() {
     let cfg = quiet();
     let (mut yes, mut no) = (0, BTreeSet::new());
     for seed in [3, 42] {
@@ -180,10 +187,9 @@ fn only_open_level_ground_away_from_buildings_is_dug() {
             yes += 1;
             assert!(!land.is_water() && land != Terrain::Farmland);
             assert!(s.world.is_known(i) && s.world.object_at(i).is_none());
-            assert_eq!(s.world.crossing_at(i), 0);
+            assert!(!s.world.bridge_at(i), "stairs may go, a bridge not");
             for n in camp::neighbors8(&s.world, t) {
                 let n = n as usize;
-                assert_eq!(s.world.level_at(n), s.world.level_at(i), "water lies level");
                 assert_ne!(s.world.object_at(n), Some(Object::Structure));
             }
         }
@@ -525,11 +531,9 @@ fn shallow_water_the_world_came_with_is_filled_and_the_deep_sea_never() {
         for t in some {
             assert_eq!(s.world.terrain_at(t as usize), Terrain::Grass);
             let l = s.world.level_at(t as usize);
-            let near = camp::neighbors8(&s.world, t);
-            assert!(
-                near.iter().all(|&n| s.world.level_at(n as usize) == l),
-                "no lump"
-            );
+            let mut near = s.world.neighbors4(t as usize);
+            let beside = |n: usize| !s.world.terrain_at(n).is_water() && s.world.level_at(n) == l;
+            assert!(near.any(beside), "a lump at {:?}", s.world.xy(t as usize));
             filled += 1;
         }
         nobody_shut_in(&s, "filled");

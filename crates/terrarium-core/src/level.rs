@@ -7,8 +7,9 @@
 //! come by themselves (`passage`). It takes time and no earth, so anything
 //! can be built up anywhere.
 //!
-//! Digging on raised ground is leveling too: it goes down a step
-//! (`digs_down`), and only wide flat land becomes a pond (`water`).
+//! Water keeps its height whatever becomes of the ground beside it: next to
+//! higher ground it lies at the foot of a ledge, and over lower ground it
+//! falls (`water`).
 
 use std::collections::BTreeMap;
 
@@ -24,13 +25,8 @@ use crate::world::World;
 /// The highest land there is.
 pub const TOP: u8 = passage::LEDGE_CUTS.len() as u8;
 
-/// Raised ground of at most this many tiles is a mound, all of which digging
-/// takes down. On anything wider that is so along its edge only.
-const MOUND: usize = 64;
-
-/// What the ground has to say against bringing `tile` to height `to` (or to
-/// any at all).
-fn ground_allows(world: &World, tile: u32, to: Option<u8>) -> Result<(), Refusal> {
+/// What the ground has to say against bringing `tile` to another height.
+fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
     let i = tile as usize;
     if !world.is_known(i) {
         return Err(Refusal::Unseen);
@@ -63,12 +59,6 @@ fn ground_allows(world: &World, tile: u32, to: Option<u8>) -> Result<(), Refusal
     if near.iter().any(|&n| world.structure_at(n as usize)) {
         return Err(Refusal::Taken);
     }
-    // Water lies level with its banks.
-    let wet = |n: usize| world.terrain_at(n).is_water() || world.dug_at(n);
-    let off = |n: usize| wet(n) && to.is_some_and(|to| world.level_at(n) != to);
-    if near.iter().any(|&n| off(n as usize)) {
-        return Err(Refusal::Ground);
-    }
     Ok(())
 }
 
@@ -76,62 +66,19 @@ fn ground_allows(world: &World, tile: u32, to: Option<u8>) -> Result<(), Refusal
 /// or cannot be any more.
 pub(crate) fn is_over(world: &World, tile: u32, to: Option<u8>) -> bool {
     let done = |to| world.level_at(tile as usize) == to;
-    to.is_none_or(done) || ground_allows(world, tile, to).is_err()
+    to.is_none_or(done) || ground_allows(world, tile).is_err()
 }
 
 impl SimState {
-    /// The height digging brings `tile` to, if it is raised ground: at the
-    /// edge of a step down, or on a mound. None where a pond would come.
-    pub fn digs_down(&self, tile: u32) -> Option<u8> {
-        let world = &self.world;
-        let i = tile as usize;
-        if i >= world.len() || world.terrain_at(i).is_water() || world.dug_at(i) {
-            return None;
-        }
-        let level = |t: u32| world.level_at(t as usize);
-        let is = level(tile);
-        let to = is.checked_sub(1)?;
-        let lower = |&n: &u32| level(n) < is && !world.terrain_at(n as usize).is_water();
-        if neighbors8(world, tile).iter().any(lower) {
-            return Some(to);
-        }
-        let mut mound = vec![tile];
-        let mut next = 0;
-        while let Some(&t) = mound.get(next) {
-            next += 1;
-            for n in world.neighbors4(t as usize).map(|n| n as u32) {
-                if level(n) > is || mound.len() > MOUND {
-                    return None;
-                }
-                if level(n) == is && !mound.contains(&n) {
-                    mound.push(n);
-                }
-            }
-        }
-        (mound.len() <= MOUND).then_some(to)
-    }
-
-    /// What the ground on `tile` has to say against bringing it to `to`, or
-    /// with None to any height. Quick, and says nothing about earth.
-    pub fn ground_for_leveling(
-        &self,
-        tile: u32,
-        to: Option<u8>,
-        cfg: &SimConfig,
-    ) -> Result<(), Refusal> {
+    /// What the ground on `tile` has to say against bringing it to another
+    /// height. Quick.
+    pub fn ground_for_leveling(&self, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
         if chebyshev(self.world.width(), tile, self.camp.tile) > cfg.land.farthest {
             return Err(Refusal::TooFar);
         }
-        ground_allows(&self.world, tile, to)?;
+        ground_allows(&self.world, tile)?;
         if self.trade.takes_up(tile, self.tick) {
             return Err(Refusal::Taken);
-        }
-        // What is to be a pond needs its banks as they are.
-        let level = |n: u32| self.world.level_at(n as usize);
-        let pond = |n: u32| self.land.mark_at(n) == Some(Job::Dig);
-        let near = neighbors8(&self.world, tile);
-        if to.is_some_and(|to| near.iter().any(|&n| pond(n) && level(n) != to)) {
-            return Err(Refusal::Ground);
         }
         Ok(())
     }
@@ -139,7 +86,7 @@ impl SimState {
     /// Whether `tile` could be brought to the height `to` now.
     pub fn can_level(&mut self, tile: u32, to: u8, cfg: &SimConfig) -> Result<(), Refusal> {
         self.may_mark(tile, cfg)?;
-        self.ground_for_leveling(tile, Some(to), cfg)?;
+        self.ground_for_leveling(tile, cfg)?;
         let is = self.world.level_at(tile as usize);
         if to > TOP || to == is {
             return Err(Refusal::Nothing);

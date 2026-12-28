@@ -20,6 +20,7 @@ use super::water_sample::town;
 use crate::render::light as game;
 use crate::render::lod;
 use crate::render::marks;
+use crate::shelf::Tool;
 
 type Tile = (i32, i32);
 
@@ -223,11 +224,14 @@ fn marks_of(sim: &SimState, cfg: &SimConfig, at: Tile, new: bool) -> Canvas {
         name(u, 300, 6, if new { "New" } else { "Now" }, &k);
         if new {
             shelf(u, 200, &k);
-            for (i, job) in [Job::Dig, Job::Fill, Job::Level].into_iter().enumerate() {
-                let a = land::model(job, season);
+            for (i, tool) in [Tool::Water, Tool::Raise, Tool::Lower]
+                .into_iter()
+                .enumerate()
+            {
+                let a = land::model(tool, season);
                 let x = 260 + i as i32 * 60;
                 stands(u, &a, x, 0);
-                let says = ["Dig", "Fill in", "Level"][i];
+                let says = ["Water", "Raise", "Lower"][i];
                 name(u, x, SHELF - a.h - 24, says, &k);
             }
         }

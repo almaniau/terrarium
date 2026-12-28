@@ -28,7 +28,7 @@ use crate::hud::AT;
 use crate::render::marks::{self, What};
 use crate::render::paths::worn_paths;
 use crate::render::{needs, paint};
-use crate::shelf::{self, Shelf, Spot};
+use crate::shelf::{self, Shelf, Spot, Tool};
 use crate::ui::{Layout, Mouse, Parts};
 
 const WOODS: [&str; 12] = [
@@ -57,8 +57,8 @@ fn busy(at: (i32, i32), who: &'static str, id: u32, left: bool, tool: Option<Pro
 
 /// What can be asked for, on the shelf: no prices, nobody pays for it.
 fn tools(u: &mut Canvas, on: usize, k: &Skin) {
-    let all = Job::ALL.map(|j| land::model(j, Season::Summer));
-    let names = ["Fell", "Clear", "Plant", "Dig", "Fill in"];
+    let all = Tool::ALL.map(|t| land::model(t, Season::Summer));
+    let names = ["Fell", "Clear", "Plant", "Water", "Raise", "Lower"];
     shelf(u, 316, k);
     for (i, (a, says)) in all.iter().zip(names).enumerate() {
         let x = 200 + i as i32 * 60;
@@ -211,8 +211,11 @@ fn town() -> Vec<(String, Canvas)> {
     let mut shelf = Shelf::default();
     shelf.press(Spot::Land, &mut sim, &cfg);
     let center = |t: u32| Vec2::new((t % w) as f32 + 0.5, (t / w) as f32 + 0.5);
-    for (job, r, most) in [(Job::Fell, 5, 12), (Job::Clear, 5, 6)] {
-        shelf.press(Spot::Shape(job), &mut sim, &cfg);
+    for (tool, job, r, most) in [
+        (Tool::Fell, Job::Fell, 5, 12),
+        (Tool::Clear, Job::Clear, 5, 6),
+    ] {
+        shelf.press(Spot::Shape(tool), &mut sim, &cfg);
         let there = near(&sim, 34).into_iter();
         let there: Vec<u32> = there.filter(|&t| chebyshev(w, t, mid) <= r).collect();
         for t in there {
@@ -225,7 +228,7 @@ fn town() -> Vec<(String, Canvas)> {
         }
     }
     // A row of trees, in one drag.
-    shelf.press(Spot::Shape(Job::Plant), &mut sim, &cfg);
+    shelf.press(Spot::Shape(Tool::Plant), &mut sim, &cfg);
     let row = |s: &mut SimState, t: u32| {
         let ok = |t: u32| s.can_mark(t, Job::Plant, &cfg).is_ok();
         (t..t + 12).step_by(2).map(ok).filter(|&b| b).count()

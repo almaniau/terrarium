@@ -43,7 +43,7 @@ pub enum Job {
     Plant,
     /// Ground is dug out, and water comes in.
     Dig,
-    /// Water, or a pit, is filled in with what was dug out.
+    /// Water, or a pit, is filled in.
     Fill,
     /// Ground is brought to another height (`level`).
     Level,
@@ -349,10 +349,6 @@ impl SimState {
             other => other?,
         }
         if heap > 0 {
-            // What is to be filled in or raised needs its earth.
-            if self.earth_spoken_for() + heap > self.digs.earth() {
-                return Err(Refusal::NoEarth);
-            }
             return self.has_room_for_marks(cfg);
         }
         match (job, self.world.object_at(tile as usize)) {
@@ -531,8 +527,12 @@ pub(crate) fn gives_up(land: &mut Land, tile: u32) -> bool {
 /// is, and forget the marks for what is done or can no longer be. `again`
 /// for those that had to wait.
 fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
+    // The cart will be off again: what lies under it or beside it
+    // waits, until the last of it is gone.
+    let cart = |t: u32| s.trade.visit().is_some_and(|v| v.covers(t));
+    let waits = |t: u32| cart(t) || camp::neighbors8(&s.world, t).into_iter().any(cart);
     let over: Vec<Mark> = {
-        let all = s.land.marks.iter();
+        let all = s.land.marks.iter().filter(|m| !waits(m.tile));
         all.filter(|m| is_over(&s.world, &s.land, &s.digs, m))
             .copied()
             .collect()
@@ -555,7 +555,7 @@ fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
     for tile in ready(s, Job::Dig) {
         s.land.unmark(tile);
         open_up(s, tile);
-        water::dig_out(s, tile, cfg);
+        water::dig_out(s, tile);
     }
     let fills = ready(s, Job::Fill);
     if !fills.is_empty() {

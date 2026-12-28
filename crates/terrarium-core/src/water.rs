@@ -7,8 +7,8 @@
 //! so nobody digs themself onto an island. Where water would shut somebody
 //! in or take the town's room to grow, none comes.
 //!
-//! The earth lies in heaps close by, which are in nobody's way, and filling
-//! in uses it up. A heap that is in the player's way is carted off when asked.
+//! Digging leaves no earth, and filling in takes none. Older towns may still
+//! have heaps of it, which are in nobody's way and are carted off when asked.
 
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,7 @@ struct Dug {
     hole: Hole,
 }
 
-/// Earth that was dug out: enough to fill in `earth` tiles.
+/// Earth from `earth` tiles, from the time when digging left some.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Heap {
     pub tile: u32,
@@ -70,7 +70,7 @@ impl Digs {
         &self.heaps
     }
 
-    /// How many tiles could be filled in with what lies about.
+    /// How much earth lies about, in tiles dug out.
     pub fn earth(&self) -> u32 {
         self.heaps.iter().map(|h| h.earth).sum()
     }
@@ -103,20 +103,6 @@ impl Digs {
             Ok(i) => self.heaps[i].earth += earth,
             Err(i) => self.heaps.insert(i, Heap { tile, earth }),
         }
-    }
-
-    /// Take a tile's worth from the heap nearest `tile`. False if there is
-    /// none left.
-    fn take_earth(&mut self, tile: u32, w: u32) -> bool {
-        let near = |i: &usize| (chebyshev(w, self.heaps[*i].tile, tile), *i);
-        let Some(i) = (0..self.heaps.len()).min_by_key(near) else {
-            return false;
-        };
-        self.heaps[i].earth -= 1;
-        if self.heaps[i].earth == 0 {
-            self.heaps.remove(i);
-        }
-        true
     }
 
     /// Up to `earth` of the heap on `tile` is taken away for good.
@@ -260,7 +246,17 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
 impl SimState {
     /// What the ground on `tile` has to say against digging there. Quick:
     /// whether a hole would block somebody's way takes `can_mark`.
+    /// Raised ground goes down a step instead (`digs_down`).
     pub fn ground_for_digging(&self, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
+        let i = tile as usize;
+        let down = i < self.world.len()
+            && self.world.level_at(i).checked_sub(1).is_some_and(|to| {
+                self.ground_for_leveling(tile, Some(to), cfg).is_ok()
+                    && self.digs_down(tile).is_some()
+            });
+        if down {
+            return Ok(());
+        }
         if chebyshev(self.world.width(), tile, self.camp.tile) > cfg.land.farthest {
             return Err(Refusal::TooFar);
         }
@@ -278,6 +274,12 @@ impl SimState {
             return Err(Refusal::Ground);
         }
         Ok(())
+    }
+
+    /// Put a heap of earth on `tile`, as older towns have them. For tests.
+    #[doc(hidden)]
+    pub fn pile_earth(&mut self, tile: u32, earth: u32) {
+        self.digs.add_earth(tile, earth);
     }
 
     /// `tile` can be dug out along with all that is marked already.
@@ -308,7 +310,7 @@ impl SimState {
         Ok(())
     }
 
-    /// `tile` can be filled in with the earth that is left over.
+    /// `tile` can be filled in.
     pub(crate) fn may_fill(&self, tile: u32) -> Result<(), Refusal> {
         let (world, i) = (&self.world, tile as usize);
         let land = world.terrain_at(i);
@@ -329,9 +331,6 @@ impl SimState {
         let level = passage::land_level(world, i);
         if near.iter().any(|&n| world.level_at(n as usize) != level) {
             return Err(Refusal::Ground);
-        }
-        if self.earth_spoken_for() >= self.digs.earth() {
-            return Err(Refusal::NoEarth);
         }
         Ok(())
     }
@@ -411,19 +410,16 @@ pub(crate) fn is_over(world: &World, tile: u32, job: Job) -> bool {
 // ------------------------------------------------------------ what is done
 
 /// The ground is dug out: a dry pit for now.
-pub(crate) fn dig_out(s: &mut SimState, tile: u32, cfg: &SimConfig) {
+pub(crate) fn dig_out(s: &mut SimState, tile: u32) {
     s.world.set_dug(tile as usize, true);
     s.digs.set(tile, Hole::Dry);
-    pour(s, tile, 1, cfg);
 }
 
-/// Fill in as many of `tiles` as there is earth for. False if somebody is in
+/// Fill in `tiles`. False if somebody is in
 /// the way, or would be shut in: what is left of a channel can be too short
 /// for its bridge.
 pub(crate) fn fill_in(s: &mut SimState, tiles: &[u32], cfg: &SimConfig) -> bool {
     let wet = |t: &u32| s.world.terrain_at(*t as usize).is_water();
-    let had = tiles.len().min(s.digs.earth() as usize);
-    let tiles = &tiles[..had];
     if tiles.iter().any(wet) {
         let Ok(new) = s.try_water(tiles, |w| fill(w, tiles), cfg) else {
             return false;
@@ -433,21 +429,13 @@ pub(crate) fn fill_in(s: &mut SimState, tiles: &[u32], cfg: &SimConfig) -> bool 
         fill(&mut s.world, tiles);
         s.world.refresh_passage();
     }
-    let w = s.world.width();
     for &t in tiles {
-        s.digs.take_earth(t, w);
         if let Ok(i) = s.digs.slot(t) {
             s.digs.dug.remove(i);
         }
         s.land.keep_clear(t);
     }
     true
-}
-
-/// Take a tile's worth of earth for `tile` from the nearest heap.
-pub(crate) fn use_earth(s: &mut SimState, tile: u32) {
-    let w = s.world.width();
-    s.digs.take_earth(tile, w);
 }
 
 /// A heap can lie on `tile`: open ground that nobody has a use for.
@@ -497,7 +485,7 @@ fn heap_spot(world: &World, land: &Land, heaps: &[Heap], tile: u32, near: u32) -
 }
 
 /// Put `earth` from `tile` on the heaps close by, or start a new one.
-pub(crate) fn pour(s: &mut SimState, tile: u32, earth: u32, cfg: &SimConfig) {
+fn pour(s: &mut SimState, tile: u32, earth: u32, cfg: &SimConfig) {
     let c = &cfg.land;
     let w = s.world.width();
     for _ in 0..earth {

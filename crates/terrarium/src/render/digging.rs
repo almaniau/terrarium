@@ -290,7 +290,12 @@ mod tests {
                 assert!(!red(t), "nobody would dig there");
                 continue;
             }
-            match (red(t), sim.can_mark(t, Job::Dig, &cfg)) {
+            // Raised ground goes down a step.
+            let can = match sim.digs_down(t) {
+                Some(to) => sim.can_level(t, to, &cfg),
+                None => sim.can_mark(t, Job::Dig, &cfg),
+            };
+            match (red(t), can) {
                 (true, can) => {
                     assert!(can.is_err(), "{t} is red and can be dug");
                     no += 1;
@@ -333,10 +338,17 @@ mod tests {
         let on = |r: &(i32, i32, i32, i32)| r.0 >= 3 * n && r.0 + r.2 <= 4 * n && r.1 / n <= 6;
         let close = s.line(true);
         assert!(close.len() == 4 && close.iter().all(|(r, _)| on(r)));
-        // A tile beside such a line is red.
-        let s = g.steps.iter().find(|s| s.across).unwrap();
-        let on = |r: &(i32, i32, i32)| r.1 == s.y && (r.0..r.0 + r.2).contains(&s.x);
-        assert!(g.red.iter().any(on));
+        // On the high side of such a line one can dig, on the low one not.
+        let red = |x: i32, y: i32| {
+            let on = |r: &(i32, i32, i32)| r.1 == y && (r.0..r.0 + r.2).contains(&x);
+            g.red.iter().any(on)
+        };
+        let south = g.steps.iter().filter(|s| s.across);
+        let south = south.filter(|s| level(s.x, s.y) > level(s.x, s.y + 1));
+        let (high, all) = south.fold((0, 0), |(n, all), s| {
+            (n + usize::from(!red(s.x, s.y)), all + 1)
+        });
+        assert!(high * 3 > all && all > 3, "{high} of {all}");
     }
 
     #[test]
@@ -429,16 +441,14 @@ mod tests {
                 if let Err(r) = can {
                     said.insert(why(&sim, t, r, spade));
                 }
-                // That there is no earth is said, not painted all over.
-                let earth = can == Err(Refusal::NoEarth);
-                assert_eq!(red, can.is_err() && !earth, "{t}: {can:?}");
+                assert_eq!(red, can.is_err(), "{t}: {can:?}");
             }
         }
         assert!(open > 100, "{open}");
         for words in &said {
             assert!(words.split(' ').count() <= 5, "{words}");
         }
-        for expected in ["No earth left", "A tree is here", "Too close to a house"] {
+        for expected in ["A tree is here", "Too close to a house"] {
             assert!(said.contains(expected), "{expected}: {said:?}");
         }
         assert!(!said.contains("Not level"), "that is what it is for");

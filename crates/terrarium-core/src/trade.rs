@@ -151,6 +151,11 @@ impl Visit {
         self.leaves + u64::from(self.out * self.pace)
     }
 
+    /// It stands on `t`, or did so far.
+    pub(crate) fn covers(&self, t: u32) -> bool {
+        (self.stop..self.stop + WIDE).contains(&t)
+    }
+
     /// It stands by the fire.
     pub fn parked(&self, tick: u64) -> bool {
         (self.stopped()..self.leaves).contains(&tick)
@@ -318,7 +323,7 @@ impl Trade {
     /// The cart stands on tile `t`, or will in a moment.
     pub(crate) fn takes_up(&self, t: u32, tick: u64) -> bool {
         let here = self.visit().filter(|v| tick < v.leaves);
-        here.is_some_and(|v| (v.stop..v.stop + WIDE).contains(&t))
+        here.is_some_and(|v| v.covers(t))
     }
 
     pub(crate) fn wants(&self, tick: u64) -> Option<(Good, u32)> {

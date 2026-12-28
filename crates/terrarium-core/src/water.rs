@@ -8,7 +8,7 @@
 //! in or take the town's room to grow, none comes.
 //!
 //! The earth lies in heaps close by, which are in nobody's way, and filling
-//! in uses it up.
+//! in uses it up. A heap that is in the player's way is carted off when asked.
 
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,12 @@ impl Digs {
         self.heaps.iter().map(|h| h.earth).sum()
     }
 
+    /// How much earth lies in a heap on `tile`.
+    pub fn earth_at(&self, tile: u32) -> u32 {
+        let at = self.heaps.binary_search_by_key(&tile, |h| h.tile);
+        at.map_or(0, |i| self.heaps[i].earth)
+    }
+
     fn slot(&self, tile: u32) -> Result<usize, usize> {
         self.dug.binary_search_by_key(&tile, |d| d.tile)
     }
@@ -111,6 +117,17 @@ impl Digs {
             self.heaps.remove(i);
         }
         true
+    }
+
+    /// Up to `earth` of the heap on `tile` is taken away for good.
+    pub(crate) fn cart_off(&mut self, tile: u32, earth: u32) {
+        let Ok(i) = self.heaps.binary_search_by_key(&tile, |h| h.tile) else {
+            return;
+        };
+        self.heaps[i].earth = self.heaps[i].earth.saturating_sub(earth);
+        if self.heaps[i].earth == 0 {
+            self.heaps.remove(i);
+        }
     }
 
     /// After loading: forget what is not on the land, and tell the world
@@ -486,7 +503,8 @@ pub(crate) fn pour(s: &mut SimState, tile: u32, earth: u32, cfg: &SimConfig) {
     for _ in 0..earth {
         let far = |h: &Heap| chebyshev(w, h.tile, tile);
         let old = s.digs.heaps.iter();
-        let old = old.filter(|h| h.earth < c.heap_most && far(h) <= c.heap_far);
+        let stays = |h: &Heap| s.land.mark_at(h.tile) != Some(Job::Clear);
+        let old = old.filter(|h| h.earth < c.heap_most && far(h) <= c.heap_far && stays(h));
         let to = old.min_by_key(|h| (far(h), h.tile)).map(|h| h.tile);
         let to = to
             .or_else(|| heap_spot(&s.world, &s.land, &s.digs.heaps, tile, c.heap_far))

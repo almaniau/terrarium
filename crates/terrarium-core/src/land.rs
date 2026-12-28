@@ -24,7 +24,7 @@ use crate::place::{Cover, Refusal, land_allows, mark};
 use crate::sim::SimState;
 use crate::terrain::Terrain;
 use crate::villager::Good;
-use crate::water;
+use crate::water::{self, Digs};
 use crate::world::World;
 
 /// A sapling that somebody is in the way of waits this many slow ticks (half
@@ -37,7 +37,7 @@ const TRIES: u8 = 48;
 pub enum Job {
     /// A tree comes down.
     Fell,
-    /// A rock goes.
+    /// A rock goes, or a heap of earth.
     Clear,
     /// A tree goes in.
     Plant,
@@ -91,6 +91,9 @@ impl Job {
     }
 
     pub(crate) fn of(action: Action) -> Option<Job> {
+        if action == Action::CartOff {
+            return Some(Job::Clear);
+        }
         Job::ALL.into_iter().find(|j| j.action() == action)
     }
 }
@@ -335,7 +338,23 @@ impl SimState {
     /// Whether `job` could be marked on `tile` now. Leveling needs a height
     /// as well (`can_level`).
     pub fn can_mark(&mut self, tile: u32, job: Job, cfg: &SimConfig) -> Result<(), Refusal> {
-        self.may_mark(tile, cfg)?;
+        let heap = if job == Job::Clear {
+            self.digs.earth_at(tile)
+        } else {
+            0
+        };
+        match self.may_mark(tile, cfg) {
+            // Earth can end up a little farther out than one may dig.
+            Err(Refusal::TooFar) if heap > 0 => {}
+            other => other?,
+        }
+        if heap > 0 {
+            // What is to be filled in or raised needs its earth.
+            if self.earth_spoken_for() + heap > self.digs.earth() {
+                return Err(Refusal::NoEarth);
+            }
+            return self.has_room_for_marks(cfg);
+        }
         match (job, self.world.object_at(tile as usize)) {
             (Job::Fell, Some(Object::Tree)) | (Job::Clear, Some(Object::Boulder)) => {}
             (Job::Fell | Job::Clear, Some(Object::Structure)) => return Err(Refusal::Taken),
@@ -357,7 +376,12 @@ impl SimState {
     /// Ask for `job` on `tile`. It costs nothing but somebody's time.
     pub fn mark(&mut self, tile: u32, job: Job, cfg: &SimConfig) -> Result<(), Refusal> {
         self.can_mark(tile, job, cfg)?;
-        self.land.put(tile, job, job.rounds(&cfg.land));
+        let rounds = match self.digs.earth_at(tile) {
+            // A tile's worth of earth each time.
+            heap if heap > 0 && job == Job::Clear => heap.try_into().unwrap_or(u8::MAX),
+            _ => job.rounds(&cfg.land),
+        };
+        self.land.put(tile, job, rounds);
         Ok(())
     }
 
@@ -459,11 +483,11 @@ impl SimState {
 }
 
 /// `mark` asks for something that is not there any more.
-fn is_over(world: &World, land: &Land, mark: &Mark) -> bool {
+fn is_over(world: &World, land: &Land, digs: &Digs, mark: &Mark) -> bool {
     let i = mark.tile as usize;
     match mark.job {
         Job::Fell => !world.tree_at(i),
-        Job::Clear => world.object_at(i) != Some(Object::Boulder),
+        Job::Clear => world.object_at(i) != Some(Object::Boulder) && digs.earth_at(mark.tile) == 0,
         Job::Plant => land_allows(world, mark.tile).is_err(),
         Job::Dig | Job::Fill => water::is_over(world, mark.tile, mark.job),
         Job::Level => level::is_over(world, mark.tile, land.height_at(mark.tile)),
@@ -509,7 +533,7 @@ pub(crate) fn gives_up(land: &mut Land, tile: u32) -> bool {
 fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
     let over: Vec<Mark> = {
         let all = s.land.marks.iter();
-        all.filter(|m| is_over(&s.world, &s.land, m))
+        all.filter(|m| is_over(&s.world, &s.land, &s.digs, m))
             .copied()
             .collect()
     };
@@ -660,6 +684,10 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
                         got += 1;
                     }
                     s.camp.add(Good::Wood, got);
+                }
+                Job::Clear if s.digs.earth_at(m.tile) > 0 => {
+                    while s.land.worked(m.tile) > 0 {}
+                    s.digs.cart_off(m.tile, u32::MAX);
                 }
                 Job::Clear => {
                     got = u32::from(m.left.min(s.world.amount_at(i)));

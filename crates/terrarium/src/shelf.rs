@@ -556,10 +556,16 @@ fn meant(job: Job, tile: u32, sim: &SimState) -> u32 {
         sim.land.mark_at(t).is_some() || i < sim.world.len() && sim.world.object_at(i) == Some(what)
     };
     let south = tile + sim.world.width();
-    if !there(tile) && there(south) {
-        south
-    } else {
-        tile
+    if there(tile) {
+        return tile;
+    }
+    let heap = |t: u32| job == Job::Clear && sim.digs.earth_at(t) > 0;
+    // A heap is wider than its tile as well.
+    let near = [tile, south, tile.wrapping_sub(1), tile + 1];
+    match near.into_iter().find(|&t| heap(t)) {
+        _ if there(south) => south,
+        Some(t) => t,
+        None => tile,
     }
 }
 
@@ -1407,6 +1413,37 @@ mod tests {
         let bare = near.clone().find(bare).unwrap();
         let aim = shelf.aim_shape(mid(&sim, bare), &mut sim, &cfg).unwrap();
         assert!(aim.can.is_err() && !aim.marked);
+    }
+
+    #[test]
+    fn clear_takes_a_heap_of_earth_wherever_one_points_at_it() {
+        let (cfg, mut sim, mut shelf) = with_job(Job::Clear);
+        let near = camp_ground(&sim, 30);
+        let mut dug = 0;
+        for t in near {
+            dug += u32::from(dug < 12 && sim.mark(t, Job::Dig, &cfg).is_ok());
+        }
+        for _ in 0..4 * cfg.time.ticks_per_day {
+            sim.camp.food = 400;
+            sim.step(&cfg);
+        }
+        let big = sim.digs.heaps().iter().max_by_key(|h| h.earth).unwrap();
+        let (heap, w) = (big.tile, sim.world.width());
+        assert!(big.earth > 3);
+        let free = |sim: &SimState, t: u32| {
+            sim.world.object_at(t as usize).is_none() && sim.digs.earth_at(t) == 0
+        };
+        for t in [heap, heap - w, heap - 1, heap + 1] {
+            if t == heap || free(&sim, t) && free(&sim, t + w) {
+                let aim = shelf.aim_shape(mid(&sim, t), &mut sim, &cfg).unwrap();
+                assert_eq!((aim.tile, aim.can), (heap, Ok(())), "from {t}");
+            }
+        }
+        let at = mid(&sim, heap);
+        click(&mut shelf, at, &mut sim, &cfg);
+        assert_eq!(sim.land.mark_at(heap), Some(Job::Clear));
+        click(&mut shelf, at, &mut sim, &cfg);
+        assert_eq!(sim.land.mark_at(heap), None);
     }
 
     #[test]

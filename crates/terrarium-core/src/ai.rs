@@ -23,6 +23,7 @@ use crate::time::{Calendar, Season};
 use crate::trade::{self, Trade};
 use crate::troubles::Troubles;
 use crate::villager::{Good, NEED_MAX, NeedKind, STEP, Villager};
+use crate::water::Digs;
 use crate::world::{ResKind, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -64,6 +65,7 @@ pub enum Action {
     DigOut,
     FillIn,
     Level,
+    CartOff,
 }
 
 pub const ACTIONS: [Action; 9] = [
@@ -105,6 +107,7 @@ impl Action {
             Action::DigOut => "Digging",
             Action::FillIn => "Filling in",
             Action::Level => "Leveling ground",
+            Action::CartOff => "Clearing earth",
         }
     }
 
@@ -209,6 +212,7 @@ pub struct Ctx<'a> {
     pub(crate) troubles: &'a mut Troubles,
     pub(crate) notes: &'a mut Notes,
     pub(crate) land: &'a mut Land,
+    pub(crate) digs: &'a mut Digs,
     /// How many are seeing to it now.
     pub(crate) hands: u32,
     /// There is a book for the notes to go into.
@@ -508,7 +512,8 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         | Action::Plant
         | Action::DigOut
         | Action::FillIn
-        | Action::Level => return None,
+        | Action::Level
+        | Action::CartOff => return None,
     };
     if base == 0 {
         return None;
@@ -809,7 +814,11 @@ fn shape(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
         return false;
     };
     drop(can);
-    begin(v, job.action(), s, Some(t));
+    let action = match job {
+        Job::Clear if ctx.digs.earth_at(t) > 0 => Action::CartOff,
+        _ => job.action(),
+    };
+    begin(v, action, s, Some(t));
     ctx.hands += 1;
     claim(ctx, t, v.id);
     request_path(v, t, Leg::Target, ctx);
@@ -840,6 +849,12 @@ fn shape_on(v: &mut Villager, job: Job, ctx: &mut Ctx) {
                 let got = ctx.world.chop(i);
                 more = got && ctx.world.tree_at(i);
                 got.then_some(Good::Wood)
+            }
+            Job::Clear if v.task.action == Action::CartOff => {
+                more = ctx.land.worked(t) > 0;
+                ctx.digs.cart_off(t, if more { 1 } else { u32::MAX });
+                more &= ctx.digs.earth_at(t) > 0;
+                None
             }
             Job::Clear => {
                 let got = ctx.world.take_resource(i).is_some();
@@ -1091,7 +1106,8 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         | Action::Plant
         | Action::DigOut
         | Action::FillIn
-        | Action::Level => false,
+        | Action::Level
+        | Action::CartOff => false,
         Action::Eat => {
             if matches!(v.carrying, Some((Good::Food, n)) if n > 0) {
                 begin(v, a, s, None);
@@ -1436,7 +1452,8 @@ fn arrive(v: &mut Villager, leg: Leg, ctx: &mut Ctx) {
         | Action::Plant
         | Action::DigOut
         | Action::FillIn
-        | Action::Level => {
+        | Action::Level
+        | Action::CartOff => {
             v.task.stage = Stage::Work;
             if let Some(job) = Job::of(v.task.action) {
                 v.task.timer = round_ticks(v, job, ctx);
@@ -1619,7 +1636,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             }
         }
         Action::Fell => shape_on(v, Job::Fell, ctx),
-        Action::Clear => shape_on(v, Job::Clear, ctx),
+        Action::Clear | Action::CartOff => shape_on(v, Job::Clear, ctx),
         Action::Plant => shape_on(v, Job::Plant, ctx),
         Action::DigOut => shape_on(v, Job::Dig, ctx),
         Action::FillIn => shape_on(v, Job::Fill, ctx),

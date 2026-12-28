@@ -92,10 +92,10 @@ const fn habits(who: Critter, area: i32, chance: u32, tries: u32, flock: u32) ->
 /// all over the land, and more about town, where the people are.
 const KINDS: [Habits; 8] = [
     habits(Critter::Butterfly, 8, 900, 16, 2),
-    habits(Critter::Bird, 16, 500, 4, 3),
+    habits(Critter::Bird, 16, 160, 4, 2),
     Habits {
         town: true,
-        ..habits(Critter::Bird, 8, 600, 6, 2)
+        ..habits(Critter::Bird, 12, 300, 6, 2)
     },
     habits(Critter::Fish, 10, 500, 3, 2),
     habits(Critter::Dragonfly, 10, 700, 8, 2),
@@ -942,23 +942,51 @@ mod tests {
         assert!(seen > 10, "{seen}");
     }
 
+    /// The player found them everywhere: a few on the screen is enough.
+    #[test]
+    fn birds_never_crowd_the_screen() {
+        let (w, camp) = land();
+        let (cx, cy) = w.xy(camp as usize);
+        let (cx, cy) = (cx as i32, cy as i32);
+        for (scale, most) in [(12, 16), (24, 9), (48, 6)] {
+            let (hw, hh) = (960 / scale, 540 / scale);
+            let mut all = 0;
+            for day in 20_000..20_020 {
+                let s = Scene {
+                    day,
+                    ..scene(&w, camp, Season::Winter, NOON)
+                };
+                let seen = within(&s, (cx - hw, cy - hh), (cx + hw, cy + hh));
+                all += seen.iter().filter(|h| h.who == Critter::Bird).count();
+            }
+            assert!(all <= 20 * most, "{} a day at {scale}", all / 20);
+            assert!(all >= 20, "hardly any at {scale}");
+        }
+    }
+
     /// Like the flowers, the birds keep close to the people.
     #[test]
     fn birds_are_thickest_around_town() {
         let (w, camp) = land();
-        let s = scene(&w, camp, Season::Winter, NOON);
-        let all = everyone(&s);
-        let birds = all.iter().filter(|h| h.who == Critter::Bird);
         let (cx, cy) = w.xy(camp as usize);
-        let near = |h: &&Home| {
+        let near = |h: &Home| {
             let (x, y) = w.xy(h.tile as usize);
             x.abs_diff(cx).max(y.abs_diff(cy)) <= clutter::TOWN_RADIUS
         };
-        let close = birds.clone().filter(near).count() as f64;
-        let rest = birds.count() as f64 - close;
+        const DAYS: i64 = 40;
+        let (mut close, mut rest) = (0.0, 0.0);
+        for day in 0..DAYS {
+            let s = Scene {
+                day,
+                ..scene(&w, camp, Season::Winter, NOON)
+            };
+            for h in everyone(&s).iter().filter(|h| h.who == Critter::Bird) {
+                *(if near(h) { &mut close } else { &mut rest }) += 1.0 / DAYS as f64;
+            }
+        }
         let side = f64::from(2 * clutter::TOWN_RADIUS + 1);
         let (town, land) = (side * side, w.len() as f64 - side * side);
-        assert!(close >= 6.0, "{close} birds about town");
+        assert!((1.0..=6.0).contains(&close), "{close} birds about town");
         assert!(
             close / town > 3.0 * rest / land,
             "{close} near, {rest} elsewhere"
@@ -1057,7 +1085,17 @@ mod tests {
     #[test]
     fn nobody_jumps_or_blinks_out() {
         let (w, camp) = land();
-        let (x, y) = w.xy(camp as usize);
+        // Around a bird that is in view all the while.
+        let noon = scene(&w, camp, Season::Summer, NOON);
+        let (cx, cy) = w.xy(camp as usize);
+        let far = |h: &&Home| {
+            let (x, y) = w.xy(h.tile as usize);
+            x.abs_diff(cx).max(y.abs_diff(cy))
+        };
+        let all = everyone(&noon);
+        let birds = all.iter().filter(|h| h.who == Critter::Bird);
+        let home = birds.min_by_key(far).unwrap().at;
+        let home = vec2(home.0, home.1) / TILE;
         for minute in [NOON, MIDNIGHT] {
             let s = scene(&w, camp, Season::Summer, minute);
             let mut c = Critters::default();
@@ -1067,7 +1105,7 @@ mod tests {
                 let t = f64::from(k) * dt;
                 // Someone striding across the meadow.
                 let a = t as f32 * 0.4;
-                let walker = vec2(x as f32 + 14.0 * a.cos(), y as f32 + 9.0 * (1.7 * a).sin());
+                let walker = home + vec2(14.0 * a.cos(), 9.0 * (1.7 * a).sin());
                 c.update(&s, view(&s), [walker], t, dt as f32);
                 for b in c.shown() {
                     let Some(p) = last.iter().find(|p| p.seed == b.seed) else {

@@ -627,17 +627,18 @@ impl Stroke {
     }
 }
 
-/// The tile somebody means who points at `tile`: a tree or a rock reaches
-/// over the one north of it.
+/// The tile somebody means who points at `tile`: a tree, a rock, or a bush
+/// reaches over the one north of it.
 fn meant(job: Job, tile: u32, sim: &SimState) -> u32 {
     let what = match job {
-        Job::Fell => Object::Tree,
-        Job::Clear => Object::Boulder,
+        Job::Fell => &[Object::Tree][..],
+        Job::Clear => &[Object::Boulder, Object::Bush],
         Job::Plant | Job::Dig | Job::Fill | Job::Level => return tile,
     };
     let there = |t: u32| {
         let i = t as usize;
-        sim.land.mark_at(t).is_some() || i < sim.world.len() && sim.world.object_at(i) == Some(what)
+        let is = |i: usize| sim.world.object_at(i).is_some_and(|o| what.contains(&o));
+        sim.land.mark_at(t).is_some() || i < sim.world.len() && is(i)
     };
     let south = tile + sim.world.width();
     if there(tile) {

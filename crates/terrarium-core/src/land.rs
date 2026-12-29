@@ -22,6 +22,7 @@ use crate::passage::Object;
 use crate::path::{self, Reach, beside, passable};
 use crate::place::{Cover, Refusal, land_allows, mark};
 use crate::sim::SimState;
+use crate::stairs;
 use crate::terrain::Terrain;
 use crate::villager::Good;
 use crate::water::{self, Digs};
@@ -37,7 +38,7 @@ const TRIES: u8 = 48;
 pub enum Job {
     /// A tree comes down.
     Fell,
-    /// A rock goes, or a heap of earth.
+    /// A rock goes, or a heap of earth. A bush comes up again elsewhere.
     Clear,
     /// A tree goes in.
     Plant,
@@ -91,7 +92,7 @@ impl Job {
     }
 
     pub(crate) fn of(action: Action) -> Option<Job> {
-        if action == Action::CartOff {
+        if matches!(action, Action::CartOff | Action::Uproot) {
             return Some(Job::Clear);
         }
         Job::ALL.into_iter().find(|j| j.action() == action)
@@ -126,6 +127,7 @@ pub struct LandConfig {
     pub share: u32,
     pub food_pct: u32,
     pub rock_units: u8,
+    pub bush_units: u8,
     pub rock_ticks: u32,
     pub plant_ticks: u32,
     pub young_days: u32,
@@ -144,7 +146,11 @@ impl LandConfig {
         if some.contains(&0) {
             return Err("farthest, most, and share must be > 0".into());
         }
-        if self.rock_units == 0 || self.rock_ticks == 0 || self.plant_ticks == 0 {
+        if self.rock_units == 0
+            || self.bush_units == 0
+            || self.rock_ticks == 0
+            || self.plant_ticks == 0
+        {
             return Err("every job takes some time".into());
         }
         if self.dig_units == 0 || self.dig_ticks == 0 {
@@ -205,6 +211,14 @@ impl Land {
 
     fn slot(&self, tile: u32) -> Result<usize, usize> {
         self.marks.binary_search_by_key(&tile, |m| m.tile)
+    }
+
+    /// Every tile kept clear, and every one something is marked on.
+    pub(crate) fn touched(&self) -> impl Iterator<Item = u32> + '_ {
+        self.cleared
+            .iter()
+            .copied()
+            .chain(self.marks.iter().map(|m| m.tile))
     }
 
     /// What is to be done on `tile`, if anything.
@@ -396,9 +410,9 @@ impl SimState {
             return self.has_room_for_marks(cfg);
         }
         match (job, self.world.object_at(tile as usize)) {
-            (Job::Fell, Some(Object::Tree)) | (Job::Clear, Some(Object::Boulder)) => {}
+            (Job::Fell, Some(Object::Tree))
+            | (Job::Clear, Some(Object::Boulder | Object::Bush)) => {}
             (Job::Fell | Job::Clear, Some(Object::Structure)) => return Err(Refusal::Taken),
-            (Job::Clear, Some(Object::Bush)) => return Err(Refusal::Wild),
             (Job::Fell | Job::Clear, _) => return Err(Refusal::Nothing),
             (Job::Plant, _) => {
                 // As if all that is marked already stood there.
@@ -419,6 +433,7 @@ impl SimState {
         let rounds = match self.digs.earth_at(tile) {
             // A tile's worth of earth each time.
             heap if heap > 0 && job == Job::Clear => heap.try_into().unwrap_or(u8::MAX),
+            _ if self.world.object_at(tile as usize) == Some(Object::Bush) => cfg.land.bush_units,
             _ => job.rounds(&cfg.land),
         };
         self.land.put(tile, job, rounds);
@@ -527,7 +542,10 @@ fn is_over(world: &World, land: &Land, digs: &Digs, mark: &Mark) -> bool {
     let i = mark.tile as usize;
     match mark.job {
         Job::Fell => !world.tree_at(i),
-        Job::Clear => world.object_at(i) != Some(Object::Boulder) && digs.earth_at(mark.tile) == 0,
+        Job::Clear => {
+            let there = matches!(world.object_at(i), Some(Object::Boulder | Object::Bush));
+            !there && digs.earth_at(mark.tile) == 0
+        }
         Job::Plant => land_allows(world, mark.tile).is_err(),
         Job::Dig | Job::Fill => water::is_over(world, mark.tile, mark.job),
         Job::Level => level::is_over(world, mark.tile, land.height_at(mark.tile)),
@@ -610,6 +628,17 @@ fn settle_marks(s: &mut SimState, day: i64, again: bool, cfg: &SimConfig) {
             if done || gives_up(&mut s.land, tile) {
                 s.land.unmark(tile);
             }
+        }
+    }
+    let mut bushes = ready(s, Job::Clear);
+    bushes.retain(|&t| s.world.object_at(t as usize) == Some(Object::Bush));
+    if !bushes.is_empty() {
+        let gone = stairs::move_bushes(s, &bushes, cfg);
+        for tile in bushes {
+            s.land.unmark(tile);
+        }
+        for tile in gone {
+            open_up(s, tile);
         }
     }
     let worked = ready(s, Job::Level);
@@ -737,6 +766,9 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
                 Job::Clear if s.digs.earth_at(m.tile) > 0 => {
                     while s.land.worked(m.tile) > 0 {}
                     s.digs.cart_off(m.tile, u32::MAX);
+                }
+                Job::Clear if s.world.object_at(i) == Some(Object::Bush) => {
+                    while s.land.worked(m.tile) > 0 {}
                 }
                 Job::Clear => {
                     got = u32::from(m.left.min(s.world.amount_at(i)));

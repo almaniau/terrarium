@@ -1592,6 +1592,29 @@ mod tests {
     }
 
     #[test]
+    fn clear_takes_a_bush_wherever_one_points_at_it() {
+        let (cfg, mut sim, mut shelf) = with_tool(Tool::Clear);
+        let w = sim.world.width();
+        let near = camp_ground(&sim, 40).into_iter();
+        let bush = |t: &u32| {
+            let above = sim.world.object_at((t - w) as usize);
+            sim.world.object_at(*t as usize) == Some(Object::Bush) && above.is_none()
+        };
+        let bushes: Vec<u32> = near.filter(bush).collect();
+        let fits = |t: &u32| sim.can_mark(*t, Job::Clear, &cfg).is_ok();
+        let bush = bushes.into_iter().find(fits).unwrap();
+        for t in [bush, bush - w] {
+            let aim = shelf.aim_shape(mid(&sim, t), &mut sim, &cfg).unwrap();
+            assert_eq!((aim.tile, aim.can), (bush, Ok(())), "from {t}");
+        }
+        let at = mid(&sim, bush);
+        for asked in [Some(Job::Clear), None] {
+            click(&mut shelf, at, &mut sim, &cfg);
+            assert_eq!(sim.land.mark_at(bush), asked);
+        }
+    }
+
+    #[test]
     fn going_back_from_the_land_goes_one_step_at_a_time() {
         let (cfg, mut sim, mut shelf) = with_tool(Tool::Clear);
         assert!(shelf.back());

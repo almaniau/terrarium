@@ -86,14 +86,27 @@ fn in_reach(s: &SimState) -> HashSet<u32> {
     seen
 }
 
-/// Mark the `n` nearest that can be, and could be walked to.
+/// Mark the `n` nearest that can be, and could be walked to. What is cleared
+/// are rocks.
 fn mark(s: &mut SimState, job: Job, n: usize, cfg: &SimConfig) -> Vec<u32> {
+    let what = (job == Job::Clear).then_some(Object::Boulder);
+    mark_all_of(s, job, what, n, cfg)
+}
+
+fn mark_all_of(
+    s: &mut SimState,
+    job: Job,
+    what: Option<Object>,
+    n: usize,
+    cfg: &SimConfig,
+) -> Vec<u32> {
     let reach = in_reach(s);
     let mut out = Vec::new();
     for t in around(s, 40) {
         let sides = camp::neighbors8(&s.world, t);
         let near = |&n: &u32| beside(&s.world, n, t) && reach.contains(&n);
-        if out.len() < n && sides.iter().any(near) && s.mark(t, job, cfg).is_ok() {
+        let is = what.is_none() || object(s, t) == what;
+        if out.len() < n && is && sides.iter().any(near) && s.mark(t, job, cfg).is_ok() {
             out.push(t);
         }
     }
@@ -145,10 +158,7 @@ fn trees_are_felled_rocks_cleared_and_open_ground_planted() {
         match what {
             Some(Object::Tree) => assert_eq!(can, [true, false, false]),
             Some(Object::Boulder) => assert_eq!(can, [false, true, false]),
-            Some(Object::Bush) => {
-                assert_eq!(can, [false; 3], "the town eats from them");
-                assert_eq!(s.can_mark(t, Job::Clear, &cfg), Err(Refusal::Wild));
-            }
+            Some(Object::Bush) => assert_eq!(can, [false, true, false]),
             Some(Object::Structure) => assert_eq!(can, [false; 3]),
             None => assert_eq!(can[..2], [false; 2]),
         }
@@ -338,6 +348,108 @@ fn a_rock_left_half_done_is_gone_on_with() {
     steps(&mut s, &cfg, 50);
     assert!(left(&s).is_none_or(|n| n <= now), "nothing grows back");
     assert!(until_done(&mut s, &cfg, 2));
+}
+
+/// Every bush the town could walk up to.
+fn bushes(s: &SimState) -> BTreeSet<u32> {
+    let reach = in_reach(s);
+    let near = |t: &u32| {
+        let sides = camp::neighbors8(&s.world, *t);
+        let mut open = sides.iter().filter(|n| reach.contains(n));
+        open.any(|&n| beside(&s.world, n, *t))
+    };
+    let all = around(s, 48).into_iter();
+    all.filter(|&t| object(s, t) == Some(Object::Bush))
+        .filter(near)
+        .collect()
+}
+
+#[test]
+fn a_bush_that_is_cleared_comes_up_again_out_of_the_way() {
+    let cfg = quiet();
+    for seed in [42, 7, 3] {
+        let mut s = town(seed, 3, &cfg);
+        let had = bushes(&s);
+        let all = mark_all_of(&mut s, Job::Clear, Some(Object::Bush), 12, &cfg);
+        assert!(until_done(&mut s, &cfg, 3), "left: {:?}", s.land.marks());
+        let has = bushes(&s);
+        assert_eq!(has.len(), had.len(), "seed {seed}: the town eats from them");
+        let w = s.world.width();
+        for &t in &all {
+            assert!(object(&s, t).is_none() && passable(&s.world, t));
+            assert!(s.land.is_cleared(t), "nothing comes up there again");
+        }
+        let new: Vec<u32> = has.difference(&had).copied().collect();
+        assert_eq!(new.len(), all.len(), "seed {seed}");
+        for &n in &new {
+            let from = all.iter().map(|&t| chebyshev(w, n, t)).min().unwrap();
+            assert!(
+                from >= 8,
+                "seed {seed}: {n} is {from} from what was cleared"
+            );
+            assert!(chebyshev(w, n, s.camp.tile) >= cfg.stairs.near);
+        }
+        // They stay together: next to one that was there.
+        let by = |n: &&u32| had.iter().any(|&t| chebyshev(w, **n, t) <= 2);
+        let many = new.iter().filter(by).count();
+        assert!(many * 2 >= new.len(), "seed {seed}: {many} of {new:?}");
+    }
+}
+
+#[test]
+fn a_bush_keeps_its_berries_when_it_is_moved() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    let of = |s: &SimState, t: u32| s.world.amount_at(t as usize);
+    let before: BTreeSet<u32> = bushes(&s);
+    let t = mark_all_of(&mut s, Job::Clear, Some(Object::Bush), 1, &cfg)[0];
+    let mut last = of(&s, t);
+    while object(&s, t) == Some(Object::Bush) {
+        last = of(&s, t);
+        s.step(&cfg);
+    }
+    let new = bushes(&s).difference(&before).copied().next().unwrap();
+    assert!(of(&s, new).abs_diff(last) <= 1, "{} of {last}", of(&s, new));
+    assert_eq!(s.camp.stone, reloaded(&s, &cfg).camp.stone);
+}
+
+#[test]
+fn all_the_bushes_can_be_asked_to_go_and_the_town_still_eats() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    let had = bushes(&s);
+    for &t in &had {
+        assert_eq!(s.mark(t, Job::Clear, &cfg), Ok(()));
+    }
+    for _ in 0..6 {
+        s.camp.food = s.camp.food.max(300);
+        until_done(&mut s, &cfg, 2);
+    }
+    assert!(s.land.marks().is_empty(), "left: {:?}", s.land.marks());
+    assert_eq!(bushes(&s).len(), had.len());
+    assert!(had.iter().all(|&t| object(&s, t).is_none()));
+}
+
+#[test]
+fn bushes_are_moved_while_the_player_is_away_and_after_a_reload() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    let had = bushes(&s).len();
+    let all = mark_all_of(&mut s, Job::Clear, Some(Object::Bush), 10, &cfg);
+    for _ in 0..4 {
+        steps(&mut s, &cfg, 40);
+        let (mut a, mut b) = (s.clone(), reloaded(&s, &cfg));
+        steps(&mut a, &cfg, 600);
+        steps(&mut b, &cfg, 600);
+        assert_eq!(a.hash(), b.hash());
+    }
+    for _ in 0..2 {
+        s.camp.food = 400;
+        s.quiet_day(&cfg);
+    }
+    assert!(s.land.marks().is_empty(), "left: {:?}", s.land.marks());
+    assert!(all.iter().all(|&t| object(&s, t).is_none()));
+    assert_eq!(bushes(&s).len(), had);
 }
 
 // ------------------------------------------------------------ planting

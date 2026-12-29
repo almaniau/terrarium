@@ -24,7 +24,7 @@ use crate::camp::{self, chebyshev, neighbors8};
 use crate::catalog::Sale;
 use crate::config::{SimConfig, WorldGenConfig};
 use crate::passage::{land_level, tile_hash};
-use crate::path::passable;
+use crate::path::{beside, passable};
 use crate::rng::SplitMix64;
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
@@ -848,12 +848,14 @@ impl SimState {
     }
 
     /// Whoever cannot walk to the fire any more is beside it now.
-    fn bring_over(&mut self) {
+    pub(crate) fn bring_over(&mut self) {
         let reach = self.walked();
         let door = camp::doorstep(&self.world, &self.camp);
         for v in &mut self.villagers {
             let near = neighbors8(&self.world, v.tile);
-            if !reach.has(v.tile) && !near.into_iter().any(|n| reach.has(n)) {
+            // A way out of what they stand in, and not up a ledge.
+            let out = |n: u32| reach.has(n) && beside(&self.world, n, v.tile);
+            if !reach.has(v.tile) && !near.into_iter().any(out) {
                 (v.tile, v.next, v.progress) = (door, None, 0);
                 v.path.clear();
                 v.failed_targets.clear();

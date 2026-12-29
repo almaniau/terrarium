@@ -117,7 +117,7 @@ fn seasonal_things_are_for_sale_in_season_and_for_good_once_bought() {
             match t.sale {
                 Sale::Season(x) => assert_eq!(s.for_sale(t.id, &cfg), x == now, "{}", t.name),
                 Sale::Always => assert!(s.for_sale(t.id, &cfg)),
-                Sale::Special | Sale::Project | Sale::Bridge => {}
+                Sale::Special | Sale::Project | Sale::Bridge | Sale::Stairs => {}
             }
         }
         s.rest_until(s.tick + u64::from(cfg.time.ticks_per_day) * 20);
@@ -681,7 +681,9 @@ fn nothing_is_built_farmed_or_grown_on_a_placed_thing() {
         for &t in &tiles {
             let why = s.can_mark(t, Job::Dig, &cfg).unwrap_err();
             let over = s.world.deck_at(t as usize) && why != Refusal::Taken;
-            assert!(over || why == Refusal::Taken, "{why:?}");
+            // Nor from where nobody gets to.
+            let known = matches!(why, Refusal::Taken | Refusal::Beyond);
+            assert!(over || known, "{why:?}");
         }
     }
 }
@@ -746,12 +748,12 @@ fn the_ground_is_drawn_again_where_something_was_placed() {
     assert_ne!(chunk(&s, a), was, "put back");
 }
 
-/// A hilltop is as flat as a meadow, so it takes things too; a ramp and bare
-/// mountain rock do not.
+/// A hilltop is as flat as a meadow, so it takes things too; bare mountain
+/// rock does not.
 #[test]
-fn hilltops_take_things_but_ramps_and_rock_do_not() {
+fn hilltops_take_things_but_rock_does_not() {
     let path = 1;
-    let (mut hills, mut ramps, mut rock) = (0, 0, 0);
+    let (mut hills, mut rock) = (0, 0);
     for seed in SEEDS {
         let (cfg, mut s) = rich(seed);
         for t in near_camp(&s, 30) {
@@ -764,10 +766,7 @@ fn hilltops_take_things_but_ramps_and_rock_do_not() {
                 continue;
             }
             let can = s.can_place(path, t, 0, None, &cfg);
-            if s.world.crossing_at(i) != 0 {
-                assert_eq!(can, Err(Refusal::Ground), "a ramp at {t}");
-                ramps += 1;
-            } else if land == Terrain::Mountain {
+            if land == Terrain::Mountain {
                 assert_eq!(can, Err(Refusal::Ground), "rock at {t}");
                 rock += 1;
             } else if land == Terrain::Hills {
@@ -776,10 +775,7 @@ fn hilltops_take_things_but_ramps_and_rock_do_not() {
             }
         }
     }
-    assert!(
-        hills > 500 && ramps > 10 && rock > 100,
-        "{hills} {ramps} {rock}"
-    );
+    assert!(hills > 500 && rock > 100, "{hills} {rock}");
 }
 
 #[test]

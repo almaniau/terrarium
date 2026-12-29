@@ -5,8 +5,8 @@ use terrarium_core::time::Season;
 
 use super::buildings::WOOD;
 use super::canvas::{Canvas, Rgb, hex};
-use super::decor::{DecorArt, ICE, SNOW, edge, snow};
-use super::kit::{O, TILE};
+use super::decor::{CARD, DONE, DecorArt, ICE, Item, SNOW, edge, snow};
+use super::kit::{self, O, TILE, TileMap};
 
 type Tile = (i32, i32);
 
@@ -66,14 +66,18 @@ const RUN: i32 = 5;
 const BASE: i32 = TILE + 2;
 const DEEP: i32 = 12;
 
-/// How far above the ground somebody is, `k` out from the lip, on a flight
-/// that goes east or west.
-pub fn lift(k: i32) -> i32 {
-    let step = (k + CUT).div_euclid(RUN);
-    if (0..SIDE).contains(&step) {
-        HIGH - DROP * step - 2
+/// How many texels above the ground somebody is, `k` out from the lip, on a
+/// flight that goes east or west. The top step stands proud of the ground, so
+/// they come up to it over the last few texels.
+pub fn lift(k: f32) -> f32 {
+    const NEAR: f32 = 12.0;
+    let k = k + CUT as f32;
+    let top = (HIGH - 2) as f32;
+    let step = (k / RUN as f32).floor();
+    if k < 0.0 {
+        top * (1.0 + k / NEAR).max(0.0)
     } else {
-        0
+        (top - DROP as f32 * step).max(0.0)
     }
 }
 
@@ -352,21 +356,97 @@ fn mirrored(c: &Canvas) -> Canvas {
     m
 }
 
+/// What there is of a flight before its steps: the marked-out ground at its
+/// foot, then the beams they will lie on, `beams` telling where from and to.
+fn site(stage: u8, beams: &[(Tile, Tile)]) -> Canvas {
+    const ROPE: Rgb = hex(0xe8d6b4);
+    let mut c = Canvas::new(SIZE.0, SIZE.1);
+    let (ax, ay) = AT;
+    if stage > 0 {
+        for &((x0, y0), (x1, y1)) in beams {
+            let m = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+            for i in 0..=m {
+                let (x, y) = (x0 + (x1 - x0) * i / m, y0 + (y1 - y0) * i / m);
+                c.rect(x, y, 2, 2, WOOD[1]);
+                c.put(x, y, WOOD[0]);
+            }
+        }
+    }
+    let (far, near) = (ay + 3, ay + TILE + 1);
+    let (left, right) = (ax - 1, ax + TILE);
+    for y in [far, near] {
+        for x in left..=right {
+            let sag = i32::from((2 * x - left - right).abs() < TILE / 2);
+            c.put(x, y - 5 + sag, ROPE);
+        }
+    }
+    for (x, y) in [(left, far), (right, far), (left, near), (right, near)] {
+        post(&mut c, (x, y), 3, 8, [WOOD[0], WOOD[1], WOOD[2]]);
+    }
+    if stage == 0 {
+        // What it will take, in a small stack.
+        for (d, up) in [(0, 0), (1, 2)] {
+            c.rect(ax + 3 + d, ay + 11 - up, 10 - 2 * d, 2, WOOD[0]);
+            c.rect(ax + 3 + d, ay + 12 - up, 10 - 2 * d, 1, WOOD[1]);
+        }
+    }
+    c
+}
+
 /// The two pictures of a flight: what people tread on with what is behind
-/// them, and what is before them.
-pub fn parts(style: Style, down: Down, season: Season) -> [DecorArt; 2] {
+/// them, and what is before them. `turn` is the way it goes down, as in
+/// `WAYS`; `stage` is below `DONE` while it is built, from its foot up.
+pub fn parts(style: Style, turn: u8, stage: u8, season: Season) -> [DecorArt; 2] {
+    let down = WAYS[usize::from(turn % 4)];
     let mut under = Canvas::new(SIZE.0, SIZE.1);
     let mut over = Canvas::new(SIZE.0, SIZE.1);
     let along = matches!(down, Down::East | Down::West);
+    let done = stage == DONE;
+    let (ax, ay) = AT;
     if along {
         sideways(&mut under, style, season);
+    } else {
+        upright(&mut under, style, down == Down::North, season);
+    }
+    if !done {
+        // The first row or column of the steps that are there.
+        let built = |all: i32| all - [0, all / 3 + 1, all - 1][usize::from(stage)];
+        let there = |x: i32, y: i32| match down {
+            Down::South => y >= ay - CUT + built(STEPS) * STEP,
+            Down::North => y < ay + TILE + CUT - 2 * built(STEPS),
+            _ => x >= ax - CUT + built(SIDE) * RUN,
+        };
+        let beams = match down {
+            Down::South => [2, TILE - 4].map(|v| {
+                let x = ax + v;
+                ((x, ay - CUT), (x, ay - CUT + STEPS * STEP - 2))
+            }),
+            Down::North => [2, TILE - 4].map(|v| {
+                let x = ax + v;
+                ((x, ay + TILE + CUT - 2 * STEPS), (x, ay + TILE))
+            }),
+            _ => [0, DEEP - 2].map(|v| {
+                let y = ay + BASE - DEEP + v;
+                ((ax - CUT, y - HIGH), (ax - CUT + SIDE * RUN - 2, y - 2))
+            }),
+        };
+        let mut site = site(stage, &beams);
+        for y in 0..under.h {
+            for x in 0..under.w {
+                if let Some(p) = under.get(x, y).filter(|p| p[3] > 0)
+                    && there(x, y)
+                {
+                    site.set(x, y, p);
+                }
+            }
+        }
+        under = site;
+    } else if along {
         sideways_side(&mut under, style, false, season);
         sideways_side(&mut over, style, true, season);
     } else {
-        let away = down == Down::North;
-        upright(&mut under, style, away, season);
         for left in [true, false] {
-            upright_side(&mut under, style, away, left, season);
+            upright_side(&mut under, style, down == Down::North, left, season);
         }
     }
     edge(&mut under);
@@ -375,10 +455,8 @@ pub fn parts(style: Style, down: Down, season: Season) -> [DecorArt; 2] {
         snow(&mut under);
         snow(&mut over);
     }
-    let foot = (AT.0 + TILE / 2, AT.1 + TILE - 1);
     let mut lights = Vec::new();
-    if style == Brick {
-        let (ax, ay) = AT;
+    if style == Brick && done {
         let end = ax - CUT + SIDE * RUN;
         lights = match down {
             Down::South => vec![(ax - 2, ay + 6, 26), (ax + TILE + 1, ay + 6, 26)],
@@ -392,9 +470,115 @@ pub fn parts(style: Style, down: Down, season: Season) -> [DecorArt; 2] {
             l.0 = SIZE.0 - 1 - l.0;
         }
     }
+    // It covers the tile up on the ledge too.
+    let foot = match down {
+        Down::South => (ax + TILE / 2, ay + TILE - 1),
+        Down::North => (ax + TILE / 2, ay + 2 * TILE - 1),
+        Down::West => (ax + TILE, ay + TILE - 1),
+        Down::East => (ax, ay + TILE - 1),
+    };
     [(under, Vec::new()), (over, lights)].map(|(canvas, lights)| DecorArt {
         canvas,
         foot,
         lights,
     })
+}
+
+/// A flight on its card in the shop: down a ledge from one side of the card
+/// to the other.
+pub fn card(style: Style, season: Season) -> Canvas {
+    let levels = ["11111", "11111", "00000", "00000"];
+    let map = TileMap::parse(&["....."; 4], &levels).expect("a map");
+    let ground = kit::bake_ground(&map, season, 42);
+    let (x0, y0) = ((ground.w - CARD.0 + 1) / 2, 2 * TILE - 17);
+    let mut c = ground.crop(x0, y0, CARD.0, CARD.1);
+    let [under, _] = parts(style, 0, DONE, season);
+    c.draw_a(
+        &under.canvas,
+        2 * TILE - AT.0 - x0,
+        2 * TILE - AT.1 - y0,
+        1.0,
+    );
+    c
+}
+
+impl Style {
+    pub fn of(item: Item) -> Option<Style> {
+        Some(match item {
+            Item::LogSteps => Log,
+            Item::PlankStairs => Plank,
+            Item::StoneStairs => Stone,
+            Item::BrickStairs => Brick,
+            Item::GardenStairs => Garden,
+            _ => return None,
+        })
+    }
+}
+
+/// A flight in one picture.
+pub fn whole(style: Style, turn: u8, stage: u8, season: Season) -> DecorArt {
+    let [under, over] = parts(style, turn, stage, season);
+    let mut canvas = under.canvas;
+    canvas.draw_a(&over.canvas, 0, 0, 1.0);
+    DecorArt { canvas, ..over }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::kit::SEASONS;
+
+    fn inked(c: &Canvas) -> usize {
+        let all = (0..c.h).flat_map(|y| (0..c.w).map(move |x| (x, y)));
+        all.filter(|&(x, y)| c.get(x, y).is_some_and(|p| p[3] == 255))
+            .count()
+    }
+
+    /// More and more of it is as it will be one day, and nothing moves.
+    #[test]
+    fn every_flight_grows_from_its_foot_until_it_is_whole() {
+        for style in STYLES {
+            for turn in 0..4 {
+                let of = |stage| parts(style, turn, stage, Season::Summer);
+                let whole = of(DONE);
+                let alike = |stage| {
+                    let [a, b] = of(stage);
+                    assert_eq!((a.foot, a.canvas.w), (whole[0].foot, whole[0].canvas.w));
+                    assert!(stage == DONE || inked(&b.canvas) == 0);
+                    let (a, w) = (&a.canvas, &whole[0].canvas);
+                    let all = (0..a.h).flat_map(|y| (0..a.w).map(move |x| (x, y)));
+                    let there = all.filter(|&(x, y)| a.get(x, y).is_some_and(|p| p[3] == 255));
+                    there.filter(|&(x, y)| a.get(x, y) == w.get(x, y)).count()
+                };
+                let n: Vec<usize> = (0..=DONE).map(alike).collect();
+                assert!(n.windows(2).all(|p| p[0] < p[1]), "{style:?} {turn}: {n:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_flights_look_alike_whichever_way_they_go() {
+        for season in SEASONS {
+            let mut seen: Vec<Canvas> = Vec::new();
+            for style in STYLES {
+                for turn in 0..4 {
+                    let c = whole(style, turn, DONE, season).canvas;
+                    assert!(inked(&c) > 150, "{style:?} {turn}");
+                    assert!(!seen.contains(&c), "{style:?} {turn} {season:?}");
+                    seen.push(c);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_brick_stairs_have_lanterns_and_only_once_they_are_done() {
+        for style in STYLES {
+            for turn in 0..4 {
+                let lit = |stage| parts(style, turn, stage, Season::Summer)[1].lights.len();
+                assert_eq!(lit(DONE) > 0, style == Brick, "{style:?}");
+                assert!((0..DONE).all(|s| lit(s) == 0));
+            }
+        }
+    }
 }

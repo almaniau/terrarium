@@ -145,6 +145,9 @@ pub struct Pathfinder {
     /// walk component, and what that was found under (`gets_any`).
     in_reach: [HashMap<(u32, u32), bool>; 3],
     in_reach_rev: [(u64, u64); 3],
+    /// From which tile of a walk component something up or down a ledge is
+    /// worked on, if from any (`side_of`), since the last labeling.
+    sides: HashMap<(u32, u32), Option<u32>>,
     pub stats: PathStats,
 }
 
@@ -294,6 +297,17 @@ impl Reach {
 /// How far through what is in the way `way_out` looks: a house is two tiles
 /// wide.
 const THROUGH: u32 = 1;
+/// How much shaped ground `side_of` looks over.
+const MOST_SHAPED: usize = 600;
+
+/// The player built this up, took it down, or dug it out, in a world where
+/// they build every way. Not only at home: the next island begins in the
+/// middle of a meadow.
+pub(crate) fn is_shaped(world: &World, i: usize) -> bool {
+    let shaped = world.dug_at(i) || world.leveled_to(i).is_some();
+    shaped && world.ways_are_built() && !world.river_at(i)
+}
+
 /// How far out of the way `way_around` looks.
 pub(crate) const DETOUR: u32 = 3;
 
@@ -345,6 +359,7 @@ impl Pathfinder {
             label_rev: None,
             given_up: HashMap::new(),
             hopeless: HashSet::new(),
+            sides: HashMap::new(),
             hopeless_rev: 0,
             in_reach: Default::default(),
             in_reach_rev: [(0, 0); 3],
@@ -511,6 +526,45 @@ impl Pathfinder {
         !self.apart(world, from, Goal::Beside(object))
     }
 
+    /// Where somebody at `from` could work on `tile` from, as near to it as
+    /// they get, though it is up or down a ledge. Remembered until a way opens
+    /// or closes: this changes speed, never a result.
+    pub(crate) fn side_of(&mut self, world: &World, from: u32, tile: u32) -> Option<u32> {
+        if !world.ways_are_built() {
+            return None;
+        }
+        self.keep_labels(world);
+        let homes = self.homes(world, from);
+        if let Some(&side) = self.sides.get(&(homes[0], tile))
+            && homes[0] != NO_LABEL
+        {
+            return side;
+        }
+        let home = |t: u32| {
+            let l = self.home(t);
+            l != NO_LABEL && homes.contains(&l)
+        };
+        let mut seen = vec![tile];
+        let mut next = 0;
+        let mut side = None;
+        while let Some(&t) = seen.get(next) {
+            next += 1;
+            side = around(world, t).find(|&n| home(n) && passable(world, n));
+            if side.is_some() || seen.len() > MOST_SHAPED {
+                break;
+            }
+            for n in steps(world, t) {
+                if is_shaped(world, n as usize) && !seen.contains(&n) {
+                    seen.push(n);
+                }
+            }
+        }
+        if homes[0] != NO_LABEL {
+            self.sides.insert((homes[0], tile), side);
+        }
+        side
+    }
+
     /// Somebody at `from` could walk to something in `chunk` that offers
     /// `kind`. Remembered until a way opens or closes or more of it grows:
     /// this changes speed, never a result.
@@ -546,9 +600,18 @@ impl Pathfinder {
     /// first time they are asked for after the way changes.
     fn apart(&mut self, world: &World, from: u32, goal: Goal) -> bool {
         self.keep_labels(world);
-        // Starting off the open ground (where a tree grew or a house went
-        // up), the first step is onto an open neighbor: any of theirs is
-        // home.
+        let homes = self.homes(world, from);
+        let home = |l: u32| l != NO_LABEL && homes.contains(&l);
+        match goal {
+            Goal::At(to) => !home(self.home(to)),
+            Goal::Beside(o) => !around(world, o).any(|t| home(self.home(t)) && beside(world, t, o)),
+        }
+    }
+
+    /// The labels somebody on `from` is at home on: that of the tile, or,
+    /// starting off the open ground (where a tree grew or a house went up),
+    /// those of the open neighbors the first step goes to.
+    fn homes(&self, world: &World, from: u32) -> [u32; 1 + STRAIGHT] {
         let mut homes = [NO_LABEL; 1 + STRAIGHT];
         homes[0] = self.home(from);
         if homes[0] == NO_LABEL {
@@ -558,11 +621,7 @@ impl Pathfinder {
                 }
             }
         }
-        let home = |l: u32| l != NO_LABEL && homes.contains(&l);
-        match goal {
-            Goal::At(to) => !home(self.home(to)),
-            Goal::Beside(o) => !around(world, o).any(|t| home(self.home(t)) && beside(world, t, o)),
-        }
+        homes
     }
 
     /// Label the land again if a way changed since it was labeled.
@@ -577,6 +636,7 @@ impl Pathfinder {
     /// passable tiles go both ways, so these are true components.
     fn relabel(&mut self, world: &World) {
         let n = world.len();
+        self.sides.clear();
         self.label.clear();
         self.label.resize(n, NO_LABEL);
         let mut stack = Vec::new();

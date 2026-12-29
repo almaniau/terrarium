@@ -433,7 +433,7 @@ pub fn draw(
     folk.soften(cam);
     let (pictures, placed) = things;
     for (i, p) in placed.iter().enumerate() {
-        if p.item.bridge() && decor::in_view(p, min, max) {
+        if p.item.way() && decor::in_view(p, min, max) {
             items.push(Drawn {
                 base: p.over_base(),
                 x: p.foot.x,
@@ -531,7 +531,7 @@ pub fn draw(
                 let tint = Color::new(1.0, 1.0, 1.0, solid);
                 structures.draw_garden(west, w, tint, cam, screen);
             }
-            Thing::Placed(i) if placed[i].item.bridge() => {
+            Thing::Placed(i) if placed[i].item.way() => {
                 pictures.draw_over(&placed[i], WHITE, cam, screen);
             }
             Thing::Placed(i) => {
@@ -767,7 +767,7 @@ fn bulk(thing: Thing, placed: &[Piece]) -> (f32, f32) {
         Thing::Building(_) => (1.4, 2.8),
         Thing::Tree(_) => (1.1, 2.9),
         // Lamps and windows shine on over its rails.
-        Thing::Placed(i) if placed[i].item.bridge() => (0.0, 0.0),
+        Thing::Placed(i) if placed[i].item.way() => (0.0, 0.0),
         Thing::Placed(i) => (placed[i].size().0 as f32 * 0.5 + 0.1, 2.6),
         Thing::Garden(_) => (1.1, 1.2),
         Thing::Cart => (2.6, 2.0),

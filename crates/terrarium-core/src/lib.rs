@@ -33,6 +33,7 @@ pub mod settlement;
 pub mod showers;
 pub mod sim;
 pub mod spatial;
+pub mod stairs;
 pub mod terrain;
 pub mod time;
 pub mod trade;
@@ -40,6 +41,7 @@ pub mod troubles;
 pub mod villager;
 pub mod visitors;
 pub mod water;
+pub mod ways;
 pub mod world;
 pub mod worldgen;
 

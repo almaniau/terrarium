@@ -97,7 +97,8 @@ fn explorers_uncover_land_and_it_stays_known() {
     }
     assert!(explored, "nobody went exploring");
     let found = known(&s.world) - start;
-    assert!(found > 1_000, "{found} tiles found");
+    // As much as there is to see without stairs.
+    assert!(found > 500, "{found} tiles found");
     assert!(s.world.availability_consistent());
 }
 
@@ -191,7 +192,7 @@ fn quiet_days_explore_too() {
         s.quiet_day(&c);
     }
     let found = known(&s.world) - before;
-    assert!(found > 1_000, "{found} tiles found in ten quiet days");
+    assert!(found > 500, "{found} tiles found in ten quiet days");
     assert_eq!(sightings(&s), seen_islands(&s.world));
     let after: Vec<u32> = s.villagers.iter().map(|v| v.tile).collect();
     assert_eq!(tiles, after, "nobody really walks on a quiet day");

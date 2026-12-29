@@ -453,7 +453,11 @@ fn what_is_filled_in_is_as_it_was_before() {
     for &t in &all {
         let i = t as usize;
         assert_eq!(s.world.terrain_at(i), Terrain::Grass);
-        assert!(!s.world.dug_at(i) && passable(&s.world, t));
+        let there = s.world.object_at(i);
+        assert!(
+            !s.world.dug_at(i) && passable(&s.world, t),
+            "{t}: {there:?}"
+        );
         assert!(s.land.is_cleared(t), "the woods stay off it");
     }
     assert!(s.world.availability_consistent());
@@ -493,7 +497,8 @@ fn shallow_water_the_world_came_with_is_filled_and_the_deep_sea_never() {
         for &t in &far {
             if s.world.is_known(t as usize) && s.world.terrain_at(t as usize) == Terrain::DeepWater
             {
-                assert_eq!(s.can_mark(t, Job::Fill, &cfg), Err(Refusal::TooDeep));
+                let why = s.can_mark(t, Job::Fill, &cfg).unwrap_err();
+                assert!(matches!(why, Refusal::TooDeep | Refusal::Beyond), "{why:?}");
                 deep += 1;
             }
         }

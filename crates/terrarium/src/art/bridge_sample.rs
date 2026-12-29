@@ -111,8 +111,8 @@ fn buy(sim: &mut SimState, cfg: &SimConfig, style: Style, goal: Tile, share: u32
 }
 
 /// 20 x 11 tiles from `from`, as the game draws them, with people on the
-/// bridges.
-fn near(sim: &SimState, cfg: &SimConfig, from: Tile, light: Light) -> Canvas {
+/// bridges and stairs.
+pub(super) fn near(sim: &SimState, cfg: &SimConfig, from: Tile, light: Light) -> Canvas {
     let mut s = scene(sim, cfg, from, 0.0);
     let painter = paint::Painter::with_town(Look::today(sim, cfg), Some(sim.camp.tile));
     let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
@@ -120,15 +120,26 @@ fn near(sim: &SimState, cfg: &SimConfig, from: Tile, light: Light) -> Canvas {
     let (x, y) = (from.0 * TILE, from.1 * TILE);
     painter.stamp_clutter(&mut s.ground, &sim.world, &worn, x, y, true);
     let pieces = decor::pieces(sim, cfg, None, None);
-    for p in pieces.iter().filter(|p| p.item.bridge()) {
-        super::gather_sample::lay_bridge(&mut s, p, Look::today(sim, cfg), from);
+    for p in pieces.iter().filter(|p| p.item.way()) {
+        super::gather_sample::lay_way(&mut s, p, Look::today(sim, cfg), from);
         if p.stage < super::decor::DONE {
             continue;
         }
         let (wide, deep) = p.size();
         let nw = p.foot - vec2(wide as f32 * 0.5, deep as f32);
         // One on the deck, and one coming up to it.
-        let spots = if p.turn == 0 {
+        let spots = if p.item.stairs() {
+            // Half way, and off to the side of its foot.
+            let half = vec2(wide as f32 * 0.5, deep as f32 * 0.5 + 0.1);
+            let foot = match p.turn {
+                0 => vec2(1.6, 2.4),
+                1 => vec2(-0.8, 1.3),
+                2 => vec2(1.8, 0.2),
+                _ => vec2(2.8, 1.3),
+            };
+            let out = [0.0, -0.45, 0.0, 0.45][usize::from(p.turn)];
+            [half + vec2(out, 0.0), foot]
+        } else if p.turn == 0 {
             [vec2(wide as f32 * 0.4, 1.5), vec2(wide as f32 + 1.4, 0.5)]
         } else {
             [vec2(0.5, deep as f32 * 0.5), vec2(1.5, deep as f32 + 1.5)]
@@ -140,7 +151,12 @@ fn near(sim: &SimState, cfg: &SimConfig, from: Tile, light: Light) -> Canvas {
                 (foot.x * TILE as f32) as i32 - x,
                 (foot.y * TILE as f32) as i32 - y,
             );
-            s.folk.push(walks(at, "cheery", 2 + k as u32, k == 1));
+            let up = p.item.stairs() && p.turn % 2 == 0;
+            let mut f = walks(at, "cheery", 2 + k as u32, k == 1);
+            if up {
+                f.view = View::Front;
+            }
+            s.folk.push(f);
         }
     }
     s.render(light).crop(0, 0, 1280, 704)

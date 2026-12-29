@@ -8,6 +8,7 @@ use terrarium_core::ai::Action;
 use terrarium_core::camp;
 use terrarium_core::finds::{KINDS, Land, Loot, Worth, land_at};
 use terrarium_core::overseer::Source;
+use terrarium_core::path::{beside, passable};
 use terrarium_core::save;
 use terrarium_core::villager::{NEED_MAX, NeedKind};
 use terrarium_core::{SimConfig, SimState, Terrain};
@@ -18,6 +19,22 @@ const SEEDS: [u64; 4] = [42, 7, 5, 11];
 
 fn fast() -> SimConfig {
     SimConfig::embedded().unwrap().with_fast_clock()
+}
+
+/// Everywhere somebody at the fire could walk to.
+fn in_reach(s: &SimState) -> HashSet<u32> {
+    let mut next = camp::neighbors8(&s.world, s.camp.tile);
+    next.retain(|&t| beside(&s.world, t, s.camp.tile));
+    let mut seen: HashSet<u32> = next.iter().copied().collect();
+    while let Some(t) = next.pop() {
+        for n in s.world.neighbors4(t as usize) {
+            let open = s.world.is_known(n) && passable(&s.world, n as u32);
+            if open && s.world.step_ok(t as usize, n) && seen.insert(n as u32) {
+                next.push(n as u32);
+            }
+        }
+    }
+    seen
 }
 
 /// A world on twenty-minute days, one tick in.
@@ -81,6 +98,7 @@ fn things_turn_up_one_by_one_where_they_belong() {
     for seed in SEEDS {
         let (cfg, mut s) = deserted(seed);
         next_day(&mut s, &cfg);
+        let reach = in_reach(&s);
         for _ in 0..3 {
             assert_eq!(s.finds.items().len(), 1, "seed {seed}: the first");
             let mut had = 1;
@@ -106,7 +124,14 @@ fn things_turn_up_one_by_one_where_they_belong() {
             let beach = |f: &&terrarium_core::finds::Find| {
                 cfg.finds.def(f.kind).land == Land::Beach && from_camp(&s, f.tile) <= 64
             };
-            assert_eq!(items.iter().filter(beach).count(), 1, "one on the shore");
+            // One, if there is a way down to the shore.
+            let mut shore = 0..s.world.len() as u32;
+            let shore = shore.any(|t| {
+                let sand = land_at(&s.world, t as usize) == Some(Land::Beach);
+                sand && from_camp(&s, t) <= 64 && reach.contains(&t)
+            });
+            let n = items.iter().filter(beach).count();
+            assert!(n == 1 || n == 0 && !shore, "seed {seed}: {n} on the shore");
             next_day(&mut s, &cfg);
         }
     }

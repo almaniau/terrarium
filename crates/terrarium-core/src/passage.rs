@@ -1,5 +1,5 @@
-//! Where feet can go: the land's ledges and the ramps up them, water and the
-//! bridges the player had built over it, and the things that stand on a tile
+//! Where feet can go: the land's ledges with the ramps and the player's stairs
+//! up them, water and the bridges over it, and the things that stand on a tile
 //! (trees, boulders, bushes, buildings) that nobody walks through.
 //!
 //! Levels and crossings are derived from the saved layers, so they are
@@ -128,7 +128,9 @@ fn find(parent: &mut [u32], mut x: u32) -> u32 {
 
 /// Levels, ramps, and bridges for `world`. The ramps join every stretch of
 /// land that could be walked to if there were no ledges; what water parts
-/// stays parted, but for the bridges the player had built.
+/// stays parted, but for the bridges the player had built. On the island of a
+/// town that builds its ways itself (`World::ways_are_built`) no ramp comes
+/// by itself, and only the player's stairs lead up a ledge.
 ///
 /// The land splits into regions of one level each (and water splits them
 /// further). First a spanning set of ramps joins every region its neighbors
@@ -171,7 +173,7 @@ pub fn compute(world: &World) -> Passage {
     for y in 0..h {
         for x in 0..w {
             let a = at(x, y);
-            if land(world, a) && !decks.contains_key(&(a as u32)) {
+            if land(world, a) && !decks.contains_key(&(a as u32)) && world.slopes_at(a) {
                 // Ramps to the east and south neighbors.
                 for (b, there, back) in [
                     (x + 1 < w).then(|| (at(x + 1, y), RAMP_E, RAMP_W)),
@@ -180,7 +182,8 @@ pub fn compute(world: &World) -> Passage {
                 .into_iter()
                 .flatten()
                 {
-                    let free = land(world, b) && !decks.contains_key(&(b as u32));
+                    let free =
+                        land(world, b) && !decks.contains_key(&(b as u32)) && world.slopes_at(b);
                     if free && level[a] != level[b] {
                         let steep = u32::from(level[a].abs_diff(level[b])) - 1;
                         cands.push(Candidate {
@@ -218,21 +221,31 @@ pub fn compute(world: &World) -> Passage {
         let ((cx, cy), (a, b)) = (cell(c.a), pair(c));
         near.insert((a, b, cx, cy));
     };
+    // Where the player builds every way up, no slope on the next island is a
+    // way around: it never joins two levels of theirs.
+    let mut lived = vec![false; count as usize];
+    if world.ways_are_built() {
+        for i in (0..n).filter(|&i| region[i] != NONE && world.at_home(i)) {
+            lived[region[i] as usize] = true;
+        }
+    }
     // A spanning set: every ramp that joins two regions not yet joined.
     for (k, c) in cands.iter().enumerate() {
         let (ra, rb) = (
             find(&mut parent, region[c.a]),
             find(&mut parent, region[c.b]),
         );
-        if ra != rb {
+        if ra != rb && !(lived[ra as usize] && lived[rb as usize]) {
             parent[ra as usize] = rb;
+            lived[rb as usize] |= lived[ra as usize];
             taken[k] = true;
             accept(c, &mut cross, &mut near);
         }
     }
     // More, wherever none between the same two regions is close.
     for (k, c) in cands.iter().enumerate() {
-        if taken[k] {
+        let joined = find(&mut parent, region[c.a]) == find(&mut parent, region[c.b]);
+        if taken[k] || !joined {
             continue;
         }
         let (cx, cy) = cell(c.a);
@@ -246,6 +259,10 @@ pub fn compute(world: &World) -> Passage {
     for (&t, deck) in decks.iter().filter(|(_, d)| d.open) {
         cross[t as usize] |= deck.way;
         level[t as usize] = deck.level;
+    }
+    for (a, b, there, back) in world.climbs() {
+        cross[a] |= there;
+        cross[b] |= back;
     }
     let clear = clearings(world, &region, &cross, &world.passage.clear);
     Passage {

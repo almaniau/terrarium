@@ -127,6 +127,9 @@ pub enum Leg {
     Camp,
     /// To the trader's cart, from v18.
     Cart,
+    /// As near as one gets to something marked that is up or down a ledge, to
+    /// work on it from there. From v26.
+    Side,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -664,7 +667,7 @@ pub fn searched_to_the_end(action: Action, leg: Leg) -> bool {
 /// Only wandering, picking a thing up, and walking up to a friend end on
 /// the tile itself.
 pub fn approaches(action: Action, leg: Leg) -> bool {
-    if leg == Leg::Cart {
+    if matches!(leg, Leg::Cart | Leg::Side) {
         return false;
     }
     leg == Leg::Camp
@@ -841,10 +844,20 @@ fn shape(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     // The kind is only for whole chunks, and none is asked about here.
     let kind = ResKind::Stone;
     let mut can = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf, kind);
-    let Some((_, t, job)) = near.into_iter().find(|&(_, t, _)| can(Look::Tile(t))) else {
+    let next = near.iter().find(|&&(_, t, _)| can(Look::Tile(t)));
+    let next = next.map(|&(_, t, job)| (t, job, None));
+    drop(can);
+    // Else from below or above, whatever is nearest.
+    let next = next.or_else(|| {
+        let from = v.path_origin();
+        let free = |t: u32| ctx.claims[t as usize] == 0 && !v.failed_targets.contains(&t);
+        near.iter()
+            .filter(|&&(_, t, _)| free(t))
+            .find_map(|&(_, t, job)| Some((t, job, Some(ctx.pf.side_of(ctx.world, from, t)?))))
+    });
+    let Some((t, job, side)) = next else {
         return false;
     };
-    drop(can);
     let action = match job {
         Job::Clear if ctx.digs.earth_at(t) > 0 => Action::CartOff,
         _ => job.action(),
@@ -852,7 +865,10 @@ fn shape(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     begin(v, action, s, Some(t));
     ctx.hands += 1;
     claim(ctx, t, v.id);
-    request_path(v, t, Leg::Target, ctx);
+    match side {
+        Some(side) => request_path(v, side, Leg::Side, ctx),
+        None => request_path(v, t, Leg::Target, ctx),
+    }
     true
 }
 
@@ -1303,7 +1319,9 @@ pub fn claimed_tile(v: &Villager) -> Option<u32> {
     let holding = takes
         && matches!(
             v.task.stage,
-            Stage::AwaitPath(Leg::Target) | Stage::Walk(Leg::Target) | Stage::Work
+            Stage::AwaitPath(Leg::Target | Leg::Side)
+                | Stage::Walk(Leg::Target | Leg::Side)
+                | Stage::Work
         );
     if holding { v.task.target } else { None }
 }

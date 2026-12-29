@@ -16,13 +16,20 @@ fn fast() -> SimConfig {
 
 /// Everywhere somebody at the fire could walk to by now, or once it is known.
 fn in_reach(s: &SimState, all: bool) -> HashSet<u32> {
+    reach_with(s, all, false)
+}
+
+/// The same, with `stairs` up every ledge.
+fn reach_with(s: &SimState, all: bool, stairs: bool) -> HashSet<u32> {
     let mut next = camp::neighbors8(&s.world, s.camp.tile);
     next.retain(|&t| beside(&s.world, t, s.camp.tile));
     let mut seen: HashSet<u32> = next.iter().copied().collect();
     while let Some(t) = next.pop() {
         for n in s.world.neighbors4(t as usize) {
             let open = (all || s.world.is_known(n)) && passable(&s.world, n as u32);
-            if open && s.world.step_ok(t as usize, n) && seen.insert(n as u32) {
+            let dry = |i: usize| !s.world.terrain_at(i).is_water();
+            let climbs = stairs && dry(t as usize) && dry(n);
+            if open && (climbs || s.world.step_ok(t as usize, n)) && seen.insert(n as u32) {
                 next.push(n as u32);
             }
         }
@@ -116,7 +123,7 @@ fn the_same_seed_has_the_same_rivers_and_they_are_saved() {
 #[test]
 fn a_brook_parts_nothing() {
     let (_, s) = undivided(42);
-    let (land, reach) = (home(&s), in_reach(&s, true));
+    let (land, reach) = (home(&s), reach_with(&s, true, true));
     let brooks = (0..s.world.len()).filter(|&i| s.world.terrain_at(i) == Terrain::River);
     assert!(brooks.count() > 500);
     let cut = land.iter().filter(|&&t| passable(&s.world, t));

@@ -1,0 +1,15 @@
+// Stairs up the ledges, and the island they are built on, where no ledge has a
+// way up by itself. Embedded at build time.
+(
+    // How many tiles can be walked to around the fire of a new island: where
+    // there are fewer, its own level is made wider. No less than `roam` in
+    // land.ron.
+    room: 4000,
+    // How many rocks and berry bushes the town can get to within `far` tiles
+    // of the fire. Where there are fewer, some come up, once, no nearer than
+    // `near`.
+    rocks: 60,
+    bushes: 90,
+    near: 18,
+    far: 44,
+)

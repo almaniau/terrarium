@@ -3,9 +3,9 @@
 //!
 //! Marks and the work on them are those of `land`. Tiles marked for the same
 //! height that touch are one piece, and all of it changes at once when all
-//! of it is worked and nobody stands on it. Ramps up what is a ledge now
-//! come by themselves (`passage`). It takes time and no earth, so anything
-//! can be built up anywhere.
+//! of it is worked and nobody stands on it. What is a ledge now takes stairs
+//! (`stairs`), but where slopes come by themselves (`passage`). It takes time
+//! and no earth, so anything can be built up anywhere.
 //!
 //! Water keeps its height whatever becomes of the ground beside it: next to
 //! higher ground it lies at the foot of a ledge, and over lower ground it
@@ -44,7 +44,7 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
     if world.object_at(i).is_some() || world.resource_at(i) != Resource::None {
         return Err(Refusal::Wild);
     }
-    // A ramp may go: another comes where one is needed.
+    // A slope that came by itself may go: another comes where one is needed.
     let soft = matches!(
         land,
         Terrain::Grass | Terrain::Sand | Terrain::Forest | Terrain::Hills
@@ -157,7 +157,13 @@ fn bring(s: &mut SimState, piece: &[u32], to: u8, cfg: &SimConfig) -> bool {
             }
         }
     };
-    let Ok(new) = s.try_land((piece, &[]), Loss::Yard, change, cfg) else {
+    // Stairs lead up to it and down to it.
+    let loss = if s.world.ways_are_built() {
+        Loss::Land
+    } else {
+        Loss::Yard
+    };
+    let Ok(new) = s.try_land((piece, &[]), loss, change, cfg) else {
         return false;
     };
     s.world = new;

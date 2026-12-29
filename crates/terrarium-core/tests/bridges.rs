@@ -37,7 +37,18 @@ fn split(seed: u64, wide: u32) -> (SimConfig, SimState) {
     cfg.rivers.tries = 0;
     let mut s = SimState::new(seed, &cfg).unwrap();
     s.step(&cfg);
-    let x = s.world.xy(s.camp.tile as usize).0 + OFF;
+    let (x, y) = s.world.xy(s.camp.tile as usize);
+    // Level ground on both sides, as no slopes come by themselves.
+    let level = s.world.level_at(s.camp.tile as usize);
+    for y in y - 40..y + 40 {
+        for x in x + 3..x + OFF + wide + 20 {
+            let i = s.world.idx(x, y);
+            if !s.world.terrain_at(i).is_water() {
+                s.world.set_level(i, level);
+            }
+        }
+    }
+    let x = x + OFF;
     for y in 0..s.world.height() {
         for x in x..x + wide {
             let i = s.world.idx(x, y);

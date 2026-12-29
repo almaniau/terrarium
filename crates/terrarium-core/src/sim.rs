@@ -194,6 +194,7 @@ impl SimState {
         let mut s = Self::with_band(seed, 0, world, rng, cfg);
         s.move_into_grid(cfg)?;
         crate::rivers::run(&mut s, cfg);
+        crate::stairs::settle_new(&mut s, cfg);
         Ok(s)
     }
 
@@ -1231,6 +1232,10 @@ impl SimState {
             if !heights.is_empty() {
                 h.bytes(&postcard::to_stdvec(heights).expect("heights always serialize"));
             }
+        }
+        // An island where slopes come by themselves is what it was before v26.
+        if self.world.ways_are_built() {
+            h.u32(26);
         }
         // Saved beside the sim from v9; the world's own hash is its land.
         h.bytes(&self.world.woods_cut());

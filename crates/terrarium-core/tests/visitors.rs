@@ -33,13 +33,15 @@ fn item(cfg: &SimConfig, key: &str) -> u16 {
     all.find(|t| t.key == key).expect("it is for sale").id
 }
 
-/// Set `key` down near the fire. Returns what it is known by.
+/// Set `key` down near the fire and level with it. Returns what it is known
+/// by.
 fn put(s: &mut SimState, cfg: &SimConfig, key: &str) -> u32 {
     let id = item(cfg, key);
     let (w, fire) = (s.world.width(), s.camp.tile);
     let far = |t: u32| chebyshev(w, t, fire);
+    let level = |t: u32| s.world.level_at(t as usize);
     let mut near: Vec<u32> = (0..s.world.len() as u32)
-        .filter(|&t| (3..20).contains(&far(t)))
+        .filter(|&t| (3..20).contains(&far(t)) && level(t) == level(fire))
         .collect();
     near.sort_by_key(|&t| (far(t), t));
     let ok = near.into_iter().any(|t| s.place(id, t, 0, cfg).is_ok());

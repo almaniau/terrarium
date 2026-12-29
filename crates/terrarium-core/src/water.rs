@@ -236,7 +236,8 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
     if world.dug_at(i) && !world.terrain_at(i).is_water() {
         return Err(Refusal::Taken);
     }
-    // Stairs may go: others come where some are needed.
+    // A slope by itself may go: others come where some are needed. What the
+    // player built up a ledge stays (`open_ground`).
     open_ground(world, tile)?;
     let near = neighbors8(world, tile);
     if near.len() < 8 {

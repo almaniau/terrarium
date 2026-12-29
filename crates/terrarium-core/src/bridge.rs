@@ -9,9 +9,8 @@
 
 use crate::catalog::Thing;
 use crate::config::SimConfig;
-use crate::overseer::Placed;
 use crate::passage::{BRIDGE_EW, BRIDGE_NS, Object};
-use crate::place::{Loss, Refusal, land_allows, mark};
+use crate::place::{Refusal, land_allows};
 use crate::sim::SimState;
 use crate::terrain::Terrain;
 use crate::world::{Deck, World};
@@ -114,7 +113,12 @@ fn bank_allows(world: &World, bank: u32) -> Result<(), Refusal> {
 impl SimState {
     /// What the land has to say against `thing` there, if it goes over the
     /// water at all.
-    fn judge_bridge(&self, thing: &Thing, tile: u32, turn: u8) -> Result<Vec<u32>, Refusal> {
+    pub(crate) fn judge_bridge(
+        &self,
+        thing: &Thing,
+        tile: u32,
+        turn: u8,
+    ) -> Result<Vec<u32>, Refusal> {
         let world = &self.world;
         let Span { tiles, banks } = span(world, thing, tile, turn)?;
         let near = |t: u32| world.neighbors4(t as usize).any(|n| world.deck_at(n));
@@ -150,53 +154,6 @@ impl SimState {
             }
         }
         Ok(tiles)
-    }
-
-    /// `check`, for a bridge. The world is tried out with it in place and
-    /// left exactly as it was.
-    pub(crate) fn check_bridge(
-        &mut self,
-        thing: &Thing,
-        (tile, turn): (u32, u8),
-        moving: Option<u32>,
-        again: bool,
-        cfg: &SimConfig,
-    ) -> Result<Vec<u32>, Refusal> {
-        let placed = &self.overseer.placed;
-        let others = placed.iter().filter(|p| Some(p.id) != moving);
-        if !again && others.count() >= cfg.catalog.most as usize {
-            return Err(Refusal::TooMany);
-        }
-        let old = placed.iter().find(|p| Some(p.id) == moving).cloned();
-        let Some(from) = old.map(|p| self.placed_tiles(&p, cfg)) else {
-            return self.judge_bridge(thing, tile, turn);
-        };
-        let Some(&deck) = from.first().and_then(|t| self.world.decks().get(t)) else {
-            return self.judge_bridge(thing, tile, turn);
-        };
-        if deck.open && self.is_busy(&from) {
-            return Err(Refusal::Somebody);
-        }
-        let ways = deck.open.then(|| (self.used_from(), self.walked()));
-        let before = self.world.begin_trial();
-        mark(&mut self.world, &from, None);
-        self.world.lift_deck(&from);
-        let mut verdict = self.judge_bridge(thing, tile, turn);
-        if let (Ok(to), Some((used, had))) = (&verdict, &ways) {
-            let to = to.clone();
-            self.world
-                .lay_deck(&to, deck_of(&self.world, &to, turn, true));
-            let has = self.walked();
-            let shut = self.shut_out(&from, used, had, &has, Loss::Land, cfg);
-            self.world.lift_deck(&to);
-            if shut {
-                verdict = Err(Refusal::CutsOff);
-            }
-        }
-        mark(&mut self.world, &from, Some(true));
-        self.world.lay_deck(&from, deck);
-        self.world.end_trial(before);
-        verdict
     }
 
     /// How many tiles of water `item`, a bridge, goes over from `tile`; none
@@ -241,49 +198,9 @@ impl SimState {
         let fits = |&(t, turn): &(u32, u8)| self.judge_bridge(thing, t, turn).is_ok();
         all.iter().copied().find(fits).or(all.first().copied())
     }
-
-    /// Somebody is on one of `tiles`, or about to be.
-    fn is_busy(&self, tiles: &[u32]) -> bool {
-        let busy = |&t: &u32| self.is_stood_on(t) || self.trade.passes(t, self.tick);
-        tiles.iter().any(busy)
-    }
-
-    /// Whether placed thing `id` can be taken away now. A finished bridge
-    /// stays while somebody is on it, or while anybody, a building, or a field
-    /// would be left on the wrong side of the water.
-    pub fn may_take_away(&mut self, id: u32, cfg: &SimConfig) -> Result<(), Refusal> {
-        let p = self.overseer.placed.iter().find(|p| p.id == id);
-        let tiles = self.placed_tiles(p.ok_or(Refusal::NotForSale)?, cfg);
-        let deck = tiles.first().and_then(|t| self.world.decks().get(t));
-        let Some(&deck) = deck.filter(|d| d.open) else {
-            return Ok(());
-        };
-        self.sync_structures();
-        if self.is_busy(&tiles) {
-            return Err(Refusal::Somebody);
-        }
-        let (used, had) = (self.used_from(), self.walked());
-        let before = self.world.begin_trial();
-        self.world.lift_deck(&tiles);
-        let has = self.walked();
-        let shut = self.shut_out(&tiles, &used, &had, &has, Loss::Land, cfg);
-        self.world.lay_deck(&tiles, deck);
-        self.world.end_trial(before);
-        if shut {
-            return Err(Refusal::CutsOff);
-        }
-        Ok(())
-    }
-
-    /// Lay the deck of a bridge that is placed on `tiles`, or its site.
-    pub(crate) fn lay_bridge(&mut self, p: &Placed, tiles: &[u32], cfg: &SimConfig) {
-        let open = cfg.catalog.missing(p) == 0;
-        let deck = deck_of(&self.world, tiles, p.turn, open);
-        self.world.lay_deck(tiles, deck);
-    }
 }
 
-fn deck_of(world: &World, tiles: &[u32], turn: u8, open: bool) -> Deck {
+pub(crate) fn deck_of(world: &World, tiles: &[u32], turn: u8, open: bool) -> Deck {
     let bank = abreast(world, tiles[0], turn, -1).map_or(tiles[0], |b| b[0]);
     Deck {
         way: if turn.is_multiple_of(2) {

@@ -95,6 +95,13 @@ pub struct World {
     /// from what is placed; not saved or hashed.
     #[serde(skip)]
     decks: BTreeMap<u32, Deck>,
+    /// Every flight of stairs the player placed, by its top. As with `decks`.
+    #[serde(skip)]
+    flights: BTreeMap<u32, Flight>,
+    /// On the home island no ledge has a ramp by itself: the player builds
+    /// stairs. Saved beside the sim from v26.
+    #[serde(skip)]
+    ways_built: bool,
 }
 
 /// A tile of a bridge.
@@ -105,6 +112,15 @@ pub(crate) struct Deck {
     /// The level of its banks.
     pub level: u8,
     /// It is paid for, and can be walked over.
+    pub open: bool,
+}
+
+/// A flight of stairs, and the tiles it joins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Flight {
+    pub top: u32,
+    pub foot: u32,
+    /// It is paid for, and can be climbed.
     pub open: bool,
 }
 
@@ -190,6 +206,8 @@ impl World {
             dug: Vec::new(),
             leveled: Default::default(),
             decks: Default::default(),
+            flights: Default::default(),
+            ways_built: false,
         };
         w.passage.clear = clear;
         w.validate()?;
@@ -718,19 +736,24 @@ impl World {
 
     /// A ramp joins the neighbors `a` and `b` (on different levels).
     pub fn ramp_between(&self, a: usize, b: usize) -> bool {
+        self.ramp_towards(a, b)
+            .is_some_and(|dir| self.passage.cross[a] & dir != 0)
+    }
+
+    /// The bit of a ramp from `a` to its neighbor `b`.
+    fn ramp_towards(&self, a: usize, b: usize) -> Option<u8> {
         let w = self.width as usize;
-        let dir = if b + w == a {
-            passage::RAMP_N
+        if b + w == a {
+            Some(passage::RAMP_N)
         } else if b == a + 1 && !b.is_multiple_of(w) {
-            passage::RAMP_E
+            Some(passage::RAMP_E)
         } else if b == a + w {
-            passage::RAMP_S
+            Some(passage::RAMP_S)
         } else if b + 1 == a && !a.is_multiple_of(w) {
-            passage::RAMP_W
+            Some(passage::RAMP_W)
         } else {
-            return false;
-        };
-        self.passage.cross[a] & dir != 0
+            None
+        }
     }
 
     /// The tile is on a cut through the woods (kept clear of trees so
@@ -854,8 +877,91 @@ impl World {
         self.passage_rev = self.passage_rev.wrapping_add(1);
     }
 
-    /// `refresh_passage`, after a bridge came or went: the trees at its ends
-    /// make way.
+    /// The ends of a flight, and the ramp bits there and back.
+    fn climb(&self, f: &Flight) -> (usize, usize, u8, u8) {
+        let (a, b) = (f.top as usize, f.foot as usize);
+        let bit = |a, b| self.ramp_towards(a, b).unwrap_or(0);
+        (a, b, bit(a, b), bit(b, a))
+    }
+
+    /// Every flight that can be climbed: its ends, and the bits there and back.
+    pub(crate) fn climbs(&self) -> impl Iterator<Item = (usize, usize, u8, u8)> + '_ {
+        let open = self.flights.values().filter(|f| f.open);
+        open.map(|f| self.climb(f))
+    }
+
+    /// Put up a flight of stairs, or its site. As with `lay_deck`.
+    pub(crate) fn lay_flight(&mut self, f: Flight) {
+        self.flights.insert(f.top, f);
+        if f.open {
+            let (a, b, there, back) = self.climb(&f);
+            self.passage.cross[a] |= there;
+            self.passage.cross[b] |= back;
+        }
+        self.passage_rev = self.passage_rev.wrapping_add(1);
+    }
+
+    pub(crate) fn lift_flight(&mut self, f: Flight) {
+        self.flights.remove(&f.top);
+        if f.open {
+            let (a, b, there, back) = self.climb(&f);
+            self.passage.cross[a] &= !there;
+            self.passage.cross[b] &= !back;
+        }
+        self.passage_rev = self.passage_rev.wrapping_add(1);
+    }
+
+    /// The player placed a bridge or stairs somewhere.
+    pub(crate) fn has_ways(&self) -> bool {
+        !self.decks.is_empty() || !self.flights.is_empty()
+    }
+
+    /// The world is a grid of islands.
+    pub(crate) fn has_islands(&self) -> bool {
+        self.origin != (0, 0)
+    }
+
+    /// The tile is on the island the town lives on.
+    pub fn at_home(&self, i: usize) -> bool {
+        let ((x, y), (ox, oy)) = (self.xy(i), self.origin);
+        !self.has_islands() || (ox..2 * ox).contains(&x) && (oy..2 * oy).contains(&y)
+    }
+
+    /// On the home island the player builds every way up a ledge.
+    pub fn ways_are_built(&self) -> bool {
+        self.ways_built
+    }
+
+    /// Take the slopes of the home island away, or bring them back.
+    pub fn build_ways(&mut self, built: bool) {
+        if self.ways_built != built {
+            self.ways_built = built;
+            self.passage_dirty = true;
+            self.refresh_passage();
+        }
+    }
+
+    /// Before `validate`.
+    pub(crate) fn restore_ways(&mut self, built: bool) {
+        self.ways_built = built && self.has_islands();
+    }
+
+    /// Ramps come by themselves here.
+    pub(crate) fn slopes_at(&self, i: usize) -> bool {
+        !self.ways_built || !self.at_home(i)
+    }
+
+    /// A rock or a bush comes up.
+    pub(crate) fn put_resource(&mut self, idx: usize, kind: Resource, amount: u8) {
+        self.edit(idx, |w| {
+            w.resource[idx] = kind;
+            w.amount[idx] = amount;
+        });
+        self.touch(idx);
+    }
+
+    /// `refresh_passage`, after a bridge or stairs came or went: the trees at
+    /// its ends make way.
     pub(crate) fn look_at_ways(&mut self) {
         self.passage_dirty = true;
         self.refresh_passage();

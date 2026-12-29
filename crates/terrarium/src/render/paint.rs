@@ -139,8 +139,6 @@ pub struct Painter {
     /// Every kind of clutter's look (`clutter::KINDS` order): base, top,
     /// and foot.
     clutter: Vec<(Canvas, Canvas, (i32, i32))>,
-    /// Ledges are drawn without their ramps (`leave_out_ramps`).
-    no_ramps: bool,
 }
 
 /// The kinds of tree the world grows, in look order: the woods' three,
@@ -385,13 +383,7 @@ impl Painter {
                 .iter()
                 .map(|&k| clutter::art(k, look))
                 .collect(),
-            no_ramps: false,
         }
-    }
-
-    /// For pictures of ledges with nothing up them.
-    pub fn leave_out_ramps(&mut self) {
-        self.no_ramps = true;
     }
 
     /// The fields that look different this week, by tile.
@@ -489,7 +481,9 @@ impl Painter {
                 // no face that shows, so it is drawn as nothing.
                 let south = i + world.width() as usize;
                 let faces_south = south < world.len() && world.level_at(i) > world.level_at(south);
-                if self.no_ramps {
+                // At home they are the player's stairs, drawn with whatever
+                // else they placed.
+                if world.ways_are_built() && world.at_home(i) {
                     continue;
                 }
                 if bits & passage::RAMP_S != 0 && faces_south {
@@ -1734,6 +1728,22 @@ mod tests {
         assert!(stone >= 120, "only {stone} texels of stairs on the side");
     }
 
+    /// Where the player builds every way up, a ledge has the stairs they put
+    /// there and no others.
+    #[test]
+    fn no_stairs_are_painted_on_the_home_island() {
+        let cfg = terrarium_core::SimConfig::embedded().unwrap();
+        let sim = terrarium_core::SimState::new(42, &cfg).unwrap();
+        let w = &sim.world;
+        let wide = w.width() as usize;
+        let climbs = |i: usize| w.ramp_between(i, i + 1) || w.ramp_between(i, i + wide);
+        let all = (0..w.len() - wide).filter(|&i| i % wide < wide - 1);
+        let (home, away): (Vec<usize>, Vec<usize>) =
+            all.filter(|&i| climbs(i)).partition(|&i| w.at_home(i));
+        assert!(home.is_empty(), "{} slopes at home", home.len());
+        assert!(!away.is_empty(), "the other islands have theirs");
+    }
+
     #[test]
     fn worn_paths_are_drawn_in_the_path_color() {
         let w = world();
@@ -2044,9 +2054,13 @@ mod tests {
     #[test]
     fn the_home_island_draws_the_same_inside_the_grid_of_islands() {
         let mut cfg = SimConfig::embedded().unwrap();
-        // Its two rivers are run only in the grid.
+        // Its two rivers are run only in the grid, and only there do its
+        // slopes go and the town get room.
         (cfg.rivers.tries, cfg.rivers.town) = (0, 0);
-        let home = generate(42, &cfg.worldgen).unwrap();
+        let c = &mut cfg.stairs;
+        (c.room, c.rocks, c.bushes) = (0, 0, 0);
+        let mut home = generate(42, &cfg.worldgen).unwrap();
+        home.build_ways(true);
         let grid = terrarium_core::SimState::new(42, &cfg).unwrap().world;
         assert!(grid.width() > home.width(), "a grid of islands");
         let (ox, oy) = grid.origin();

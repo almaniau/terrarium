@@ -67,6 +67,10 @@ pub enum Refusal {
     TooWide,
     /// The banks, or the water between them, are not on one level.
     Uneven,
+    /// Stairs, and there is no ledge, or it goes up the other way.
+    Flat,
+    /// More levels than the stairs go up.
+    TooHigh,
 }
 
 /// How much of the land may be out of reach after a change.
@@ -74,9 +78,12 @@ pub enum Refusal {
 pub(crate) enum Loss {
     /// No more than a yard.
     Yard,
-    /// Any of it: a bridge leads there. But nobody is left there, nor a
+    /// Any of it: a bridge or stairs lead there. But nobody is left there, nor a
     /// building or a field, and the town keeps room enough to live off.
     Land,
+    /// The same for a bridge or stairs that go: the town lived without them
+    /// before, however little room that is.
+    Way,
 }
 
 /// How something covers the ground it is on.
@@ -120,6 +127,8 @@ impl Refusal {
             Refusal::Dry => "That goes over water",
             Refusal::TooWide => "The water is too wide for it",
             Refusal::Uneven => "The banks are not level",
+            Refusal::Flat => "That goes up a ledge",
+            Refusal::TooHigh => "The ledge is too high for it",
         }
     }
 }
@@ -189,7 +198,7 @@ const NEAR: u32 = 16;
 
 /// The tiles `thing` covers with its north-west corner on `tile`, or None
 /// where it would reach over the edge of the map.
-fn tiles_of(world: &World, thing: &Thing, tile: u32, turn: u8) -> Option<Vec<u32>> {
+pub(crate) fn tiles_of(world: &World, thing: &Thing, tile: u32, turn: u8) -> Option<Vec<u32>> {
     if tile as usize >= world.len() {
         return None;
     }
@@ -323,8 +332,8 @@ impl SimState {
     ) -> Result<Vec<u32>, Refusal> {
         let thing = cfg.catalog.thing(item).ok_or(Refusal::NotForSale)?;
         self.sync_structures();
-        if thing.span > 0 {
-            return self.check_bridge(thing, (tile, turn), moving, again, cfg);
+        if thing.is_way() {
+            return self.check_way(thing, (tile, turn), moving, again, cfg);
         }
         let tiles = tiles_of(&self.world, thing, tile, turn).ok_or(Refusal::OffTheMap)?;
         let lifted = moving
@@ -466,7 +475,7 @@ impl SimState {
             let unseen = |n: u32| !world.is_known(n as usize);
             let field = world.terrain_at(t as usize) == Terrain::Farmland;
             let too_much = match loss {
-                Loss::Land => field,
+                Loss::Land | Loss::Way => field,
                 Loss::Yard => {
                     lost > cfg.catalog.pocket || camp::neighbors8(world, t).into_iter().any(unseen)
                 }
@@ -475,8 +484,9 @@ impl SimState {
                 return true;
             }
         }
-        loss == Loss::Land
-            && (lost > cfg.catalog.pocket && after.tiles().count() < cfg.land.roam as usize
+        let land = loss == Loss::Land && lost > cfg.catalog.pocket;
+        loss != Loss::Yard
+            && (land && after.tiles().count() < cfg.land.roam as usize
                 || self
                     .visitors
                     .tiles()
@@ -638,8 +648,8 @@ impl SimState {
     /// Put `p` on `tiles` in the world.
     fn set_down(&mut self, p: &Placed, tiles: &[u32], thing: &Thing, cfg: &SimConfig) {
         settle(&mut self.world, tiles, Some(thing.flat));
-        if thing.span > 0 {
-            self.lay_bridge(p, tiles, cfg);
+        if let Some(way) = self.way_of(p, cfg) {
+            way.lay(&mut self.world);
             self.world.look_at_ways();
         }
     }
@@ -647,9 +657,10 @@ impl SimState {
     /// Take `p` out of the world.
     fn pick_up(&mut self, p: &Placed, cfg: &SimConfig) {
         if let Some((tiles, _)) = self.thing_tiles(p, cfg) {
+            let way = self.way_of(p, cfg);
             settle(&mut self.world, &tiles, None);
-            if tiles.iter().any(|&t| self.world.deck_at(t as usize)) {
-                self.world.lift_deck(&tiles);
+            if let Some(way) = way {
+                way.lift(&mut self.world);
                 self.world.look_at_ways();
             }
         }
@@ -689,8 +700,8 @@ impl SimState {
         p
     }
 
-    /// Pay `amount` towards project or bridge `id`, or only what is missing if that is
-    /// less. Takes nothing if refused.
+    /// Pay `amount` towards project or way `id`, or only what is missing if
+    /// that is less. Takes nothing if refused.
     pub fn pay_towards(&mut self, id: u32, amount: u32, cfg: &SimConfig) -> Result<Paid, Refusal> {
         let i = self.index_of(id).ok_or(Refusal::NotForSale)?;
         let missing = cfg.catalog.missing(&self.overseer.placed[i]);
@@ -708,10 +719,10 @@ impl SimState {
         let p = o.placed[i].clone();
         let done = amount == missing;
         if done
-            && let Some(thing) = cfg.catalog.thing(p.item).filter(|t| t.span > 0)
+            && let Some(thing) = cfg.catalog.thing(p.item).filter(|t| t.is_way())
             && let Some((tiles, _)) = self.thing_tiles(&p, cfg)
         {
-            // Now it can be crossed.
+            // Now it can be crossed or climbed.
             self.set_down(&p, &tiles, thing, cfg);
         }
         Ok(Paid { amount, done })
@@ -838,8 +849,8 @@ impl SimState {
             match self.thing_tiles(&p, cfg) {
                 Some((tiles, flat)) if tiles.iter().all(free) => {
                     mark(&mut self.world, &tiles, Some(flat));
-                    if cfg.catalog.thing(p.item).is_some_and(|t| t.span > 0) {
-                        self.lay_bridge(&p, &tiles, cfg);
+                    if let Some(way) = self.way_of(&p, cfg) {
+                        way.lay(&mut self.world);
                     }
                     let next = &mut self.overseer.next_placed_id;
                     *next = (*next).max(p.id.saturating_add(1));
@@ -848,7 +859,7 @@ impl SimState {
                 _ => self.overseer.grant(p.paid, &cfg.economy),
             }
         }
-        if !self.world.decks().is_empty() {
+        if self.world.has_ways() {
             self.world.look_at_ways();
         }
     }

@@ -139,6 +139,8 @@ pub struct Painter {
     /// Every kind of clutter's look (`clutter::KINDS` order): base, top,
     /// and foot.
     clutter: Vec<(Canvas, Canvas, (i32, i32))>,
+    /// Ledges are drawn without their ramps (`leave_out_ramps`).
+    no_ramps: bool,
 }
 
 /// The kinds of tree the world grows, in look order: the woods' three,
@@ -383,7 +385,13 @@ impl Painter {
                 .iter()
                 .map(|&k| clutter::art(k, look))
                 .collect(),
+            no_ramps: false,
         }
+    }
+
+    /// For pictures of ledges with nothing up them.
+    pub fn leave_out_ramps(&mut self) {
+        self.no_ramps = true;
     }
 
     /// The fields that look different this week, by tile.
@@ -481,6 +489,9 @@ impl Painter {
                 // no face that shows, so it is drawn as nothing.
                 let south = i + world.width() as usize;
                 let faces_south = south < world.len() && world.level_at(i) > world.level_at(south);
+                if self.no_ramps {
+                    continue;
+                }
                 if bits & passage::RAMP_S != 0 && faces_south {
                     stairs(&mut c, ox, oy, true);
                 }

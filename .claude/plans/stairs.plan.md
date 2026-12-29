@@ -10,6 +10,12 @@
 - Without any: all 10 buildings can still be used, 6,123 of the 14,261 tiles in reach stay in reach, and 3 of the 134 rocks within 48 tiles. 8 of 14 people were on another level at the time.
 - On eight new islands the town would keep 735 to 6,354 tiles, and next to no stone.
 
+- The west river can be walked around: once more of the world is explored, 5,558 tiles across it are reached over the island next door. Nobody can today. Without free ramps that way closes until a flight leads down to the coast.
+
+## The look (user, 2026-12-28)
+
+The first pictures were turned down: "They look too awkward from the side and front, whyre the stairs going that far onto the cliff? and whyre they the entire width of the cliff". So a flight is one tile wide, cuts 2 pixels into the lip and no more, comes out onto the low ground, and drops step by step when seen from the side.
+
 ## How it would work
 
 1. No stairs come by themselves on the home island any more, and the free ones go. Other islands keep theirs: nobody lives there to build any.
@@ -23,7 +29,7 @@
 | Brick stairs | 3,000 | 2 steps |
 | Garden stairs | 4,500 | 3 steps |
 
-3. The same choices as for the bridges: pick a style, point at a ledge, and they lie down it, two tiles wide, facing any of the four ways; move them; take them away for all their Sprigs back, so styles can be swapped. Not while somebody would be shut out by it.
+3. The same choices as for the bridges: pick a style, point at a ledge, and they stand at its lip, one tile wide, facing any of the four ways; move them; take them away for all their Sprigs back, so styles can be swapped. Not while somebody would be shut out by it.
 4. The site is free and is paid bit by bit. Once paid, it can be climbed. One flight at a time, next to the town's bridge and its other project.
 5. A town never lacks what it needs: where the ground on its own level has no stone, rocks come up there, once. A new town whose level is too small keeps the fewest slopes it cannot live without.
 6. Whoever is up or down a ledge when the free ones go is brought to the town's level.

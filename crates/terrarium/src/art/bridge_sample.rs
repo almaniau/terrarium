@@ -24,7 +24,7 @@ use crate::render::{decor, paint};
 type Tile = (i32, i32);
 
 /// The island from above, `across` tiles from `from`, at 4 pixels a tile.
-fn chart(sim: &SimState, look: Look, from: Tile, (tw, th): Tile) -> Canvas {
+pub(super) fn chart(sim: &SimState, look: Look, from: Tile, (tw, th): Tile) -> Canvas {
     let side = paint::map_side(&sim.world);
     let mut all = vec![0; (side * sim.world.height() * paint::MAP_PX * 4) as usize];
     paint::paint_map(&sim.world, look, &mut all);
@@ -68,7 +68,7 @@ fn chart(sim: &SimState, look: Look, from: Tile, (tw, th): Tile) -> Canvas {
 }
 
 /// The corner of the home island on the map of the world.
-const HOME: Tile = (256, 256);
+pub(super) const HOME: Tile = (256, 256);
 
 /// Buy a bridge where it can go nearest to `goal` (on the island), and pay
 /// `share` of a hundred of it.

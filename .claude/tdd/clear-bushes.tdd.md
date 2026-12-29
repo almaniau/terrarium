@@ -24,6 +24,8 @@ The Clear tool takes bushes. Somebody digs the bush up, the ground stays free, a
 - A copy of the user's town: 30 bushes nearest the fire asked for at 21:00, all gone by 07:00, 30 came up 32 to 44 tiles from the fire; longest step 3 ms; the other 124 marks were worked on as well.
 - The same town through three winter weeks with 0, 30, and 93 bushes moved: the store is empty by day 14 to 16 in all three, nobody was without food for longer than 0.03 of the 3 days after which somebody leaves, and all who were lost retired of age.
 
+- In the user's game since 2026-12-28 22:05; two autosaves are good, with the same people, Sprigs, placed things, and marks as before.
+
 ## Gaps
 
 - If there is no room anywhere, the bush stays and its mark goes.

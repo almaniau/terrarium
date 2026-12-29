@@ -1,7 +1,7 @@
 # Plan: rivers that divide the island, and bridges worth saving for
 
 **Source**: the user, 2026-12-28: bridges of different styles and prices, a cheap one among them; longer than one tile; none by themselves; a big investment; a map more like Animal Crossing's, with a reason for bridges.
-**Status**: B1 to B4 are done on branch `bridges` (course A, two rivers, chosen by the user from the pictures). Evidence: `.claude/tdd/bridges.tdd.md`. B5, putting it in the user's game, waits for their yes. The closer sounds lie below it on the same branch and would go in with it.
+**Status**: B1 to B4 are done on branch `bridges` (course A, two rivers, chosen by the user from the pictures). Evidence: `.claude/tdd/bridges.tdd.md`. B5: in the user's game since 2026-12-28, with the closer sounds that lie below it on the same branch.
 **Size**: large. It changes the map, the ways people walk, the shop, and saves.
 
 ## What is there today (a copy of the user's town, 2026-12-28)

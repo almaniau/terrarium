@@ -1,7 +1,7 @@
 # Plan: stairs worth saving for, as with the bridges
 
 **Source**: the user, 2026-12-28: "Lets do the thing that we did for bridges but now for the stairs to go up and down", and "Make sure they're customizable just like the bridges".
-**Status**: T1 to T4 are done (the user: "Build it", the free slopes on the island go). T5 needs its own yes.
+**Status**: all done; in the user's game since 2026-12-28 20:52 ("Yes, put them in").
 **Branch**: `stairs`, on `bridges`.
 
 ## What is there today (a copy of the user's town, 2026-12-28)

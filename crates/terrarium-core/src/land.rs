@@ -19,7 +19,7 @@ use crate::config::SimConfig;
 use crate::level;
 use crate::neighbors;
 use crate::passage::Object;
-use crate::path::{self, Reach, beside, passable};
+use crate::path::{self, Pathfinder, Reach, beside, passable};
 use crate::place::{Cover, Refusal, land_allows, mark};
 use crate::sim::SimState;
 use crate::stairs;
@@ -226,6 +226,11 @@ impl Land {
         self.slot(tile).ok().map(|i| self.marks[i].job)
     }
 
+    /// What is marked on `tile` is worked, and only has to happen.
+    pub(crate) fn is_worked(&self, tile: u32) -> bool {
+        self.slot(tile).is_ok_and(|i| self.marks[i].left == 0)
+    }
+
     /// The height the ground on `tile` is to be brought to, if any.
     pub fn height_at(&self, tile: u32) -> Option<u8> {
         self.heights.get(&tile).copied()
@@ -342,7 +347,7 @@ impl SimState {
         self.sync_structures();
         let rev = self.world.passage_rev();
         if self.rt.lands.as_ref().is_none_or(|l| l.0 != rev) {
-            self.rt.lands = Some((rev, self.lands()));
+            self.rt.lands = Some((rev, self.lands(cfg)));
         }
         if self.rt.lands.as_ref().is_some_and(|l| !l.1[i]) {
             return Err(Refusal::Beyond);
@@ -353,8 +358,11 @@ impl SimState {
     /// Per tile: somebody could get there or right beside it, once what grows
     /// and stands in the way is gone. Still water is filled in from its
     /// shore, so all of it is as near as that; so is all of what the player
-    /// built up or took down, stairs or not.
-    pub fn lands(&self) -> Vec<bool> {
+    /// built up or took down, and, where they build every way, whatever is
+    /// joined to it by land that can be marked: up a ledge the rim comes
+    /// first, and then what lies behind it. Land that only meets far away
+    /// or out of sight does not count.
+    pub fn lands(&self, cfg: &SimConfig) -> Vec<bool> {
         let world = &self.world;
         let fire = self.camp.tile as usize;
         let mut on = vec![false; world.len()];
@@ -370,14 +378,19 @@ impl SimState {
         }
         let still = |i: usize| world.terrain_at(i).is_water() && !world.river_at(i);
         let own = |i: usize| still(i) || path::is_shaped(world, i);
+        let built = world.ways_are_built();
+        let land = |i: usize| {
+            let near = chebyshev(world.width(), i as u32, self.camp.tile) <= cfg.land.farthest;
+            built && near && world.is_known(i) && !world.terrain_at(i).is_water()
+        };
         let mut near = on.clone();
         next.extend((0..on.len()).filter(|&i| on[i]));
         while let Some(i) = next.pop() {
             for n in world.neighbors4(i) {
-                // From there only on to more of it, not ashore.
-                if !near[n] && (on[i] || own(n)) {
+                // From the water only on to more of it, not ashore.
+                if !near[n] && (on[i] || own(n) || land(i) && land(n)) {
                     near[n] = true;
-                    if own(n) {
+                    if own(n) || land(i) && land(n) {
                         next.push(n);
                     }
                 }
@@ -535,6 +548,13 @@ impl SimState {
         let on = |v: &crate::villager::Villager| v.tile == tile || v.next == Some(tile);
         self.villagers.iter().any(on) || self.visitors.stands_on(tile)
     }
+}
+
+/// Somebody at the fire's doorstep, `from`, could work on `tile`: beside it, or from
+/// below or above.
+pub(crate) fn can_be_worked(world: &World, pf: &mut Pathfinder, from: u32, tile: u32) -> bool {
+    ai::open_side(world, tile) && pf.reaches(world, from, tile)
+        || pf.side_of(world, from, tile).is_some()
 }
 
 /// `mark` asks for something that is not there any more.
@@ -734,12 +754,9 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
         let mut open: Vec<Mark> = {
             let (world, pf) = (&s.world, s.rt.pf.as_mut().expect("runtime initialized"));
             let left = s.land.marks.iter().filter(|m| m.left > 0);
-            left.filter(|m| {
-                ai::open_side(world, m.tile) && pf.reaches(world, from, m.tile)
-                    || pf.side_of(world, from, m.tile).is_some()
-            })
-            .copied()
-            .collect()
+            left.filter(|m| can_be_worked(world, pf, from, m.tile))
+                .copied()
+                .collect()
         };
         open.sort_by_key(|m| (chebyshev(w, m.tile, fire), m.tile));
         let any = !open.is_empty();

@@ -106,7 +106,7 @@ fn grass_at(s: &SimState, from: u32, range: std::ops::RangeInclusive<u32>) -> u3
         .chain(s.buildings.iter().map(|b| b.tile))
         .chain(s.villagers.iter().map(|v| v.tile))
         .collect();
-    let lands = s.lands();
+    let lands = s.lands(&SimConfig::embedded().unwrap());
     (0..s.world.len() as u32)
         .filter(|&t| range.contains(&chebyshev(w, from, t)))
         .filter(|&t| s.world.terrain_at(t as usize) == Terrain::Grass && lands[t as usize])

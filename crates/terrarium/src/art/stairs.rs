@@ -623,6 +623,26 @@ mod tests {
         }
     }
 
+    /// Under a side flight, something stands on the ground by the ledge, in
+    /// the middle, and at its foot, all the way up to the steps.
+    #[test]
+    fn a_side_flight_stands_on_the_ground_and_does_not_float() {
+        let ground = AT.1 + BASE;
+        for season in SEASONS {
+            for style in STYLES {
+                let c = &parts(style, 3, DONE, season)[0].canvas;
+                let solid = |x: i32, y: i32| c.get(x, y).is_some_and(|p| p[3] == 255);
+                for third in 0..3 {
+                    let from = AT.0 + third * 6;
+                    let held = (from..from + 6)
+                        .filter(|&x| (ground - HIGH..=ground).all(|y| solid(x, y)))
+                        .count();
+                    assert!(held >= 2, "{style:?} {season:?}: {third} hangs in the air");
+                }
+            }
+        }
+    }
+
     #[test]
     fn no_two_flights_look_alike_whichever_way_they_go() {
         for season in SEASONS {

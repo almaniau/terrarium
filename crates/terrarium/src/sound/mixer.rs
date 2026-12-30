@@ -593,19 +593,30 @@ mod tests {
         }
     }
 
-    /// The share of `x` that is lower than 300 Hz.
-    fn rumbles(x: &[f32]) -> f32 {
-        let mut low = [Lowpass::new(300.0, 0.7), Lowpass::new(300.0, 0.7)];
+    /// The share of `x` that is lower than `hz`.
+    fn below(x: &[f32], hz: f32) -> f32 {
+        let mut low = [Lowpass::new(hz, 0.7), Lowpass::new(hz, 0.7)];
         let pass = |v: &f32| low.iter_mut().fold(*v, |v, l| l.next(v)).powi(2);
         x.iter().map(pass).sum::<f32>() / x.iter().map(|v| v * v).sum::<f32>()
     }
 
     #[test]
-    fn no_weather_rumbles() {
+    fn no_weather_rumbles_or_hisses() {
         for s in [Sound::Wind, Sound::Wave, Sound::Drizzle, Sound::Drops] {
-            let low = middle(takes(s).iter().map(|x| rumbles(x)).collect());
+            let share = |hz| middle(takes(s).iter().map(|x| below(x, hz)).collect());
+            let (low, high) = (share(130.0), 1.0 - share(1_300.0));
             assert!(low < 0.25, "{s:?}: {low} of it is a rumble");
+            assert!(high < 0.12, "{s:?}: {high} of it is a hiss");
         }
+    }
+
+    #[test]
+    fn no_drop_or_bird_stands_out_from_the_weather() {
+        let loud = |s: Sound| middle(takes(s).iter().map(|x| most(x)).collect());
+        let (rain, wind) = (loud(Sound::Drizzle), loud(Sound::Wind));
+        let (drop, bird) = (loud(Sound::Drops), loud(Sound::Bird));
+        assert!(drop < 2.5 * rain, "a drop {drop} over {rain}");
+        assert!(bird < 3.0 * wind, "a bird {bird} over {wind}");
     }
 
     /// How much the loudness of `x` jumps about, next to its slow rise and

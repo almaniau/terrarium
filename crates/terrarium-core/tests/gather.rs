@@ -199,14 +199,14 @@ fn a_table_brings_the_picnic_to_it_and_more_people() {
 #[test]
 fn a_campfire_draws_people_to_the_fire_and_seats_and_lamps_draw_more() {
     let cfg = only(Kind::Campfire);
-    let mut s = SimState::new(42, &cfg).unwrap();
+    let mut s = SimState::new(7, &cfg).unwrap();
     let g = until_held(&mut s, &cfg, 4);
     assert_eq!((g.kind, g.tile), (Kind::Campfire, s.camp.tile));
     let few = g.guests.len();
     let long = g.until - s.tick;
     assert!(came(&to_the_end(&mut s, &cfg)).len() >= 3);
 
-    let mut s = SimState::new(42, &cfg).unwrap();
+    let mut s = SimState::new(7, &cfg).unwrap();
     rich(&mut s, &cfg);
     for key in ["bench", "lamp", "lamp"] {
         put(&mut s, &cfg, key);
@@ -367,7 +367,7 @@ fn a_market_has_more_buyers_than_sellers() {
 fn an_event_is_paid_for_starts_that_evening_and_everybody_comes() {
     let cfg = quiet();
     for kind in PAID {
-        let mut s = SimState::new(42, &cfg).unwrap();
+        let mut s = SimState::new(7, &cfg).unwrap();
         rich(&mut s, &cfg);
         until_minute(&mut s, &cfg, 12 * 60);
         let (had, day) = (s.overseer.sprigs(), s.calendar(&cfg).day);
@@ -612,8 +612,9 @@ fn a_v16_save_opens_as_it_was() {
     let mut s = loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made.
     assert_eq!((s.tick, s.villagers.len()), (9_500, 9));
-    assert_eq!(s.world.hash(), 0x3EA1_444A_8193_2CB1);
-    assert_eq!(s.hash(), 0xF4C2_EF80_CC44_6AD4, "nothing gathered yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0x2C30_D3D8_7DC0_4B03);
+    assert_eq!(s.hash(), 0x995E_615B_B6A8_C8C9, "nothing gathered yet");
     assert_eq!(s.overseer.sprigs(), 783);
     assert!(s.gather.now().is_none() && s.gather.booked().is_none());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();

@@ -1347,7 +1347,10 @@ mod tests {
             let on = |x: &u32| s.world.object_at(*x as usize) == Some(Object::Tree);
             (t..t + 8).filter(on).count()
         };
-        let near = camp_ground(&sim, 36);
+        // On this side of the river, and explored.
+        let lands = sim.lands();
+        let mut near = camp_ground(&sim, 36);
+        near.retain(|&t| (t..t + 8).all(|x| lands[x as usize] && sim.world.is_known(x as usize)));
         let from = near.into_iter().max_by_key(|&t| trees(&sim, t)).unwrap();
         let n = trees(&sim, from);
         assert!(n >= 4);

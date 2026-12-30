@@ -117,7 +117,7 @@ fn seasonal_things_are_for_sale_in_season_and_for_good_once_bought() {
             match t.sale {
                 Sale::Season(x) => assert_eq!(s.for_sale(t.id, &cfg), x == now, "{}", t.name),
                 Sale::Always => assert!(s.for_sale(t.id, &cfg)),
-                Sale::Special | Sale::Project => {}
+                Sale::Special | Sale::Project | Sale::Bridge => {}
             }
         }
         s.rest_until(s.tick + u64::from(cfg.time.ticks_per_day) * 20);
@@ -143,7 +143,7 @@ fn seasonal_things_are_for_sale_in_season_and_for_good_once_bought() {
 fn placing_takes_exactly_the_price_or_nothing() {
     let (cfg, mut s) = rich(42);
     own_all(&mut s, &cfg);
-    let bought = |t: &&Thing| t.sale != Sale::Project;
+    let bought = |t: &&Thing| !t.in_parts();
     for t in cfg.catalog.things.iter().filter(bought) {
         let at = spot(&mut s, t.id, 0, &cfg);
         let had = s.overseer.sprigs();
@@ -679,7 +679,9 @@ fn nothing_is_built_farmed_or_grown_on_a_placed_thing() {
         check(&s, "after two months away");
         // Nor can it be dug out from under it.
         for &t in &tiles {
-            assert_eq!(s.can_mark(t, Job::Dig, &cfg), Err(Refusal::Taken));
+            let why = s.can_mark(t, Job::Dig, &cfg).unwrap_err();
+            let over = s.world.deck_at(t as usize) && why != Refusal::Taken;
+            assert!(over || why == Refusal::Taken, "{why:?}");
         }
     }
 }

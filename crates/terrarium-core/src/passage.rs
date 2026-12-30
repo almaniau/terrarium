@@ -1,6 +1,6 @@
-//! Where feet can go: the land's ledges and the ramps up them, rivers and
-//! the bridges over them, and the things that stand on a tile (trees,
-//! boulders, bushes, buildings) that nobody walks through.
+//! Where feet can go: the land's ledges and the ramps up them, water and the
+//! bridges the player had built over it, and the things that stand on a tile
+//! (trees, boulders, bushes, buildings) that nobody walks through.
 //!
 //! Levels and crossings are derived from the saved layers, so they are
 //! rebuilt after a load. Cuts through the woods only ever grow (a felled
@@ -8,7 +8,6 @@
 //! they are saved and counted in the sim's hash. The render reads the same
 //! answers, so what is drawn is what blocks.
 
-use crate::path::tile_cost;
 use crate::terrain::Terrain;
 use crate::world::World;
 
@@ -17,14 +16,9 @@ pub const LEDGE_CUTS: [u8; 3] = [160, 212, 240];
 /// Percent of wooded forest tiles that hold a tree; the rest is open
 /// forest floor.
 pub const TREE_PCT: u32 = 70;
-/// Extra ramps and bridges between the same two regions keep about this
-/// many tiles apart.
+/// Extra ramps between the same two regions keep about this many tiles
+/// apart.
 pub const SPACING: u32 = 8;
-/// The longest run of river a bridge spans.
-pub const MAX_BRIDGE: u32 = 3;
-/// Water that was dug gets a bridge only where the walk around it is longer
-/// than this.
-pub const WALK_AROUND: u32 = 16;
 /// Crossing bits per tile: a bridge (running north-south or east-west), or
 /// a ramp to the neighbor on that side.
 pub const BRIDGE_NS: u8 = 1;
@@ -58,7 +52,7 @@ pub enum Object {
 /// The derived walking layers.
 #[derive(Clone, Debug, Default)]
 pub struct Passage {
-    /// 0..=3 per tile; water is 0.
+    /// 0..=3 per tile; water is 0 unless it was given a height of its own.
     pub level: Vec<u8>,
     /// Crossing bits per tile.
     pub cross: Vec<u8>,
@@ -68,15 +62,16 @@ pub struct Passage {
     pub clear: Vec<bool>,
 }
 
-/// The level of every tile: 0 for water nobody dug, else how many of `LEDGE_CUTS`
-/// the mean elevation of its 3 x 3 block reaches.
+/// The level of every tile: 0 for water nobody dug or let run at a height of
+/// its own, else how many of `LEDGE_CUTS` the mean elevation of its 3 x 3
+/// block reaches.
 fn levels(world: &World) -> Vec<u8> {
     let (w, h) = (world.width() as i64, world.height() as i64);
     let mut level = vec![0u8; world.len()];
     for y in 0..h {
         for x in 0..w {
             let i = (y * w + x) as usize;
-            if !world.terrain_at(i).is_water() || world.dug_at(i) {
+            if !world.terrain_at(i).is_water() || world.dug_at(i) || world.river_at(i) {
                 level[i] = land_level(world, i);
             }
         }
@@ -107,60 +102,20 @@ pub(crate) fn natural_level(world: &World, i: usize) -> u8 {
     LEDGE_CUTS.iter().filter(|&&c| mean >= u32::from(c)).count() as u8
 }
 
-/// From `a` to `b` takes more than `WALK_AROUND` steps, within one stretch
-/// of land and over the ramps in `cross`.
-fn is_far(world: &World, region: &[u32], cross: &[u8], a: usize, b: usize) -> bool {
-    let w = world.width() as usize;
-    let ramp = |i: usize, n: usize| match n {
-        _ if n == i + 1 => cross[i] & RAMP_E != 0,
-        _ if n + 1 == i => cross[i] & RAMP_W != 0,
-        _ if n == i + w => cross[i] & RAMP_S != 0,
-        _ => cross[i] & RAMP_N != 0,
-    };
-    let mut seen = std::collections::HashSet::from([a]);
-    let mut edge = vec![a];
-    for _ in 0..WALK_AROUND {
-        let mut next = Vec::new();
-        for i in edge {
-            for n in world.neighbors4(i) {
-                if (region[n] == region[i] || ramp(i, n)) && seen.insert(n) {
-                    if n == b {
-                        return false;
-                    }
-                    next.push(n);
-                }
-            }
-        }
-        edge = next;
-    }
-    true
-}
-
-/// Dry land a foot can stand on (rivers are crossed only on bridges).
+/// Dry land a foot can stand on (water is crossed only on bridges).
 fn land(world: &World, i: usize) -> bool {
-    let t = world.terrain_at(i);
-    tile_cost(t).is_some() && t != Terrain::River
+    !world.terrain_at(i).is_water()
 }
 
-/// What makes a crossing the last to be picked.
-const LATE: u32 = 1000;
-
-/// A way across: a ramp between two neighbors, or a bridge over a short
-/// run of river between two banks on the same level.
+/// A way up or down a ledge: a ramp from `a` to its neighbor `b`.
 struct Candidate {
-    /// Lower is better: (how steep or long, blocked by a tree or rock at
-    /// an end, a hash so the choice looks natural).
+    /// Lower is better: (how steep, blocked by a tree or rock at an end, a
+    /// hash so the choice looks natural).
     key: (u32, u32, u32),
     a: usize,
     b: usize,
-    kind: Kind,
-}
-
-enum Kind {
-    /// The direction bit from `a` to `b` and its opposite.
-    Ramp(u8, u8),
-    /// The river tiles spanned, and the bit for which way it runs.
-    Bridge(Vec<usize>, u8),
+    /// The direction bit from `a` to `b`, and its opposite.
+    bits: (u8, u8),
 }
 
 fn find(parent: &mut [u32], mut x: u32) -> u32 {
@@ -171,16 +126,18 @@ fn find(parent: &mut [u32], mut x: u32) -> u32 {
     x
 }
 
-/// Levels, ramps, and bridges for `world`, joining every stretch of land
-/// that could be walked to before ledges and rivers blocked the way.
+/// Levels, ramps, and bridges for `world`. The ramps join every stretch of
+/// land that could be walked to if there were no ledges; what water parts
+/// stays parted, but for the bridges the player had built.
 ///
-/// The land splits into regions of one level each (and rivers split them
-/// further). First a spanning set of crossings joins every region its
-/// neighbors can reach, cheapest first (a one-level ramp or a one-tile
-/// bridge, clear of trees and rocks); then more are added wherever none is
-/// within about `SPACING` tiles, so nobody walks far around a ledge.
+/// The land splits into regions of one level each (and water splits them
+/// further). First a spanning set of ramps joins every region its neighbors
+/// can reach, cheapest first (one level up, clear of trees and rocks); then
+/// more are added wherever none is within about `SPACING` tiles, so nobody
+/// walks far around a ledge.
 pub fn compute(world: &World) -> Passage {
     let mut level = levels(world);
+    let decks = world.decks();
     let (w, h) = (world.width() as usize, world.height() as usize);
     let n = w * h;
 
@@ -210,12 +167,11 @@ pub fn compute(world: &World) -> Passage {
     // now), so a loaded world finds exactly the ones it was saved with.
     let blocked = |i: usize| u32::from(world.tile_hash_at(i) % 100 < TREE_PCT);
     let at = |x: usize, y: usize| y * w + x;
-    let no_ramps = vec![0u8; n];
     let mut cands = Vec::new();
     for y in 0..h {
         for x in 0..w {
             let a = at(x, y);
-            if land(world, a) {
+            if land(world, a) && !decks.contains_key(&(a as u32)) {
                 // Ramps to the east and south neighbors.
                 for (b, there, back) in [
                     (x + 1 < w).then(|| (at(x + 1, y), RAMP_E, RAMP_W)),
@@ -224,7 +180,8 @@ pub fn compute(world: &World) -> Passage {
                 .into_iter()
                 .flatten()
                 {
-                    if land(world, b) && level[a] != level[b] {
+                    let free = land(world, b) && !decks.contains_key(&(b as u32));
+                    if free && level[a] != level[b] {
                         let steep = u32::from(level[a].abs_diff(level[b])) - 1;
                         cands.push(Candidate {
                             key: (
@@ -234,65 +191,10 @@ pub fn compute(world: &World) -> Passage {
                             ),
                             a,
                             b,
-                            kind: Kind::Ramp(there, back),
+                            bits: (there, back),
                         });
                     }
                 }
-            }
-            if world.terrain_at(a) != Terrain::River {
-                continue;
-            }
-            // Bridges starting at this river tile, east and south.
-            for (dx, dy, bit) in [(1usize, 0usize, BRIDGE_EW), (0, 1, BRIDGE_NS)] {
-                if x < dx || y < dy {
-                    continue;
-                }
-                let bank = at(x - dx, y - dy);
-                if !land(world, bank) {
-                    continue;
-                }
-                let mut run = Vec::new();
-                let (mut cx, mut cy) = (x, y);
-                while cx < w && cy < h && world.terrain_at(at(cx, cy)) == Terrain::River {
-                    run.push(at(cx, cy));
-                    if run.len() as u32 > MAX_BRIDGE {
-                        break;
-                    }
-                    cx += dx;
-                    cy += dy;
-                }
-                if run.len() as u32 > MAX_BRIDGE || cx >= w || cy >= h {
-                    continue;
-                }
-                let far = at(cx, cy);
-                if !land(world, far) || level[bank] != level[far] {
-                    continue;
-                }
-                // None along water that goes up or down a ledge.
-                if run
-                    .iter()
-                    .any(|&r| world.dug_at(r) && level[r] != level[bank])
-                {
-                    continue;
-                }
-                let dug = run.iter().any(|&r| world.dug_at(r));
-                let joined = region[bank] == region[far];
-                if dug && joined && !is_far(world, &region, &no_ramps, bank, far) {
-                    continue;
-                }
-                // Around the end of dug water that runs over a ledge, stairs
-                // do before a bridge does.
-                let late = if dug && !joined { LATE } else { 0 };
-                cands.push(Candidate {
-                    key: (
-                        run.len() as u32 - 1 + late,
-                        blocked(bank) + blocked(far),
-                        world.tile_hash_at(at(x, y)),
-                    ),
-                    a: bank,
-                    b: far,
-                    kind: Kind::Bridge(run, bit),
-                });
             }
         }
     }
@@ -300,39 +202,23 @@ pub fn compute(world: &World) -> Passage {
 
     let mut cross = vec![0u8; n];
     let mut parent: Vec<u32> = (0..count).collect();
-    // Crossings are spaced apart per kind and per pair of regions joined:
-    // a ramp up one ledge does not stand in for a ramp up the next, nor a
-    // ramp up a bank for a bridge over the river beside it.
-    let mut near: std::collections::HashSet<(bool, u32, u32, usize, usize)> =
-        std::collections::HashSet::new();
+    // Ramps are spaced apart per pair of regions joined: one up a ledge does
+    // not stand in for one up the next.
+    type Near = std::collections::HashSet<(u32, u32, usize, usize)>;
+    let mut near = Near::new();
     let cell = |i: usize| ((i % w) / SPACING as usize, (i / w) / SPACING as usize);
     let pair = |c: &Candidate| {
         let (a, b) = (region[c.a], region[c.b]);
-        (matches!(c.kind, Kind::Bridge(..)), a.min(b), a.max(b))
+        (a.min(b), a.max(b))
     };
     let mut taken = vec![false; cands.len()];
-    let accept =
-        |c: &Candidate,
-         cross: &mut [u8],
-         level: &mut [u8],
-         near: &mut std::collections::HashSet<(bool, u32, u32, usize, usize)>| {
-            match &c.kind {
-                Kind::Ramp(there, back) => {
-                    cross[c.a] |= there;
-                    cross[c.b] |= back;
-                }
-                Kind::Bridge(run, bit) => {
-                    for &r in run {
-                        cross[r] |= bit;
-                        level[r] = level[c.a];
-                    }
-                }
-            }
-            let (cx, cy) = cell(c.a);
-            let (k, a, b) = pair(c);
-            near.insert((k, a, b, cx, cy));
-        };
-    // A spanning set: every crossing that joins two regions not yet joined.
+    let accept = |c: &Candidate, cross: &mut [u8], near: &mut Near| {
+        cross[c.a] |= c.bits.0;
+        cross[c.b] |= c.bits.1;
+        let ((cx, cy), (a, b)) = (cell(c.a), pair(c));
+        near.insert((a, b, cx, cy));
+    };
+    // A spanning set: every ramp that joins two regions not yet joined.
     for (k, c) in cands.iter().enumerate() {
         let (ra, rb) = (
             find(&mut parent, region[c.a]),
@@ -341,22 +227,25 @@ pub fn compute(world: &World) -> Passage {
         if ra != rb {
             parent[ra as usize] = rb;
             taken[k] = true;
-            accept(c, &mut cross, &mut level, &mut near);
+            accept(c, &mut cross, &mut near);
         }
     }
-    // More, wherever no crossing between the same two regions is close.
+    // More, wherever none between the same two regions is close.
     for (k, c) in cands.iter().enumerate() {
         if taken[k] {
             continue;
         }
         let (cx, cy) = cell(c.a);
-        let (kind, a, b) = pair(c);
+        let (a, b) = pair(c);
         let crowded = (cy.saturating_sub(1)..=cy + 1)
-            .any(|y| (cx.saturating_sub(1)..=cx + 1).any(|x| near.contains(&(kind, a, b, x, y))));
-        let needless = c.key.0 >= LATE && !is_far(world, &region, &cross, c.a, c.b);
-        if !crowded && !needless {
-            accept(c, &mut cross, &mut level, &mut near);
+            .any(|y| (cx.saturating_sub(1)..=cx + 1).any(|x| near.contains(&(a, b, x, y))));
+        if !crowded {
+            accept(c, &mut cross, &mut near);
         }
+    }
+    for (&t, deck) in decks.iter().filter(|(_, d)| d.open) {
+        cross[t as usize] |= deck.way;
+        level[t as usize] = deck.level;
     }
     let clear = clearings(world, &region, &cross, &world.passage.clear);
     Passage {
@@ -648,6 +537,7 @@ mod tests {
     use crate::config::SimConfig;
     use crate::path::{passable, step_cost, tile_cost};
     use crate::terrain::{Resource, Terrain};
+    use crate::world::Deck;
     use crate::world::{Layers, World};
     use crate::worldgen;
     use std::collections::VecDeque;
@@ -824,32 +714,37 @@ mod tests {
 
     #[test]
     fn rivers_are_crossed_only_on_bridges() {
-        let w = river();
-        let bridges: Vec<usize> = (0..w.len()).filter(|&i| w.bridge_at(i)).collect();
-        assert!(!bridges.is_empty(), "the two banks are joined");
-        assert!(
-            bridges.len() <= 64 / SPACING as usize + 1,
-            "not crowded: {}",
-            bridges.len()
-        );
-        for i in 0..w.len() {
-            let on_river = w.terrain_at(i) == Terrain::River;
-            assert_eq!(
-                passable(&w, i as u32),
-                !on_river || w.bridge_at(i),
-                "tile {:?}",
-                w.xy(i)
-            );
+        let mut w = river();
+        assert!((0..w.len()).all(|i| !w.bridge_at(i)), "none by itself");
+        let tiles = [w.idx(32, 20) as u32, w.idx(32, 21) as u32];
+        let deck = Deck {
+            way: BRIDGE_EW,
+            level: w.level_at(w.idx(31, 20)),
+            open: false,
+        };
+        for open in [false, true] {
+            w.lay_deck(&tiles, Deck { open, ..deck });
+            let laid = w.passage.clone();
+            w.look_at_ways();
+            assert_eq!(w.passage.cross, laid.cross, "laid as it is worked out");
+            assert_eq!(w.passage.level, laid.level);
+            for i in 0..w.len() {
+                let over = open && tiles.contains(&(i as u32));
+                assert_eq!(w.bridge_at(i), over);
+                let dry = w.terrain_at(i) != Terrain::River;
+                assert_eq!(passable(&w, i as u32), dry || over, "{:?}", w.xy(i));
+            }
         }
-        let b = bridges[0];
-        assert_eq!(
-            w.crossing_at(b) & BRIDGE_EW,
-            BRIDGE_EW,
-            "it runs across the river"
-        );
-        let (x, y) = w.xy(b);
-        assert!(step_cost(&w, w.idx(x - 1, y) as u32, b as u32).is_some());
-        assert!(step_cost(&w, b as u32, w.idx(x + 1, y) as u32).is_some());
+        for (a, b) in [((31, 20), (32, 20)), ((32, 21), (33, 21))] {
+            let (a, b) = (w.idx(a.0, a.1) as u32, w.idx(b.0, b.1) as u32);
+            assert!(step_cost(&w, a, b).is_some() && step_cost(&w, b, a).is_some());
+        }
+        w.lift_deck(&tiles);
+        let lifted = w.passage.clone();
+        w.look_at_ways();
+        assert_eq!(w.passage.cross, lifted.cross);
+        assert_eq!(w.passage.level, lifted.level);
+        assert!(!passable(&w, tiles[0]));
     }
 
     #[test]
@@ -890,9 +785,7 @@ mod tests {
         let cfg = SimConfig::embedded().unwrap();
         for seed in [1, 3, 7] {
             let w = worldgen::generate(seed, &cfg.worldgen).unwrap();
-            let land = |i: usize| {
-                tile_cost(w.terrain_at(i)).is_some() && w.terrain_at(i) != Terrain::River
-            };
+            let land = |i: usize| !w.terrain_at(i).is_water();
             // Start on the biggest stretch of land near the middle.
             let start = (0..w.len())
                 .filter(|&i| land(i))
@@ -901,10 +794,10 @@ mod tests {
                     x.abs_diff(w.width() / 2) + y.abs_diff(w.height() / 2)
                 })
                 .unwrap();
-            // Before: anything but open water, rivers waded, no ledges.
+            // Before: anything but open water, brooks waded, no ledges.
             let old = bfs(&w, start, |_, n| tile_cost(w.terrain_at(n)).is_some());
-            // Now: ledges by ramps, rivers by bridges; things standing on
-            // tiles come and go, so they are not counted here.
+            // Now: ledges by ramps, brooks by fords. Things standing on tiles
+            // come and go, so they are not counted here.
             let new = bfs(&w, start, |a, n| w.step_ok(a, n));
             let lost: Vec<_> = (0..w.len())
                 .filter(|&i| old[i] && land(i) && !new[i])
@@ -919,26 +812,30 @@ mod tests {
     }
 
     #[test]
-    fn crossings_avoid_trees_and_rocks_where_they_can() {
-        let w = world(64, 64, |x, y| {
+    fn no_tree_is_left_at_the_end_of_a_bridge() {
+        let mut w = world(64, 64, |x, _| {
             let t = if x == 32 {
                 Terrain::River
-            } else if y < 40 && (30..35).contains(&x) {
-                Terrain::Forest
             } else {
-                Terrain::Grass
+                Terrain::Forest
             };
             (128, t)
         });
-        for i in (0..w.len()).filter(|&i| w.bridge_at(i)) {
-            let (x, y) = w.xy(i);
-            for end in [w.idx(x - 1, y), w.idx(x + 1, y)] {
-                assert!(
-                    w.object_at(end).is_none(),
-                    "bridge at {x},{y} ends in a tree"
-                );
-            }
-        }
+        let ends = |w: &World, y: u32| {
+            [31, 33].map(|x| w.object_at(w.idx(x, y)).is_none()) == [true, true]
+        };
+        let y = (1..62)
+            .find(|&y| !ends(&w, y))
+            .expect("a tree by the river");
+        let tiles = [w.idx(32, y) as u32, w.idx(32, y + 1) as u32];
+        let deck = Deck {
+            way: BRIDGE_EW,
+            level: 0,
+            open: true,
+        };
+        w.lay_deck(&tiles, deck);
+        w.look_at_ways();
+        assert!(ends(&w, y) && ends(&w, y + 1));
     }
 
     #[test]

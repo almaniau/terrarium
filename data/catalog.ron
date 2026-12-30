@@ -55,5 +55,14 @@
         (id: 25, key: "pavilion", name: "Pavilion", price: 1200, size: (2, 2), turns: 1, sale: Project),
         (id: 26, key: "windmill", name: "Windmill", price: 2500, size: (2, 2), turns: 1, sale: Project),
         (id: 27, key: "clock_tower", name: "Clock tower", price: 5000, size: (2, 2), turns: 1, sale: Project),
+
+        // Bridges, from cheap to dear. A site costs nothing, and you pay towards
+        // it; one at a time, but as many as you like. `span` is the most tiles
+        // of water it goes over, and `size` one tile of it, two abreast.
+        (id: 32, key: "log_bridge", name: "Log bridge", price: 900, size: (1, 2), turns: 2, flat: true, span: 3, sale: Bridge),
+        (id: 33, key: "rope_bridge", name: "Rope bridge", price: 1600, size: (1, 2), turns: 2, flat: true, span: 4, sale: Bridge),
+        (id: 34, key: "stone_bridge", name: "Stone bridge", price: 2500, size: (1, 2), turns: 2, flat: true, span: 4, sale: Bridge),
+        (id: 35, key: "brick_bridge", name: "Brick bridge", price: 3500, size: (1, 2), turns: 2, flat: true, span: 5, sale: Bridge),
+        (id: 36, key: "covered_bridge", name: "Covered bridge", price: 5000, size: (1, 2), turns: 2, flat: true, span: 5, sale: Bridge),
     ],
 )

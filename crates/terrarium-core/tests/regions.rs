@@ -17,6 +17,14 @@ fn cfg() -> SimConfig {
     SimConfig::embedded().unwrap()
 }
 
+/// Islands with no rivers of their own: what parts them on purpose is for
+/// `tests/rivers.rs`.
+fn undivided() -> SimConfig {
+    let mut c = cfg();
+    (c.rivers.tries, c.rivers.town) = (0, 0);
+    c
+}
+
 fn fast() -> SimConfig {
     SimConfig::embedded().unwrap().with_fast_clock()
 }
@@ -59,22 +67,26 @@ fn a_new_world_is_a_grid_of_islands_with_home_in_the_middle() {
 
 #[test]
 fn the_home_island_is_kept_tile_for_tile() {
-    let c = cfg();
+    let c = undivided();
     let home = worldgen::generate(42, &c.worldgen).unwrap();
     let s = SimState::new(42, &c).unwrap();
     let (ox, oy) = s.world.origin();
-    let (mut carved, mut trees, mut lost) = (0, 0, 0);
+    let (mut carved, mut fords, mut trees, mut lost) = (0, 0, 0, 0);
     for i in 0..home.len() {
         let (x, y) = home.xy(i);
         let j = s.world.idx(x + ox, y + oy);
         assert_eq!(s.world.map_xy(j), (x as i32, y as i32));
         let (was, now) = (home.terrain_at(i), s.world.terrain_at(j));
         if was != now {
-            assert!(
-                was.is_water() && was != Terrain::River && now == Terrain::Sand,
-                "only open water becomes sandbar: {was:?} -> {now:?} at ({x}, {y})"
-            );
-            carved += 1;
+            assert!(was.is_water(), "{was:?} -> {now:?} at ({x}, {y})");
+            if was == Terrain::River {
+                // Where another island's land came to its bank.
+                assert!(!now.is_water());
+                fords += 1;
+            } else {
+                assert_eq!(now, Terrain::Sand, "a sandbar at ({x}, {y})");
+                carved += 1;
+            }
             continue;
         }
         assert_eq!(
@@ -110,6 +122,7 @@ fn the_home_island_is_kept_tile_for_tile() {
         );
     }
     assert!(carved > 0, "sandbars leave from the home coast");
+    assert!(fords < 10, "{fords} more fords");
     assert!(
         trees > 1000 && lost * 100 <= trees,
         "{lost} of {trees} home trees moved"
@@ -185,7 +198,7 @@ fn the_new_islands_come_from_the_seed() {
 
 #[test]
 fn every_new_island_can_be_walked_to_from_camp() {
-    let c = cfg();
+    let c = undivided();
     let s = SimState::new(42, &c).unwrap();
     let w = &s.world;
     let side = c.worldgen.width;

@@ -521,8 +521,9 @@ fn a_v17_save_opens_as_it_was() {
     let loaded = save::decode(V17_FIXTURE, &cfg).expect("v17 fixture must load");
     let mut s = loaded.sim;
     assert_eq!((s.tick, s.villagers.len()), (9_500, 8));
-    assert_eq!(s.world.hash(), 0xB74E_DD0C_3761_0A55);
-    assert_eq!(s.hash(), 0xD6B3_9D97_B32F_CD31, "no cart yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0x306E_567E_E35D_AD1D);
+    assert_eq!(s.hash(), 0x7694_08D8_7BA7_DB79, "no cart yet");
     assert_eq!(s.overseer.sprigs(), 60);
     assert!(s.trade.visit().is_none());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();

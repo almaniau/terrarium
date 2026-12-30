@@ -29,9 +29,14 @@ pub(super) fn view(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
 
 /// As the game draws it at 8 pixels to a tile.
 pub(super) fn far(sim: &SimState, cfg: &SimConfig, from: Tile) -> Canvas {
+    far_of(from, |at| view(sim, cfg, at))
+}
+
+/// The same of any picture of 20 x 11 tiles.
+pub(super) fn far_of(from: Tile, near: impl Fn(Tile) -> Canvas + Sync) -> Canvas {
     let mut all = Canvas::new(640, 352);
-    let part = |i: i32, j: i32| {
-        let c = view(sim, cfg, (from.0 + 20 * i, from.1 + 11 * j));
+    let part = &|i: i32, j: i32| {
+        let c = near((from.0 + 20 * i, from.1 + 11 * j));
         let mut c = Canvas::from_rgba(c.w / 4, c.h / 4, &every(&c, 4)).expect("whole");
         c = Canvas::from_rgba(
             c.w / 2,

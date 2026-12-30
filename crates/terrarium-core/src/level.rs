@@ -17,7 +17,7 @@ use crate::camp::{chebyshev, neighbors8};
 use crate::config::SimConfig;
 use crate::land::{Job, Land};
 use crate::passage::{self, Object};
-use crate::place::Refusal;
+use crate::place::{Loss, Refusal};
 use crate::sim::SimState;
 use crate::terrain::{Resource, Terrain};
 use crate::world::World;
@@ -49,7 +49,7 @@ fn ground_allows(world: &World, tile: u32) -> Result<(), Refusal> {
         land,
         Terrain::Grass | Terrain::Sand | Terrain::Forest | Terrain::Hills
     );
-    if !soft || world.neighbors4(i).any(|n| world.bridge_at(n)) {
+    if !soft || world.neighbors4(i).any(|n| world.deck_at(n)) {
         return Err(Refusal::Ground);
     }
     let near = neighbors8(world, tile);
@@ -157,7 +157,7 @@ fn bring(s: &mut SimState, piece: &[u32], to: u8, cfg: &SimConfig) -> bool {
             }
         }
     };
-    let Ok(new) = s.try_land(piece, &[], change, cfg) else {
+    let Ok(new) = s.try_land((piece, &[]), Loss::Yard, change, cfg) else {
         return false;
     };
     s.world = new;

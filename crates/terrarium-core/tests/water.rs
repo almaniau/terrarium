@@ -197,7 +197,8 @@ fn only_open_ground_away_from_buildings_is_dug() {
         assert!(s.land.marks().is_empty());
     }
     assert!(yes > 200, "{yes}");
-    for why in ["Unseen", "Water", "Field", "Wild", "Taken", "Ground"] {
+    // Beside a bridge it says "Ground" (`tests/bridges.rs`).
+    for why in ["Unseen", "Water", "Field", "Wild", "Taken"] {
         assert!(no.contains(why), "{why} is not among {no:?}");
     }
 }
@@ -405,30 +406,14 @@ fn wide_water_is_a_pond_and_a_long_thin_one_a_channel() {
 }
 
 #[test]
-fn a_bridge_comes_only_where_the_way_around_is_long() {
+fn no_bridge_comes_by_itself_however_long_the_way_around() {
     let cfg = quiet();
-    for (long, bridged) in [(8, false), (24, true)] {
-        let (mut yes, mut tried) = (0, 0);
-        for seed in 1..=8 {
-            let mut s = town(seed, 2, &cfg);
-            let shape: Vec<(i32, i32)> = (0..long).map(|x| (x, 0)).collect();
-            let Ok(all) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                ask(&mut s, &shape, &cfg)
-            })) else {
-                continue;
-            };
-            assert!(until_done(&mut s, &cfg, 8), "seed {seed}");
-            tried += 1;
-            yes += u32::from(all.iter().any(|&t| s.world.bridge_at(t as usize)));
-            nobody_shut_in(&s, "with a channel");
-        }
-        assert!(tried > 1, "{long} long: {tried} tried");
-        if bridged {
-            assert_eq!(yes, tried, "{long} long");
-        } else {
-            assert_eq!(yes, 0, "{long} long");
-        }
-    }
+    let mut s = town(42, 2, &cfg);
+    let shape: Vec<(i32, i32)> = (0..16).map(|x| (x, 0)).collect();
+    let all = ask(&mut s, &shape, &cfg);
+    assert!(until_done(&mut s, &cfg, 8));
+    assert!(all.iter().all(|&t| !s.world.bridge_at(t as usize)));
+    nobody_shut_in(&s, "with a channel");
 }
 
 // ------------------------------------------------------------ earth and filling
@@ -661,49 +646,9 @@ fn heaps_are_carted_off_while_the_player_is_away_and_after_a_reload() {
 // ------------------------------------------------------------ the ways stay open
 
 #[test]
-fn nothing_is_filled_in_that_would_take_the_only_bridge_away() {
-    let cfg = quiet();
-    let mut s = town(42, 3, &cfg);
-    // Land with water on three sides, a channel across the fourth, and one
-    // tile more, without which that would be too short for a bridge.
-    let all = ask(&mut s, &block(7, 7), &cfg);
-    let at = |x: usize, y: usize| all[y * 7 + x] as usize;
-    all.iter().for_each(|&t| assert!(s.unmark(t)));
-    let sea = (0..7).map(|x| (x, 0));
-    for (x, y) in sea.chain((1..5).flat_map(|y| [(0, y), (6, y)])) {
-        s.world.set_terrain(at(x, y), Terrain::ShallowWater);
-    }
-    let more = at(3, 5) as u32;
-    for i in (1..6).map(|x| at(x, 4)).chain([more as usize]) {
-        s.world.set_dug(i, true);
-        s.world.set_terrain(i, Terrain::River);
-    }
-    s.world.refresh_passage();
-    let bridge = |s: &SimState| (1..6).any(|x| s.world.bridge_at(at(x, 4)));
-    assert!(bridge(&s));
-    let inside = at(3, 2) as u32;
-    let hold = |s: &mut SimState| {
-        let v = &mut s.villagers[0];
-        (v.tile, v.next, v.progress) = (inside, None, 0);
-        v.path.clear();
-    };
-    hold(&mut s);
-    nobody_shut_in(&s, "before");
-    s.mark(more, Job::Fill, &cfg).unwrap();
-    for _ in 0..2 * a_day(&cfg) {
-        hold(&mut s);
-        s.camp.food = 400;
-        s.step(&cfg);
-    }
-    assert!(bridge(&s) && wet(&s, more));
-    assert!(s.land.marks().is_empty(), "it cannot be");
-    nobody_shut_in(&s, "after");
-}
-
-#[test]
 fn nobody_is_ever_shut_in_by_water() {
     let cfg = quiet();
-    let (mut dug, mut bridges) = (0, 0);
+    let mut dug = 0;
     for seed in [3, 7, 23, 42] {
         let mut s = town(seed, 6, &cfg);
         let mut rng = SplitMix64::new(seed);
@@ -750,9 +695,6 @@ fn nobody_is_ever_shut_in_by_water() {
             }
         }
         dug += s.digs.dug().filter(|d| d.1).count();
-        bridges += (s.digs.dug())
-            .filter(|&(t, _)| s.world.bridge_at(t as usize))
-            .count();
         // A fresh look at the land finds the same ways.
         let again = reloaded(&s, &cfg);
         assert_eq!(again.hash(), s.hash(), "seed {seed}");
@@ -763,7 +705,6 @@ fn nobody_is_ever_shut_in_by_water() {
         }
     }
     assert!(dug > 200, "{dug}");
-    assert!(bridges > 0, "a moat has a bridge");
 }
 
 // ------------------------------------------------------------ away, saves
@@ -823,8 +764,9 @@ fn a_v22_save_opens_with_nothing_dug() {
     let mut s = loaded.sim;
     // Printed when the fixture was made.
     assert_eq!((s.tick, s.villagers.len()), (13_870, 9));
-    assert_eq!(s.world.hash(), 0xB79B_E30D_48C5_C092);
-    assert_eq!(s.hash(), 0x96E2_0899_8F03_84A9, "nothing dug yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xDB6E_5D67_78F2_5C60);
+    assert_eq!(s.hash(), 0xD58B_B61D_8C41_6148, "nothing dug yet");
     assert_eq!((s.land.marks().len(), s.land.planted().count()), (11, 2));
     assert_eq!(s.digs, Digs::default());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();

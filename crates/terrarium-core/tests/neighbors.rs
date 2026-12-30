@@ -106,9 +106,10 @@ fn grass_at(s: &SimState, from: u32, range: std::ops::RangeInclusive<u32>) -> u3
         .chain(s.buildings.iter().map(|b| b.tile))
         .chain(s.villagers.iter().map(|v| v.tile))
         .collect();
+    let lands = s.lands();
     (0..s.world.len() as u32)
         .filter(|&t| range.contains(&chebyshev(w, from, t)))
-        .filter(|&t| s.world.terrain_at(t as usize) == Terrain::Grass)
+        .filter(|&t| s.world.terrain_at(t as usize) == Terrain::Grass && lands[t as usize])
         .find(|&t| !busy.iter().any(|&b| chebyshev(w, b, t) <= 3))
         .expect("precondition: grass in range")
 }
@@ -536,7 +537,8 @@ fn v8_saves_load_exactly() {
     // 0x4EE6_3B22_9343_3064. The whole-sim hash moved in v9, which counts
     // the cuts through the woods, in v11, where Sprigs replace influence, and
     // in v16, which says who is bringing things home; the land did not.
-    assert_eq!(s.hash(), 0xB9AD_BED4_0ABB_A87E);
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.hash(), 0x93DA_9DF6_85D5_1993);
     assert_eq!(s.world.hash(), 0x6EAC_4522_AB5E_F60E);
     assert_eq!((s.tick, loaded.saved_at_unix), (9500, 1_796_130_000));
     assert_eq!(

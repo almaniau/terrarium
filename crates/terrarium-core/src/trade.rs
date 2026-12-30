@@ -326,6 +326,13 @@ impl Trade {
         here.is_some_and(|v| v.covers(t))
     }
 
+    /// The trader goes over `t` on the way to the fire and back, or the cart
+    /// is there.
+    pub(crate) fn passes(&self, t: u32, tick: u64) -> bool {
+        let here = self.visit().filter(|v| tick < v.leaves);
+        here.is_some_and(|v| v.covers(t) || v.walk.contains(&t))
+    }
+
     pub(crate) fn wants(&self, tick: u64) -> Option<(Good, u32)> {
         self.visit.as_ref()?.wants(tick)
     }

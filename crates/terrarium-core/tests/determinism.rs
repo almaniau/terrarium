@@ -35,8 +35,8 @@ fn ticking_changes_state() {
 fn golden_hash_seed_42_after_1000_ticks() {
     let mut s = run(42, 1_000);
     let h = s.hash();
-    assert_eq!(h, 0x25CD_23A0_1110_9B7D, "got 0x{h:016X}");
+    assert_eq!(h, 0x496B_B6D9_DCC7_3DD7, "got 0x{h:016X}");
     // What is about around the town (v21) changes nothing else in it.
     s.notes = Default::default();
-    assert_eq!(s.hash(), 0xC931_6C0A_251F_CCCC, "as before the field notes");
+    assert_eq!(s.hash(), 0x013D_B3DC_1946_F1EE, "as before the field notes");
 }

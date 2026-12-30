@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod away;
+pub mod bridge;
 pub mod build;
 pub mod camp;
 pub mod catalog;
@@ -25,6 +26,7 @@ pub mod people;
 pub mod place;
 pub mod player;
 pub mod regions;
+pub mod rivers;
 pub mod rng;
 pub mod save;
 pub mod settlement;

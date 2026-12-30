@@ -56,6 +56,17 @@ impl Ground {
     /// block somebody's way takes a search, so that is told under the mouse
     /// only (`why`).
     pub fn of(sim: &SimState, cfg: &SimConfig, spade: Spade, from: Vec2, to: Vec2) -> Ground {
+        Self::within(&sim.lands(), sim, cfg, spade, (from, to))
+    }
+
+    /// The same, with the land people can get to (`SimState::lands`).
+    fn within(
+        lands: &[bool],
+        sim: &SimState,
+        cfg: &SimConfig,
+        spade: Spade,
+        (from, to): (Vec2, Vec2),
+    ) -> Ground {
         let world = &sim.world;
         let (w, h) = (world.width() as i32, world.height() as i32);
         let (x0, y0) = ((from.x as i32).max(0), (from.y as i32).max(0));
@@ -65,14 +76,15 @@ impl Ground {
             x < w && y < h && world.is_known(at(x, y)) && !world.terrain_at(at(x, y)).is_water()
         };
         let refused = |i: usize| match spade {
-            Spade::Dig => sim.ground_for_digging(i as u32, cfg).is_err(),
+            Spade::Dig => !lands[i] || sim.ground_for_digging(i as u32, cfg).is_err(),
             // The lowest ground is not in the way of anybody.
             Spade::Step(Way::Down) if world.level_at(i) == 0 => false,
             Spade::Step(Way::Up) if world.level_at(i) == TOP => true,
-            Spade::Step(_) => sim.ground_for_leveling(i as u32, cfg).is_err(),
+            Spade::Step(_) => !lands[i] || sim.ground_for_leveling(i as u32, cfg).is_err(),
             // What is that high already is as it should be.
             Spade::Level(to) => {
-                to != world.level_at(i) && sim.ground_for_leveling(i as u32, cfg).is_err()
+                to != world.level_at(i)
+                    && (!lands[i] || sim.ground_for_leveling(i as u32, cfg).is_err())
             }
         };
         let mut out = Ground::default();
@@ -149,7 +161,7 @@ pub fn why(sim: &SimState, tile: u32, refusal: Refusal, spade: Spade) -> &'stati
     match refusal {
         Refusal::Ground if world.terrain_at(i) == Terrain::Mountain => "Solid rock",
         Refusal::Ground => {
-            if world.bridge_at(i) || world.neighbors4(i).any(|n| world.bridge_at(n)) {
+            if world.deck_at(i) || world.neighbors4(i).any(|n| world.deck_at(n)) {
                 "Too close to a bridge"
             } else {
                 "Not open ground"
@@ -199,6 +211,8 @@ fn beside(sim: &SimState, tile: u32) -> &'static str {
 pub struct Digging {
     kept: Option<([i32; 4], Spade, f64)>,
     ground: Ground,
+    /// The land people can get to, for as long as the ways are the same.
+    lands: Option<(u64, Vec<bool>)>,
 }
 
 impl Digging {
@@ -221,7 +235,13 @@ impl Digging {
             return false;
         }
         self.kept = Some((tiles, spade, t));
-        self.ground = Ground::of(sim, cfg, spade, from, to);
+        let rev = sim.world.passage_rev();
+        let lands = match self.lands.take() {
+            Some(l) if l.0 == rev => l.1,
+            _ => sim.lands(),
+        };
+        self.ground = Ground::within(&lands, sim, cfg, spade, (from, to));
+        self.lands = Some((rev, lands));
         true
     }
 

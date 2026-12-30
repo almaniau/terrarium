@@ -134,8 +134,9 @@ fn trees_are_felled_rocks_cleared_and_open_ground_planted() {
     let cfg = quiet();
     let mut s = town(42, 2, &cfg);
     let mut tried = BTreeSet::new();
+    let lands = s.lands();
     for t in around(&s, 30) {
-        if !s.world.is_known(t as usize) {
+        if !s.world.is_known(t as usize) || !lands[t as usize] {
             continue;
         }
         let what = object(&s, t);
@@ -280,7 +281,9 @@ fn undergrowth_goes_with_the_last_tree_beside_it() {
     let tree = |t: usize| s.world.object_at(t) == Some(Object::Tree);
     for t in around(&s, 14) {
         let i = t as usize;
-        if s.world.terrain_at(i) == Terrain::Forest && !tree(i) && !s.world.cut_at(i) {
+        // What a house stands on does not show.
+        let bare = s.world.object_at(i).is_none() && !s.world.cut_at(i);
+        if s.world.terrain_at(i) == Terrain::Forest && bare {
             let felled = s.world.neighbors4(i).any(|n| s.land.is_cleared(n as u32));
             let left = s.world.neighbors4(i).any(tree);
             assert!(!felled || left, "a bare patch of forest floor at {t}");
@@ -729,8 +732,9 @@ fn a_v21_save_opens_with_nothing_marked() {
     let mut s = loaded.sim;
     // Printed when the fixture was made.
     assert_eq!((s.tick, s.villagers.len()), (13_880, 9));
-    assert_eq!(s.world.hash(), 0x2515_FA91_5A81_C1BB);
-    assert_eq!(s.hash(), 0x441C_CDD2_D77D_55F8, "nothing shaped yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xE4AA_6E97_4C9B_61C9);
+    assert_eq!(s.hash(), 0x3244_3F09_FCA2_2919, "nothing shaped yet");
     assert_eq!(s.notes.entries().len(), 1);
     assert_eq!(s.land, Land::default());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();

@@ -1,0 +1,48 @@
+// The two rivers that divide the home island, one on either side of the town,
+// so there is a reason to build bridges. Embedded at build time.
+(
+    // Within so many tiles of the fire a brook sends nobody a long way around:
+    // there is a ford.
+    town: 48,
+    // How far from the fire they pass, in tiles, at the least and at the most.
+    // Nothing of a river comes nearer than `clear`.
+    near: 21,
+    far: 33,
+    // How much farther off, where there is no room as close as that: a camp on
+    // the coast has the sea on one side of it.
+    farther: 45,
+    clear: 15,
+    // How much of the island is the town's side, in a hundred: no less than
+    // the first, or there is not enough to live off, and no more than the
+    // second, or nobody needs a bridge.
+    share: (28, 64),
+    // What lies beyond a river counts if it is this much of the island. Two
+    // such parts are better than one.
+    part: 8,
+    // What the town's side has at the least within `reach` tiles of the fire.
+    // Where there was less to begin with, most of that will do.
+    reach: 48,
+    trees: 220,
+    stone: 50,
+    berries: 24,
+    // How many ways are tried on a new island, and how many of those that run
+    // from coast to coast are looked at closely. The first that is good is
+    // taken, or else the best.
+    tries: 1500,
+    looks: 60,
+
+    // Rivers drawn by hand for islands that people lived on before there were
+    // any: the seed, and each river's lines downhill from its spring to the
+    // sea, in tiles from the island's north-west corner.
+    drawn: [
+        (
+            seed: 10535084778915664038,
+            lines: [
+                [(90, 143), (81, 131), (79, 119), (68, 109), (54, 113), (34, 108)],
+                [(90, 143), (97, 158), (91, 171), (99, 184), (109, 198)],
+                [(129, 146), (135, 139), (142, 130), (137, 118), (145, 106), (144, 90)],
+                [(129, 146), (126, 158), (122, 172), (121, 186), (117, 200)],
+            ],
+        ),
+    ],
+)

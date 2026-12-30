@@ -24,7 +24,7 @@ use crate::trade::{self, Trade};
 use crate::troubles::Troubles;
 use crate::villager::{Good, NEED_MAX, NeedKind, STEP, Villager};
 use crate::water::Digs;
-use crate::world::{ResKind, World};
+use crate::world::{Look, ResKind, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Action {
@@ -270,6 +270,9 @@ const FEAST_FOOD: u32 = 4_000;
 const LADEN: u32 = 600;
 const SOCIAL_RADIUS: u32 = 24;
 const WANDER_RADIUS: u32 = 8;
+/// Whoever is busy looks for something better to gather only every so many
+/// times they think about what to do.
+const LOOK_EVERY: u64 = 6;
 /// How often somebody without a bed sits down before they do the next thing,
 /// for how many slow ticks, and what it takes to call them away.
 const SITS_PCT: u32 = 15;
@@ -335,6 +338,12 @@ fn home_building<'b>(v: &Villager, buildings: &'b [Building]) -> Option<&'b Buil
 
 fn chebyshev(w: u32, a: u32, b: u32) -> u32 {
     camp::chebyshev(w, a, b)
+}
+
+/// Whoever sleeps wakes up now.
+fn slept_enough(v: &Villager, ctx: &Ctx) -> bool {
+    let rest = v.need(NeedKind::Rest);
+    rest >= 950_000 || (!ctx.night && rest >= 700_000) || kept_awake(v, ctx)
 }
 
 /// Too hungry to sleep while there is something to eat.
@@ -474,7 +483,9 @@ fn score(a: Action, v: &Villager, ctx: &Ctx) -> Option<u32> {
         },
         Action::Sleep => {
             let d = v.deficit(NeedKind::Rest);
-            if d < 100 || kept_awake(v, ctx) {
+            // By day nobody naps the moment they are a little less than rested,
+            // or they would be up and down all day.
+            if d < 100 || slept_enough(v, ctx) || (!ctx.night && d < 330) {
                 return None;
             }
             sq(d) + if ctx.night { 450 } else { 0 }
@@ -562,15 +573,27 @@ pub fn decide(v: &mut Villager, ctx: &mut Ctx) {
     let options = &mut options[..n];
     options.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
 
+    let mut from = 0;
     if !v.task.is_idle() {
-        match options.first() {
-            Some(&(best, a)) if a != v.task.action && best > v.task.score + SWITCH_MARGIN => {
-                end_task(v, ctx.claims);
+        // Nobody drops what they do for something there is none of.
+        loop {
+            match options.get(from) {
+                Some(&(best, a)) if a != v.task.action && best > v.task.score + SWITCH_MARGIN => {
+                    // Looking all around takes long, so not every time.
+                    if a.gathers().is_some() && !looks_around(v, ctx) {
+                        return;
+                    }
+                    if has_a_place(v, a, ctx) {
+                        break;
+                    }
+                }
+                _ => return,
             }
-            _ => return,
+            from += 1;
         }
+        end_task(v, ctx.claims);
     }
-    for &(s, a) in options.iter() {
+    for &(s, a) in &options[from..] {
         if try_start(v, a, s, ctx) {
             return;
         }
@@ -728,8 +751,9 @@ fn load_cart(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
     let Some(from) = ctx.trade.visit().map(|c| c.stop) else {
         return false;
     };
-    let free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
-    let Some(t) = trade::nearest(ctx.world, good, from, ctx.cfg.trade.farthest, free) else {
+    let (kind, far) = (trade::kind_of(good), ctx.cfg.trade.farthest);
+    let free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf, kind);
+    let Some(t) = ctx.world.nearest_offering_in(kind, from, far, free) else {
         return false;
     };
     begin(v, Action::Haul, s, Some(t));
@@ -747,10 +771,15 @@ fn to_be_had<'a>(
     fire: u32,
     claims: &'a [u32],
     pf: &'a mut Pathfinder,
-) -> impl FnMut(u32) -> bool + 'a {
+    kind: ResKind,
+) -> impl FnMut(Look) -> bool + 'a {
     let from = v.path_origin();
     let shut_in = !pf.reaches(world, from, fire);
-    move |t| {
+    move |look| {
+        let t = match look {
+            Look::Chunk(c) => return shut_in || pf.gets_any(world, from, kind, c),
+            Look::Tile(t) => t,
+        };
         claims[t as usize] == 0
             && !v.failed_targets.contains(&t)
             && open_side(world, t)
@@ -809,8 +838,10 @@ fn shape(v: &mut Villager, s: u32, ctx: &mut Ctx) -> bool {
             .collect()
     };
     near.sort_unstable();
-    let mut can = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
-    let Some((_, t, job)) = near.into_iter().find(|&(_, t, _)| can(t)) else {
+    // The kind is only for whole chunks, and none is asked about here.
+    let kind = ResKind::Stone;
+    let mut can = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf, kind);
+    let Some((_, t, job)) = near.into_iter().find(|&(_, t, _)| can(Look::Tile(t))) else {
         return false;
     };
     drop(can);
@@ -1087,6 +1118,40 @@ fn goes_far_for_stone(v: &Villager, ctx: &Ctx) -> bool {
         && !v.failed_targets.iter().any(far)
 }
 
+/// Where `v` would forage, chop, or quarry now.
+fn nearest_to_gather(v: &Villager, a: Action, ctx: &mut Ctx) -> Option<u32> {
+    let kind = match a {
+        Action::Forage => ResKind::Food,
+        Action::Chop => ResKind::Wood,
+        _ => ResKind::Stone,
+    };
+    let far = a == Action::Quarry && goes_far_for_stone(v, ctx);
+    let mut free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf, kind);
+    let radius = ctx.cfg.villagers.search_radius;
+    let near = ctx
+        .world
+        .nearest_offering_in(kind, v.tile, radius, &mut free);
+    let failed = &ctx.far.failed;
+    let untried = |look| {
+        let known = matches!(look, Look::Tile(t) if failed.binary_search(&t).is_ok());
+        !known && free(look)
+    };
+    near.or_else(|| far.then(|| ctx.world.nearest_offering_in(kind, v.tile, FAR, untried))?)
+}
+
+fn looks_around(v: &Villager, ctx: &Ctx) -> bool {
+    let thinks = u64::from(ctx.cfg.villagers.decide_every_ticks.max(1));
+    ((ctx.tick + u64::from(v.id)) / thinks).is_multiple_of(LOOK_EVERY)
+}
+
+/// There is somewhere for `v` to do `a`, as far as that takes looking for.
+fn has_a_place(v: &Villager, a: Action, ctx: &mut Ctx) -> bool {
+    match a {
+        Action::Forage | Action::Chop | Action::Quarry => nearest_to_gather(v, a, ctx).is_some(),
+        _ => true,
+    }
+}
+
 fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
     let cfg = ctx.cfg;
     let vc = &cfg.villagers;
@@ -1124,24 +1189,9 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
             }
         }
         Action::Forage | Action::Chop | Action::Quarry => {
-            let kind = match a {
-                Action::Forage => ResKind::Food,
-                Action::Chop => ResKind::Wood,
-                _ => ResKind::Stone,
+            let Some(t) = nearest_to_gather(v, a, ctx) else {
+                return false;
             };
-            let far = a == Action::Quarry && goes_far_for_stone(v, ctx);
-            let found = {
-                let mut free = to_be_had(v, ctx.world, ctx.camp.tile, ctx.claims, ctx.pf);
-                let near = ctx
-                    .world
-                    .nearest_offering(kind, v.tile, vc.search_radius, &mut free);
-                let failed = &ctx.far.failed;
-                let untried = |t| failed.binary_search(&t).is_err() && free(t);
-                near.or_else(|| {
-                    far.then(|| ctx.world.nearest_offering(kind, v.tile, FAR, untried))?
-                })
-            };
-            let Some(t) = found else { return false };
             if a == Action::Quarry {
                 ctx.far.coming += u32::from(vc.carry_capacity);
             }
@@ -1208,6 +1258,9 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
         Action::Wander => {
             let (w, h) = (ctx.world.width() as i64, ctx.world.height() as i64);
             let (x, y) = ((v.tile as i64) % w, (v.tile as i64) / w);
+            // Failing at it gets whoever is shut in out (`process_paths`).
+            let from = v.path_origin();
+            let shut_in = !ctx.pf.reaches(ctx.world, from, ctx.camp.tile);
             for _ in 0..8 {
                 let dx = i64::from(ctx.rng.below(2 * WANDER_RADIUS + 1)) - i64::from(WANDER_RADIUS);
                 let dy = i64::from(ctx.rng.below(2 * WANDER_RADIUS + 1)) - i64::from(WANDER_RADIUS);
@@ -1219,6 +1272,7 @@ fn try_start(v: &mut Villager, a: Action, s: u32, ctx: &mut Ctx) -> bool {
                 if passable(ctx.world, t)
                     && ctx.world.is_known(t as usize)
                     && wander_target_ok(w as u32, ctx.camp.tile, v.tile, t)
+                    && (shut_in || ctx.pf.gets_to(ctx.world, from, t))
                 {
                     begin(v, a, s, Some(t));
                     request_path(v, t, Leg::Target, ctx);
@@ -1563,9 +1617,7 @@ fn work(v: &mut Villager, ctx: &mut Ctx) {
             }
         }
         Action::Sleep => {
-            let rest = v.need(NeedKind::Rest);
-            let wake = rest >= 950_000 || (!ctx.night && rest >= 700_000) || kept_awake(v, ctx);
-            if wake {
+            if slept_enough(v, ctx) {
                 end_task(v, ctx.claims);
             }
         }
@@ -2288,6 +2340,45 @@ mod tests {
             s.world.amount_at(far as usize) < 6
         });
         assert!(took, "they never went to the stone they can walk to");
+    }
+
+    #[test]
+    fn nobody_drops_what_they_do_for_stone_they_cannot_get_to() {
+        let (cfg, mut s, _, far) = most_of_it_on_an_island(Resource::Stone);
+        s.world.clear_resource(far as usize);
+        s.world.refresh_passage();
+        s.camp.food = 500;
+        (s.camp.wood, s.camp.stone) = (500, 0);
+        let first = s.villagers[0].task.serial;
+        for _ in 0..6_000 {
+            s.step(&cfg);
+        }
+        let begun = s.villagers[0].task.serial - first;
+        assert!(begun < 200, "{begun} things begun in 6000 ticks");
+    }
+
+    #[test]
+    fn nobody_wanders_towards_what_they_cannot_get_to() {
+        let (cfg, mut s) = flat_town(96, 20_000);
+        // Water all around the town, and land beyond it.
+        let w = s.world.width();
+        for i in 0..s.world.len() {
+            if chebyshev(w, i as u32, s.camp.tile) == 7 {
+                s.world.set_terrain(i, Terrain::ShallowWater);
+            }
+        }
+        s.world.refresh_passage();
+        s.camp.food = 500;
+        (s.camp.wood, s.camp.stone) = (500, 500);
+        let mut strolls = 0;
+        for _ in 0..4_000 {
+            s.step(&cfg);
+            let out = |v: &&Villager| v.task.action == Action::Wander;
+            strolls += s.villagers.iter().filter(out).count();
+            let failed = s.villagers.iter().any(|v| !v.failed_targets.is_empty());
+            assert!(!failed, "over the water");
+        }
+        assert!(strolls > 0);
     }
 
     #[test]

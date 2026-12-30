@@ -1,16 +1,26 @@
-//! What is heard, and when: only what is on the screen, now and then, with
-//! quiet in between.
+//! What is heard, and when: only what is close by, one thing after the other,
+//! with quiet in between.
 
 use super::{Dice, Shot, Sound};
 use crate::art::acts;
 
 /// Seconds from one to the next, at the least and at the most.
-const WIND: (f32, f32) = (9.0, 20.0);
-const WAVES: (f32, f32) = (4.5, 8.0);
-const BIRDS: (f32, f32) = (3.5, 10.0);
-const FIRE: (f32, f32) = (0.06, 0.85);
+const WIND: (f32, f32) = (12.0, 24.0);
+const WAVES: (f32, f32) = (6.0, 11.0);
+const BIRDS: (f32, f32) = (6.0, 14.0);
+const FIRE: (f32, f32) = (0.15, 1.3);
+/// Now and then the embers are still for a while: how often, and how long.
+const EMBERS: (f32, (f32, f32)) = (0.2, (3.0, 8.0));
 /// Between one bout of work that is heard and the next.
-const WORK: (f32, f32) = (3.0, 7.0);
+const WORK: (f32, f32) = (4.0, 9.0);
+/// What is far off is also heard less often, down to this share.
+const SELDOM: f32 = 0.25;
+/// Birds, wind, waves, and work take turns: this long for each (s).
+const TURN: f64 = 1.5;
+/// Everything is still this long for what the player should hear (s).
+const WAY: f64 = 1.5;
+/// Coins are not told of again for this long (s).
+const PAID: f64 = 8.0;
 /// The first of each comes sooner.
 const FIRST: (f32, f32) = (0.1, 1.2);
 /// How far ahead a blow is seen coming (s), at a few frames a second.
@@ -44,12 +54,14 @@ impl Craft {
     }
 }
 
-/// Somebody at work on the screen, and how far to the left or right.
+/// Somebody at work on the screen, how far to the left or right, and how close
+/// (1: right here, 0: too far to hear).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Worker {
     pub id: u32,
     pub craft: Craft,
     pub pan: f32,
+    pub near: f32,
 }
 
 /// What there is to hear on the screen: how much of each, 0 for none.
@@ -78,6 +90,9 @@ pub struct Scene {
     bout: Option<Bout>,
     /// When work is next heard.
     work: Option<f64>,
+    /// Until when it is somebody's turn, and until when all is still.
+    turn: f64,
+    still: f64,
 }
 
 impl Scene {
@@ -90,13 +105,20 @@ impl Scene {
             (Sound::Bird, around.birds, BIRDS),
         ];
         let mut out = Vec::new();
+        if t < self.still {
+            return out;
+        }
         for ((sound, much, every), next) in layers.into_iter().zip(&mut self.layers) {
             if much <= 0.0 {
                 *next = None;
                 continue;
             }
             let due = *next.get_or_insert_with(|| t + f64::from(dice.between(FIRST.0, FIRST.1)));
-            if t >= due {
+            let alone = sound == Sound::Fire;
+            if t >= due && (alone || t >= self.turn && self.bout.is_none()) {
+                if !alone {
+                    self.turn = t + TURN;
+                }
                 out.push(Shot {
                     sound,
                     vol: much,
@@ -104,7 +126,10 @@ impl Scene {
                     delay: 0.0,
                 });
                 // Less of it is also heard less often.
-                let gap = dice.between(every.0, every.1) / much.max(0.5);
+                let mut gap = dice.between(every.0, every.1) / much.max(SELDOM);
+                if alone && dice.roll() < EMBERS.0 {
+                    gap += dice.between(EMBERS.1.0, EMBERS.1.1);
+                }
                 *next = Some(t + f64::from(gap));
             }
         }
@@ -112,14 +137,22 @@ impl Scene {
         out
     }
 
+    /// Something the player should hear: all else waits.
+    pub fn make_way(&mut self, t: f64) {
+        self.still = t + WAY;
+    }
+
     /// The next blow of whoever is heard at work.
     fn blow(&mut self, workers: &[Worker], t: f64, dice: &mut Dice) -> Option<Shot> {
+        if t < self.turn {
+            return None;
+        }
         if self.bout.is_none() && !workers.is_empty() {
             let first = || t + f64::from(FIRST.1);
             if t < *self.work.get_or_insert_with(first) {
                 return None;
             }
-            let w = workers[dice.below(workers.len())];
+            let w = closest(workers, dice)?;
             self.bout = Some(Bout {
                 id: w.id,
                 craft: w.craft,
@@ -130,8 +163,11 @@ impl Scene {
         let b = self.bout.as_mut()?;
         let who = workers.iter().find(|w| w.id == b.id && w.craft == b.craft);
         let Some(who) = who.filter(|_| b.left > 0) else {
+            let near = who.map_or(1.0, |w| w.near);
             self.bout = None;
-            self.work = Some(t + f64::from(dice.between(WORK.0, WORK.1)));
+            self.turn = t + TURN;
+            let gap = dice.between(WORK.0, WORK.1) / near.max(SELDOM);
+            self.work = Some(t + f64::from(gap));
             return None;
         };
         // Missed, after a long frame: the one after it.
@@ -144,7 +180,7 @@ impl Scene {
         let (sound, every, _) = b.craft.bout();
         let shot = Shot {
             sound,
-            vol: dice.between(0.7, 1.0),
+            vol: who.near * dice.between(0.7, 1.0),
             pan: who.pan,
             delay: (b.next - t).max(0.0) as f32,
         };
@@ -158,6 +194,17 @@ impl Scene {
     pub fn rest(&mut self) {
         *self = Self::default();
     }
+}
+
+/// Mostly who is closest; now and then somebody a little farther off.
+fn closest(workers: &[Worker], dice: &mut Dice) -> Option<Worker> {
+    let weight = |w: &Worker| w.near.powi(3);
+    let mut at = dice.roll() * workers.iter().map(weight).sum::<f32>();
+    let here = |w: &&Worker| {
+        at -= weight(w);
+        at <= 0.0 && w.near > 0.0
+    };
+    workers.iter().find(here).copied()
 }
 
 /// What the player might hear about, as it stands.
@@ -179,30 +226,34 @@ pub struct Seen {
 pub struct Watch {
     last: Option<Seen>,
     marked: Option<f64>,
+    paid: Option<f64>,
 }
 
 impl Watch {
-    pub fn news(&mut self, now: Seen, t: f64) -> Vec<Sound> {
-        let Some(was) = self.last.replace(now) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut hear = |sound, changed: bool| {
-            if changed {
-                out.push(sound);
-            }
-        };
-        hear(Sound::Coins, now.sprigs > was.sprigs);
-        hear(Sound::Place, now.laid != was.laid);
-        hear(Sound::Cart, now.cart && !was.cart);
-        hear(Sound::Treasure, now.treasure > was.treasure);
-        hear(Sound::Page, now.page != 0 && now.page != was.page);
-        let marks = now.marks > was.marks && self.marked.is_none_or(|m| t - m >= STROKE);
-        hear(Sound::Mark, marks);
-        if marks {
+    /// The one thing worth hearing about, if there is any.
+    pub fn news(&mut self, now: Seen, t: f64) -> Option<Sound> {
+        let was = self.last.replace(now)?;
+        let rested = |last: Option<f64>, gap| last.is_none_or(|l| t - l >= gap);
+        // Treasure brings coins, and what is taken back does too: what comes
+        // first here is what is told.
+        let sound = if now.treasure > was.treasure {
+            Sound::Treasure
+        } else if now.cart && !was.cart {
+            Sound::Cart
+        } else if now.laid != was.laid {
+            Sound::Place
+        } else if now.page != 0 && now.page != was.page {
+            Sound::Page
+        } else if now.marks > was.marks && rested(self.marked, STROKE) {
             self.marked = Some(t);
-        }
-        out
+            Sound::Mark
+        } else if now.sprigs > was.sprigs && rested(self.paid, PAID) {
+            self.paid = Some(t);
+            Sound::Coins
+        } else {
+            return None;
+        };
+        Some(sound)
     }
 
     /// What happened unheard stays unheard.
@@ -261,7 +312,89 @@ mod tests {
             id,
             craft,
             pan: 0.2,
+            near: 1.0,
         }
+    }
+
+    fn at(near: f32, id: u32) -> Worker {
+        Worker {
+            near,
+            ..worker(id, Craft::Chop)
+        }
+    }
+
+    #[test]
+    fn who_is_closest_is_who_is_heard() {
+        let around = Around {
+            workers: (0..8)
+                .map(|i| at(if i == 3 { 0.9 } else { 0.2 }, i))
+                .collect(),
+            ..Around::default()
+        };
+        let all = listen(&around, 600.0);
+        let close = all.iter().filter(|(_, x)| x.vol > 0.5).count();
+        assert!(close * 10 > all.len() * 8, "{close} of {}", all.len());
+    }
+
+    #[test]
+    fn work_far_off_is_soft_and_seldom() {
+        let hear = |near| {
+            let workers = vec![at(near, 3)];
+            listen(
+                &Around {
+                    workers,
+                    ..Around::default()
+                },
+                600.0,
+            )
+        };
+        let loud =
+            |all: &[(f64, Shot)]| all.iter().map(|x| x.1.vol).sum::<f32>() / all.len() as f32;
+        let (here, far) = (hear(1.0), hear(0.2));
+        assert!(loud(&far) < 0.3 * loud(&here));
+        assert!(2 * far.len() < here.len(), "{} {}", far.len(), here.len());
+        assert!(hear(0.0).is_empty());
+    }
+
+    /// Everything there is, all at once.
+    fn crowd() -> Around {
+        Around {
+            wind: 1.0,
+            waves: 1.0,
+            fire: 1.0,
+            birds: 1.0,
+            workers: (0..12).map(|i| at(0.8, i)).collect(),
+        }
+    }
+
+    #[test]
+    fn a_crowd_takes_turns() {
+        let mut all = listen(&crowd(), 600.0);
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let back = |s: Sound| matches!(s, Sound::Bird | Sound::Wave | Sound::Wind);
+        for (i, (t, x)) in all.iter().enumerate().filter(|(_, x)| back(x.1.sound)) {
+            let same = |y: &&(f64, Shot)| y.1.sound != Sound::Fire;
+            let next = all[i + 1..].iter().find(same);
+            assert!(next.is_none_or(|n| n.0 - t > 1.4), "{:?} at {t}", x.sound);
+        }
+        let quiet = all.windows(2).map(|w| w[1].0 - w[0].0).filter(|d| *d > 1.0);
+        let quiet: f64 = quiet.sum();
+        assert!(quiet > 240.0, "{quiet} s of 600");
+    }
+
+    #[test]
+    fn what_the_player_does_is_not_talked_over() {
+        let (mut s, mut dice) = (Scene::default(), Dice::new(5));
+        let mut after = 0;
+        for i in 0..9_000 {
+            let t = f64::from(i) * FRAME;
+            if i % 150 == 0 {
+                s.make_way(t);
+            }
+            let new = s.play(&crowd(), t, &mut dice);
+            after += if i % 150 < 24 { new.len() } else { 0 };
+        }
+        assert_eq!(after, 0);
     }
 
     #[test]
@@ -284,7 +417,7 @@ mod tests {
             count(Sound::Wave)
         );
         assert!(
-            (10..=60).contains(&count(Sound::Wind)),
+            (5..=60).contains(&count(Sound::Wind)),
             "{}",
             count(Sound::Wind)
         );
@@ -373,15 +506,15 @@ mod tests {
     #[test]
     fn opening_the_game_is_no_news() {
         let mut w = Watch::default();
-        assert!(w.news(seen(), 0.0).is_empty());
-        assert!(w.news(seen(), 1.0).is_empty());
+        assert!(w.news(seen(), 0.0).is_none());
+        assert!(w.news(seen(), 1.0).is_none());
         w.rest();
         let later = Seen {
             sprigs: 900,
             cart: true,
             ..seen()
         };
-        assert!(w.news(later, 2.0).is_empty(), "it happened unheard");
+        assert!(w.news(later, 2.0).is_none(), "it happened unheard");
     }
 
     #[test]
@@ -397,13 +530,33 @@ mod tests {
         ] {
             let mut w = Watch::default();
             w.news(s, 0.0);
-            assert_eq!(w.news(now, 1.0), [sound]);
-            assert!(w.news(now, 2.0).is_empty(), "once");
+            assert_eq!(w.news(now, 1.0), Some(sound));
+            assert!(w.news(now, 2.0).is_none(), "once");
             // The way back: money spent, a mark done, the cart gone.
             let back = w.news(s, 3.0);
             let kept = sound == Sound::Place;
-            assert_eq!(!back.is_empty(), kept, "{sound:?}: {back:?}");
+            assert_eq!(back.is_some(), kept, "{sound:?}: {back:?}");
         }
+    }
+
+    #[test]
+    fn one_thing_is_told_at_a_time_and_coins_not_over_and_over() {
+        let mut w = Watch::default();
+        w.news(seen(), 0.0);
+        let sold = Seen {
+            sprigs: 60,
+            laid: 10,
+            treasure: 1,
+            ..seen()
+        };
+        assert_eq!(w.news(sold, 1.0), Some(Sound::Treasure));
+        let mut n = 0;
+        for i in 1..=60 {
+            let sprigs = 60 + i;
+            let new = w.news(Seen { sprigs, ..sold }, 1.0 + f64::from(i) * 0.5);
+            n += usize::from(new.is_some());
+        }
+        assert!((2..=5).contains(&n), "{n} times in half a minute");
     }
 
     #[test]
@@ -416,7 +569,7 @@ mod tests {
                 marks: 2 + i,
                 ..seen()
             };
-            n += w.news(now, i as f64 / 60.0).len();
+            n += usize::from(w.news(now, i as f64 / 60.0).is_some());
         }
         assert!((4..=9).contains(&n), "{n} in a second");
     }

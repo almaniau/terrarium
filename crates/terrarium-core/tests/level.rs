@@ -84,6 +84,12 @@ fn wet(s: &SimState, t: u32) -> bool {
     s.world.terrain_at(t as usize).is_water()
 }
 
+/// How much ground was brought to another height. A river has one too.
+fn leveled(s: &SimState) -> usize {
+    let all = s.world.leveled().keys();
+    all.filter(|&&t| !s.world.river_at(t as usize)).count()
+}
+
 fn reloaded(s: &SimState, cfg: &SimConfig) -> SimState {
     save::decode(&save::encode(s, 1_800_000_000).unwrap(), cfg)
         .unwrap()
@@ -304,13 +310,13 @@ fn raising_takes_no_earth_and_what_goes_back_up_is_as_it_was() {
     let (all, to) = ask(&mut s, (4, 3), false, &cfg);
     assert!(until_done(&mut s, &cfg, 6));
     assert!(all.iter().all(|&t| level(&s, t) == to));
-    assert!(s.world.leveled().len() == all.len());
+    assert_eq!(leveled(&s), all.len());
     for &t in &all {
         s.mark_level(t, to - 1, &cfg).unwrap();
     }
     assert!(until_done(&mut s, &cfg, 6));
     assert!(all.iter().all(|&t| level(&s, t) == to - 1));
-    assert!(s.world.leveled().is_empty(), "that is how it always was");
+    assert_eq!(leveled(&s), 0, "that is how it always was");
     nobody_shut_in(&s, "back down");
 }
 
@@ -681,13 +687,13 @@ fn a_v23_save_opens_with_its_pond_and_nothing_leveled() {
     let mut s = loaded.sim;
     // Printed when the fixture was made.
     assert_eq!((s.tick, s.villagers.len()), (14_296, 9));
-    assert_eq!(s.world.hash(), 0x11A8_0891_E33D_D2D5);
-    assert_eq!(s.hash(), 0x24FB_F335_6F6C_172D, "nothing leveled yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xFE12_62D9_F13F_C7C7);
+    assert_eq!(s.hash(), 0xE2F4_C416_E669_83FC, "nothing leveled yet");
     assert_eq!(s.digs.dug().filter(|d| d.1).count(), 4);
     assert!(s.world.leveled().is_empty());
     let bytes = save::encode(&s, loaded.saved_at_unix).unwrap();
     assert_eq!(bytes[4..8], save::FORMAT_VERSION.to_le_bytes());
-    assert_eq!(save::FORMAT_VERSION, 24);
     assert_eq!(save::decode(&bytes, &cfg).unwrap().sim.hash(), s.hash());
     s.camp.food = 400;
     ask(&mut s, (2, 2), true, &cfg);

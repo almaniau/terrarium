@@ -122,16 +122,17 @@ pub fn goods(tab: Tab, sim: &SimState, cfg: &SimConfig) -> Vec<u16> {
     let shown = |t: &&Thing| match tab {
         Tab::Always => t.sale == Sale::Always,
         Tab::Today => t.sale == Sale::Season(season) || specials.contains(&t.id),
-        Tab::Town => t.sale == Sale::Project,
+        Tab::Town => t.in_parts(),
         Tab::Yours => sim.overseer.owned.contains(&t.id),
     };
     let things = cfg.catalog.things.iter();
     things.filter(shown).map(|t| t.id).collect()
 }
 
-/// What putting down a new one takes at once: nothing for a project's site.
+/// What putting down a new one takes at once: nothing for the site of a
+/// project or a bridge.
 fn due(t: &Thing) -> u32 {
-    if t.sale == Sale::Project { 0 } else { t.price }
+    if t.in_parts() { 0 } else { t.price }
 }
 
 /// Where a town project is in the order of things.
@@ -164,7 +165,7 @@ fn turn_of(item: u16, sim: &SimState, cfg: &SimConfig) -> Turn {
 
 /// Things that make lines: drawn by dragging.
 fn lines(item: u16) -> bool {
-    Item::of(item).is_some_and(|i| i.flat() || i.joins())
+    Item::of(item).is_some_and(|i| (i.flat() && !i.bridge()) || i.joins())
 }
 
 /// The north-west tile of something `size` tiles wide and deep held over
@@ -299,11 +300,19 @@ impl Shop {
         self.picked = Some(id);
     }
 
-    fn under(&self, at: Vec2, sim: &SimState, cfg: &SimConfig) -> Option<(Hand, u32)> {
+    /// What is in hand, and the tile it would go on. A bridge finds the bank
+    /// of the water under the mouse, and turns to go over it.
+    fn under(&self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) -> Option<(Hand, u32)> {
         let hand = self.hand?;
-        let size = cfg.catalog.thing(hand.item)?.size(hand.turn);
+        let thing = cfg.catalog.thing(hand.item)?;
         let map = (sim.world.width(), sim.world.height());
-        Some((hand, corner(at, size, map)?))
+        if thing.span > 0 {
+            let on = corner(at, (1, 1), map)?;
+            let spot = sim.bridge_spot(hand.item, on, hand.turn, cfg);
+            let (tile, turn) = spot.unwrap_or((on, hand.turn));
+            return Some((Hand { turn, ..hand }, tile));
+        }
+        Some((hand, corner(at, thing.size(hand.turn), map)?))
     }
 
     /// Where the thing in hand would go with the mouse at `at` (in tiles).
@@ -340,9 +349,9 @@ impl Shop {
         }
         let thing = cfg.catalog.thing(hand.item);
         let done = sim.place(hand.item, tile, hand.turn, cfg);
-        // There is only one of it, and the next thing to do is pay.
+        // The next thing to do is pay.
         if let Ok(id) = done
-            && thing.is_some_and(|t| t.sale == Sale::Project)
+            && thing.is_some_and(|t| t.in_parts())
         {
             self.pick(id);
             return;
@@ -425,7 +434,11 @@ impl Shop {
                 });
             }
             Press::TakeAway => {
-                let id = self.picked.take()?;
+                let id = self.picked?;
+                if let Err(why) = sim.may_take_away(id, cfg) {
+                    return Some(why.message().into());
+                }
+                self.picked = None;
                 return returned(sim.take_away(id, cfg)?, cfg);
             }
             Press::Nothing => {}
@@ -806,6 +819,7 @@ pub fn talk(p: &Placed, finished: bool, sim: &SimState, cfg: &SimConfig) -> Talk
     let missing = cfg.catalog.missing(p);
     if finished {
         let next = sim.next_project(cfg).and_then(|id| cfg.catalog.thing(id));
+        let next = next.filter(|_| t.sale == Sale::Project);
         say.next = next.map(|n| (n.name.clone(), n.price));
         say.rows = vec![vec![(Press::Close, "Close".into(), true)]];
     } else if missing > 0 {
@@ -1096,7 +1110,8 @@ mod tests {
         assert_eq!(today.len(), 4, "three specials and the season's");
         assert!(today.iter().all(|&i| sim.for_sale(i, &cfg)));
         assert!(goods(Tab::Yours, &sim, &cfg).is_empty());
-        assert_eq!(goods(Tab::Town, &sim, &cfg), [24, 25, 26, 27]);
+        let of_the_town = [24, 25, 26, 27, 32, 33, 34, 35, 36];
+        assert_eq!(goods(Tab::Town, &sim, &cfg), of_the_town);
         let (swing, bench) = (id(&cfg, "swing"), id(&cfg, "bench"));
         sim.overseer.owned = vec![swing, bench];
         assert_eq!(goods(Tab::Yours, &sim, &cfg), [bench, swing]);
@@ -1483,6 +1498,70 @@ mod tests {
         assert_eq!((say.title.0.as_str(), say.bar), ("Fountain", None));
         let says = shop.press(Press::TakeAway, &mut sim, &cfg);
         assert_eq!(says.as_deref(), Some("+500 Sprigs"));
+        assert_eq!(sim.overseer.sprigs(), had);
+    }
+
+    /// Water near the fire that `item` can go over from here.
+    fn water(sim: &mut SimState, cfg: &SimConfig, item: u16) -> u32 {
+        let (w, fire) = (sim.world.width(), sim.camp.tile);
+        let mut near: Vec<u32> = (0..sim.world.len() as u32)
+            .filter(|&t| sim.world.river_at(t as usize))
+            .collect();
+        near.sort_by_key(|&t| (t % w).abs_diff(fire % w) + (t / w).abs_diff(fire / w));
+        let fits = |t: &u32| {
+            let spot = sim.bridge_spot(item, *t, 0, cfg);
+            spot.is_some_and(|(at, turn)| sim.can_place(item, at, turn, None, cfg).is_ok())
+        };
+        near.into_iter().find(fits).unwrap()
+    }
+
+    #[test]
+    fn a_bridge_finds_the_water_and_is_paid_for_bit_by_bit() {
+        let (cfg, mut sim) = town();
+        let (log, had) = (id(&cfg, "log_bridge"), sim.overseer.sprigs());
+        let wet = water(&mut sim, &cfg, log);
+        let mut shop = Shop::default();
+        shop.press(Press::Card(log), &mut sim, &cfg);
+        assert!(!shop.drawing(), "one at a time");
+        // Over dry land it says why not.
+        let dry = sim.villagers[0].tile;
+        let aim = shop.aim(over(&sim, dry), &mut sim, &cfg).unwrap();
+        assert_eq!((aim.tile, aim.can), (dry, Err(Refusal::Dry)));
+        // Whichever way it is held, it goes from bank to bank.
+        let mut at = Vec::new();
+        for _ in 0..2 {
+            let aim = shop.aim(over(&sim, wet), &mut sim, &cfg).unwrap();
+            assert_eq!(aim.can, Ok(()));
+            at.push((aim.tile, aim.hand.turn));
+            shop.turn(&cfg);
+        }
+        shop.put(over(&sim, wet), &mut sim, &cfg);
+        let n = shop.picked().expect("the next thing to do is pay");
+        assert_eq!(sim.overseer.sprigs(), had, "its site is free");
+        let p = sim.overseer.placed[0].clone();
+        assert!(at.contains(&(p.tile, p.turn)));
+        let say = talk(&p, false, &sim, &cfg);
+        assert_eq!(say.title, ("Log bridge".into(), "0 of 900".into()));
+        assert!(!sim.world.bridge_at(p.tile as usize), "not yet");
+        shop.press(Press::Pay(250), &mut sim, &cfg);
+        assert!(!shop.finished());
+        shop.press(Press::Pay(650), &mut sim, &cfg);
+        assert!(shop.finished() && sim.world.bridge_at(p.tile as usize));
+        assert_eq!(sim.overseer.sprigs(), had - 900);
+        let p = sim.overseer.placed[0].clone();
+        assert_eq!(talk(&p, true, &sim, &cfg).next, None, "no order to them");
+        // There can be more than one, and another kind at any time.
+        assert!(sim.for_sale(log, &cfg) && sim.for_sale(id(&cfg, "stone_bridge"), &cfg));
+        // Somebody on it: it stays, and says why.
+        let home = sim.villagers[0].tile;
+        sim.villagers[0].tile = p.tile;
+        shop.pick(n);
+        let says = shop.press(Press::TakeAway, &mut sim, &cfg);
+        assert_eq!(says.as_deref(), Some(Refusal::Somebody.message()));
+        assert_eq!((shop.picked(), sim.overseer.placed.len()), (Some(n), 1));
+        sim.villagers[0].tile = home;
+        let says = shop.press(Press::TakeAway, &mut sim, &cfg);
+        assert_eq!(says.as_deref(), Some("+900 Sprigs"));
         assert_eq!(sim.overseer.sprigs(), had);
     }
 

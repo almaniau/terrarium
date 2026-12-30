@@ -14,7 +14,7 @@
         (kind: Picnic, price: 0, guests: 4, starts: (690, 840), minutes: 60,
          daily_pct: 35, every_days: 1, rouse_pct: 100, friends: 1, spirits_days: 1),
         (kind: Campfire, price: 0, guests: 6, starts: (1140, 1230), minutes: 90,
-         daily_pct: 40, every_days: 1, rouse_pct: 75, friends: 1, spirits_days: 1),
+         daily_pct: 40, every_days: 1, rouse_pct: 65, friends: 1, spirits_days: 1),
         (kind: Market, price: 0, guests: 6, starts: (840, 900), minutes: 150,
          daily_pct: 100, every_days: 7, rouse_pct: 100, friends: 1, spirits_days: 2),
         (kind: Feast, price: 150, guests: 0, starts: (1080, 1350), minutes: 90,

@@ -604,6 +604,7 @@ mod tests {
             id,
             craft,
             pan: id as f32 * 0.4 - 0.8,
+            near: 0.8,
         });
         let quiet = Around::default();
         let scenes = [

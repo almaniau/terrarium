@@ -534,7 +534,8 @@ fn a_v12_save_keeps_everything() {
         (s.tick, s.villagers.len(), s.buildings.len()),
         (9_500, 9, 5)
     );
-    assert_eq!(s.world.hash(), 0xB06C_7335_E40D_0423);
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0x648F_8F8A_E5E8_01C5);
     assert_eq!(s.finds.items().len(), 8);
     assert!(s.estate.lots.is_empty());
     s.step(&cfg);

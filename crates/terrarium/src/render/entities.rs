@@ -401,6 +401,7 @@ pub fn draw(
         let want = want.map_or_else(|| facing::want(v, w, partner), Want::Face);
         let facing = folk.facings.face(v.id, want, t);
         let p = villager_pos(v, w, alpha) + gathering.shift(v.id);
+        let p = p + decor::on_deck(things.1, p);
         if !visible(p, min, max) || indoors(v, &sim.buildings, w) {
             continue;
         }
@@ -432,6 +433,13 @@ pub fn draw(
     folk.soften(cam);
     let (pictures, placed) = things;
     for (i, p) in placed.iter().enumerate() {
+        if p.item.bridge() && decor::in_view(p, min, max) {
+            items.push(Drawn {
+                base: p.over_base(),
+                x: p.foot.x,
+                thing: Thing::Placed(i),
+            });
+        }
         if !p.item.flat() && decor::in_view(p, min, max) {
             decor::draw_shadow(p, cam, screen);
             items.push(Drawn {
@@ -523,6 +531,9 @@ pub fn draw(
                 let tint = Color::new(1.0, 1.0, 1.0, solid);
                 structures.draw_garden(west, w, tint, cam, screen);
             }
+            Thing::Placed(i) if placed[i].item.bridge() => {
+                pictures.draw_over(&placed[i], WHITE, cam, screen);
+            }
             Thing::Placed(i) => {
                 if selected.sight == Some(Sees::Thing(placed[i].id)) {
                     pictures.draw_rim(&placed[i], cam, screen);
@@ -598,6 +609,7 @@ pub fn draw(
             Thing::Villager(i) => {
                 let v = &sim.villagers[i];
                 let p = villager_pos(v, w, alpha) + gathering.shift(v.id);
+                let p = p + decor::on_deck(placed, p);
                 let child = v.is_child(sim.tick, cfg);
                 let k = folk::size(child);
                 match variants[i] {
@@ -700,7 +712,7 @@ pub fn draw(
     }
 
     if let Some(p) = placed.iter().find(|p| selected.placed == Some(p.id)) {
-        let (wide, deep) = p.item.size(p.turn);
+        let (wide, deep) = p.size();
         let size = vec2(wide as f32, deep as f32);
         let a = cam.world_to_screen(p.foot - vec2(size.x * 0.5, size.y), screen);
         let size = size * cam.scale;
@@ -754,10 +766,9 @@ fn bulk(thing: Thing, placed: &[Piece]) -> (f32, f32) {
         Thing::Villager(_) | Thing::Visitor(_) | Thing::Trader => (0.5, 1.4),
         Thing::Building(_) => (1.4, 2.8),
         Thing::Tree(_) => (1.1, 2.9),
-        Thing::Placed(i) => (
-            placed[i].item.size(placed[i].turn).0 as f32 * 0.5 + 0.1,
-            2.6,
-        ),
+        // Lamps and windows shine on over its rails.
+        Thing::Placed(i) if placed[i].item.bridge() => (0.0, 0.0),
+        Thing::Placed(i) => (placed[i].size().0 as f32 * 0.5 + 0.1, 2.6),
         Thing::Garden(_) => (1.1, 1.2),
         Thing::Cart => (2.6, 2.0),
         Thing::Laid(_) => (1.3, 2.0),

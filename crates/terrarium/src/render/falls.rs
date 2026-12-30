@@ -43,22 +43,21 @@ pub struct Fall {
     pub on: (bool, bool),
 }
 
-/// The height of the water on tile `i`, if there is some in the open.
+/// The height of the water on tile `i`, if there is some. It runs on under a
+/// bridge.
 fn surface(world: &World, i: usize) -> Option<u8> {
-    let open = world.terrain_at(i).is_water() && !world.bridge_at(i);
-    open.then(|| {
-        if world.dug_at(i) {
-            world.level_at(i)
-        } else {
-            0
-        }
-    })
+    let water = world.terrain_at(i).is_water();
+    water.then(|| world.surface_at(i))
 }
 
-/// Every fall there is. Only dug water is ever higher than other water.
+/// Every fall there is. Only dug water and the rivers are ever higher than
+/// other water.
 pub fn falls(sim: &SimState) -> impl Iterator<Item = Fall> + '_ {
     let (world, w) = (&sim.world, sim.world.width() as usize);
-    sim.digs.dug().flat_map(move |(tile, _)| {
+    let rivers = world.leveled().keys().copied();
+    let rivers = rivers.filter(|&t| world.river_at(t as usize));
+    let dug = sim.digs.dug().map(|d| d.0);
+    dug.chain(rivers).flat_map(move |tile| {
         let i = tile as usize;
         let is = surface(world, i).unwrap_or(0);
         // Nothing is dug at the very edge of the world, so all these are
@@ -67,7 +66,7 @@ pub fn falls(sim: &SimState) -> impl Iterator<Item = Fall> + '_ {
         // On water or on dry ground.
         let lower = move |a: i64, b: i64| {
             let there = at(a + b);
-            there < world.len() && !world.bridge_at(there) && world.level_at(there) < is
+            there < world.len() && world.surface_at(there) < is
         };
         let up = move |a: i64| at(a) < world.len() && surface(world, at(a)) == Some(is);
         let down = w as i64;

@@ -909,8 +909,9 @@ fn a_v19_save_opens_as_it_was_and_the_town_begins_to_need_things() {
     let mut s = loaded.sim;
     // Printed by examples/write_fixture.rs when the fixture was made.
     assert_eq!((s.tick, s.villagers.len()), (11_545, 9));
-    assert_eq!(s.world.hash(), 0x7058_B06D_D405_1D27);
-    assert_eq!(s.hash(), 0x4C5E_3D71_61B3_2390, "nothing needed yet");
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xA484_7841_91E3_C945);
+    assert_eq!(s.hash(), 0x7995_DF8F_BA51_0BDD, "nothing needed yet");
     assert_eq!(s.overseer.sprigs(), 5_518);
     assert_eq!(s.visitors.here().len(), 1);
     assert!(s.troubles.now().is_none());

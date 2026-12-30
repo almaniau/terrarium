@@ -141,9 +141,6 @@ pub struct Painter {
     clutter: Vec<(Canvas, Canvas, (i32, i32))>,
 }
 
-/// Bridge planks over a river.
-pub const PLANK: Rgb = hex(0xb98a5e);
-
 /// The kinds of tree the world grows, in look order: the woods' three,
 /// then fruit trees near town (W2).
 pub const GROVE: [Species; 4] = [Species::Oak, Species::Birch, Species::Pine, Species::Fruit];
@@ -469,7 +466,7 @@ impl Painter {
         let (ww, wh) = (world.width() as i32, world.height() as i32);
         let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < ww && y < wh;
 
-        // Ramps and bridges sit on the tiles they join, plus a few texels
+        // Ramps sit on the tiles they join, plus a few texels
         // over the edge, so the window's tiles and one around.
         for ty in ty0 - 1..=ty1 + 1 {
             for tx in tx0 - 1..=tx1 + 1 {
@@ -479,11 +476,6 @@ impl Painter {
                 let i = world.idx(tx as u32, ty as u32);
                 let bits = world.crossing_at(i);
                 let (ox, oy) = (tx * t - x0, ty * t - y0);
-                if bits & passage::BRIDGE_EW != 0 {
-                    bridge(&mut c, ox, oy, false);
-                } else if bits & passage::BRIDGE_NS != 0 {
-                    bridge(&mut c, ox, oy, true);
-                }
                 // Each ramp once, from its northern or western end. A ramp
                 // up the back of higher ground (to its south) cuts through
                 // no face that shows, so it is drawn as nothing.
@@ -627,32 +619,6 @@ impl Painter {
         self.stamp_clutter(&mut c, world, paths, x0, y0, true);
         self.stamp_trees(&mut c, world, x0, y0);
         wooded.copy_from_slice(&c.rgba());
-    }
-}
-
-/// Planks across a river tile at (`ox`, `oy`), with rails; `ns` runs the
-/// deck north to south.
-pub(crate) fn bridge(c: &mut Canvas, ox: i32, oy: i32, ns: bool) {
-    let t = TILE_PX as i32;
-    let gap = shade(PLANK, -34);
-    for a in 0..t {
-        for b in 3..13 {
-            // Planks run across the deck, one gap every 4 texels.
-            let col = if a % 4 == 3 { gap } else { PLANK };
-            let col = if b == 3 || b == 12 {
-                O
-            } else if b == 4 {
-                shade(PLANK, 18)
-            } else {
-                col
-            };
-            let (x, y) = if ns {
-                (ox + b, oy + a)
-            } else {
-                (ox + a, oy + b)
-            };
-            c.put(x, y, col);
-        }
     }
 }
 
@@ -1690,34 +1656,6 @@ mod tests {
     }
 
     #[test]
-    fn bridges_are_planked_across_the_river() {
-        let w = made(|x, _| {
-            (
-                128,
-                if x == 32 {
-                    Terrain::River
-                } else {
-                    Terrain::Grass
-                },
-            )
-        });
-        let b = (0..w.len()).find(|&i| w.bridge_at(i)).expect("a bridge");
-        let (bx, by) = w.xy(b);
-        let planks = count(&tile_canvas(&w, bx, by, 1), |p| p == PLANK);
-        assert!(planks >= 40, "only {planks} plank texels on the bridge");
-        let far = (0..64)
-            .map(|y| w.idx(32, y))
-            .find(|&i| {
-                (0..w.len())
-                    .filter(|&j| w.bridge_at(j))
-                    .all(|j| w.xy(j).1.abs_diff(w.xy(i).1) > 3)
-            })
-            .unwrap();
-        let (fx, fy) = w.xy(far);
-        assert_eq!(count(&tile_canvas(&w, fx, fy, 1), |p| p == PLANK), 0);
-    }
-
-    #[test]
     fn ramps_are_stairs_through_the_ledge() {
         // High land to the north: its face shows on the south side.
         let w = made(|_, y| (if y < 32 { 180 } else { 150 }, Terrain::Grass));
@@ -2094,7 +2032,9 @@ mod tests {
 
     #[test]
     fn the_home_island_draws_the_same_inside_the_grid_of_islands() {
-        let cfg = SimConfig::embedded().unwrap();
+        let mut cfg = SimConfig::embedded().unwrap();
+        // Its two rivers are run only in the grid.
+        (cfg.rivers.tries, cfg.rivers.town) = (0, 0);
         let home = generate(42, &cfg.worldgen).unwrap();
         let grid = terrarium_core::SimState::new(42, &cfg).unwrap().world;
         assert!(grid.width() > home.width(), "a grid of islands");

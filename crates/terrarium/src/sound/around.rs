@@ -1,4 +1,5 @@
-//! What there is to hear on the screen, from the world as it is drawn.
+//! What there is to hear close by, from the world as it is drawn. The ear is
+//! over the middle of the screen, and the farther out, the higher up.
 
 use macroquad::prelude::{Vec2, vec2};
 use terrarium_core::ai::Stage;
@@ -9,11 +10,18 @@ use terrarium_core::{SimConfig, SimState};
 use super::scene::{Around, Craft, Seen, Worker};
 use crate::art::acts::{self, Act};
 use crate::camera::{Camera, tile_at};
-use crate::render::critters;
 use crate::render::entities;
 use crate::render::light::Source;
 use crate::render::paint::TILE_PX;
 
+/// As far off as this things are as loud as they get, and from here on they
+/// are not heard at all (tiles).
+const HERE: f32 = 7.0;
+const GONE: f32 = 32.0;
+/// How high up the ear is, as a share of half the screen.
+const HIGH: f32 = 0.7;
+/// The least that is worth hearing.
+const FAINT: f32 = 0.03;
 /// Places looked at for water, across and down.
 const LOOKS: (u32, u32) = (16, 9);
 
@@ -35,6 +43,14 @@ impl Sight<'_> {
         let s = self.cam.world_to_screen(p, self.screen);
         let on = (0.0..=self.screen.x).contains(&s.x) && (0.0..=self.screen.y).contains(&s.y);
         on.then_some((s.x / self.screen.x * 2.0 - 1.0) * 0.6)
+    }
+
+    /// How close `p` is: 1 right here, 0 too far to hear.
+    fn near(&self, p: Vec2) -> f32 {
+        let up = HIGH * self.screen.y / 2.0 / self.cam.scale;
+        let far = vec2(p.distance(self.cam.center), up).length();
+        let near = ((GONE - far) / (GONE - HERE)).clamp(0.0, 1.0).powi(2);
+        if near < FAINT { 0.0 } else { near }
     }
 }
 
@@ -58,17 +74,23 @@ fn water(sim: &SimState, s: &Sight) -> f32 {
 }
 
 pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
-    // From far, small things are too small to hear.
-    let near = critters::presence(s.cam.scale);
+    let middle = s.near(s.cam.center);
     let water = water(sim, s);
     let waves = if water > 0.0 {
-        (0.35 + 1.5 * water).min(1.0)
+        (0.35 + 1.5 * water).min(1.0) * (0.4 + 0.6 * middle)
     } else {
         0.0
     };
-    let fire = |f: &&Source| f.fire && s.pan(vec2(f.at.0, f.at.1) / TILE_PX as f32).is_some();
+    let fire = |f: &Source| {
+        let at = vec2(f.at.0, f.at.1) / TILE_PX as f32;
+        if f.fire && s.pan(at).is_some() {
+            s.near(at)
+        } else {
+            0.0
+        }
+    };
     let dry = !sim.raining(cfg) && !sim.showering(cfg);
-    let burns = s.fires.iter().any(|f| fire(&f));
+    let fire = s.fires.iter().map(fire).fold(0.0, f32::max);
     let w = sim.world.width();
     let worker = |v: &terrarium_core::villager::Villager| {
         let working = matches!(v.task.stage, Stage::Work) && !v.is_child(sim.tick, cfg);
@@ -80,32 +102,25 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
             Act::Dig => Craft::Dig,
             _ => return None,
         };
-        let pan = s.pan(entities::villager_pos(v, w, s.alpha))?;
-        Some(Worker {
+        let at = entities::villager_pos(v, w, s.alpha);
+        let (pan, near) = (s.pan(at)?, s.near(at));
+        (near > 0.0).then_some(Worker {
             id: v.id,
             craft,
             pan,
+            near,
         })
-    };
-    let workers = if near > 0.5 {
-        sim.villagers.iter().filter_map(worker).collect()
-    } else {
-        Vec::new()
     };
     Around {
         wind: 1.0 - 0.6 * waves,
         waves,
-        fire: if burns {
-            near * (0.5 + 0.5 * s.dark)
-        } else {
-            0.0
-        },
+        fire: fire * (0.5 + 0.5 * s.dark),
         birds: if s.birds > 0 && dry && s.dark < 0.5 {
-            near * (0.4 + 0.1 * s.birds as f32).min(1.0)
+            middle * (0.4 + 0.1 * s.birds as f32).min(1.0)
         } else {
             0.0
         },
-        workers,
+        workers: sim.villagers.iter().filter_map(worker).collect(),
     }
 }
 
@@ -178,6 +193,18 @@ mod tests {
         assert!(hear(at, 40.0, 0.0).fire < 0.6, "less by day");
         assert_eq!(hear(at, 3.0, 1.0).fire, 0.0, "too far");
         assert_eq!(hear(at + 120.0, 40.0, 1.0).fire, 0.0, "elsewhere");
+    }
+
+    #[test]
+    fn the_closer_the_louder() {
+        let at = camp(&town().0);
+        let fire = |off: f32, scale| hear(at + vec2(off, 0.0), scale, 1.0).fire;
+        let zooms = [48.0, 30.0, 20.0, 12.0].map(|z| fire(0.0, z));
+        assert!(zooms[0] > 0.9 && zooms[3] < 0.35, "{zooms:?}");
+        assert!(zooms.is_sorted_by(|a, b| a > b), "{zooms:?}");
+        let ways = [0.0, 6.0, 12.0, 24.0].map(|x| fire(x, 25.0));
+        assert!(ways.is_sorted_by(|a, b| a > b), "{ways:?}");
+        assert!(ways[3] < 0.3 * ways[0], "{ways:?}");
     }
 
     #[test]

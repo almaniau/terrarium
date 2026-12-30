@@ -6,6 +6,7 @@
 //! flat only keeps the town from building, farming, or growing there; what
 //! stands also blocks the way.
 
+use crate::bridge;
 use crate::camp::{self, BuildingKind, Sites, chebyshev};
 use crate::catalog::{Sale, Thing};
 use crate::config::SimConfig;
@@ -56,8 +57,26 @@ pub enum Refusal {
     Today,
     /// No tree to fell there, no rock to clear, or no water to fill in.
     Nothing,
-    /// The deep sea stays where it is.
+    /// The deep sea and the rivers stay where they are.
     TooDeep,
+    /// Beyond a river, or up a ledge, with no way there.
+    Beyond,
+    /// A bridge, and there is no water.
+    Dry,
+    /// More water than the bridge can span.
+    TooWide,
+    /// The banks, or the water between them, are not on one level.
+    Uneven,
+}
+
+/// How much of the land may be out of reach after a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loss {
+    /// No more than a yard.
+    Yard,
+    /// Any of it: a bridge leads there. But nobody is left there, nor a
+    /// building or a field, and the town keeps room enough to live off.
+    Land,
 }
 
 /// How something covers the ground it is on.
@@ -97,6 +116,10 @@ impl Refusal {
             Refusal::Today => "One a day",
             Refusal::Nothing => "Nothing there",
             Refusal::TooDeep => "Too deep",
+            Refusal::Beyond => "Nobody can get there",
+            Refusal::Dry => "That goes over water",
+            Refusal::TooWide => "The water is too wide for it",
+            Refusal::Uneven => "The banks are not level",
         }
     }
 }
@@ -250,7 +273,12 @@ fn sides(world: &World, object: u32) -> Vec<u32> {
 impl SimState {
     fn thing_tiles(&self, p: &Placed, cfg: &SimConfig) -> Option<(Vec<u32>, bool)> {
         let thing = cfg.catalog.thing(p.item)?;
-        Some((tiles_of(&self.world, thing, p.tile, p.turn)?, thing.flat))
+        let tiles = if thing.span > 0 {
+            bridge::span(&self.world, thing, p.tile, p.turn).ok()?.tiles
+        } else {
+            tiles_of(&self.world, thing, p.tile, p.turn)?
+        };
+        Some((tiles, thing.flat))
     }
 
     /// The tiles a placed thing covers.
@@ -294,8 +322,11 @@ impl SimState {
         cfg: &SimConfig,
     ) -> Result<Vec<u32>, Refusal> {
         let thing = cfg.catalog.thing(item).ok_or(Refusal::NotForSale)?;
-        let tiles = tiles_of(&self.world, thing, tile, turn).ok_or(Refusal::OffTheMap)?;
         self.sync_structures();
+        if thing.span > 0 {
+            return self.check_bridge(thing, (tile, turn), moving, again, cfg);
+        }
+        let tiles = tiles_of(&self.world, thing, tile, turn).ok_or(Refusal::OffTheMap)?;
         let lifted = moving
             .and_then(|id| self.overseer.placed.iter().find(|p| p.id == id))
             .and_then(|p| self.thing_tiles(p, cfg));
@@ -380,7 +411,7 @@ impl SimState {
         };
         let before = self.walked();
         mark(&mut self.world, tiles, Some(false));
-        let cut = self.shut_out(tiles, &used, &before, &after, cfg);
+        let cut = self.shut_out(tiles, &used, &before, &after, Loss::Yard, cfg);
         mark(&mut self.world, tiles, None);
         cut
     }
@@ -407,6 +438,7 @@ impl SimState {
         used: &[(u32, Vec<u32>)],
         before: &Reach,
         after: &Reach,
+        loss: Loss,
         cfg: &SimConfig,
     ) -> bool {
         let world = &self.world;
@@ -432,14 +464,23 @@ impl SimState {
             }
             lost += 1;
             let unseen = |n: u32| !world.is_known(n as usize);
-            if lost > cfg.catalog.pocket
-                || world.resource_at(t as usize) == Resource::Crop
-                || camp::neighbors8(world, t).into_iter().any(unseen)
-            {
+            let field = world.terrain_at(t as usize) == Terrain::Farmland;
+            let too_much = match loss {
+                Loss::Land => field,
+                Loss::Yard => {
+                    lost > cfg.catalog.pocket || camp::neighbors8(world, t).into_iter().any(unseen)
+                }
+            };
+            if too_much || world.resource_at(t as usize) == Resource::Crop {
                 return true;
             }
         }
-        false
+        loss == Loss::Land
+            && (lost > cfg.catalog.pocket && after.tiles().count() < cfg.land.roam as usize
+                || self
+                    .visitors
+                    .tiles()
+                    .any(|t| before.has(t) && !after.has(t)))
     }
 
     /// None of `tiles` is anywhere the town would build.
@@ -530,33 +571,34 @@ impl SimState {
         cfg: &SimConfig,
     ) -> Result<u32, Refusal> {
         let thing = cfg.catalog.thing(item).ok_or(Refusal::NotForSale)?;
-        let project = thing.sale == Sale::Project;
+        let in_parts = thing.in_parts();
         if !self.for_sale(item, cfg) {
-            return Err(if project {
+            return Err(if in_parts {
                 Refusal::OneAtATime
             } else {
                 Refusal::NotForSale
             });
         }
-        // A project's site is free: it is paid for bit by bit.
-        let price = if project { 0 } else { thing.price };
+        // Such a site is free: it is paid for bit by bit.
+        let price = if in_parts { 0 } else { thing.price };
         let turn = turn % thing.turns;
         let tiles = self.check(item, tile, turn, None, false, cfg)?;
         if !self.overseer.spend(price) {
             return Err(Refusal::NotEnoughSprigs);
         }
-        settle(&mut self.world, &tiles, Some(thing.flat));
-        let o = &mut self.overseer;
-        let id = o.next_placed_id;
-        o.next_placed_id += 1;
-        o.placed.push(Placed {
+        let id = self.overseer.next_placed_id;
+        let p = Placed {
             id,
             item,
             tile,
             turn,
             paid: price,
-        });
-        if !project && !o.owned.contains(&item) {
+        };
+        self.set_down(&p, &tiles, thing, cfg);
+        let o = &mut self.overseer;
+        o.next_placed_id += 1;
+        o.placed.push(p);
+        if !in_parts && !o.owned.contains(&item) {
             o.owned.push(item);
         }
         if neighbors::on_placed(self, item, tile, cfg) > 0 {
@@ -583,13 +625,34 @@ impl SimState {
     ) -> Result<(u32, u8), Refusal> {
         let p = self.overseer.placed[i].clone();
         let to = self.check(p.item, tile, turn, Some(p.id), again, cfg)?;
-        if let Some((from, flat)) = self.thing_tiles(&p, cfg) {
-            settle(&mut self.world, &from, None);
-            settle(&mut self.world, &to, Some(flat));
-        }
         let q = &mut self.overseer.placed[i];
         (q.tile, q.turn) = (tile, turn);
+        let q = q.clone();
+        if let Some(thing) = cfg.catalog.thing(p.item) {
+            self.pick_up(&p, cfg);
+            self.set_down(&q, &to, thing, cfg);
+        }
         Ok((p.tile, p.turn))
+    }
+
+    /// Put `p` on `tiles` in the world.
+    fn set_down(&mut self, p: &Placed, tiles: &[u32], thing: &Thing, cfg: &SimConfig) {
+        settle(&mut self.world, tiles, Some(thing.flat));
+        if thing.span > 0 {
+            self.lay_bridge(p, tiles, cfg);
+            self.world.look_at_ways();
+        }
+    }
+
+    /// Take `p` out of the world.
+    fn pick_up(&mut self, p: &Placed, cfg: &SimConfig) {
+        if let Some((tiles, _)) = self.thing_tiles(p, cfg) {
+            settle(&mut self.world, &tiles, None);
+            if tiles.iter().any(|&t| self.world.deck_at(t as usize)) {
+                self.world.lift_deck(&tiles);
+                self.world.look_at_ways();
+            }
+        }
     }
 
     fn index_of(&self, id: u32) -> Option<usize> {
@@ -621,14 +684,12 @@ impl SimState {
     /// Lift placed thing `i` out of the world and pay it back.
     fn lift(&mut self, i: usize, cfg: &SimConfig) -> Placed {
         let p = self.overseer.placed.remove(i);
-        if let Some((tiles, _)) = self.thing_tiles(&p, cfg) {
-            settle(&mut self.world, &tiles, None);
-        }
+        self.pick_up(&p, cfg);
         self.overseer.grant(p.paid, &cfg.economy);
         p
     }
 
-    /// Pay `amount` towards project `id`, or only what is missing if that is
+    /// Pay `amount` towards project or bridge `id`, or only what is missing if that is
     /// less. Takes nothing if refused.
     pub fn pay_towards(&mut self, id: u32, amount: u32, cfg: &SimConfig) -> Result<Paid, Refusal> {
         let i = self.index_of(id).ok_or(Refusal::NotForSale)?;
@@ -644,14 +705,22 @@ impl SimState {
         o.placed[i].paid += amount;
         // Undo must not sweep away what has been paid into.
         o.journal.retain(|e| *e != Edit::Placed { id });
-        Ok(Paid {
-            amount,
-            done: amount == missing,
-        })
+        let p = o.placed[i].clone();
+        let done = amount == missing;
+        if done
+            && let Some(thing) = cfg.catalog.thing(p.item).filter(|t| t.span > 0)
+            && let Some((tiles, _)) = self.thing_tiles(&p, cfg)
+        {
+            // Now it can be crossed.
+            self.set_down(&p, &tiles, thing, cfg);
+        }
+        Ok(Paid { amount, done })
     }
 
     /// Take a placed thing away. Returns the Sprigs paid back: all of them.
+    /// None if it has to stay (`may_take_away`).
     pub fn take_away(&mut self, id: u32, cfg: &SimConfig) -> Option<u32> {
+        self.may_take_away(id, cfg).ok()?;
         let i = self.index_of(id)?;
         let p = self.lift(i, cfg);
         let paid = p.paid;
@@ -684,7 +753,7 @@ impl SimState {
                 Edit::Removed(p) => cfg
                     .catalog
                     .thing(p.item)
-                    .map(|thing| self.put_back(p, thing.flat, cfg)),
+                    .map(|thing| self.put_back(p, thing, cfg)),
                 Edit::Land { paid, was } => self.unshape(*paid, was, cfg),
                 &Edit::Built { id } => self.unbuild(id, cfg).map(Ok),
                 &Edit::Shifted { id, tile } => self.carry_back(id, tile, cfg),
@@ -737,18 +806,18 @@ impl SimState {
         Some(Ok(Undone::Land { back: paid }))
     }
 
-    fn put_back(&mut self, p: &Placed, flat: bool, cfg: &SimConfig) -> Result<Undone, Refusal> {
-        let project = cfg.catalog.thing(p.item).map(|t| t.sale) == Some(Sale::Project);
+    fn put_back(&mut self, p: &Placed, thing: &Thing, cfg: &SimConfig) -> Result<Undone, Refusal> {
+        let project = thing.sale == Sale::Project;
         let again = self.overseer.placed.iter().any(|o| o.item == p.item);
-        let half = cfg.catalog.missing(p) > 0;
-        if project && (again || half && self.under_way(cfg).is_some()) {
+        let half = thing.in_parts() && cfg.catalog.missing(p) > 0;
+        if project && again || half && self.half_paid(thing.sale, cfg).is_some() {
             return Err(Refusal::OneAtATime);
         }
         let tiles = self.check(p.item, p.tile, p.turn, None, true, cfg)?;
         if !self.overseer.spend(p.paid) {
             return Err(Refusal::NotEnoughSprigs);
         }
-        settle(&mut self.world, &tiles, Some(flat));
+        self.set_down(p, &tiles, thing, cfg);
         let placed = &mut self.overseer.placed;
         let at = placed.partition_point(|o| o.id < p.id);
         placed.insert(at, p.clone());
@@ -769,12 +838,18 @@ impl SimState {
             match self.thing_tiles(&p, cfg) {
                 Some((tiles, flat)) if tiles.iter().all(free) => {
                     mark(&mut self.world, &tiles, Some(flat));
+                    if cfg.catalog.thing(p.item).is_some_and(|t| t.span > 0) {
+                        self.lay_bridge(&p, &tiles, cfg);
+                    }
                     let next = &mut self.overseer.next_placed_id;
                     *next = (*next).max(p.id.saturating_add(1));
                     self.overseer.placed.push(p);
                 }
                 _ => self.overseer.grant(p.paid, &cfg.economy),
             }
+        }
+        if !self.world.decks().is_empty() {
+            self.world.look_at_ways();
         }
     }
 }

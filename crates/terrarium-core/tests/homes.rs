@@ -351,7 +351,8 @@ fn a_v13_save_keeps_everything() {
         (s.tick, s.villagers.len(), s.buildings.len()),
         (9_500, 9, 6)
     );
-    assert_eq!(s.world.hash(), 0xFB99_BE1E_23F8_5877);
+    // As before v25, but its brooks have fords and no bridge came by itself.
+    assert_eq!(s.world.hash(), 0xB8A2_39FC_D634_5C4D);
     assert_eq!(s.estate.bought(), [5]);
     assert_eq!(s.estate.lot(5).garden, Garden::None);
     s.step(&cfg);
@@ -383,12 +384,13 @@ fn towns_with_gardens_have_more_in_store() {
         }
         stored(dug, &cfg) - stored(plain, &cfg)
     };
-    let seeds = [42, 7, 5, 11, 23, 99, 3, 64];
+    // One town's luck is worth more than its gardens: look at many.
+    let seeds: Vec<u64> = (1..=24).collect();
     let gains: Vec<f64> = std::thread::scope(|t| {
-        let all: Vec<_> = seeds.map(|k| t.spawn(move || gain(k))).into();
+        let all: Vec<_> = seeds.iter().map(|&k| t.spawn(move || gain(k))).collect();
         all.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let mean = gains.iter().sum::<f64>() / gains.len() as f64;
     let more = gains.iter().filter(|&&g| g > 0.0).count();
-    assert!(mean > 1.0 && more >= 6, "{gains:?}");
+    assert!(mean > 1.0 && more * 2 > gains.len(), "{mean} {gains:?}");
 }

@@ -424,14 +424,16 @@ mod tests {
         assert_eq!(count(Sound::Wave) + count(Sound::Wind), all.len());
     }
 
+    const CRAFTS: [(Craft, u32); 4] = [
+        (Craft::Chop, 3),
+        (Craft::Hammer, 40),
+        (Craft::Mine, 7),
+        (Craft::Dig, 12),
+    ];
+
     #[test]
     fn a_blow_is_heard_as_it_lands() {
-        for (craft, id) in [
-            (Craft::Chop, 3),
-            (Craft::Hammer, 40),
-            (Craft::Mine, 7),
-            (Craft::Dig, 12),
-        ] {
+        for (craft, id) in CRAFTS {
             let around = Around {
                 workers: vec![worker(id, craft)],
                 ..Around::default()
@@ -439,10 +441,67 @@ mod tests {
             let all = listen(&around, 240.0);
             assert!(all.len() > 30, "{craft:?}: {}", all.len());
             for (at, _) in all {
-                let off = acts::next_blow(id, at - 0.01) - at;
+                let off = acts::next_blow(craft.act(), id, at - 0.01).unwrap() - at;
                 assert!(off.abs() < 0.005, "{craft:?} is off by {off}");
             }
         }
+    }
+
+    #[test]
+    fn right_beside_somebody_no_blow_is_silent() {
+        for (craft, id) in CRAFTS {
+            let around = Around {
+                workers: vec![worker(id, craft)],
+                wind: 1.0,
+                birds: 1.0,
+                ..Around::default()
+            };
+            let all = listen(&around, 240.0);
+            let heard: Vec<f64> = all
+                .iter()
+                .filter(|(_, x)| x.sound == craft.sound())
+                .map(|x| x.0)
+                .collect();
+            let (mut t, mut seen) = (heard[0] - 0.01, 0);
+            while t < 285.0 {
+                let blow = acts::next_blow(craft.act(), id, t).unwrap();
+                let near = heard.iter().any(|h| (h - blow).abs() < 0.005);
+                assert!(near, "{craft:?} at {blow} is silent");
+                (t, seen) = (blow + 0.1, seen + 1);
+            }
+            assert!(seen > 30, "{craft:?}: {seen}");
+        }
+    }
+
+    #[test]
+    fn rain_is_there_all_along_and_thunder_seldom_and_only_in_a_storm() {
+        let wet = |rain, storm| Around {
+            rain,
+            storm,
+            ..Around::default()
+        };
+        let of = |all: &[(f64, Shot)], s: Sound| all.iter().filter(|x| x.1.sound == s).count();
+        let (shower, storm) = (listen(&wet(1.0, false), 600.0), listen(&wet(1.0, true), 600.0));
+        for all in [&shower, &storm] {
+            let hole = all.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max);
+            assert!(hole < 1.0, "{hole} s without a drop");
+        }
+        assert!(of(&storm, Sound::Drops) > of(&shower, Sound::Drops) * 5 / 4);
+        assert_eq!(of(&shower, Sound::Thunder), 0);
+        assert!((4..=14).contains(&of(&storm, Sound::Thunder)));
+        assert!(listen(&wet(0.0, false), 60.0).is_empty());
+    }
+
+    #[test]
+    fn rain_goes_on_when_the_player_does_something() {
+        let (mut s, mut dice) = (Scene::default(), Dice::new(5));
+        let rain = Around {
+            rain: 1.0,
+            ..Around::default()
+        };
+        s.make_way(0.0);
+        let n: usize = (0..30).map(|i| s.play(&rain, f64::from(i) * FRAME, &mut dice).len()).sum();
+        assert!(n > 3, "{n}");
     }
 
     #[test]

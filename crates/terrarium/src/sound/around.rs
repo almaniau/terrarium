@@ -227,6 +227,54 @@ mod tests {
     }
 
     #[test]
+    fn rain_that_is_drawn_is_heard_and_no_wind_howls_in_it() {
+        let (mut sim, cfg) = town();
+        let mut shower = false;
+        for _ in 0..200_000 {
+            sim.step(&cfg);
+            if sim.showering(&cfg) || sim.raining(&cfg) {
+                shower = true;
+                break;
+            }
+        }
+        assert!(shower, "it never rained");
+        for _ in 0..600 {
+            sim.step(&cfg);
+        }
+        let cam = Camera::new(camp(&sim), 40.0);
+        let sight = Sight {
+            cam: &cam,
+            screen: SCREEN,
+            alpha: 0.0,
+            dark: 0.0,
+            birds: 0,
+            fires: &[],
+        };
+        let wet = around(&sim, &cfg, &sight);
+        assert!(wet.rain > 0.5 && wet.wind == 0.0, "{wet:?}");
+        assert_eq!(wet.storm, sim.raining(&cfg));
+    }
+
+    #[test]
+    fn the_cart_is_heard_as_it_stops_and_not_as_it_sets_out() {
+        let (mut sim, cfg) = town();
+        let (mut came, mut stopped) = (None, None);
+        for _ in 0..400_000 {
+            sim.step(&cfg);
+            came = came.or(sim.trade.visit().map(|_| sim.tick));
+            if came.is_some() && seen(&sim, 0).cart {
+                stopped = Some(sim.tick);
+                break;
+            }
+        }
+        let (came, stopped) = (came.unwrap(), stopped.unwrap());
+        assert!(stopped > came, "it rolls in first");
+        let visit = sim.trade.visit().unwrap();
+        assert!(!visit.parked(stopped));
+        assert!(visit.parked(stopped + CLOP), "and stops with the last hoof");
+    }
+
+    #[test]
     fn the_sea_drowns_the_wind() {
         let (sim, cfg) = town();
         let w = sim.world.width();

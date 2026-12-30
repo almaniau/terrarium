@@ -506,20 +506,73 @@ mod tests {
         }
     }
 
+    const WORK: [(Act, Prop); 4] = [
+        (Act::Chop, Prop::Axe),
+        (Act::Mine, Prop::Pick),
+        (Act::Hammer, Prop::Hammer),
+        (Act::Dig, Prop::Spade),
+    ];
+
     #[test]
     fn the_next_blow_is_when_the_tool_comes_down() {
-        for id in [0, 1, 17, 90_000] {
-            let down = |t: f64| {
-                let f = frame(Act::Chop, Personality::Gruff, id, Age::Adult, t);
-                f.prop == Some((Prop::Axe, 1))
-            };
-            let mut t = 100.0;
-            for _ in 0..20 {
-                let blow = next_blow(id, t);
-                assert!(blow >= t && blow - t < 0.41, "{id}: {}", blow - t);
-                assert!(!down(blow - 0.01) && down(blow + 0.01), "{id} at {blow}");
-                t = blow + 0.05;
+        for (act, tool) in WORK {
+            // The game runs for days, and still they keep time.
+            for (id, from) in [(0, 100.0), (1, 9_000.0), (17, 400_000.0), (90_000, 50.0)] {
+                let down = |t: f64| {
+                    let f = frame(act, Personality::Gruff, id, Age::Adult, t);
+                    f.prop == Some((tool, 1))
+                };
+                let mut t = from;
+                for _ in 0..20 {
+                    let blow = next_blow(act, id, t).unwrap();
+                    assert!(blow >= t && blow - t < 8.0, "{act:?} {id}: {}", blow - t);
+                    assert!(!down(blow - 0.01) && down(blow + 0.01), "{id} at {blow}");
+                    assert!(down(blow + 0.25), "{act:?}: it can be seen to land");
+                    t = blow + 0.05;
+                }
             }
         }
+        assert_eq!(next_blow(Act::Chat, 3, 1.0), None);
+    }
+
+    #[test]
+    fn work_goes_at_an_easy_pace_with_a_breath_in_between() {
+        for (act, _) in WORK {
+            let (mut t, mut gaps) = (0.0, Vec::new());
+            for _ in 0..40 {
+                let next = next_blow(act, 5, t + 0.05).unwrap();
+                gaps.push(next - t);
+                t = next;
+            }
+            let gaps = &gaps[1..];
+            assert!(gaps.iter().all(|g| *g > 0.95), "{act:?}: {gaps:?}");
+            let breaths = gaps.iter().filter(|g| **g > 3.5).count();
+            assert!((8..=20).contains(&breaths), "{act:?}: {breaths}");
+            // A round begins after each breath.
+            let first = first_blow(act, 5, 20.0).unwrap();
+            let before = (0..200).map(|i| first - 3.0 + f64::from(i) * 0.0149);
+            let still = |t| next_blow(act, 5, t) == Some(first);
+            assert!(before.into_iter().all(still), "{act:?}");
+        }
+    }
+
+    #[test]
+    fn a_tool_is_raised_before_it_comes_down() {
+        for (act, tool) in WORK {
+            let blow = next_blow(act, 9, 30.0).unwrap();
+            let f = |t| frame(act, Personality::Gruff, 9, Age::Adult, t);
+            assert_eq!(f(blow - 0.05).lift, -1, "{act:?} goes up on the toes");
+            assert_ne!(f(blow - 0.05).prop, Some((tool, 0)), "{act:?}: held high");
+            assert_eq!(f(blow + 0.05).lift, 0);
+        }
+    }
+
+    #[test]
+    fn earth_leaves_the_spade_when_it_is_heard_to_land() {
+        let blow = first_blow(Act::Dig, 4, 30.0).unwrap();
+        let spade = |t| frame(Act::Dig, Personality::Gruff, 4, Age::Adult, t).prop;
+        let (full, empty) = (Some((Prop::Spade, 0)), Some((Prop::Spade, 2)));
+        assert_eq!(spade(blow + THROWN - 0.02), full);
+        assert_eq!(spade(blow + THROWN + 0.02), empty);
     }
 }

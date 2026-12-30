@@ -115,6 +115,13 @@ fn run(rx: &Receiver<Word>, mut dice: Dice) {
     }
 }
 
+/// How long a sound still has to wait in the mixer: it is due `delay` after it
+/// was asked for, some time has gone by, and what is `ahead` of it on the way
+/// to the speakers takes its time.
+fn wait(delay: f32, gone: f32, ahead: f32) -> f32 {
+    todo!()
+}
+
 fn take(word: Word, mixer: &mut Mixer, dice: &mut Dice) {
     match word {
         Word::Play(s) => {
@@ -122,5 +129,19 @@ fn take(word: Word, mixer: &mut Mixer, dice: &mut Dice) {
             mixer.play(&take, s.sound.group(), s.vol, s.pan, s.delay);
         }
         Word::Volumes(ambience, effects) => mixer.volumes(ambience, effects),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sound_is_heard_when_it_is_due_however_much_is_ahead_of_it() {
+        for (gone, ahead) in [(0.0, 0.0), (0.01, 0.05), (0.03, 0.09)] {
+            let heard = gone + ahead + wait(0.2, gone, ahead);
+            assert!((heard - 0.2).abs() < 1e-6, "{heard}");
+        }
+        assert_eq!(wait(0.0, 0.01, 0.05), 0.0, "at once is as soon as it can");
     }
 }

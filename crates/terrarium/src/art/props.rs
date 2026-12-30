@@ -133,9 +133,10 @@ mod tests {
         for prop in PROPS {
             assert!(!p.frames(prop).is_empty(), "{prop:?}");
         }
-        for tool in [Prop::Axe, Prop::Pick, Prop::Hammer, Prop::Spade, Prop::Food] {
-            assert_eq!(p.frames(tool).len(), 2, "{tool:?} needs two frames");
+        for tool in [Prop::Axe, Prop::Pick, Prop::Hammer, Prop::Spade] {
+            assert_eq!(p.frames(tool).len(), 3, "{tool:?}: held, down, and high");
         }
+        assert_eq!(p.frames(Prop::Food).len(), 2, "held, and a bite");
         let (w, h) = (p.emote(Emote::Heart).w(), p.emote(Emote::Heart).h());
         for e in EMOTES {
             assert_eq!((p.emote(e).w(), p.emote(e).h()), (w, h), "{e:?}");

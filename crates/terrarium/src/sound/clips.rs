@@ -1,9 +1,12 @@
 //! Recordings of handled objects by Kenney (kenney.nl, CC0), trimmed, as loud
-//! as each other, one channel, 16 bits.
+//! as each other, one channel, 16 bits. The sea and the wind in the leaves are
+//! recordings by BigSoundBank (bigsoundbank.com, CC0), softened.
 
 use std::sync::LazyLock;
 
 pub const RATE: u32 = 22_050;
+/// How much there is of the sea and the leaves to cut from (s).
+pub const LONG: f32 = 18.0;
 
 macro_rules! clips {
     ($($name:ident = $file:literal),* $(,)?) => {
@@ -16,7 +19,7 @@ macro_rules! clips {
 
             fn file(self) -> &'static [u8] {
                 match self {
-                    $(Clip::$name => include_bytes!(concat!("../../../../assets/sound/", $file, ".wav"))),*
+                    $(Clip::$name => include_bytes!(concat!("../../../../assets/sound/", $file, ".wav")),)*
                 }
             }
         }
@@ -33,7 +36,7 @@ BookPlace2 = "book_place2", BookPlace3 = "book_place3", Chop = "chop",
 Cloth1 = "cloth1", Cloth2 = "cloth2", Cloth3 = "cloth3", Cloth4 = "cloth4",
 Leather = "drop_leather",
 Step1 = "footstep04", Step2 = "footstep07", SmallLeather1 = "handle_small_leather",
-SmallLeather2 = "handle_small_leather2", }
+SmallLeather2 = "handle_small_leather2", Sea = "sea", Leaves = "leaves", }
 
 const HEADER: usize = 44;
 

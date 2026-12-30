@@ -120,9 +120,55 @@ pub fn act(action: Action, working: bool, moving: bool, sleeping: bool) -> Act {
     }
 }
 
-/// Blows a second, and how far into each the tool comes down.
-const BLOWS: f64 = 2.5;
-const DOWN: f64 = 0.7;
+/// How a tool is swung, in seconds: a few slow blows, `beat` from one to the
+/// next, and then a breath. In each it goes up, comes down, and is held there.
+struct Swing {
+    blows: u32,
+    beat: f64,
+    rest: f64,
+    up: f64,
+    down: f64,
+    held: f64,
+}
+
+/// Earth from the spade lands this long after the spade went in (s).
+pub const THROWN: f64 = 1.15;
+
+fn swing(act: Act) -> Option<Swing> {
+    let (blows, beat, rest, up, down, held) = match act {
+        Act::Chop => (3, 1.7, 3.6, 0.5, 0.95, 0.5),
+        Act::Mine => (3, 1.9, 4.0, 0.6, 1.1, 0.5),
+        Act::Hammer => (4, 1.0, 3.6, 0.25, 0.5, 0.3),
+        Act::Dig => (2, 2.7, 3.4, 0.45, 0.8, 0.6),
+        _ => return None,
+    };
+    Some(Swing {
+        blows,
+        beat,
+        rest,
+        up,
+        down,
+        held,
+    })
+}
+
+impl Swing {
+    fn round(&self) -> f64 {
+        f64::from(self.blows) * self.beat + self.rest
+    }
+
+    /// The first time from `t` on that one of the first `blows` of a round
+    /// lands.
+    fn next(&self, blows: u32, t: f64) -> f64 {
+        let round = (t / self.round()).floor();
+        let lands = |i: u32| {
+            let (n, i) = (i / blows, i % blows);
+            (round + f64::from(n)) * self.round() + f64::from(i) * self.beat + self.down
+        };
+        let next = (0..2 * blows).map(lands).find(|b| *b >= t);
+        next.unwrap_or_else(|| lands(2 * blows))
+    }
+}
 
 /// How far villager `id` runs ahead of the clock, in seconds.
 fn ahead(id: u32) -> f64 {
@@ -130,9 +176,44 @@ fn ahead(id: u32) -> f64 {
 }
 
 /// When the tool of villager `id` next comes down, from `t` on.
-pub fn next_blow(id: u32, t: f64) -> f64 {
-    let ahead = ahead(id);
-    (((t + ahead) * BLOWS - DOWN).ceil() + DOWN) / BLOWS - ahead
+pub fn next_blow(act: Act, id: u32, t: f64) -> Option<f64> {
+    let s = swing(act)?;
+    Some(s.next(s.blows, t + ahead(id)) - ahead(id))
+}
+
+/// When the next round of blows of villager `id` begins, from `t` on.
+pub fn first_blow(act: Act, id: u32, t: f64) -> Option<f64> {
+    Some(swing(act)?.next(1, t + ahead(id)) - ahead(id))
+}
+
+/// How many blows there are to a round.
+pub fn blows(act: Act) -> usize {
+    swing(act).map_or(0, |s| s.blows as usize)
+}
+
+/// The tool in hand, `t` seconds as this villager counts: at the ready, down,
+/// or held high. A spade has earth on it only on the way up.
+fn at_work(f: &mut Frame, tool: Prop, s: &Swing, t: f64) {
+    let at = t.rem_euclid(s.round());
+    let spade = tool == Prop::Spade;
+    let ready = if spade { 2 } else { 0 };
+    let blow = at % s.beat;
+    let resting = at >= f64::from(s.blows) * s.beat;
+    let i = if resting || blow < s.up {
+        ready
+    } else if blow < s.down {
+        // Up on the toes; the head dips on the blow.
+        f.lift = -1;
+        2
+    } else if blow < s.down + s.held {
+        f.pose.breath = 1;
+        1
+    } else if spade && blow < s.down + THROWN {
+        0
+    } else {
+        ready
+    };
+    f.prop = Some((tool, i));
 }
 
 /// The frame for a villager doing `act` at time `t`.
@@ -184,17 +265,18 @@ pub fn frame(act: Act, who: Personality, id: u32, age: Age, t: f64) -> Frame {
                 Act::Dig => Prop::Spade,
                 _ => Prop::Hammer,
             };
-            // Raise slowly, strike quickly; the head dips on the blow.
-            let strike = (tt * BLOWS as f32).fract() >= DOWN as f32;
-            f.prop = Some((tool, usize::from(strike)));
-            f.pose.breath = i32::from(strike);
+            f.pose.breath = breath;
+            if let Some(s) = swing(act) {
+                // The game runs for days: the clock has to stay exact.
+                at_work(&mut f, tool, &s, t + ahead(id));
+            }
         }
         Act::Gather => {
             f.prop = Some((Prop::Basket, 0));
-            f.lift = i32::from((tt * 1.5).fract() < 0.5);
+            f.lift = i32::from((tt * 0.8).fract() < 0.4);
         }
         Act::Eat => {
-            f.prop = Some((Prop::Food, usize::from((tt * 0.8).fract() >= 0.35)));
+            f.prop = Some((Prop::Food, usize::from((tt * 0.45).fract() >= 0.4)));
             f.pose.breath = breath;
         }
         Act::Chat => {
@@ -251,7 +333,7 @@ fn idle(f: &mut Frame, who: Personality, tt: f32) {
         Personality::Sporty => {
             let p = (tt / 5.0).fract();
             if p < 0.4 {
-                f.shift = if (tt * 2.0).fract() < 0.5 { -1 } else { 1 };
+                f.shift = if (tt * 1.2).fract() < 0.5 { -1 } else { 1 };
             } else {
                 f.lift = hop(tt / 5.0 - 0.4);
             }
@@ -260,7 +342,7 @@ fn idle(f: &mut Frame, who: Personality, tt: f32) {
         Personality::Bookish => f.prop = Some((Prop::Book, 0)),
         // Taps a foot.
         Personality::Gruff => {
-            if (tt * 2.0).fract() < 0.25 && (tt / 4.0).fract() < 0.5 {
+            if (tt * 1.3).fract() < 0.25 && (tt / 4.0).fract() < 0.5 {
                 f.pose.leg = 1;
             }
         }
@@ -329,7 +411,7 @@ mod tests {
             (Act::Hammer, Prop::Hammer),
             (Act::Dig, Prop::Spade),
         ] {
-            let f = run(a, Personality::Gruff, Age::Adult, 1.5);
+            let f = run(a, Personality::Gruff, Age::Adult, 12.0);
             assert!(f.iter().all(|f| f.prop.map(|p| p.0) == Some(tool)), "{a:?}");
             assert!(f.iter().any(|f| f.prop == Some((tool, 0))), "{a:?} raises");
             assert!(f.iter().any(|f| f.prop == Some((tool, 1))), "{a:?} strikes");
@@ -506,20 +588,73 @@ mod tests {
         }
     }
 
+    const WORK: [(Act, Prop); 4] = [
+        (Act::Chop, Prop::Axe),
+        (Act::Mine, Prop::Pick),
+        (Act::Hammer, Prop::Hammer),
+        (Act::Dig, Prop::Spade),
+    ];
+
     #[test]
     fn the_next_blow_is_when_the_tool_comes_down() {
-        for id in [0, 1, 17, 90_000] {
-            let down = |t: f64| {
-                let f = frame(Act::Chop, Personality::Gruff, id, Age::Adult, t);
-                f.prop == Some((Prop::Axe, 1))
-            };
-            let mut t = 100.0;
-            for _ in 0..20 {
-                let blow = next_blow(id, t);
-                assert!(blow >= t && blow - t < 0.41, "{id}: {}", blow - t);
-                assert!(!down(blow - 0.01) && down(blow + 0.01), "{id} at {blow}");
-                t = blow + 0.05;
+        for (act, tool) in WORK {
+            // The game runs for days, and still they keep time.
+            for (id, from) in [(0, 100.0), (1, 9_000.0), (17, 400_000.0), (90_000, 50.0)] {
+                let down = |t: f64| {
+                    let f = frame(act, Personality::Gruff, id, Age::Adult, t);
+                    f.prop == Some((tool, 1))
+                };
+                let mut t = from;
+                for _ in 0..20 {
+                    let blow = next_blow(act, id, t).unwrap();
+                    assert!(blow >= t && blow - t < 8.0, "{act:?} {id}: {}", blow - t);
+                    assert!(!down(blow - 0.01) && down(blow + 0.01), "{id} at {blow}");
+                    assert!(down(blow + 0.25), "{act:?}: it can be seen to land");
+                    t = blow + 0.05;
+                }
             }
         }
+        assert_eq!(next_blow(Act::Chat, 3, 1.0), None);
+    }
+
+    #[test]
+    fn work_goes_at_an_easy_pace_with_a_breath_in_between() {
+        for (act, _) in WORK {
+            let (mut t, mut gaps) = (0.0, Vec::new());
+            for _ in 0..40 {
+                let next = next_blow(act, 5, t + 0.05).unwrap();
+                gaps.push(next - t);
+                t = next;
+            }
+            let gaps = &gaps[1..];
+            assert!(gaps.iter().all(|g| *g > 0.95), "{act:?}: {gaps:?}");
+            let breaths = gaps.iter().filter(|g| **g > 3.5).count();
+            assert!((8..=20).contains(&breaths), "{act:?}: {breaths}");
+            // A round begins after each breath.
+            let first = first_blow(act, 5, 20.0).unwrap();
+            let before = (0..200).map(|i| first - 3.0 + f64::from(i) * 0.0149);
+            let still = |t| next_blow(act, 5, t) == Some(first);
+            assert!(before.into_iter().all(still), "{act:?}");
+        }
+    }
+
+    #[test]
+    fn a_tool_is_raised_before_it_comes_down() {
+        for (act, tool) in WORK {
+            let blow = next_blow(act, 9, 30.0).unwrap();
+            let f = |t| frame(act, Personality::Gruff, 9, Age::Adult, t);
+            assert_eq!(f(blow - 0.05).lift, -1, "{act:?} goes up on the toes");
+            assert_ne!(f(blow - 0.05).prop, Some((tool, 0)), "{act:?}: held high");
+            assert_eq!(f(blow + 0.05).lift, 0);
+        }
+    }
+
+    #[test]
+    fn earth_leaves_the_spade_when_it_is_heard_to_land() {
+        let blow = first_blow(Act::Dig, 4, 30.0).unwrap();
+        let spade = |t| frame(Act::Dig, Personality::Gruff, 4, Age::Adult, t).prop;
+        let (full, empty) = (Some((Prop::Spade, 0)), Some((Prop::Spade, 2)));
+        assert_eq!(spade(blow + THROWN - 0.02), full);
+        assert_eq!(spade(blow + THROWN + 0.02), empty);
     }
 }

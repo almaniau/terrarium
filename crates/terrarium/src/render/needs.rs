@@ -7,15 +7,14 @@ use terrarium_core::ai::{Action, Stage};
 use terrarium_core::camp::{self, Building, BuildingKind};
 use terrarium_core::troubles::Need;
 use terrarium_core::villager::Villager;
-use terrarium_core::{SimConfig, SimState, Terrain};
+use terrarium_core::{SimConfig, SimState, Terrain, World};
 
-pub use crate::art::trouble::drops;
-use crate::art::trouble::{RAIN, RING, splashes};
+use crate::art::trouble::{HIGH, RAIN, SPLASH, rain_on};
 use crate::art::ui_kit::Icon;
 use crate::camera::Camera;
 use crate::render::entities::{pick_building, pick_villager, standing};
 use crate::render::folk::{self, ART_PER_TILE};
-use crate::render::lod::{self, Tier};
+use crate::render::lod;
 use crate::render::paint::{Field, TILE_PX};
 use crate::render::structures;
 
@@ -175,9 +174,15 @@ pub fn pointed(sim: &SimState, cfg: &SimConfig, p: Vec2, alpha: f32) -> Option<P
     at.map(|at| Pointed { need, at })
 }
 
-/// The fewest pixels a texel of rain is wide: far off it would be all there
-/// is to see.
-const RAIN_PX: f32 = 2.0;
+/// The smallest a texel of rain is drawn (screen units).
+const RAIN_PX: f32 = 1.4;
+/// At this many screen units a tile, a drop falls on every one; from farther
+/// off on fewer, so that there are as many on the screen.
+const EVERY: f32 = 44.0;
+/// Rain fades over this many screen units a tile before the far view begins.
+const RAIN_FADES: f32 = 5.0;
+/// How much of a downpour a shower is.
+const GENTLE: f32 = 0.7;
 
 /// Minutes a shower takes to set in, and to pass.
 const SETS_IN: u32 = 10;
@@ -197,7 +202,55 @@ pub fn shower(sim: &SimState, cfg: &SimConfig) -> f32 {
     edge as f32 / SETS_IN as f32
 }
 
-/// A shower, or the rain before a roof leaks, over all of the screen.
+/// A bit of rain on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wet {
+    at: Vec2,
+    size: Vec2,
+    solid: f32,
+    falls: bool,
+}
+
+/// The rain on all of the world that is seen. Every drop belongs to a tile: it
+/// stays with it however the view moves.
+fn falling(world: &World, cam: &Camera, screen: Vec2, t: f64, hard: f32) -> Vec<Wet> {
+    let fade = ((cam.scale - lod::FAR_BELOW) / RAIN_FADES).clamp(0.0, 1.0);
+    let much = hard * (cam.scale / EVERY).powi(2).min(1.0);
+    if fade * much == 0.0 {
+        return Vec::new();
+    }
+    let texel = TILE_PX as f32;
+    let z = (cam.scale / texel).max(RAIN_PX);
+    let (w, h) = (world.width(), world.height());
+    let (from, to) = cam.visible_world(screen);
+    // What lands to the left of the screen or below it is seen on its way.
+    let (from, to) = (
+        from - vec2(2.0, 1.0),
+        to + vec2(1.0, HIGH as f32 / texel + 1.0),
+    );
+    let span = |a: f32, b: f32, n: u32| (a.max(0.0) as u32)..(b.max(0.0).ceil() as u32).min(n);
+    let mut out = Vec::new();
+    for y in span(from.y, to.y, h) {
+        for x in span(from.x, to.x, w) {
+            let i = (y * w + x) as usize;
+            if !world.is_known(i) {
+                continue;
+            }
+            let water = world.terrain_at(i).is_water();
+            for b in rain_on((x as i32, y as i32), t, much, water) {
+                out.push(Wet {
+                    at: cam.on_pixel(vec2(b.x as f32, b.y as f32) / texel, screen),
+                    size: vec2(b.w as f32, b.h as f32) * z,
+                    solid: b.solid * fade,
+                    falls: b.falls,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// A shower, or the rain before a roof leaks.
 pub fn draw_rain(sim: &SimState, cfg: &SimConfig, t: f64, cam: &Camera, screen: Vec2) {
     let shower = shower(sim, cfg);
     if shower > 0.0 {
@@ -207,30 +260,15 @@ pub fn draw_rain(sim: &SimState, cfg: &SimConfig, t: f64, cam: &Camera, screen: 
         };
         draw_rectangle(0.0, 0.0, screen.x, screen.y, c);
     }
-    let hard = if sim.raining(cfg) { 1.0 } else { shower };
-    if lod::tier(cam.scale) == Tier::Far || hard == 0.0 {
-        return;
-    }
-    let z = (cam.scale / TILE_PX as f32).max(RAIN_PX);
-    let size = ((screen.x / z).ceil() as i32, (screen.y / z).ceil() as i32);
-    let ink = |[r, g, b]: [u8; 3], a: f32| {
-        let part = |c: u8| f32::from(c) / 255.0;
-        Color::new(part(r), part(g), part(b), a * hard)
+    let hard = if sim.raining(cfg) {
+        1.0
+    } else {
+        GENTLE * shower
     };
-    let dot = |x: i32, y: i32, w: i32, h: i32, c: Color| {
-        draw_rectangle(x as f32 * z, y as f32 * z, w as f32 * z, h as f32 * z, c);
-    };
-    let c = ink(RAIN.0, RAIN.1);
-    for d in drops(t, size) {
-        for k in (0..d.len).step_by(3) {
-            dot(d.x - k / 3, d.y + k, 1, (d.len - k).min(3), c);
-        }
-    }
-    let ends = ink(RING.0, RING.2);
-    for (x, y) in splashes(t, size) {
-        dot(x, y, 3, 1, ink(RING.0, RING.1));
-        dot(x - 1, y - 1, 1, 1, ends);
-        dot(x + 3, y - 1, 1, 1, ends);
+    for w in falling(&sim.world, cam, screen, t, hard) {
+        let ([r, g, b], solid) = if w.falls { RAIN } else { SPLASH };
+        let c = Color::from_rgba(r, g, b, (255.0 * solid * w.solid) as u8);
+        draw_rectangle(w.at.x, w.at.y, w.size.x, w.size.y, c);
     }
 }
 
@@ -403,23 +441,87 @@ pub(crate) mod tests {
         assert_eq!(thinking(&sim, &cfg), [], "the clouds are gone at once");
     }
 
+    const SCREEN: Vec2 = vec2(1280.0, 720.0);
+
+    /// A town that is known all over, and the middle of it.
+    fn rainy() -> (SimState, Vec2) {
+        let (_, sim) = town(Need::Leak);
+        let w = sim.world.width();
+        let at = vec2((sim.camp.tile % w) as f32, (sim.camp.tile / w) as f32);
+        (sim, at)
+    }
+
+    fn rain(sim: &SimState, at: Vec2, scale: f32, t: f64) -> Vec<Wet> {
+        falling(&sim.world, &Camera::new(at, scale), SCREEN, t, 1.0)
+    }
+
     #[test]
-    fn rain_falls_evenly_and_moves() {
-        let size = (320, 180);
-        let (a, b) = (drops(1.0, size), drops(1.1, size));
-        assert_ne!(a, b);
-        for all in [&a, &b] {
-            for d in all.iter() {
-                assert!((-20..size.0 + 20).contains(&d.x) && (-20..size.1 + 20).contains(&d.y));
-            }
-            // As much in every quarter of the screen.
-            let mut n = [0usize; 4];
-            for d in all.iter() {
-                let q = usize::from(d.x >= size.0 / 2) + 2 * usize::from(d.y >= size.1 / 2);
-                n[q] += 1;
-            }
-            let (least, most) = (n.iter().min().unwrap(), n.iter().max().unwrap());
-            assert!(least * 2 > *most, "{n:?}");
+    fn rain_falls_on_the_world_and_not_on_the_screen() {
+        let (sim, at) = rainy();
+        let (a, b) = (
+            rain(&sim, at, 32.0, 5.0),
+            rain(&sim, at + vec2(3.0, 0.0), 32.0, 5.0),
+        );
+        // The view went three tiles to the right: all of it is three tiles
+        // farther left, like the houses.
+        let inside = |w: &&Wet| w.at.x > 200.0 && w.at.x < 1080.0;
+        let mut same = 0;
+        for w in a.iter().filter(inside) {
+            let there = w.at - vec2(96.0, 0.0);
+            assert!(b.iter().any(|o| o.at.distance(there) < 1.5), "{w:?}");
+            same += 1;
         }
+        assert!(same > 60, "{same}");
+        assert_ne!(a, rain(&sim, at, 32.0, 5.1), "it falls");
+    }
+
+    #[test]
+    fn as_much_rain_is_seen_from_near_as_from_far() {
+        let (sim, at) = rainy();
+        let much = |scale: f32| {
+            let all = (0..20).map(|i| rain(&sim, at, scale, f64::from(i) * 0.37));
+            let seen = |w: &Wet| w.at.cmpge(Vec2::ZERO).all() && w.at.cmplt(SCREEN).all();
+            all.flatten().filter(seen).map(|w| w.solid).sum::<f32>() / 20.0
+        };
+        let (near, mid) = (much(44.0), much(20.0));
+        assert!(mid < 1.8 * near && near < 1.8 * mid, "{near} {mid}");
+        // It is gone before the far view begins, and never all at once.
+        assert_eq!(much(lod::FAR_BELOW), 0.0);
+        let steps: Vec<f32> = (0..30).map(|i| much(5.0 + 0.5 * i as f32)).collect();
+        let jump = steps.windows(2).map(|w| (w[1] - w[0]).abs());
+        let jump = jump.fold(0.0, f32::max);
+        assert!(jump < 0.3 * near, "{jump} of {near}");
+    }
+
+    #[test]
+    fn rain_is_quickly_drawn_from_any_height() {
+        let (sim, at) = rainy();
+        for scale in [6.0, 9.0, 20.0, 48.0] {
+            let since = std::time::Instant::now();
+            let n: usize = (0..60)
+                .map(|i| rain(&sim, at, scale, f64::from(i)).len())
+                .sum();
+            let each = since.elapsed().as_secs_f32() * 1000.0 / 60.0;
+            println!("{scale}: {} bits in {each} ms", n / 60);
+            // Far more than it takes, for computers that are slow or busy.
+            assert!(cfg!(debug_assertions) || each < 8.0, "{each} ms at {scale}");
+        }
+    }
+
+    #[test]
+    fn no_rain_is_seen_where_nobody_has_been() {
+        let (sim, _) = rainy();
+        let w = sim.world.width();
+        let blank = |t: &u32| {
+            (0..12).all(|y| {
+                (0..20).all(|x| {
+                    let i = (t + x + y * w) as usize;
+                    i < sim.world.len() && !sim.world.is_known(i)
+                })
+            })
+        };
+        let t = (0..w * sim.world.height()).find(blank).unwrap();
+        let at = vec2((t % w) as f32 + 10.0, (t / w) as f32 + 6.0);
+        assert!(rain(&sim, at, 96.0, 3.0).is_empty());
     }
 }

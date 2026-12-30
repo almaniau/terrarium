@@ -11,9 +11,6 @@ pub const OUT_RATE: u32 = 44_100;
 const SECOND: f32 = OUT_RATE as f32;
 /// How fast a sound is there once it starts (s).
 const ATTACK: f32 = 0.002;
-/// What is too low to hear only takes up room: this much of each new sample
-/// is taken for that.
-const RUMBLE: f32 = 0.012;
 /// A pitch that slides moves on after this many samples.
 const SLIDE: u32 = 32;
 /// The share of a sound after which it fades.
@@ -88,7 +85,9 @@ struct Voice {
     hz: f32,
     ring: f32,
     bend: f32,
-    rumble: f32,
+    /// What is too low so far, and how much of each new sample is.
+    rumble: [f32; 2],
+    floor: f32,
 }
 
 impl Voice {
@@ -110,7 +109,8 @@ impl Voice {
             hz: g.hz,
             ring: g.ring,
             bend: g.bend,
-            rumble: 0.0,
+            rumble: [0.0; 2],
+            floor: 1.0 - (-TAU * g.floor / SECOND).exp(),
         }
     }
 
@@ -125,7 +125,13 @@ impl Voice {
             Some(share) => (all * share, all * share),
             None => (ATTACK * SECOND, all * HOLD),
         };
-        (t / up).min((all - t) / (all - down)).min(1.0)
+        let open = (t / up).min((all - t) / (all - down)).min(1.0);
+        // What swells has no corners.
+        if self.swell.is_some() {
+            open * open * (3.0 - 2.0 * open)
+        } else {
+            open
+        }
     }
 
     fn next(&mut self) -> f32 {
@@ -133,17 +139,26 @@ impl Voice {
             self.wait -= 1;
             return 0.0;
         }
-        if self.bend != 1.0 && self.age.is_multiple_of(SLIDE) {
-            let gone = self.age as f32 / self.lasts as f32;
-            self.low.tune(self.hz * self.bend.powf(gone), self.ring);
+        if self.age.is_multiple_of(SLIDE) {
+            if self.swell.is_some() {
+                // Louder air is brighter, too.
+                self.low
+                    .tune(self.hz * (0.6 + 0.4 * self.shape()), self.ring);
+            } else if self.bend != 1.0 {
+                let gone = self.age as f32 / self.lasts as f32;
+                self.low.tune(self.hz * self.bend.powf(gone), self.ring);
+            }
         }
         let at = self.from + self.age as f32 * self.step;
         let (i, part) = (at as usize, at.fract());
         let sample = |i: usize| self.samples.get(i).copied().unwrap_or(0.0);
         let x = sample(i) * (1.0 - part) + sample(i + 1) * part;
-        let y = self.low.next(x);
-        self.rumble += RUMBLE * (y - self.rumble);
-        let y = (y - self.rumble) * self.shape();
+        let mut y = self.low.next(x);
+        for low in &mut self.rumble {
+            *low += self.floor * (y - *low);
+            y -= *low;
+        }
+        y *= self.shape();
         self.age += 1;
         y
     }
@@ -240,7 +255,7 @@ impl Mixer {
     }
 
     pub fn play(&mut self, take: &Take, group: Group, vol: f32, pan: f32, delay: f32) {
-        if self.volumes[group as usize].to > 0.0 {
+        if self.hears(group) {
             let voice = |g: &Grain| Voice::new(g, group, vol, pan, delay);
             self.voices.extend(take.grains.iter().map(voice));
             let dry = take.hits.iter().map(|h| Dry {
@@ -252,6 +267,11 @@ impl Mixer {
             });
             self.dry.extend(dry);
         }
+    }
+
+    /// Whether anybody would hear something of `group`.
+    pub fn hears(&self, group: Group) -> bool {
+        self.volumes[group as usize].to > 0.0
     }
 
     /// How loud the two groups are: 0 is off, 1 is as they were made. It gets
@@ -388,7 +408,8 @@ mod tests {
             assert!(m.silent());
             play(&mut m, shot(s), &mut dice);
             assert!(!m.silent(), "{s:?}");
-            let x = hear(&mut m, 9.0);
+            // A breeze takes its time.
+            let x = hear(&mut m, 12.0);
             assert!((60..30_000).contains(&top(&x)), "{s:?}: {}", top(&x));
             assert!(m.silent(), "{s:?} never ends");
             assert_eq!(top(&hear(&mut m, 0.1)), 0, "{s:?}");
@@ -469,9 +490,15 @@ mod tests {
         let (mut m, mut dice) = (mixer(), Dice::new(21));
         let mut one = || {
             play(&mut m, shot(s), &mut dice);
-            let x = hear(&mut m, 4.0);
+            let long = if s.group() == Group::Ambience {
+                9.5
+            } else {
+                4.0
+            };
+            let x = hear(&mut m, long);
             let x: Vec<f32> = x.iter().step_by(2).map(|&v| f32::from(v)).collect();
-            let from = x.iter().position(|v| v.abs() > 0.05 * most(&x)).unwrap();
+            let faint = 0.05 * most(&x);
+            let from = x.iter().position(|v| v.abs() > faint).unwrap();
             x[from..].to_vec()
         };
         (0..8).map(|_| one()).collect()
@@ -567,6 +594,92 @@ mod tests {
         }
     }
 
+    /// The share of `x` that is lower than `hz`.
+    fn below(x: &[f32], hz: f32) -> f32 {
+        let mut low = [Lowpass::new(hz, 0.7), Lowpass::new(hz, 0.7)];
+        let pass = |v: &f32| low.iter_mut().fold(*v, |v, l| l.next(v)).powi(2);
+        x.iter().map(pass).sum::<f32>() / x.iter().map(|v| v * v).sum::<f32>()
+    }
+
+    #[test]
+    fn no_weather_rumbles_or_hisses() {
+        for s in [Sound::Wind, Sound::Wave, Sound::Drizzle, Sound::Drops] {
+            let share = |hz| middle(takes(s).iter().map(|x| below(x, hz)).collect());
+            let (low, high) = (share(130.0), 1.0 - share(1_300.0));
+            assert!(low < 0.25, "{s:?}: {low} of it is a rumble");
+            assert!(high < 0.12, "{s:?}: {high} of it is a hiss");
+        }
+    }
+
+    #[test]
+    fn no_drop_or_bird_stands_out_from_the_weather() {
+        let loud = |s: Sound| middle(takes(s).iter().map(|x| most(x)).collect());
+        let (rain, wind) = (loud(Sound::Drizzle), loud(Sound::Wind));
+        let (drop, bird) = (loud(Sound::Drops), loud(Sound::Bird));
+        assert!(drop < 2.5 * rain, "a drop {drop} over {rain}");
+        assert!(bird < 3.0 * wind, "a bird {bird} over {wind}");
+    }
+
+    /// How much the loudness of `x` jumps about, next to its slow rise and
+    /// fall: thunder rolls in lumps, a breeze does not.
+    fn lumps(x: &[f32]) -> f32 {
+        let loud: Vec<f32> = x
+            .chunks_exact(ms(60.0))
+            .map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt())
+            .collect();
+        let top = most(&loud);
+        let off = loud.windows(9).filter(|w| w[4] > 0.25 * top).map(|w| {
+            let slow = w.iter().sum::<f32>() / 9.0;
+            ((w[4] - slow) / slow).powi(2)
+        });
+        let off: Vec<f32> = off.collect();
+        (off.iter().sum::<f32>() / off.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn wind_and_sea_are_smooth_and_take_their_time() {
+        // Small waves break, one after the other; air does not.
+        let all = [
+            (Sound::Wind, 0.1),
+            (Sound::Wave, 0.25),
+            (Sound::Drizzle, 0.1),
+        ];
+        for (s, even) in all {
+            let all = takes(s);
+            let rough = middle(all.iter().map(|x| lumps(x)).collect());
+            assert!(rough < even, "{s:?}: {rough}");
+            for x in &all {
+                let half = most(x) / 2.0;
+                let up = x.iter().position(|v| v.abs() > half).unwrap() as f32 / SECOND;
+                assert!(up > 0.4, "{s:?} is there after {up} s");
+            }
+        }
+    }
+
+    /// Rain goes on for hours: it has to cost next to nothing.
+    #[test]
+    fn a_minute_of_rain_is_quickly_mixed() {
+        use super::super::scene::{Around, Scene};
+        let rain = Around {
+            rain: 1.0,
+            storm: true,
+            ..Around::default()
+        };
+        let (mut m, mut scene, mut dice) = (mixer(), Scene::default(), Dice::new(4));
+        hear(&mut m, 0.1);
+        let since = std::time::Instant::now();
+        for i in 0..60 * 30 {
+            for s in scene.play(&rain, f64::from(i) / 30.0, &mut dice) {
+                play(&mut m, s, &mut dice);
+            }
+            hear(&mut m, 1.0 / 30.0);
+        }
+        let took = since.elapsed().as_secs_f32();
+        println!("{took} s for a minute");
+        // Far more than it takes, for computers that are slow or busy.
+        assert!(cfg!(debug_assertions) || took < 6.0, "{took} s");
+    }
+
     /// Writes what the game would play, to listen to: every sound eight
     /// times, and a minute of each scene. `TERRARIUM_SOUND` is the folder.
     #[test]
@@ -609,6 +722,13 @@ mod tests {
         let quiet = Around::default();
         let scenes = [
             (
+                "wind in the trees",
+                Around {
+                    wind: 1.0,
+                    ..quiet.clone()
+                },
+            ),
+            (
                 "day in the meadow",
                 Around {
                     wind: 1.0,
@@ -621,7 +741,6 @@ mod tests {
                 Around {
                     waves: 1.0,
                     birds: 0.6,
-                    wind: 0.4,
                     ..quiet.clone()
                 },
             ),
@@ -640,6 +759,21 @@ mod tests {
                 Around {
                     wind: 0.6,
                     fire: 1.0,
+                    ..quiet.clone()
+                },
+            ),
+            (
+                "shower",
+                Around {
+                    rain: 0.9,
+                    ..quiet.clone()
+                },
+            ),
+            (
+                "stormy night",
+                Around {
+                    rain: 0.9,
+                    storm: true,
                     ..quiet
                 },
             ),

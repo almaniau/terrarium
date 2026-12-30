@@ -1,21 +1,26 @@
 //! What is heard, and when: only what is close by, one thing after the other,
 //! with quiet in between.
 
+use super::hand::{HUSH, LAP};
 use super::{Dice, Shot, Sound};
-use crate::art::acts;
+use crate::art::acts::{self, Act};
 
 /// Seconds from one to the next, at the least and at the most.
 const WIND: (f32, f32) = (12.0, 24.0);
-const WAVES: (f32, f32) = (6.0, 11.0);
 const BIRDS: (f32, f32) = (6.0, 14.0);
 const FIRE: (f32, f32) = (0.15, 1.3);
 /// Now and then the embers are still for a while: how often, and how long.
 const EMBERS: (f32, (f32, f32)) = (0.2, (3.0, 8.0));
-/// Between one bout of work that is heard and the next.
-const WORK: (f32, f32) = (4.0, 9.0);
+/// Between one round of work that is heard and the next, half way off.
+const WORK: (f32, f32) = (5.0, 11.0);
+/// Drops in a shower and in a storm.
+const SHOWER: (f32, f32) = (0.12, 0.24);
+const POUR: (f32, f32) = (0.07, 0.15);
+/// How loud a shower is, next to a storm.
+const LIGHT: f32 = 0.8;
 /// What is far off is also heard less often, down to this share.
 const SELDOM: f32 = 0.25;
-/// Birds, wind, waves, and work take turns: this long for each (s).
+/// Birds, wind, and work take turns: this long for each (s).
 const TURN: f64 = 1.5;
 /// Everything is still this long for what the player should hear (s).
 const WAY: f64 = 1.5;
@@ -23,12 +28,12 @@ const WAY: f64 = 1.5;
 const PAID: f64 = 8.0;
 /// The first of each comes sooner.
 const FIRST: (f32, f32) = (0.1, 1.2);
-/// How far ahead a blow is seen coming (s), at a few frames a second.
-const AHEAD: f64 = 0.12;
-/// Blows are this far apart (s).
+/// How far ahead a blow is seen coming (s): what the way to the speakers
+/// takes, and a slow frame. One that is this late is left out.
+const AHEAD: f64 = 0.35;
+const LATE: f64 = 0.12;
+/// Blows are farther apart than this (s).
 const BLOW: f64 = 0.4;
-/// Now and then somebody takes a breath.
-const BREATH: f32 = 0.2;
 /// Marks closer together than this are one sound (s).
 const STROKE: f64 = 0.14;
 
@@ -42,14 +47,20 @@ pub enum Craft {
 }
 
 impl Craft {
-    /// What is heard, on every how many blows, and how many in a bout. Every
-    /// blow would be a rattle.
-    fn bout(self) -> (Sound, u32, usize) {
+    pub fn act(self) -> Act {
         match self {
-            Craft::Chop => (Sound::Chop, 2, 3),
-            Craft::Hammer => (Sound::Hammer, 1, 3),
-            Craft::Mine => (Sound::Hammer, 2, 2),
-            Craft::Dig => (Sound::Dig, 3, 2),
+            Craft::Chop => Act::Chop,
+            Craft::Hammer => Act::Hammer,
+            Craft::Mine => Act::Mine,
+            Craft::Dig => Act::Dig,
+        }
+    }
+
+    pub fn sound(self) -> Sound {
+        match self {
+            Craft::Chop => Sound::Chop,
+            Craft::Hammer | Craft::Mine => Sound::Hammer,
+            Craft::Dig => Sound::Dig,
         }
     }
 }
@@ -68,13 +79,18 @@ pub struct Worker {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Around {
     pub wind: f32,
+    /// Which side the trees are on that it goes through.
+    pub trees: f32,
     pub waves: f32,
     pub fire: f32,
     pub birds: f32,
+    pub rain: f32,
+    /// It rains hard, at night.
+    pub storm: bool,
     pub workers: Vec<Worker>,
 }
 
-/// One villager who is heard at work, for a few blows.
+/// One villager who is heard at work, for a round of blows.
 struct Bout {
     id: u32,
     craft: Craft,
@@ -86,10 +102,12 @@ struct Bout {
 #[derive(Default)]
 pub struct Scene {
     /// When each of the layers is next heard.
-    layers: [Option<f64>; 4],
+    layers: [Option<f64>; 3],
+    /// The same for drops, their hush, and the sea.
+    beds: [Option<f64>; 3],
     bout: Option<Bout>,
     /// When work is next heard.
-    work: Option<f64>,
+    work: f64,
     /// Until when it is somebody's turn, and until when all is still.
     turn: f64,
     still: f64,
@@ -100,14 +118,16 @@ impl Scene {
     pub fn play(&mut self, around: &Around, t: f64, dice: &mut Dice) -> Vec<Shot> {
         let layers = [
             (Sound::Wind, around.wind, WIND),
-            (Sound::Wave, around.waves, WAVES),
             (Sound::Fire, around.fire, FIRE),
             (Sound::Bird, around.birds, BIRDS),
         ];
-        let mut out = Vec::new();
+        // Rain and the sea do not stop for anything.
+        let mut out = self.beds(around, t, dice);
         if t < self.still {
             return out;
         }
+        let soon = |b: &Bout| b.next < t + TURN;
+        let busy = self.bout.as_ref().is_some_and(soon);
         for ((sound, much, every), next) in layers.into_iter().zip(&mut self.layers) {
             if much <= 0.0 {
                 *next = None;
@@ -115,14 +135,17 @@ impl Scene {
             }
             let due = *next.get_or_insert_with(|| t + f64::from(dice.between(FIRST.0, FIRST.1)));
             let alone = sound == Sound::Fire;
-            if t >= due && (alone || t >= self.turn && self.bout.is_none()) {
+            if t >= due && (alone || t >= self.turn && !busy) {
                 if !alone {
                     self.turn = t + TURN;
                 }
                 out.push(Shot {
                     sound,
                     vol: much,
-                    pan: dice.between(-0.7, 0.7),
+                    pan: match sound {
+                        Sound::Wind => around.trees + dice.between(-0.1, 0.1),
+                        _ => dice.between(-0.7, 0.7),
+                    },
                     delay: 0.0,
                 });
                 // Less of it is also heard less often.
@@ -142,52 +165,82 @@ impl Scene {
         self.still = t + WAY;
     }
 
-    /// The next blow of whoever is heard at work.
+    /// The next blow of whoever is heard at work: a whole round of them, each
+    /// as it lands.
     fn blow(&mut self, workers: &[Worker], t: f64, dice: &mut Dice) -> Option<Shot> {
-        if t < self.turn {
-            return None;
-        }
-        if self.bout.is_none() && !workers.is_empty() {
-            let first = || t + f64::from(FIRST.1);
-            if t < *self.work.get_or_insert_with(first) {
+        if self.bout.is_none() {
+            if workers.is_empty() || t < self.work {
                 return None;
             }
             let w = closest(workers, dice)?;
             self.bout = Some(Bout {
                 id: w.id,
                 craft: w.craft,
-                left: w.craft.bout().2 + dice.below(3),
-                next: acts::next_blow(w.id, t),
+                left: acts::blows(w.craft.act()),
+                next: acts::first_blow(w.craft.act(), w.id, t.max(self.turn))?,
             });
         }
         let b = self.bout.as_mut()?;
+        let act = b.craft.act();
         let who = workers.iter().find(|w| w.id == b.id && w.craft == b.craft);
         let Some(who) = who.filter(|_| b.left > 0) else {
-            let near = who.map_or(1.0, |w| w.near);
+            // Right beside somebody nothing is missed; farther off, more and
+            // more of it is.
+            let far = 1.0 / who.map_or(1.0, |w| w.near).max(SELDOM) - 1.0;
             self.bout = None;
-            self.turn = t + TURN;
-            let gap = dice.between(WORK.0, WORK.1) / near.max(SELDOM);
-            self.work = Some(t + f64::from(gap));
+            self.work = t + f64::from(dice.between(WORK.0, WORK.1) * far);
             return None;
         };
         // Missed, after a long frame: the one after it.
-        if b.next < t - AHEAD {
-            b.next = acts::next_blow(b.id, t);
+        if b.next < t - LATE {
+            b.next = acts::next_blow(act, b.id, t)?;
         }
         if b.next > t + AHEAD {
             return None;
         }
-        let (sound, every, _) = b.craft.bout();
         let shot = Shot {
-            sound,
-            vol: who.near * dice.between(0.7, 1.0),
+            sound: b.craft.sound(),
+            vol: who.near * dice.between(0.8, 1.0),
             pan: who.pan,
             delay: (b.next - t).max(0.0) as f32,
         };
-        let blows = every + u32::from(dice.roll() < BREATH);
-        b.next = acts::next_blow(b.id, b.next + BLOW * (f64::from(blows) - 0.5));
+        self.turn = self.turn.max(b.next + TURN);
+        b.next = acts::next_blow(act, b.id, b.next + BLOW)?;
         b.left -= 1;
         Some(shot)
+    }
+
+    /// Drops all along with the hush behind them, and the sea.
+    fn beds(&mut self, around: &Around, t: f64, dice: &mut Dice) -> Vec<Shot> {
+        let mut out = Vec::new();
+        let (drops, hard) = if around.storm {
+            (POUR, 1.0)
+        } else {
+            (SHOWER, LIGHT)
+        };
+        let rain = around.rain * hard;
+        let beds = [
+            (Sound::Drops, rain, drops, 0.9),
+            (Sound::Drizzle, rain, (HUSH, HUSH), 0.3),
+            (Sound::Wave, around.waves, (LAP, LAP), 0.3),
+        ];
+        for ((sound, vol, every, wide), next) in beds.into_iter().zip(&mut self.beds) {
+            if vol <= 0.0 {
+                *next = None;
+                continue;
+            }
+            if t < *next.get_or_insert(t) {
+                continue;
+            }
+            out.push(Shot {
+                sound,
+                vol,
+                pan: dice.between(-wide, wide),
+                delay: 0.0,
+            });
+            *next = Some(t + f64::from(dice.between(every.0, every.1)));
+        }
+        out
     }
 
     /// Begin afresh: nothing that would have been is caught up on.
@@ -364,6 +417,7 @@ mod tests {
             fire: 1.0,
             birds: 1.0,
             workers: (0..12).map(|i| at(0.8, i)).collect(),
+            ..Around::default()
         }
     }
 
@@ -371,9 +425,9 @@ mod tests {
     fn a_crowd_takes_turns() {
         let mut all = listen(&crowd(), 600.0);
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let back = |s: Sound| matches!(s, Sound::Bird | Sound::Wave | Sound::Wind);
+        let back = |s: Sound| matches!(s, Sound::Bird | Sound::Wind);
         for (i, (t, x)) in all.iter().enumerate().filter(|(_, x)| back(x.1.sound)) {
-            let same = |y: &&(f64, Shot)| y.1.sound != Sound::Fire;
+            let same = |y: &&(f64, Shot)| !matches!(y.1.sound, Sound::Fire | Sound::Wave);
             let next = all[i + 1..].iter().find(same);
             assert!(next.is_none_or(|n| n.0 - t > 1.4), "{:?} at {t}", x.sound);
         }
@@ -391,7 +445,8 @@ mod tests {
             if i % 150 == 0 {
                 s.make_way(t);
             }
-            let new = s.play(&crowd(), t, &mut dice);
+            let mut new = s.play(&crowd(), t, &mut dice);
+            new.retain(|x| x.sound != Sound::Wave);
             after += if i % 150 < 24 { new.len() } else { 0 };
         }
         assert_eq!(after, 0);
@@ -424,14 +479,16 @@ mod tests {
         assert_eq!(count(Sound::Wave) + count(Sound::Wind), all.len());
     }
 
+    const CRAFTS: [(Craft, u32); 4] = [
+        (Craft::Chop, 3),
+        (Craft::Hammer, 40),
+        (Craft::Mine, 7),
+        (Craft::Dig, 12),
+    ];
+
     #[test]
     fn a_blow_is_heard_as_it_lands() {
-        for (craft, id) in [
-            (Craft::Chop, 3),
-            (Craft::Hammer, 40),
-            (Craft::Mine, 7),
-            (Craft::Dig, 12),
-        ] {
+        for (craft, id) in CRAFTS {
             let around = Around {
                 workers: vec![worker(id, craft)],
                 ..Around::default()
@@ -439,10 +496,81 @@ mod tests {
             let all = listen(&around, 240.0);
             assert!(all.len() > 30, "{craft:?}: {}", all.len());
             for (at, _) in all {
-                let off = acts::next_blow(id, at - 0.01) - at;
+                let off = acts::next_blow(craft.act(), id, at - 0.01).unwrap() - at;
                 assert!(off.abs() < 0.005, "{craft:?} is off by {off}");
             }
         }
+    }
+
+    #[test]
+    fn right_beside_somebody_no_blow_is_silent() {
+        for (craft, id) in CRAFTS {
+            let around = Around {
+                workers: vec![worker(id, craft)],
+                wind: 1.0,
+                birds: 1.0,
+                ..Around::default()
+            };
+            let all = listen(&around, 240.0);
+            let heard: Vec<f64> = all
+                .iter()
+                .filter(|(_, x)| x.sound == craft.sound())
+                .map(|x| x.0)
+                .collect();
+            let (mut t, mut seen) = (heard[0] - 0.01, 0);
+            while t < 285.0 {
+                let blow = acts::next_blow(craft.act(), id, t).unwrap();
+                let near = heard.iter().any(|h| (h - blow).abs() < 0.005);
+                assert!(near, "{craft:?} at {blow} is silent");
+                (t, seen) = (blow + 0.1, seen + 1);
+            }
+            assert!(seen > 30, "{craft:?}: {seen}");
+        }
+    }
+
+    #[test]
+    fn rain_is_there_all_along_and_harder_in_a_storm() {
+        let wet = |rain, storm| Around {
+            rain,
+            storm,
+            ..Around::default()
+        };
+        let of = |all: &[(f64, Shot)], s: Sound| all.iter().filter(|x| x.1.sound == s).count();
+        let (shower, storm) = (
+            listen(&wet(1.0, false), 600.0),
+            listen(&wet(1.0, true), 600.0),
+        );
+        for all in [&shower, &storm] {
+            let hole = all.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max);
+            assert!(hole < 1.0, "{hole} s without a drop");
+        }
+        assert!(of(&storm, Sound::Drops) > of(&shower, Sound::Drops) * 5 / 4);
+        assert!(listen(&wet(0.0, false), 60.0).is_empty());
+    }
+
+    #[test]
+    fn the_sea_at_the_shore_never_stops() {
+        let coast = Around {
+            waves: 0.6,
+            ..Around::default()
+        };
+        let all = listen(&coast, 300.0);
+        let gap = all.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max);
+        assert!(gap < 1.1 * f64::from(LAP), "{gap} s");
+    }
+
+    #[test]
+    fn rain_goes_on_when_the_player_does_something() {
+        let (mut s, mut dice) = (Scene::default(), Dice::new(5));
+        let rain = Around {
+            rain: 1.0,
+            ..Around::default()
+        };
+        s.make_way(0.0);
+        let n: usize = (0..30)
+            .map(|i| s.play(&rain, f64::from(i) * FRAME, &mut dice).len())
+            .sum();
+        assert!(n > 3, "{n}");
     }
 
     #[test]

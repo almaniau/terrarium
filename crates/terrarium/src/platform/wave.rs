@@ -5,10 +5,11 @@ use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Media::Audio::*;
+use windows_sys::Win32::Media::{MMTIME, TIME_SAMPLES};
 
 /// Blocks on their way at once: enough not to stutter, few enough that a
 /// sound comes when it should.
-const BLOCKS: usize = 3;
+const BLOCKS: usize = 4;
 /// Speakers that take nothing for this long are gone.
 const STUCK: Duration = Duration::from_millis(500);
 const HEADER: u32 = size_of::<WAVEHDR>() as u32;
@@ -19,6 +20,8 @@ pub struct SoundOut {
     /// Windows reads both while a block plays, so neither may move.
     blocks: Vec<(Box<WAVEHDR>, Box<[i16]>)>,
     next: usize,
+    /// Samples handed over so far, for each ear.
+    sent: u32,
 }
 
 impl SoundOut {
@@ -44,6 +47,7 @@ impl SoundOut {
             device,
             blocks: Vec::new(),
             next: 0,
+            sent: 0,
         };
         for _ in 0..BLOCKS {
             let mut samples = vec![0i16; 2 * block].into_boxed_slice();
@@ -84,8 +88,29 @@ impl SoundOut {
         samples.copy_from_slice(block);
         head.dwFlags &= !WHDR_DONE;
         self.next = (self.next + 1) % BLOCKS;
+        self.sent = self.sent.wrapping_add(block.len() as u32 / 2);
         // SAFETY: prepared in `open`, and done with its last turn.
         unsafe { waveOutWrite(self.device, &mut **head, HEADER) == 0 }
+    }
+}
+
+impl SoundOut {
+    /// Samples handed over that have not been heard yet.
+    pub fn ahead(&self) -> u32 {
+        // SAFETY: all zeros is a plain time of 0.
+        let mut now: MMTIME = unsafe { std::mem::zeroed() };
+        now.wType = TIME_SAMPLES;
+        let size = size_of::<MMTIME>() as u32;
+        // SAFETY: the device is open, and `now` lives until the call returns.
+        let r = unsafe { waveOutGetPosition(self.device, &mut now, size) };
+        if r != 0 || now.wType != TIME_SAMPLES {
+            return 0;
+        }
+        // SAFETY: it says that it counted samples.
+        let heard = unsafe { now.u.sample };
+        let ahead = self.sent.wrapping_sub(heard);
+        // Never more than there can be on the way: a second would be wrong.
+        if ahead < 44_100 { ahead } else { 0 }
     }
 }
 
@@ -110,11 +135,14 @@ mod tests {
     #[test]
     #[ignore = "needs speakers"]
     fn blocks_go_out_as_fast_as_they_are_heard() {
-        let mut out = SoundOut::open(44_100, 1024).expect("speakers");
+        let mut out = SoundOut::open(44_100, 512).expect("speakers");
         let since = Instant::now();
-        for _ in 0..86 {
-            assert!(out.write(&[0; 2048]));
+        for _ in 0..172 {
+            assert!(out.write(&[0; 1024]));
         }
+        let ahead = out.ahead() as f32 / 44.1;
+        println!("{ahead} ms on the way");
+        assert!((20.0..150.0).contains(&ahead), "{ahead} ms on the way");
         let took = since.elapsed().as_secs_f32();
         assert!((1.7..2.3).contains(&took), "two seconds took {took}");
         let since = Instant::now();

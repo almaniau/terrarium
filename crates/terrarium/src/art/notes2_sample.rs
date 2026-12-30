@@ -85,7 +85,7 @@ fn shower() -> Canvas {
     let mut c = s.render(Light::Day).crop(0, 0, 1280, 720);
     hold_pad(&mut c, (160, 146), false);
     c.multiply(hex(0xc4cfe0));
-    trouble::rain(&mut c, ZOOM, 0.3);
+    trouble::rain(&mut c, ZOOM, 0.3, (0, 0), |_, _| false);
     let k = ui::skin(false);
     over(&mut c, 0, 0, 640, 360, |u| {
         bars(u, &k);

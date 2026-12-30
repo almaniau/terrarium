@@ -266,7 +266,7 @@ fn storm() -> Canvas {
     let mut s = autumn();
     s.home(home(0, 0), (150, 86));
     let mut c = s.render(Light::Night).crop(0, 0, 1280, 720);
-    trouble::rain(&mut c, ZOOM, 0.0);
+    trouble::rain(&mut c, ZOOM, 0.4, (0, 0), |_, _| false);
     let k = ui::skin(true);
     over(&mut c, 0, 0, 640, 360, |u| sign(u, None, &k));
     c
@@ -541,7 +541,7 @@ fn real((cfg, sim): (SimConfig, SimState), season: Season, on: On, light: Light)
     let night = matches!(light, Light::Night);
     let mut c = s.render(light).crop(0, 0, 1280, 720);
     if sim.raining(&cfg) {
-        trouble::rain(&mut c, ZOOM, 0.0);
+        trouble::rain(&mut c, ZOOM, 0.4, (0, 0), |_, _| false);
     }
     let k = ui::skin(night);
     let half = |p: Vec2| {

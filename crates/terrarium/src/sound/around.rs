@@ -12,6 +12,7 @@ use crate::art::acts::{self, Act};
 use crate::camera::{Camera, tile_at};
 use crate::render::entities;
 use crate::render::light::Source;
+use crate::render::needs;
 use crate::render::paint::TILE_PX;
 
 /// As far off as this things are as loud as they get, and from here on they
@@ -22,7 +23,10 @@ const GONE: f32 = 32.0;
 const HIGH: f32 = 0.7;
 /// The least that is worth hearing.
 const FAINT: f32 = 0.03;
-/// Places looked at for water, across and down.
+/// The cart is heard this many ticks before it stands: that long its hooves
+/// take to come to a stop.
+const CLOP: u64 = 12;
+/// Places looked at for water and trees, across and down.
 const LOOKS: (u32, u32) = (16, 9);
 
 /// The screen: the camera, its size, and how far between two ticks it is.
@@ -54,27 +58,50 @@ impl Sight<'_> {
     }
 }
 
-/// The share of the screen that is sea or lake, as far as it is known.
-fn water(sim: &SimState, s: &Sight) -> f32 {
+/// Known places all over the screen: where, and which tile.
+fn looks<'a>(sim: &'a SimState, s: &Sight) -> impl Iterator<Item = (Vec2, usize)> + 'a {
     let world = &sim.world;
     let (from, to) = s.cam.visible_world(s.screen);
-    let spot = |i: u32| {
+    (0..LOOKS.0 * LOOKS.1).filter_map(move |i| {
         let part = |n: u32, of: u32| (n as f32 + 0.5) / of as f32;
-        from + (to - from) * vec2(part(i % LOOKS.0, LOOKS.0), part(i / LOOKS.0, LOOKS.1))
-    };
-    let wet = |i: &u32| {
-        tile_at(spot(*i), world.width(), world.height()).is_some_and(|t| {
-            let t = t as usize;
-            let kind = world.terrain_at(t);
-            world.is_known(t) && matches!(kind, Terrain::DeepWater | Terrain::ShallowWater)
-        })
-    };
-    let all = LOOKS.0 * LOOKS.1;
-    (0..all).filter(wet).count() as f32 / all as f32
+        let p = from + (to - from) * vec2(part(i % LOOKS.0, LOOKS.0), part(i / LOOKS.0, LOOKS.1));
+        let t = tile_at(p, world.width(), world.height())? as usize;
+        world.is_known(t).then_some((p, t))
+    })
+}
+
+/// The share of the screen that is sea or lake, as far as it is known.
+fn water(sim: &SimState, s: &Sight) -> f32 {
+    let kind = |t: usize| sim.world.terrain_at(t);
+    let wet =
+        |&(_, t): &(Vec2, usize)| matches!(kind(t), Terrain::DeepWater | Terrain::ShallowWater);
+    looks(sim, s).filter(wet).count() as f32 / (LOOKS.0 * LOOKS.1) as f32
+}
+
+/// How much there is of trees close by, and to which side they are.
+fn trees(sim: &SimState, s: &Sight) -> (f32, f32) {
+    let world = &sim.world;
+    let (mut much, mut side) = (0.0, 0.0);
+    for (p, t) in looks(sim, s) {
+        if world.terrain_at(t) == Terrain::Forest {
+            let near = s.near(p);
+            much += near;
+            side += near * s.pan(p).unwrap_or(0.0);
+        }
+    }
+    let share = much / (LOOKS.0 * LOOKS.1) as f32;
+    // A wood does not have to fill the screen.
+    let wind = (6.0 * share).min(1.0);
+    if wind < FAINT {
+        (0.0, 0.0)
+    } else {
+        (wind, side / much)
+    }
 }
 
 pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
     let middle = s.near(s.cam.center);
+    let (wind, trees) = trees(sim, s);
     let water = water(sim, s);
     let waves = if water > 0.0 {
         (0.35 + 1.5 * water).min(1.0) * (0.4 + 0.6 * middle)
@@ -89,7 +116,9 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
             0.0
         }
     };
-    let dry = !sim.raining(cfg) && !sim.showering(cfg);
+    let storm = sim.raining(cfg);
+    let rain = if storm { 1.0 } else { needs::shower(sim, cfg) };
+    let dry = rain == 0.0;
     let fire = s.fires.iter().map(fire).fold(0.0, f32::max);
     let w = sim.world.width();
     let worker = |v: &terrarium_core::villager::Villager| {
@@ -112,9 +141,13 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
         })
     };
     Around {
-        wind: 1.0 - 0.6 * waves,
-        waves,
-        fire: fire * (0.5 + 0.5 * s.dark),
+        // Rain is all there is: no wind in it, and little sea or fire.
+        wind: if dry { wind * (1.0 - 0.6 * waves) } else { 0.0 },
+        trees,
+        waves: waves * (1.0 - 0.6 * rain),
+        fire: fire * (0.5 + 0.5 * s.dark) * (1.0 - 0.7 * rain),
+        rain: rain * (0.5 + 0.5 * middle),
+        storm,
         birds: if s.birds > 0 && dry && s.dark < 0.5 {
             middle * (0.4 + 0.1 * s.birds as f32).min(1.0)
         } else {
@@ -144,7 +177,7 @@ pub fn seen(sim: &SimState, page: u64) -> Seen {
         sprigs: sim.overseer.sprigs(),
         marks: sim.land.marks().len(),
         laid,
-        cart: sim.trade.visit().is_some(),
+        cart: sim.trade.visit().is_some_and(|v| v.parked(sim.tick + CLOP)),
         treasure: held.filter(|h| h.what == Loot::Treasure).count(),
         page,
     }
@@ -154,6 +187,7 @@ pub fn seen(sim: &SimState, page: u64) -> Seen {
 mod tests {
     use super::*;
     use macroquad::prelude::vec2;
+    use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
 
     const SCREEN: Vec2 = vec2(1280.0, 720.0);
 
@@ -224,6 +258,81 @@ mod tests {
         };
         assert!(hear(0.0, 4) > 0.5);
         assert_eq!((hear(1.0, 4), hear(0.0, 0)), (0.0, 0.0));
+    }
+
+    #[test]
+    fn rain_that_is_drawn_is_heard_and_no_wind_howls_in_it() {
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let spring = days_from_civil(2026, 4, 2) * 86_400;
+        sim.clock = WorldClock::starting_at(spring, 0, Hemisphere::North);
+        for _ in 0..200_000 {
+            sim.step(&cfg);
+            if needs::shower(&sim, &cfg) > 0.9 {
+                break;
+            }
+        }
+        let cam = Camera::new(camp(&sim), 40.0);
+        let sight = Sight {
+            cam: &cam,
+            screen: SCREEN,
+            alpha: 0.0,
+            dark: 0.0,
+            birds: 0,
+            fires: &[],
+        };
+        let wet = around(&sim, &cfg, &sight);
+        assert!(wet.rain > 0.5 && wet.wind == 0.0, "{wet:?}");
+        assert_eq!(wet.storm, sim.raining(&cfg));
+    }
+
+    #[test]
+    fn the_cart_is_heard_as_it_stops_and_not_as_it_sets_out() {
+        let (cfg, mut sim) = crate::art::gather_sample::town();
+        while sim.trade.visit().is_some() {
+            sim.step(&cfg);
+        }
+        let (mut came, mut stopped) = (None, None);
+        for _ in 0..400_000 {
+            sim.step(&cfg);
+            came = came.or(sim.trade.visit().map(|_| sim.tick));
+            if came.is_some() && seen(&sim, 0).cart {
+                stopped = Some(sim.tick);
+                break;
+            }
+        }
+        let (came, stopped) = (came.unwrap(), stopped.unwrap());
+        assert!(stopped > came, "it rolls in first");
+        let visit = sim.trade.visit().unwrap();
+        assert!(!visit.parked(stopped));
+        assert!(visit.parked(stopped + CLOP), "and stops with the last hoof");
+    }
+
+    #[test]
+    fn wind_is_heard_in_the_trees_and_nowhere_else() {
+        let (sim, _) = town();
+        let w = sim.world.width();
+        let kind = |t: u32| sim.world.terrain_at(t as usize);
+        let all = w * sim.world.height();
+        let known = |t: &u32| sim.world.is_known(*t as usize);
+        let woods = |t: u32| {
+            let at = |x: u32, y: u32| (t + x).checked_sub(4).map(|t| t + y * w);
+            let near = (0..9).flat_map(|x| (0..5).map(move |y| (x, y)));
+            near.filter_map(|(x, y)| at(x, y).filter(|&t| t < all))
+                .filter(|&t| kind(t) == Terrain::Forest)
+                .count()
+        };
+        let ear = |t: u32| hear(vec2((t % w) as f32, (t / w) as f32 + 2.0), 40.0, 1.0).wind;
+        let deep = (0..all).filter(known).max_by_key(|&t| woods(t)).unwrap();
+        assert!(ear(deep) > 0.5, "{} in the woods", ear(deep));
+        let bare = |&t: &u32| {
+            let (x, y) = (t % w, t / w);
+            (0..all)
+                .filter(|&o| (o % w).abs_diff(x) < 26 && (o / w).abs_diff(y) < 18)
+                .all(|o| kind(o) != Terrain::Forest)
+        };
+        let bare = (0..all).step_by(37).find(bare).unwrap();
+        assert_eq!(ear(bare), 0.0, "no tree, no wind");
     }
 
     #[test]

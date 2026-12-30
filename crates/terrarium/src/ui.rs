@@ -31,6 +31,9 @@ const SPOT_W: i32 = 67;
 /// And for one of many small things.
 const SMALL_W: i32 = 43;
 pub const SHELF_H: i32 = 78;
+/// The music player.
+pub const PLAYER_W: i32 = 170;
+pub const PLAYER_H: i32 = 35;
 /// From the top of the shelf's room down to its board.
 pub const PLANK: i32 = 44;
 /// The shelf at its longest.
@@ -83,6 +86,10 @@ pub enum UiAction {
     CloseModal,
     /// Swallowed click on a panel background.
     Nothing,
+    /// The song before, on or off, and the next one.
+    SongBack,
+    Song,
+    SongNext,
 }
 
 /// What the centered panel shows. While it is open it takes every click.
@@ -317,6 +324,8 @@ pub struct Parts {
     pub friend: bool,
     /// The clock has pause and speed buttons.
     pub dev: bool,
+    /// There is music to change.
+    pub player: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -335,6 +344,7 @@ pub struct Layout {
     pub dock: Option<(Dock, Frame)>,
     pub chronicle: Option<Frame>,
     pub modal: Option<(Modal, Frame)>,
+    pub player: Option<Frame>,
     /// The highest a box about something in the world goes.
     pub top: f32,
     /// Where a panel at the right starts.
@@ -350,6 +360,11 @@ pub fn speed_areas(clock_w: i32) -> [Area; 4] {
         let x = clock_w - 6 - 18 * (4 - i as i32);
         (x, 4, 17, 17)
     })
+}
+
+/// Back, on or off, and next, on the music player.
+pub fn player_areas() -> [Area; 3] {
+    [(6, 8, 19, 19), (26, 6, 23, 23), (50, 8, 19, 19)]
 }
 
 /// How much wider the clock is with them.
@@ -451,6 +466,19 @@ impl Layout {
             let knob = |i: usize| frame(x + i as i32 * (KNOB + 5), y + PLANK - 8, KNOB, KNOB);
             std::array::from_fn(knob)
         });
+        // Low in the corner no panel is in, or on top of the shelf where that
+        // is in the way. The shop has the whole foot of the screen.
+        let player = (p.player && !p.shop).then(|| {
+            let taken = if p.shelf > 0 { long } else { 0 };
+            let beside = (w - taken) / 2 >= EDGE + PLAYER_W + GAP;
+            let x = match p.dock {
+                Some((_, _, Side::Left)) => w - EDGE - PLAYER_W,
+                _ => EDGE,
+            };
+            let low = if beside { h - EDGE } else { y - 4 };
+            let f = frame(x, low - PLAYER_H, PLAYER_W, PLAYER_H);
+            (beside || !p.chronicle).then_some(f)
+        });
         Self {
             s,
             screen,
@@ -465,6 +493,7 @@ impl Layout {
             dock,
             chronicle,
             modal,
+            player: player.flatten(),
             top: (UNDER_SIGN - 4) as f32 * s,
             right_top: right_top as f32 * s,
             dev: p.dev,
@@ -489,6 +518,7 @@ impl Layout {
         all.extend(self.friend.into_iter().flatten());
         all.extend(self.dock.map(|(_, f)| f));
         all.extend(self.chronicle);
+        all.extend(self.player);
         all
     }
 
@@ -567,6 +597,13 @@ impl Layout {
             }
             if what == Dock::Villager && rename.contains(p) {
                 return Some(UiAction::Rename);
+            }
+        }
+        if let Some(f) = self.player {
+            let does = [UiAction::SongBack, UiAction::Song, UiAction::SongNext];
+            let mut all = player_areas().into_iter().zip(does);
+            if let Some((_, a)) = all.find(|(a, _)| f.sub(*a).contains(p)) {
+                return Some(a);
             }
         }
         self.contains(p).then_some(UiAction::Nothing)
@@ -733,13 +770,19 @@ pub mod tests {
             }
         }
         let l = |p: &Parts| Layout::new(SCREEN, 2.0, p).player;
-        let on = Parts { player: true, ..parts() };
+        let on = Parts {
+            player: true,
+            ..parts()
+        };
         let f = l(&on).expect("it is there");
         assert_eq!(f.at.x, EDGE as f32 * 2.0);
         assert_eq!(f.rect().bottom(), SCREEN.y - EDGE as f32 * 2.0);
         let left = Some((Dock::Villager, 180, Side::Left));
         let f = l(&Parts { dock: left, ..on }).expect("on the other side");
         assert_eq!(f.rect().right(), SCREEN.x - EDGE as f32 * 2.0);
+        let full = Parts { shelf: 6, ..on };
+        let f = l(&full).expect("beside the shelf");
+        assert_eq!(f.rect().bottom(), SCREEN.y - EDGE as f32 * 2.0);
         assert!(l(&parts()).is_none());
     }
 

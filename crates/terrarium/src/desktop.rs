@@ -35,6 +35,9 @@ pub enum Event {
     TrayToggleSound,
     /// Tray menu: sound as the wallpaper too.
     TrayToggleDesktopSound,
+    /// Tray menu: background songs, and another one.
+    TrayToggleMusic,
+    TrayNextSong,
     /// Tray menu: Quit.
     TrayQuit,
     /// The window's close button.
@@ -59,6 +62,10 @@ pub enum Effect {
     ToggleSound,
     /// Switch the sound of the wallpaper, and remember it.
     ToggleDesktopSound,
+    /// Switch the music, and remember it.
+    ToggleMusic,
+    /// Play another song.
+    NextSong,
     /// Save and exit.
     Quit,
 }
@@ -110,6 +117,8 @@ impl ModeMachine {
             (_, E::TrayToggleNeeds) => Effect::ToggleNeeds,
             (_, E::TrayToggleSound) => Effect::ToggleSound,
             (_, E::TrayToggleDesktopSound) => Effect::ToggleDesktopSound,
+            (_, E::TrayToggleMusic) => Effect::ToggleMusic,
+            (_, E::TrayNextSong) => Effect::NextSong,
             (_, E::AttachFailed) => {
                 self.wallpaper_ok = false;
                 self.rendering_paused = false;
@@ -162,10 +171,11 @@ pub struct Switches {
     pub needs: bool,
     pub sound: bool,
     pub desktop_sound: bool,
+    pub music: bool,
 }
 
 /// Tray menu entries, top to bottom, for the current state.
-pub fn tray_menu(rendering_paused: bool, on: Switches) -> [TrayItem; 6] {
+pub fn tray_menu(rendering_paused: bool, on: Switches) -> [TrayItem; 8] {
     let pause = if rendering_paused {
         "Resume drawing"
     } else {
@@ -191,6 +201,11 @@ pub fn tray_menu(rendering_paused: bool, on: Switches) -> [TrayItem; 6] {
             ticked: on.desktop_sound,
             ..item("Sound on the desktop", Event::TrayToggleDesktopSound)
         },
+        TrayItem {
+            ticked: on.music,
+            ..item("Music", Event::TrayToggleMusic)
+        },
+        item("Next song", Event::TrayNextSong),
         item("Quit", Event::TrayQuit),
     ]
 }
@@ -412,7 +427,10 @@ mod tests {
         );
         assert_eq!(other[1].label, "Resume drawing");
         let ticked = other.map(|i| i.ticked);
-        assert_eq!(ticked, [false, false, false, false, true, false, false, false]);
+        assert_eq!(
+            ticked,
+            [false, false, false, false, true, false, false, false]
+        );
     }
 
     #[test]

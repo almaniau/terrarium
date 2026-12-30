@@ -1,3 +1,305 @@
+//! Background songs: which one is on (`Jukebox`, beside the window) and how
+//! it sounds (`Deck`, in the mixer). Who made them is in
+//! `assets/music/CREDITS.md`.
+
+use super::Dice;
+use super::mixer::OUT_RATE;
+use super::qoa::Reader;
+
+pub struct Song {
+    pub name: &'static str,
+    pub by: &'static str,
+    file: &'static [u8],
+}
+
+macro_rules! songs {
+    ($($name:literal, $by:literal, $file:literal;)*) => {
+        [$(Song {
+            name: $name,
+            by: $by,
+            file: include_bytes!(concat!("../../../../assets/music/", $file, ".qoa")),
+        }),*]
+    };
+}
+
+pub static SONGS: [Song; 11] = songs! {
+    "Apple Cider", "Zane Little Music", "apple_cider";
+    "Bossa Town", "KarateStudios", "bossa_town";
+    "Cozy Puzzle", "MintoDog", "cozy_puzzle";
+    "Cutie Pie", "FrancisLeeMusic", "cutie_pie";
+    "Chill-evator", "Haley Halcyon", "chill_evator";
+    "more ice, please?", "toveno", "more_ice";
+    "Shop Theme", "CleytonKauffman", "shop_theme";
+    "Headscratcher", "congusbongus", "headscratcher";
+    "Green Salon", "Yubatake", "green_salon";
+    "Tuesday Vibraphone", "Pro Sensory", "tuesday_vibraphone";
+    "Vintage Hawaii", "Tarush Singhal", "vintage_hawaii";
+};
+
+/// How loud a song is beside the town: about as loud as people at work.
+const LEVEL: f32 = 0.08;
+/// Music comes and goes this slowly (s).
+const FADE: f32 = 0.8;
+/// How far a song has come, in thousandths; from here on it is over.
+pub const OVER: u32 = 1_000;
+/// How long it is quiet between two songs (s).
+pub const REST: f64 = 20.0;
+
+/// A song on its way out, at the speakers' rate.
+struct Tape {
+    song: Reader,
+    part: Vec<[i16; 2]>,
+    at: usize,
+    /// The samples around the one that is due, which is between the second and
+    /// the third, `between` of the way.
+    near: [[f32; 2]; 4],
+    between: f32,
+    step: f32,
+    /// Samples read so far, and those of silence after the last.
+    gone: u32,
+    after: u32,
+}
+
+impl Tape {
+    fn new(song: usize) -> Self {
+        let song = Reader::new(SONGS[song].file).expect("the songs can be read");
+        let step = song.rate as f32 / OUT_RATE as f32;
+        let mut tape = Self {
+            song,
+            part: Vec::new(),
+            at: 0,
+            near: [[0.0; 2]; 4],
+            between: 0.0,
+            step,
+            gone: 0,
+            after: 0,
+        };
+        tape.pull();
+        tape.pull();
+        tape
+    }
+
+    fn pull(&mut self) {
+        if self.at == self.part.len() {
+            self.at = 0;
+            if !self.song.read(&mut self.part) {
+                self.part.clear();
+            }
+        }
+        self.near.rotate_left(1);
+        self.near[3] = match self.part.get(self.at) {
+            Some(x) => {
+                self.at += 1;
+                self.gone += 1;
+                x.map(|v| f32::from(v) / 32_768.0)
+            }
+            None => {
+                self.after += 1;
+                [0.0; 2]
+            }
+        };
+    }
+
+    /// None when it is over.
+    fn next(&mut self) -> Option<[f32; 2]> {
+        while self.between >= 1.0 {
+            self.between -= 1.0;
+            self.pull();
+        }
+        if self.after > 2 {
+            return None;
+        }
+        let u = self.between;
+        self.between += self.step;
+        let [a, b, c, d] = self.near;
+        // A smooth line through all four.
+        Some(std::array::from_fn(|e| {
+            let one = (c[e] - a[e]) / 2.0;
+            let two = a[e] - 2.5 * b[e] + 2.0 * c[e] - d[e] / 2.0;
+            let three = (d[e] - a[e]) / 2.0 + 1.5 * (b[e] - c[e]);
+            b[e] + u * (one + u * (two + u * three))
+        }))
+    }
+
+    fn share(&self) -> u32 {
+        let share = u64::from(self.gone) * u64::from(OVER) / u64::from(self.song.len.max(1));
+        (share as u32).min(OVER - 1)
+    }
+}
+
+/// Plays one song at a time, and stops and starts without a click.
+#[derive(Default)]
+pub struct Deck {
+    tape: Option<Tape>,
+    /// The song that comes once this one has faded out.
+    cue: Option<(usize, u32)>,
+    /// What the song on now was asked for with.
+    ticket: u32,
+    over: bool,
+    /// How loud it is, and should be: 1 is as loud as it was meant.
+    now: f32,
+    to: f32,
+}
+
+impl Deck {
+    /// Put on `song`, from its beginning. `ticket` is what `state` calls it.
+    pub fn put(&mut self, song: usize, ticket: u32) {
+        self.cue = Some((song, ticket));
+        if self.now == 0.0 || self.tape.is_none() {
+            self.change();
+        }
+    }
+
+    fn change(&mut self) {
+        if let Some((song, ticket)) = self.cue.take() {
+            self.tape = Some(Tape::new(song));
+            (self.ticket, self.over, self.now) = (ticket, false, 0.0);
+        }
+    }
+
+    /// 0 holds the song where it is.
+    pub fn volume(&mut self, to: f32) {
+        self.to = to;
+    }
+
+    /// There is something to hear, now or in a moment.
+    pub fn plays(&self) -> bool {
+        self.tape.is_some() && (self.now > 0.0 || self.to > 0.0)
+    }
+
+    /// Which song is on, by its ticket, and how far it has come.
+    pub fn state(&self) -> (u32, u32) {
+        let share = match &self.tape {
+            _ if self.over => OVER,
+            Some(t) => t.share(),
+            None => 0,
+        };
+        (self.ticket, share)
+    }
+
+    pub fn next(&mut self) -> [f32; 2] {
+        if !self.plays() {
+            return [0.0; 2];
+        }
+        let to = if self.cue.is_some() { 0.0 } else { self.to };
+        let step = 1.0 / (FADE * OUT_RATE as f32);
+        self.now += (to - self.now).clamp(-step, step);
+        if self.now == 0.0 {
+            self.change();
+            return [0.0; 2];
+        }
+        match self.tape.as_mut().and_then(Tape::next) {
+            Some(x) => x.map(|v| v * self.now * LEVEL),
+            None => {
+                self.tape = None;
+                (self.over, self.now) = (true, 0.0);
+                self.change();
+                [0.0; 2]
+            }
+        }
+    }
+}
+
+/// Chooses the songs: all of them in some order, then all of them in another.
+pub struct Jukebox {
+    dice: Dice,
+    order: Vec<usize>,
+    at: usize,
+    /// One for each time a song is put on.
+    ticket: u32,
+    share: f32,
+    /// Quiet until then.
+    rest: Option<f64>,
+}
+
+impl Jukebox {
+    pub fn new(seed: u64) -> Self {
+        let mut all = Self {
+            dice: Dice::new(seed),
+            order: (0..SONGS.len()).collect(),
+            at: 0,
+            ticket: 1,
+            share: 0.0,
+            rest: None,
+        };
+        all.shuffle();
+        all
+    }
+
+    fn shuffle(&mut self) {
+        let last = self.order.last().copied();
+        for i in (1..self.order.len()).rev() {
+            self.order.swap(i, self.dice.below(i + 1));
+        }
+        // Not the one that was just on.
+        if self.order.first().copied() == last {
+            let end = self.order.len() - 1;
+            self.order.swap(0, end);
+        }
+    }
+
+    /// The song that is on, or comes next.
+    pub fn song(&self) -> usize {
+        self.order[self.at]
+    }
+
+    /// How far it has come, 0 to 1.
+    pub fn share(&self) -> f32 {
+        self.share
+    }
+
+    /// The song to put on, and its ticket: none while it is quiet.
+    pub fn cue(&self) -> Option<(usize, u32)> {
+        self.rest.is_none().then(|| (self.song(), self.ticket))
+    }
+
+    fn step(&mut self) {
+        self.at += 1;
+        if self.at == self.order.len() {
+            self.at = 0;
+            self.shuffle();
+        }
+    }
+
+    fn start(&mut self) {
+        self.ticket += 1;
+        (self.share, self.rest) = (0.0, None);
+    }
+
+    pub fn next(&mut self) {
+        self.step();
+        self.start();
+    }
+
+    pub fn back(&mut self) {
+        self.at = self.at.checked_sub(1).unwrap_or(self.order.len() - 1);
+        self.start();
+    }
+
+    /// Whoever wants music now does not wait.
+    pub fn go_on(&mut self) {
+        if self.rest.is_some() {
+            self.start();
+        }
+    }
+
+    /// `ticket` has come `share` of its way, at time `t`.
+    pub fn turn(&mut self, (ticket, share): (u32, u32), t: f64) {
+        if let Some(until) = self.rest {
+            if t >= until {
+                self.start();
+            }
+        } else if ticket == self.ticket {
+            if share >= OVER {
+                self.step();
+                (self.share, self.rest) = (0.0, Some(t + REST));
+            } else {
+                self.share = share as f32 / OVER as f32;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::mixer::OUT_RATE;
@@ -39,7 +341,9 @@ mod tests {
             assert!((-27.0..-15.0).contains(&rms), "{}: {rms} dB", s.name);
             assert!((8_000..32_000).contains(&top), "{}: {top}", s.name);
             assert!(!s.name.is_empty() && !s.by.is_empty());
-            let twice = SONGS[..i].iter().any(|o| o.name == s.name || o.file == s.file);
+            let twice = SONGS[..i]
+                .iter()
+                .any(|o| o.name == s.name || o.file == s.file);
             assert!(!twice, "{} is there twice", s.name);
         }
     }
@@ -150,7 +454,10 @@ mod tests {
             }
         }
         let first = |seed| Jukebox::new(seed).song();
-        assert!((1..20).any(|s| first(s) != first(0)), "in another order each time");
+        assert!(
+            (1..20).any(|s| first(s) != first(0)),
+            "in another order each time"
+        );
     }
 
     #[test]

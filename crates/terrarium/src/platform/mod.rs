@@ -137,6 +137,19 @@ pub fn desktop_covered() -> bool {
     }
 }
 
+/// Nobody has touched the mouse or the keys for `long`.
+pub fn away(long: std::time::Duration) -> bool {
+    #[cfg(windows)]
+    {
+        windows::untouched() >= long
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = long;
+        false
+    }
+}
+
 /// True while the player is at the desktop the game lives on, and not in
 /// another window. `was` is what it said before.
 pub fn at_desktop(was: bool) -> bool {

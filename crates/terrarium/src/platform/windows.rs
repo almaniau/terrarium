@@ -11,10 +11,12 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
     GetClassNameW, GetForegroundWindow, GetParent, GetSystemMetrics, GetWindowLongPtrW,
@@ -300,6 +302,23 @@ unsafe extern "system" fn find_open(hwnd: HWND, out: LPARAM) -> i32 {
         *(out as *mut bool) = true;
     }
     0
+}
+
+/// How long ago the mouse or a key was last touched, in any program.
+pub fn untouched() -> std::time::Duration {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` has its size filled in and lives until the call returns.
+    let ago = unsafe {
+        if GetLastInputInfo(&mut last) == 0 {
+            0
+        } else {
+            GetTickCount().wrapping_sub(last.dwTime)
+        }
+    };
+    std::time::Duration::from_millis(ago.into())
 }
 
 /// No window is open on any screen: they are all closed or put away.

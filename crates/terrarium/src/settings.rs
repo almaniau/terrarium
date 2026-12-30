@@ -44,6 +44,10 @@ pub struct Settings {
     pub ambience_volume: u32,
     /// ...and people at work and what the player does.
     pub effects_volume: u32,
+    /// Background songs, with the sound. The player, the tray menu, and
+    /// `music_volume` go for them.
+    pub music: bool,
+    pub music_volume: u32,
     /// Which defaults the file was written under. Files from before the
     /// field existed read as 0.
     #[serde(default)]
@@ -74,6 +78,8 @@ impl Default for Settings {
             sound_on_desktop: true,
             ambience_volume: PLAIN_VOLUME,
             effects_volume: PLAIN_VOLUME,
+            music: true,
+            music_volume: PLAIN_VOLUME,
             version: VERSION,
         }
     }
@@ -88,6 +94,7 @@ impl Settings {
         self.battery_fps = self.battery_fps.clamp(1, self.wallpaper_fps);
         self.ambience_volume = self.ambience_volume.min(100);
         self.effects_volume = self.effects_volume.min(100);
+        self.music_volume = self.music_volume.min(100);
         if Hotkey::parse(&self.hotkey).is_err() {
             self.hotkey = DEFAULT_HOTKEY.into();
         }
@@ -179,9 +186,21 @@ impl Settings {
                 // Asked for there, it has to be on at all.
                 self.sound |= self.sound_on_desktop;
             }
+            Effect::ToggleMusic => self.play(!self.music),
             _ => return false,
         }
         true
+    }
+
+    /// Music on or off. Asked for, it brings the sound with it.
+    pub fn play(&mut self, on: bool) {
+        self.music = on;
+        self.sound |= on;
+    }
+
+    /// Whether there is music when somebody listens.
+    pub fn plays(&self) -> bool {
+        self.sound && self.music
     }
 
     /// How much louder or softer than it was made a volume is.
@@ -378,6 +397,8 @@ mod tests {
             sound_on_desktop: true,
             ambience_volume: 12,
             effects_volume: 90,
+            music: false,
+            music_volume: 33,
             version: VERSION,
         };
         assert_eq!(Settings::from_ron(&s.to_ron()).unwrap(), s);

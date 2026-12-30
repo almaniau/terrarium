@@ -402,6 +402,8 @@ pub enum Icon {
     Moon,
     Pause,
     Play,
+    Before,
+    Next,
     // What Sprigs decide.
     Build,
     Invite,
@@ -507,6 +509,8 @@ fn rows(i: Icon) -> &'static [&'static str] {
         ],
         Icon::Pause => &["oo.oo", "oo.oo", "oo.oo", "oo.oo", "oo.oo", "oo.oo", "oo.oo"],
         Icon::Play => &["oo...", "ooo..", "oooo.", "ooooo", "oooo.", "ooo..", "oo..."],
+        Icon::Before => &["oo...oo", "oo..ooo", "oo.oooo", "ooooooo", "oo.oooo", "oo..ooo", "oo...oo"],
+        Icon::Next => &["oo...oo", "ooo..oo", "oooo.oo", "ooooooo", "oooo.oo", "ooo..oo", "oo...oo"],
         Icon::Build => &[
             "ooooooooo...", "occccccccoo.", "occcccccccco", "oCCCCCCooCCo", "ooooobbo.oo.", "....obBo....", "....obBo....", "....obBo....", "....obBo....", "....obBo....", "....oBBo....", ".....oo.....",
         ],

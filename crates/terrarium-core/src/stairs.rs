@@ -244,6 +244,116 @@ fn widen(s: &mut SimState, cfg: &SimConfig) {
     }
 }
 
+/// Where something can come up by itself without being in anybody's way.
+struct Soil {
+    reach: path::Reach,
+    folk: Vec<u32>,
+    /// What stands there already, sorted.
+    taken: Vec<u32>,
+    near: u32,
+}
+
+impl Soil {
+    fn of(s: &SimState, reach: path::Reach, cfg: &SimConfig) -> Self {
+        let folk = s.villagers.iter().flat_map(|v| [Some(v.tile), v.next]);
+        Self {
+            reach,
+            folk: folk.flatten().collect(),
+            taken: s.protected_tiles(),
+            near: cfg.stairs.near,
+        }
+    }
+
+    fn takes(&self, s: &SimState, t: u32, kind: Resource) -> bool {
+        let (world, i) = (&s.world, t as usize);
+        let around = neighbors8(world, t);
+        let mut here = around.iter().chain([&t]);
+        let land = world.terrain_at(i);
+        self.reach.has(t)
+            && chebyshev(world.width(), t, s.camp.tile) >= self.near
+            && around.len() == 8
+            && (land == Terrain::Grass || kind == Resource::Stone && land == Terrain::Hills)
+            && world.resource_at(i) == Resource::None
+            && world.object_at(i).is_none()
+            && world.crossing_at(i) == 0
+            && !world.decor_at(i)
+            && !world.cut_at(i)
+            && !world.dug_at(i)
+            && s.digs.earth_at(t) == 0
+            && !s.land.is_cleared(t)
+            && s.land.mark_at(t).is_none()
+            && !self.folk.contains(&t)
+            && !s.visitors.stands_on(t)
+            && !s.trade.takes_up(t, s.tick)
+            && here.all(|n| self.taken.binary_search(n).is_err())
+            // Everybody still gets around it.
+            && path::way_around(world, &[t])
+    }
+}
+
+/// With something on `t`, whatever grows or lies around it can still be
+/// walked up to.
+fn leaves_open(world: &World, t: u32) -> bool {
+    let mut around = neighbors8(world, t).into_iter();
+    around.all(|n| {
+        let mut sides = neighbors8(world, n).into_iter();
+        world.resource_at(n as usize) == Resource::None
+            || sides.any(|m| m != t && path::passable(world, m) && path::beside(world, m, n))
+    })
+}
+
+/// The bushes on `tiles` come up somewhere else, with the berries on them:
+/// by another bush, and well away from all that the player cleared, marked,
+/// or put down. The ones that went, which is all of them but where there is
+/// no room left.
+pub(crate) fn move_bushes(s: &mut SimState, tiles: &[u32], cfg: &SimConfig) -> Vec<u32> {
+    let (w, h, fire) = (s.world.width(), s.world.height(), s.camp.tile);
+    let soil = Soil::of(s, s.walked(), cfg);
+    let hash = |t: u32| tile_hash(t % w, t / w);
+    let mut left: Vec<u32> = tiles.to_vec();
+    let mut gone = Vec::new();
+    // Closer only where there is no other room.
+    for apart in [8, 4, 2] {
+        if left.is_empty() {
+            break;
+        }
+        let mut kept = vec![false; s.world.len()];
+        let touched = s.land.touched().map(|t| (t, apart));
+        let built = soil.taken.iter().map(|&t| (t, apart / 2));
+        for (t, r) in touched.chain(built) {
+            let (x, y) = (t % w, t / w);
+            for y in y.saturating_sub(r - 1)..(y + r).min(h) {
+                for x in x.saturating_sub(r - 1)..(x + r).min(w) {
+                    kept[(y * w + x) as usize] = true;
+                }
+            }
+        }
+        let by_another = |s: &SimState, t: u32| {
+            neighbors8(&s.world, t)
+                .iter()
+                .any(|&n| s.world.resource_at(n as usize) == Resource::Berries)
+        };
+        let near = (0..s.world.len() as u32)
+            .filter(|&t| !kept[t as usize] && chebyshev(w, t, fire) <= cfg.stairs.far);
+        let mut spots: Vec<_> = near.map(|t| (!by_another(s, t), hash(t), t)).collect();
+        spots.sort_unstable();
+        let mut spots = spots.into_iter().map(|a| a.2);
+        left.retain(|&from| {
+            let kind = Resource::Berries;
+            let Some(to) = spots.find(|&t| soil.takes(s, t, kind) && leaves_open(&s.world, t))
+            else {
+                return true;
+            };
+            let berries = s.world.amount_at(from as usize);
+            s.world.clear_resource(from as usize);
+            s.world.put_resource(to as usize, kind, berries);
+            gone.push(from);
+            false
+        });
+    }
+    gone
+}
+
 /// Where there is hardly any `kind` the town can get to, some comes up, a few
 /// together. Rocks are mostly at the foot of a ledge.
 fn bring_up(s: &mut SimState, kind: Resource, least: u32, cfg: &SimConfig) {
@@ -269,34 +379,8 @@ fn bring_up(s: &mut SimState, kind: Resource, least: u32, cfg: &SimConfig) {
     if has >= least {
         return;
     }
-    let folk = s.villagers.iter().flat_map(|v| [Some(v.tile), v.next]);
-    let folk: Vec<u32> = folk.flatten().collect();
-    let taken = s.protected_tiles();
-    let free = |s: &SimState, t: u32| {
-        let (world, i) = (&s.world, t as usize);
-        let around = neighbors8(world, t);
-        let mut here = around.iter().chain([&t]);
-        let land = world.terrain_at(i);
-        reach.has(t)
-            && off(t) >= c.near
-            && around.len() == 8
-            && (land == Terrain::Grass || rocks && land == Terrain::Hills)
-            && world.resource_at(i) == Resource::None
-            && world.object_at(i).is_none()
-            && world.crossing_at(i) == 0
-            && !world.decor_at(i)
-            && !world.cut_at(i)
-            && !world.dug_at(i)
-            && s.digs.earth_at(t) == 0
-            && !s.land.is_cleared(t)
-            && s.land.mark_at(t).is_none()
-            && !folk.contains(&t)
-            && !s.visitors.stands_on(t)
-            && !s.trade.takes_up(t, s.tick)
-            && here.all(|n| taken.binary_search(n).is_err())
-            // Everybody still gets around it.
-            && path::way_around(world, &[t])
-    };
+    let soil = Soil::of(s, reach, cfg);
+    let free = |s: &SimState, t: u32| soil.takes(s, t, kind);
     let hash = |t: u32| tile_hash(t % w, t / w) ^ u32::from(rocks);
     let foot = |t: u32| {
         let level = |i: usize| s.world.level_at(i);

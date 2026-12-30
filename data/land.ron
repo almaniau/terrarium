@@ -17,6 +17,9 @@
     // takes this many rounds, each for one stone, and the rest is rubble.
     rock_units: 8,
     rock_ticks: 31,
+    // A bush is dug up in this many rounds as long, and comes up again
+    // elsewhere.
+    bush_units: 1,
     // A sapling is in the ground in this time, and tall after so many days.
     plant_ticks: 42,
     young_days: 3,

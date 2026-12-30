@@ -408,7 +408,8 @@ mod tests {
             assert!(m.silent());
             play(&mut m, shot(s), &mut dice);
             assert!(!m.silent(), "{s:?}");
-            let x = hear(&mut m, 9.0);
+            // A breeze takes its time.
+            let x = hear(&mut m, 12.0);
             assert!((60..30_000).contains(&top(&x)), "{s:?}: {}", top(&x));
             assert!(m.silent(), "{s:?} never ends");
             assert_eq!(top(&hear(&mut m, 0.1)), 0, "{s:?}");
@@ -637,10 +638,16 @@ mod tests {
 
     #[test]
     fn wind_and_sea_are_smooth_and_take_their_time() {
-        for s in [Sound::Wind, Sound::Wave, Sound::Drizzle] {
+        // Small waves break, one after the other; air does not.
+        let all = [
+            (Sound::Wind, 0.1),
+            (Sound::Wave, 0.25),
+            (Sound::Drizzle, 0.1),
+        ];
+        for (s, even) in all {
             let all = takes(s);
             let rough = middle(all.iter().map(|x| lumps(x)).collect());
-            assert!(rough < 0.12, "{s:?}: {rough}");
+            assert!(rough < even, "{s:?}: {rough}");
             for x in &all {
                 let half = most(x) / 2.0;
                 let up = x.iter().position(|v| v.abs() > half).unwrap() as f32 / SECOND;
@@ -715,7 +722,7 @@ mod tests {
         let quiet = Around::default();
         let scenes = [
             (
-                "breeze",
+                "wind in the trees",
                 Around {
                     wind: 1.0,
                     ..quiet.clone()
@@ -734,7 +741,6 @@ mod tests {
                 Around {
                     waves: 1.0,
                     birds: 0.6,
-                    wind: 0.4,
                     ..quiet.clone()
                 },
             ),

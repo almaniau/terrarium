@@ -1,19 +1,17 @@
 //! Recordings of handled objects by Kenney (kenney.nl, CC0), trimmed, as loud
-//! as each other, one channel, 16 bits.
+//! as each other, one channel, 16 bits. The sea and the wind in the leaves are
+//! recordings by BigSoundBank (bigsoundbank.com, CC0), softened.
 
-use std::f32::consts::TAU;
 use std::sync::LazyLock;
 
-use super::Dice;
-
 pub const RATE: u32 = 22_050;
-/// How much moving air there is to cut from (s).
-pub const AIR_SECS: f32 = 14.0;
+/// How much there is of the sea and the leaves to cut from (s).
+pub const LONG: f32 = 18.0;
 
 macro_rules! clips {
     ($($name:ident = $file:literal),* $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Clip { $($name,)* Air }
+        pub enum Clip { $($name),* }
 
         impl Clip {
             #[cfg(test)]
@@ -22,7 +20,6 @@ macro_rules! clips {
             fn file(self) -> &'static [u8] {
                 match self {
                     $(Clip::$name => include_bytes!(concat!("../../../../assets/sound/", $file, ".wav")),)*
-                    Clip::Air => &[],
                 }
             }
         }
@@ -39,7 +36,7 @@ BookPlace2 = "book_place2", BookPlace3 = "book_place3", Chop = "chop",
 Cloth1 = "cloth1", Cloth2 = "cloth2", Cloth3 = "cloth3", Cloth4 = "cloth4",
 Leather = "drop_leather",
 Step1 = "footstep04", Step2 = "footstep07", SmallLeather1 = "handle_small_leather",
-SmallLeather2 = "handle_small_leather2", }
+SmallLeather2 = "handle_small_leather2", Sea = "sea", Leaves = "leaves", }
 
 const HEADER: usize = 44;
 
@@ -50,40 +47,9 @@ fn samples(file: &[u8]) -> Vec<f32> {
 
 impl Clip {
     pub fn samples(self) -> &'static [f32] {
-        match self {
-            Clip::Air => &AIR,
-            _ => &SAMPLES[self as usize],
-        }
+        &SAMPLES[self as usize]
     }
 }
-
-/// Moving air, even all through: hundreds of short strokes of cloth, one into
-/// the other and all as loud, so that no single one can be told apart. Slowed
-/// down strokes would roll like thunder.
-static AIR: LazyLock<Vec<f32>> = LazyLock::new(|| {
-    const STROKE: usize = RATE as usize / 20;
-    const LAYERS: usize = 36;
-    let cloth = [Clip::Cloth1, Clip::Cloth2, Clip::Cloth3, Clip::Cloth4];
-    let all = (AIR_SECS * RATE as f32) as usize;
-    let mut out = vec![0.0; all + STROKE];
-    let mut dice = Dice::new(77);
-    let open = |i: usize| 0.5 - 0.5 * (TAU * i as f32 / STROKE as f32).cos();
-    let open: Vec<f32> = (0..STROKE).map(open).collect();
-    for at in (0..all).step_by(STROKE / LAYERS) {
-        let clip = cloth[dice.below(cloth.len())].samples();
-        let from = dice.below(clip.len() - STROKE);
-        let stroke = &clip[from..from + STROKE];
-        let loud = (stroke.iter().map(|v| v * v).sum::<f32>() / STROKE as f32).sqrt();
-        let sign = if dice.roll() < 0.5 { -1.0 } else { 1.0 };
-        for (i, v) in stroke.iter().enumerate() {
-            out[at + i] += sign * v * open[i] / loud.max(0.01);
-        }
-    }
-    out.drain(..STROKE);
-    let loud = (out.iter().map(|v| v * v).sum::<f32>() / out.len() as f32).sqrt();
-    out.iter_mut().for_each(|v| *v *= 0.25 / loud);
-    out
-});
 
 #[cfg(test)]
 mod tests {

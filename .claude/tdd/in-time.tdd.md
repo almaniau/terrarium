@@ -27,7 +27,7 @@ The user: "The sounds dont feel correct because they aren't synced with the anim
 | Wind, sea, and the hush of rain are smooth and take their time | `wind_and_sea_are_smooth_and_take_their_time` |
 | A minute of rain is quickly mixed | `a_minute_of_rain_is_quickly_mixed` (0.3 s) |
 
-RED: 9b820e9 does not compile without the new parts. GREEN: 762 app tests, clippy and fmt clean, the same world hash (core untouched), bench targets PASS.
+RED: 9b820e9 does not compile without the new parts. GREEN: 765 app tests, clippy and fmt clean, the same world hash (core untouched), bench targets PASS.
 
 ## The second try at the weather
 
@@ -37,7 +37,17 @@ The user, on the page: "Why does the weather sound like thunder? its not even th
 
 The user: "It sounds harsh instead of smooth". It was even, but 42% of the wind and 71% of the rain's hush lay above 1 kHz, drops had an edge, and a bird was six times as loud as the breeze (RED). Now 3% and 4% do, drops have no edge, and birds are half as loud. `SOFT` in `hand.rs` moves all of it up or down; 1.0 and 0.68 were put on the page.
 
+## The fourth try at the weather
+
+The user: "Just look at how animal crossing does their ambience, this version is hard to listen to because its scaratchy". All of it was still made of cloth, and each raindrop was a scrap of it (roughness 1.68, where even noise has 0.34). RED: `no_weather_is_made_of_cloth`, `wind_is_heard_in_the_trees_and_nowhere_else`.
+
+Now sea and leaves are two CC0 recordings by BigSoundBank (0265, 0659), softened and warmed (`target/tools/nature.py`: 150 Hz to 2.6 kHz, minus 4.5 dB an octave), drops are round, wind is heard only where trees are and from their side, and the sea laps all along at the shore (`the_sea_at_the_shore_never_stops`). `OPEN` in `hand.rs` is how high it reaches: 950 (Warm) and 2400 (Natural) are on the page.
+
 ## What Animal Crossing does
+
+- Wind is heard through the trees, at each tree, and not as a background; rain sounds different on trees, ground, and roofs ([Brandon Cole](http://www.brandoncole.net/?p=439)).
+- The music steps back at the shore so that the waves are heard ([GameMusic](https://gamemusic.net/the-sound-of-animal-crossing-new-horizons/)).
+- Gaps between sounds are left on purpose, and what is far from the middle is dampened; real recordings are used for some animals and things (Famitsu and Denfaminico, below).
 
 - Rain thins the music's high notes so that the drops stay clear ([Famitsu](https://www.famitsu.com/news/202009/08205356.html), [Denfaminico](https://news.denfaminicogamer.jp/kikakuthetower/200906b), one talk), and drums drop out of the music when it rains ([GameMusic](https://gamemusic.net/?p=20207), a player's essay).
 - Its rain is falling drops that splatter on the ground, and its storm is that with thunder now and then ([Nookipedia](https://www.nookipedia.com/wiki/Soundscape)). Thunderstorms come only in heavy rain ([Nookipedia](https://nookipedia.com/wiki/Weather), from a caption).

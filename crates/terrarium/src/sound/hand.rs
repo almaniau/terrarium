@@ -1,11 +1,11 @@
-//! Every sound is something handled: cloth, a book, leather, wood. What the
-//! world does by itself is slowed down and muffled until it is round and soft.
+//! Every sound is something handled: cloth, a book, leather, wood. Only the sea
+//! and the wind in the leaves are what they are, and soft.
 //! What the player and the town do is struck (see `struck`): crisp, and then a
 //! small playful touch, a hop or a plop. What means something is the same each
 //! time but for a hair, so that it is known by ear; work is never twice alike.
 //! No squeaks, no jingle, and no tunes.
 
-use super::clips::{AIR_SECS, Clip};
+use super::clips::{Clip, LONG};
 use super::struck::{Hit, Kind};
 use super::{Dice, Group};
 use crate::art::acts::THROWN;
@@ -60,10 +60,11 @@ pub struct Grain {
     pub bend: f32,
 }
 
-/// How high the weather reaches: more of it hisses, less of it rumbles.
-const SOFT: f32 = 1.0;
-/// From one hush of the rain to the next (s).
+/// How high the weather reaches (Hz).
+const OPEN: f32 = 950.0;
+/// From one stretch of rain, or of sea, to the next (s).
 pub const HUSH: f32 = 2.2;
+pub const LAP: f32 = 4.0;
 /// Lower than this (Hz) nothing is heard, only felt.
 const FLOOR: f32 = 84.0;
 /// To the end of the recording.
@@ -102,7 +103,7 @@ fn trim(sound: Sound) -> f32 {
         Sound::Fire => 2.587,
         Sound::Wave => 0.15,
         Sound::Wind => 0.13,
-        Sound::Drops => 0.05,
+        Sound::Drops => 0.095,
         Sound::Drizzle => 0.28,
     }
 }
@@ -329,23 +330,14 @@ fn struck(sound: Sound, d: &mut Dice) -> Vec<Hit> {
                 plop(lands + 0.15, hair(d, 330.0), 8.0, 0.18 * level, 1.6),
             ]
         }
-        // Three or four drops, each a soft pat with no edge to it, and now and
-        // then a round one.
+        // Two or three drops, each round and gone at once.
         Sound::Drops => {
             let one = |d: &mut Dice| {
-                let (at, level) = (d.between(0.0, 0.18), d.between(0.35, 1.0));
-                if d.roll() < 0.12 {
-                    return plop(at, SOFT * d.between(330.0, 520.0), 3.0, 0.7 * level, 1.2);
-                }
-                let pat = Kind::Brush {
-                    rate: d.between(0.8, 1.2),
-                    hz: SOFT * d.between(650.0, 1_050.0),
-                    secs: d.between(0.035, 0.06),
-                    from: d.between(0.02, 0.2),
-                };
-                hit(at, one_of(d, &[Cloth1, Cloth2, Cloth3, Cloth4]), level, pat)
+                let (hz, ring) = (d.between(420.0, 980.0), d.between(1.6, 3.2));
+                let (at, level) = (d.between(0.0, 0.2), d.between(0.2, 1.0).powi(2));
+                plop(at, hz, ring, level.max(0.08), d.between(1.05, 1.3))
             };
-            (0..3 + d.below(2)).map(|_| one(d)).collect()
+            (0..2 + d.below(2)).map(|_| one(d)).collect()
         }
         _ => Vec::new(),
     }
@@ -387,37 +379,28 @@ fn muffled(sound: Sound, d: &mut Dice) -> Vec<Grain> {
                 }]
             }
         }
-        // It washes up, and runs back over the sand.
-        Sound::Wave => vec![
-            air(d, 0.0, (3.4, 4.2), (170.0, 620.0), 0.62),
-            air(d, 1.5, (4.2, 5.2), (260.0, 1_000.0), 0.3),
-        ],
-        // A breeze that comes, and goes.
+        // The sea at the shore, one stretch into the next.
+        Sound::Wave => vec![nature(d, Sea, 2.0 * LAP, (150.0, OPEN), 0.6)],
+        // A breeze goes through the leaves, and is gone.
         Sound::Wind => {
-            let then = d.between(1.6, 2.6);
-            vec![
-                air(d, 0.0, (5.0, 6.5), (180.0, 700.0), 0.5),
-                air(d, then, (4.0, 5.5), (240.0, 950.0), 0.25),
-            ]
+            let len = d.between(7.0, 11.0);
+            vec![nature(d, Leaves, len, (150.0, OPEN), 0.5)]
         }
-        // The hush of many drops too far off to tell apart: each begins when
-        // the one before it is loudest, so that it never stops.
-        Sound::Drizzle => vec![air(d, 0.0, (2.0 * HUSH, 2.0 * HUSH), (220.0, 800.0), 0.3)],
+        // The hush of many drops too far off to tell apart.
+        Sound::Drizzle => vec![nature(d, Leaves, 2.0 * HUSH, (180.0, OPEN), 0.3)],
         _ => Vec::new(),
     }
 }
 
-/// Moving air at `at` that comes and goes softly over some seconds, between
-/// two pitches.
-fn air(d: &mut Dice, at: f32, secs: (f32, f32), (low, high): (f32, f32), level: f32) -> Grain {
-    let len = d.between(secs.0, secs.1);
-    let g = grain(d, &[Clip::Air], (1.0, 1.0), level, at, SOFT * high);
+/// A stretch of a long recording between two pitches, that comes and goes
+/// softly. Half way through one the next can begin, and it never stops.
+fn nature(d: &mut Dice, clip: Clip, len: f32, (low, high): (f32, f32), level: f32) -> Grain {
     Grain {
-        from: d.between(0.0, AIR_SECS - len - 0.1),
+        from: d.between(0.0, LONG - len - 0.1),
         len,
-        floor: SOFT * low,
+        floor: low,
         swell: Some(0.5),
-        ..g
+        ..grain(d, &[clip], (1.0, 1.0), level, 0.0, high)
     }
 }
 
@@ -488,7 +471,7 @@ mod tests {
             for t in (0..50).map(|_| take(s, &mut dice)) {
                 let (g, h) = (t.grains.iter(), t.hits.iter());
                 let mut clips = g.map(|g| g.clip).chain(h.map(|h| h.clip));
-                let cloth = |c| matches!(c, Cloth1 | Cloth2 | Cloth3 | Cloth4 | Air);
+                let cloth = |c| matches!(c, Cloth1 | Cloth2 | Cloth3 | Cloth4);
                 assert!(!clips.any(cloth), "{s:?}");
             }
         }

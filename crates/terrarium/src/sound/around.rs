@@ -26,7 +26,7 @@ const FAINT: f32 = 0.03;
 /// The cart is heard this many ticks before it stands: that long its hooves
 /// take to come to a stop.
 const CLOP: u64 = 12;
-/// Places looked at for water, across and down.
+/// Places looked at for water and trees, across and down.
 const LOOKS: (u32, u32) = (16, 9);
 
 /// The screen: the camera, its size, and how far between two ticks it is.
@@ -58,27 +58,50 @@ impl Sight<'_> {
     }
 }
 
-/// The share of the screen that is sea or lake, as far as it is known.
-fn water(sim: &SimState, s: &Sight) -> f32 {
+/// Known places all over the screen: where, and which tile.
+fn looks<'a>(sim: &'a SimState, s: &Sight) -> impl Iterator<Item = (Vec2, usize)> + 'a {
     let world = &sim.world;
     let (from, to) = s.cam.visible_world(s.screen);
-    let spot = |i: u32| {
+    (0..LOOKS.0 * LOOKS.1).filter_map(move |i| {
         let part = |n: u32, of: u32| (n as f32 + 0.5) / of as f32;
-        from + (to - from) * vec2(part(i % LOOKS.0, LOOKS.0), part(i / LOOKS.0, LOOKS.1))
-    };
-    let wet = |i: &u32| {
-        tile_at(spot(*i), world.width(), world.height()).is_some_and(|t| {
-            let t = t as usize;
-            let kind = world.terrain_at(t);
-            world.is_known(t) && matches!(kind, Terrain::DeepWater | Terrain::ShallowWater)
-        })
-    };
-    let all = LOOKS.0 * LOOKS.1;
-    (0..all).filter(wet).count() as f32 / all as f32
+        let p = from + (to - from) * vec2(part(i % LOOKS.0, LOOKS.0), part(i / LOOKS.0, LOOKS.1));
+        let t = tile_at(p, world.width(), world.height())? as usize;
+        world.is_known(t).then_some((p, t))
+    })
+}
+
+/// The share of the screen that is sea or lake, as far as it is known.
+fn water(sim: &SimState, s: &Sight) -> f32 {
+    let kind = |t: usize| sim.world.terrain_at(t);
+    let wet =
+        |&(_, t): &(Vec2, usize)| matches!(kind(t), Terrain::DeepWater | Terrain::ShallowWater);
+    looks(sim, s).filter(wet).count() as f32 / (LOOKS.0 * LOOKS.1) as f32
+}
+
+/// How much there is of trees close by, and to which side they are.
+fn trees(sim: &SimState, s: &Sight) -> (f32, f32) {
+    let world = &sim.world;
+    let (mut much, mut side) = (0.0, 0.0);
+    for (p, t) in looks(sim, s) {
+        if world.terrain_at(t) == Terrain::Forest {
+            let near = s.near(p);
+            much += near;
+            side += near * s.pan(p).unwrap_or(0.0);
+        }
+    }
+    let share = much / (LOOKS.0 * LOOKS.1) as f32;
+    // A wood does not have to fill the screen.
+    let wind = (6.0 * share).min(1.0);
+    if wind < FAINT {
+        (0.0, 0.0)
+    } else {
+        (wind, side / much)
+    }
 }
 
 pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
     let middle = s.near(s.cam.center);
+    let (wind, trees) = trees(sim, s);
     let water = water(sim, s);
     let waves = if water > 0.0 {
         (0.35 + 1.5 * water).min(1.0) * (0.4 + 0.6 * middle)
@@ -119,7 +142,8 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
     };
     Around {
         // Rain is all there is: no wind in it, and little sea or fire.
-        wind: if dry { 1.0 - 0.6 * waves } else { 0.0 },
+        wind: if dry { wind * (1.0 - 0.6 * waves) } else { 0.0 },
+        trees,
         waves: waves * (1.0 - 0.6 * rain),
         fire: fire * (0.5 + 0.5 * s.dark) * (1.0 - 0.7 * rain),
         rain: rain * (0.5 + 0.5 * middle),

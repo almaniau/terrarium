@@ -74,7 +74,7 @@ impl Drop for Speaker {
 
 fn run(rx: &Receiver<Word>, mut dice: Dice) {
     // Made before it is needed, so that no sound waits for it.
-    Clip::Air.samples();
+    Clip::Sea.samples();
     let mut mixer = Mixer::new(&mut dice);
     let mut out: Option<SoundOut> = None;
     let mut heard = Instant::now();

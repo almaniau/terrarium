@@ -1,13 +1,12 @@
 //! What is heard, and when: only what is close by, one thing after the other,
 //! with quiet in between.
 
-use super::hand::HUSH;
+use super::hand::{HUSH, LAP};
 use super::{Dice, Shot, Sound};
 use crate::art::acts::{self, Act};
 
 /// Seconds from one to the next, at the least and at the most.
 const WIND: (f32, f32) = (12.0, 24.0);
-const WAVES: (f32, f32) = (6.0, 11.0);
 const BIRDS: (f32, f32) = (6.0, 14.0);
 const FIRE: (f32, f32) = (0.15, 1.3);
 /// Now and then the embers are still for a while: how often, and how long.
@@ -21,7 +20,7 @@ const POUR: (f32, f32) = (0.07, 0.15);
 const LIGHT: f32 = 0.8;
 /// What is far off is also heard less often, down to this share.
 const SELDOM: f32 = 0.25;
-/// Birds, wind, waves, and work take turns: this long for each (s).
+/// Birds, wind, and work take turns: this long for each (s).
 const TURN: f64 = 1.5;
 /// Everything is still this long for what the player should hear (s).
 const WAY: f64 = 1.5;
@@ -80,6 +79,8 @@ pub struct Worker {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Around {
     pub wind: f32,
+    /// Which side the trees are on that it goes through.
+    pub trees: f32,
     pub waves: f32,
     pub fire: f32,
     pub birds: f32,
@@ -101,9 +102,9 @@ struct Bout {
 #[derive(Default)]
 pub struct Scene {
     /// When each of the layers is next heard.
-    layers: [Option<f64>; 4],
-    /// The same for drops and their hush.
-    rain: [Option<f64>; 2],
+    layers: [Option<f64>; 3],
+    /// The same for drops, their hush, and the sea.
+    beds: [Option<f64>; 3],
     bout: Option<Bout>,
     /// When work is next heard.
     work: f64,
@@ -117,12 +118,11 @@ impl Scene {
     pub fn play(&mut self, around: &Around, t: f64, dice: &mut Dice) -> Vec<Shot> {
         let layers = [
             (Sound::Wind, around.wind, WIND),
-            (Sound::Wave, around.waves, WAVES),
             (Sound::Fire, around.fire, FIRE),
             (Sound::Bird, around.birds, BIRDS),
         ];
-        // Rain does not stop for anything.
-        let mut out = self.pour(around, t, dice);
+        // Rain and the sea do not stop for anything.
+        let mut out = self.beds(around, t, dice);
         if t < self.still {
             return out;
         }
@@ -142,7 +142,10 @@ impl Scene {
                 out.push(Shot {
                     sound,
                     vol: much,
-                    pan: dice.between(-0.7, 0.7),
+                    pan: match sound {
+                        Sound::Wind => around.trees + dice.between(-0.1, 0.1),
+                        _ => dice.between(-0.7, 0.7),
+                    },
                     delay: 0.0,
                 });
                 // Less of it is also heard less often.
@@ -207,25 +210,31 @@ impl Scene {
         Some(shot)
     }
 
-    /// Drops all along, and the hush behind them.
-    fn pour(&mut self, around: &Around, t: f64, dice: &mut Dice) -> Vec<Shot> {
+    /// Drops all along with the hush behind them, and the sea.
+    fn beds(&mut self, around: &Around, t: f64, dice: &mut Dice) -> Vec<Shot> {
         let mut out = Vec::new();
-        if around.rain <= 0.0 {
-            self.rain = [None; 2];
-            return out;
-        }
-        let drops = if around.storm { POUR } else { SHOWER };
-        let layers = [
-            (Sound::Drops, drops, 0.9),
-            (Sound::Drizzle, (HUSH, HUSH), 0.3),
+        let (drops, hard) = if around.storm {
+            (POUR, 1.0)
+        } else {
+            (SHOWER, LIGHT)
+        };
+        let rain = around.rain * hard;
+        let beds = [
+            (Sound::Drops, rain, drops, 0.9),
+            (Sound::Drizzle, rain, (HUSH, HUSH), 0.3),
+            (Sound::Wave, around.waves, (LAP, LAP), 0.3),
         ];
-        for ((sound, every, wide), next) in layers.into_iter().zip(&mut self.rain) {
+        for ((sound, vol, every, wide), next) in beds.into_iter().zip(&mut self.beds) {
+            if vol <= 0.0 {
+                *next = None;
+                continue;
+            }
             if t < *next.get_or_insert(t) {
                 continue;
             }
             out.push(Shot {
                 sound,
-                vol: around.rain * if around.storm { 1.0 } else { LIGHT },
+                vol,
                 pan: dice.between(-wide, wide),
                 delay: 0.0,
             });
@@ -416,9 +425,9 @@ mod tests {
     fn a_crowd_takes_turns() {
         let mut all = listen(&crowd(), 600.0);
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let back = |s: Sound| matches!(s, Sound::Bird | Sound::Wave | Sound::Wind);
+        let back = |s: Sound| matches!(s, Sound::Bird | Sound::Wind);
         for (i, (t, x)) in all.iter().enumerate().filter(|(_, x)| back(x.1.sound)) {
-            let same = |y: &&(f64, Shot)| y.1.sound != Sound::Fire;
+            let same = |y: &&(f64, Shot)| !matches!(y.1.sound, Sound::Fire | Sound::Wave);
             let next = all[i + 1..].iter().find(same);
             assert!(next.is_none_or(|n| n.0 - t > 1.4), "{:?} at {t}", x.sound);
         }
@@ -436,7 +445,8 @@ mod tests {
             if i % 150 == 0 {
                 s.make_way(t);
             }
-            let new = s.play(&crowd(), t, &mut dice);
+            let mut new = s.play(&crowd(), t, &mut dice);
+            new.retain(|x| x.sound != Sound::Wave);
             after += if i % 150 < 24 { new.len() } else { 0 };
         }
         assert_eq!(after, 0);
@@ -536,6 +546,17 @@ mod tests {
         }
         assert!(of(&storm, Sound::Drops) > of(&shower, Sound::Drops) * 5 / 4);
         assert!(listen(&wet(0.0, false), 60.0).is_empty());
+    }
+
+    #[test]
+    fn the_sea_at_the_shore_never_stops() {
+        let coast = Around {
+            waves: 0.6,
+            ..Around::default()
+        };
+        let all = listen(&coast, 300.0);
+        let gap = all.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max);
+        assert!(gap < 1.1 * f64::from(LAP), "{gap} s");
     }
 
     #[test]

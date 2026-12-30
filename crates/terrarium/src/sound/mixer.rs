@@ -11,9 +11,6 @@ pub const OUT_RATE: u32 = 44_100;
 const SECOND: f32 = OUT_RATE as f32;
 /// How fast a sound is there once it starts (s).
 const ATTACK: f32 = 0.002;
-/// What is too low to hear only takes up room: this much of each new sample
-/// is taken for that.
-const RUMBLE: f32 = 0.012;
 /// A pitch that slides moves on after this many samples.
 const SLIDE: u32 = 32;
 /// The share of a sound after which it fades.
@@ -88,7 +85,9 @@ struct Voice {
     hz: f32,
     ring: f32,
     bend: f32,
-    rumble: f32,
+    /// What is too low so far, and how much of each new sample is.
+    rumble: [f32; 2],
+    floor: f32,
 }
 
 impl Voice {
@@ -110,7 +109,8 @@ impl Voice {
             hz: g.hz,
             ring: g.ring,
             bend: g.bend,
-            rumble: 0.0,
+            rumble: [0.0; 2],
+            floor: 1.0 - (-TAU * g.floor / SECOND).exp(),
         }
     }
 
@@ -141,9 +141,12 @@ impl Voice {
         let (i, part) = (at as usize, at.fract());
         let sample = |i: usize| self.samples.get(i).copied().unwrap_or(0.0);
         let x = sample(i) * (1.0 - part) + sample(i + 1) * part;
-        let y = self.low.next(x);
-        self.rumble += RUMBLE * (y - self.rumble);
-        let y = (y - self.rumble) * self.shape();
+        let mut y = self.low.next(x);
+        for low in &mut self.rumble {
+            *low += self.floor * (y - *low);
+            y -= *low;
+        }
+        y *= self.shape();
         self.age += 1;
         y
     }
@@ -240,7 +243,7 @@ impl Mixer {
     }
 
     pub fn play(&mut self, take: &Take, group: Group, vol: f32, pan: f32, delay: f32) {
-        if self.volumes[group as usize].to > 0.0 {
+        if self.hears(group) {
             let voice = |g: &Grain| Voice::new(g, group, vol, pan, delay);
             self.voices.extend(take.grains.iter().map(voice));
             let dry = take.hits.iter().map(|h| Dry {
@@ -252,6 +255,11 @@ impl Mixer {
             });
             self.dry.extend(dry);
         }
+    }
+
+    /// Whether anybody would hear something of `group`.
+    pub fn hears(&self, group: Group) -> bool {
+        self.volumes[group as usize].to > 0.0
     }
 
     /// How loud the two groups are: 0 is off, 1 is as they were made. It gets
@@ -567,6 +575,23 @@ mod tests {
         }
     }
 
+    /// The share of `x` that is lower than 300 Hz.
+    fn rumbles(x: &[f32]) -> f32 {
+        let mut low = [Lowpass::new(300.0, 0.7), Lowpass::new(300.0, 0.7)];
+        let pass = |v: &f32| low.iter_mut().fold(*v, |v, l| l.next(v)).powi(2);
+        x.iter().map(pass).sum::<f32>() / x.iter().map(|v| v * v).sum::<f32>()
+    }
+
+    #[test]
+    fn only_thunder_rumbles() {
+        for s in [Sound::Wind, Sound::Wave, Sound::Drizzle, Sound::Drops] {
+            let low = middle(takes(s).iter().map(|x| rumbles(x)).collect());
+            assert!(low < 0.3, "{s:?}: {low} of it is a rumble");
+        }
+        let low = middle(takes(Sound::Thunder).iter().map(|x| rumbles(x)).collect());
+        assert!(low > 0.6, "thunder: {low}");
+    }
+
     /// Writes what the game would play, to listen to: every sound eight
     /// times, and a minute of each scene. `TERRARIUM_SOUND` is the folder.
     #[test]
@@ -640,6 +665,21 @@ mod tests {
                 Around {
                     wind: 0.6,
                     fire: 1.0,
+                    ..quiet.clone()
+                },
+            ),
+            (
+                "shower",
+                Around {
+                    rain: 0.9,
+                    ..quiet.clone()
+                },
+            ),
+            (
+                "stormy night",
+                Around {
+                    rain: 0.9,
+                    storm: true,
                     ..quiet
                 },
             ),

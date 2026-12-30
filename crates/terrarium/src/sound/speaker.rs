@@ -10,14 +10,15 @@ use super::{Dice, Shot, hand};
 use crate::platform::SoundOut;
 
 /// Samples handed over at once, for each ear.
-const BLOCK: usize = 1024;
+const BLOCK: usize = 512;
 /// The speakers are kept this long after the last sound.
 const KEEP: Duration = Duration::from_secs(2);
 /// How long to leave speakers alone that would not open.
 const AGAIN: Duration = Duration::from_secs(5);
 
 enum Word {
-    Play(Shot),
+    /// And when it was asked for.
+    Play(Shot, Instant),
     Volumes(f32, f32),
 }
 
@@ -48,7 +49,7 @@ impl Speaker {
     }
 
     pub fn play(&self, shot: Shot) {
-        self.say(Word::Play(shot));
+        self.say(Word::Play(shot, Instant::now()));
     }
 
     /// How loud the world is, and how loud everything else: 0 is off, 1 is
@@ -76,35 +77,50 @@ fn run(rx: &Receiver<Word>, mut dice: Dice) {
     let mut heard = Instant::now();
     let mut refused: Option<Instant> = None;
     let mut block = vec![0i16; 2 * BLOCK];
+    let mut asked: Vec<(Shot, Instant)> = Vec::new();
     loop {
+        let mut take = |word| match word {
+            Word::Play(shot, at) => asked.push((shot, at)),
+            Word::Volumes(ambience, effects) => mixer.volumes(ambience, effects),
+        };
         // With the speakers closed there is nothing to do but wait.
         if out.is_none() {
             match rx.recv() {
-                Ok(word) => take(word, &mut mixer, &mut dice),
+                Ok(word) => take(word),
                 Err(_) => return,
             }
         }
         loop {
             match rx.try_recv() {
-                Ok(word) => take(word, &mut mixer, &mut dice),
+                Ok(word) => take(word),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
         }
-        if !mixer.silent() {
+        asked.retain(|(s, _)| mixer.hears(s.sound.group()));
+        // They take a moment to open, which counts too.
+        if out.is_none() && !asked.is_empty() && refused.is_none_or(|r| r.elapsed() >= AGAIN) {
+            out = SoundOut::open(OUT_RATE, BLOCK);
+            refused = out.is_none().then(Instant::now);
             heard = Instant::now();
-            if out.is_none() && refused.is_none_or(|r| r.elapsed() >= AGAIN) {
-                out = SoundOut::open(OUT_RATE, BLOCK);
-                refused = out.is_none().then(Instant::now);
-            }
         }
-        if out.is_none() {
+        let Some(speakers) = &mut out else {
             // Nobody hears it, now or later.
+            asked.clear();
             mixer.hush();
             continue;
+        };
+        let ahead = speakers.ahead() as f32 / OUT_RATE as f32;
+        for (s, at) in asked.drain(..) {
+            let take = hand::take(s.sound, &mut dice);
+            let delay = wait(s.delay, at.elapsed().as_secs_f32(), ahead);
+            mixer.play(&take, s.sound.group(), s.vol, s.pan, delay);
+        }
+        if !mixer.silent() {
+            heard = Instant::now();
         }
         mixer.fill(&mut block);
-        let lost = out.as_mut().is_some_and(|o| !o.write(&block));
+        let lost = !speakers.write(&block);
         if lost {
             // Unplugged, most likely.
             refused = Some(Instant::now());
@@ -119,17 +135,7 @@ fn run(rx: &Receiver<Word>, mut dice: Dice) {
 /// was asked for, some time has gone by, and what is `ahead` of it on the way
 /// to the speakers takes its time.
 fn wait(delay: f32, gone: f32, ahead: f32) -> f32 {
-    todo!()
-}
-
-fn take(word: Word, mixer: &mut Mixer, dice: &mut Dice) {
-    match word {
-        Word::Play(s) => {
-            let take = hand::take(s.sound, dice);
-            mixer.play(&take, s.sound.group(), s.vol, s.pan, s.delay);
-        }
-        Word::Volumes(ambience, effects) => mixer.volumes(ambience, effects),
-    }
+    (delay - gone - ahead).max(0.0)
 }
 
 #[cfg(test)]

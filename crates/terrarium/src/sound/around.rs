@@ -12,6 +12,7 @@ use crate::art::acts::{self, Act};
 use crate::camera::{Camera, tile_at};
 use crate::render::entities;
 use crate::render::light::Source;
+use crate::render::needs;
 use crate::render::paint::TILE_PX;
 
 /// As far off as this things are as loud as they get, and from here on they
@@ -22,6 +23,9 @@ const GONE: f32 = 32.0;
 const HIGH: f32 = 0.7;
 /// The least that is worth hearing.
 const FAINT: f32 = 0.03;
+/// The cart is heard this many ticks before it stands: that long its hooves
+/// take to come to a stop.
+const CLOP: u64 = 12;
 /// Places looked at for water, across and down.
 const LOOKS: (u32, u32) = (16, 9);
 
@@ -89,7 +93,9 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
             0.0
         }
     };
-    let dry = !sim.raining(cfg) && !sim.showering(cfg);
+    let storm = sim.raining(cfg);
+    let rain = if storm { 1.0 } else { needs::shower(sim, cfg) };
+    let dry = rain == 0.0;
     let fire = s.fires.iter().map(fire).fold(0.0, f32::max);
     let w = sim.world.width();
     let worker = |v: &terrarium_core::villager::Villager| {
@@ -112,9 +118,12 @@ pub fn around(sim: &SimState, cfg: &SimConfig, s: &Sight) -> Around {
         })
     };
     Around {
-        wind: 1.0 - 0.6 * waves,
-        waves,
-        fire: fire * (0.5 + 0.5 * s.dark),
+        // Rain is all there is: no wind in it, and little sea or fire.
+        wind: if dry { 1.0 - 0.6 * waves } else { 0.0 },
+        waves: waves * (1.0 - 0.6 * rain),
+        fire: fire * (0.5 + 0.5 * s.dark) * (1.0 - 0.7 * rain),
+        rain: rain * (0.5 + 0.5 * middle),
+        storm,
         birds: if s.birds > 0 && dry && s.dark < 0.5 {
             middle * (0.4 + 0.1 * s.birds as f32).min(1.0)
         } else {
@@ -144,7 +153,7 @@ pub fn seen(sim: &SimState, page: u64) -> Seen {
         sprigs: sim.overseer.sprigs(),
         marks: sim.land.marks().len(),
         laid,
-        cart: sim.trade.visit().is_some(),
+        cart: sim.trade.visit().is_some_and(|v| v.parked(sim.tick + CLOP)),
         treasure: held.filter(|h| h.what == Loot::Treasure).count(),
         page,
     }
@@ -154,6 +163,7 @@ pub fn seen(sim: &SimState, page: u64) -> Seen {
 mod tests {
     use super::*;
     use macroquad::prelude::vec2;
+    use terrarium_core::time::{Hemisphere, WorldClock, days_from_civil};
 
     const SCREEN: Vec2 = vec2(1280.0, 720.0);
 
@@ -228,18 +238,15 @@ mod tests {
 
     #[test]
     fn rain_that_is_drawn_is_heard_and_no_wind_howls_in_it() {
-        let (mut sim, cfg) = town();
-        let mut shower = false;
+        let cfg = SimConfig::embedded().unwrap().with_fast_clock();
+        let mut sim = SimState::new(42, &cfg).unwrap();
+        let spring = days_from_civil(2026, 4, 2) * 86_400;
+        sim.clock = WorldClock::starting_at(spring, 0, Hemisphere::North);
         for _ in 0..200_000 {
             sim.step(&cfg);
-            if sim.showering(&cfg) || sim.raining(&cfg) {
-                shower = true;
+            if needs::shower(&sim, &cfg) > 0.9 {
                 break;
             }
-        }
-        assert!(shower, "it never rained");
-        for _ in 0..600 {
-            sim.step(&cfg);
         }
         let cam = Camera::new(camp(&sim), 40.0);
         let sight = Sight {
@@ -257,7 +264,10 @@ mod tests {
 
     #[test]
     fn the_cart_is_heard_as_it_stops_and_not_as_it_sets_out() {
-        let (mut sim, cfg) = town();
+        let (cfg, mut sim) = crate::art::gather_sample::town();
+        while sim.trade.visit().is_some() {
+            sim.step(&cfg);
+        }
         let (mut came, mut stopped) = (None, None);
         for _ in 0..400_000 {
             sim.step(&cfg);

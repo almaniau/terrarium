@@ -8,6 +8,7 @@
 use super::clips::Clip;
 use super::struck::{Hit, Kind};
 use super::{Dice, Group};
+use crate::art::acts::THROWN;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
@@ -24,12 +25,16 @@ pub enum Sound {
     Fire,
     Wave,
     Wind,
+    Drops,
+    Drizzle,
+    Thunder,
 }
 
 impl Sound {
     pub fn group(self) -> Group {
         match self {
             Sound::Bird | Sound::Fire | Sound::Wave | Sound::Wind => Group::Ambience,
+            Sound::Drops | Sound::Drizzle | Sound::Thunder => Group::Ambience,
             _ => Group::Effects,
         }
     }
@@ -47,6 +52,8 @@ pub struct Grain {
     pub from: f32,
     pub len: f32,
     pub hz: f32,
+    /// What is lower than this (Hz) is taken out, or it rumbles like thunder.
+    pub floor: f32,
     pub swell: Option<f32>,
     /// How much it rings at `hz` (1: not at all), and what `hz` has slid to
     /// by its end, as a factor.
@@ -54,6 +61,8 @@ pub struct Grain {
     pub bend: f32,
 }
 
+/// Lower than this (Hz) nothing is heard, only felt.
+const FLOOR: f32 = 84.0;
 /// To the end of the recording.
 const ALL_OF_IT: f32 = 9.0;
 
@@ -67,6 +76,7 @@ fn grain(d: &mut Dice, clips: &[Clip], rate: (f32, f32), level: f32, at: f32, hz
         from: 0.0,
         len: ALL_OF_IT,
         hz,
+        floor: FLOOR,
         swell: None,
         ring: 1.0,
         bend: 1.0,
@@ -87,8 +97,11 @@ fn trim(sound: Sound) -> f32 {
         Sound::Dig => 0.35,
         Sound::Bird => 0.375,
         Sound::Fire => 2.587,
-        Sound::Wave => 0.754,
-        Sound::Wind => 0.566,
+        Sound::Wave => 0.95,
+        Sound::Wind => 0.75,
+        Sound::Drops => 0.16,
+        Sound::Drizzle => 1.6,
+        Sound::Thunder => 0.3,
     }
 }
 
@@ -293,9 +306,9 @@ fn struck(sound: Sound, d: &mut Dice) -> Vec<Hit> {
                 edge(0.075, 0.13),
             ]
         }
-        // The spade goes in, and the earth plops down.
+        // The spade goes in, and the earth it threw plops down.
         Sound::Dig => {
-            let (level, lands) = (d.between(0.85, 1.0), d.between(0.25, 0.31));
+            let (level, lands) = (d.between(0.85, 1.0), THROWN as f32);
             let scoop = Kind::Brush {
                 rate: d.between(1.1, 1.3),
                 hz: 2_600.0,
@@ -313,6 +326,29 @@ fn struck(sound: Sound, d: &mut Dice) -> Vec<Hit> {
                 plop(lands + 0.08, hair(d, 294.0), 8.0, 0.34 * level, 1.6),
                 plop(lands + 0.15, hair(d, 330.0), 8.0, 0.18 * level, 1.6),
             ]
+        }
+        // Two or three drops: most pat a leaf, some are round, and now and
+        // then one drips into a puddle.
+        Sound::Drops => {
+            let one = |d: &mut Dice| {
+                let (at, soft) = (d.between(0.0, 0.16), d.roll().powi(2));
+                let level = 0.25 + 0.75 * soft;
+                match d.roll() {
+                    k if k < 0.7 => {
+                        let clip = one_of(d, &[Step2, BookPlace1, SmallLeather1]);
+                        let (rate, hz) = (d.between(1.3, 2.1), d.between(1_300.0, 2_400.0));
+                        body(at, clip, rate, hz, d.between(0.016, 0.03), 0.8 * level)
+                    }
+                    k if k < 0.92 => plop(at, d.between(520.0, 900.0), 3.0, 0.2 * level, 1.25),
+                    _ => plop(at, d.between(380.0, 520.0), 5.0, 0.3 * level, 1.6),
+                }
+            };
+            let mut all: Vec<Hit> = (0..2 + d.below(2)).map(|_| one(d)).collect();
+            // On a leaf it has a small edge.
+            let pats = all.iter().filter(|h| matches!(h.kind, Kind::Body { .. }));
+            let edges: Vec<Hit> = pats.map(|h| click(h.at, 0.5 * h.level)).collect();
+            all.extend(edges);
+            all
         }
         _ => Vec::new(),
     }
@@ -354,20 +390,51 @@ fn muffled(sound: Sound, d: &mut Dice) -> Vec<Grain> {
                 }]
             }
         }
+        // It washes up, and runs back over the sand.
         Sound::Wave => {
             let foam = d.between(0.6, 0.9);
             let (sea, wash) = ([Cloth1, Cloth3], [Cloth4, Cloth2]);
+            let up = grain(d, &sea, (0.3, 0.36), 0.4, 0.0, 1_500.0);
+            let back = grain(d, &wash, (0.32, 0.4), 0.26, foam, 2_600.0);
+            let floor = |g: Grain, floor| Grain { floor, ..g };
             vec![
-                swell(grain(d, &sea, (0.2, 0.26), 0.4, 0.0, 900.0), 0.4),
-                swell(grain(d, &wash, (0.22, 0.28), 0.2, foam, 2_000.0), 0.35),
+                swell(floor(up, 320.0), 0.4),
+                swell(floor(back, 600.0), 0.35),
             ]
         }
+        // A breeze in the leaves: two gusts, one into the other.
         Sound::Wind => {
-            let hz = d.between(800.0, 1_200.0);
-            vec![swell(
-                grain(d, &[Cloth4, Cloth3], (0.2, 0.26), 0.34, 0.0, hz),
-                0.5,
-            )]
+            let gust = |d: &mut Dice, level, at| {
+                let hz = d.between(1_700.0, 2_300.0);
+                let g = grain(d, &[Cloth4, Cloth3, Cloth2], (0.3, 0.38), level, at, hz);
+                swell(Grain { floor: 480.0, ..g }, 0.5)
+            };
+            let at = d.between(0.6, 1.0);
+            vec![gust(d, 0.34, 0.0), gust(d, 0.22, at)]
+        }
+        // The hush of many drops too far off to tell apart.
+        Sound::Drizzle => {
+            let g = grain(
+                d,
+                &[Cloth1, Cloth2, Cloth3, Cloth4],
+                (0.4, 0.55),
+                0.3,
+                0.0,
+                2_600.0,
+            );
+            vec![swell(Grain { floor: 500.0, ..g }, 0.5)]
+        }
+        // Far off, it rolls over and away.
+        Sound::Thunder => {
+            let (mut all, mut at, mut level) = (Vec::new(), 0.0, 0.7);
+            for _ in 0..4 + d.below(2) {
+                let hz = d.between(170.0, 260.0);
+                let g = grain(d, &[Cloth1, Cloth3, Cloth4], (0.16, 0.22), level, at, hz);
+                all.push(swell(Grain { floor: 55.0, ..g }, 0.4));
+                at += d.between(0.5, 1.0);
+                level *= d.between(0.6, 0.95);
+            }
+            all
         }
         _ => Vec::new(),
     }
@@ -381,7 +448,7 @@ fn swell(g: Grain, share: f32) -> Grain {
 }
 
 #[cfg(test)]
-pub(super) const ALL: [Sound; 13] = [
+pub(super) const ALL: [Sound; 16] = [
     Sound::Place,
     Sound::Mark,
     Sound::Coins,
@@ -395,6 +462,9 @@ pub(super) const ALL: [Sound; 13] = [
     Sound::Fire,
     Sound::Wave,
     Sound::Wind,
+    Sound::Drops,
+    Sound::Drizzle,
+    Sound::Thunder,
 ];
 
 #[cfg(test)]
@@ -428,7 +498,10 @@ mod tests {
                 assert!((0.1..=4.0).contains(&g.rate), "{s:?} {g:?}");
                 assert!(g.level > 0.0 && g.level < 1.0, "{s:?} {g:?}");
                 assert!(g.at >= 0.0 && g.from >= 0.0 && g.len > 0.0, "{s:?} {g:?}");
-                assert!((250.0..=HIGHEST).contains(&g.hz), "{s:?} {g:?}");
+                // Only thunder is that low.
+                let low = if s == Sound::Thunder { 150.0 } else { 250.0 };
+                assert!((low..=HIGHEST).contains(&g.hz), "{s:?} {g:?}");
+                assert!(g.floor < 0.5 * g.hz, "{s:?} {g:?}");
                 let whole = g.clip.samples().len() as f32 / super::super::clips::RATE as f32;
                 assert!(g.from < whole, "{s:?} starts past the end of {:?}", g.clip);
             }
@@ -439,7 +512,7 @@ mod tests {
     fn what_the_world_does_by_itself_is_ambience() {
         for s in ALL {
             use Sound::*;
-            let alone = matches!(s, Bird | Fire | Wave | Wind);
+            let alone = matches!(s, Bird | Fire | Wave | Wind | Drops | Drizzle | Thunder);
             assert_eq!(s.group() == Group::Ambience, alone, "{s:?}");
         }
     }

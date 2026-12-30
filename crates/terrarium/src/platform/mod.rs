@@ -87,6 +87,10 @@ impl SoundOut {
     pub fn write(&mut self, _block: &[i16]) -> bool {
         false
     }
+
+    pub fn ahead(&self) -> u32 {
+        0
+    }
 }
 
 /// Move the game window into the desktop. False where unsupported or when

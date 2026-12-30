@@ -418,9 +418,8 @@ fn the_trader_warms_up_by_the_fire_at_night_and_is_back_by_morning() {
 }
 
 #[test]
-fn the_trader_finds_the_fire_from_another_level_too() {
+fn the_trader_stops_on_the_level_of_the_fire_and_finds_it() {
     let cfg = quiet();
-    let mut levels = 0;
     for seed in 1..=12 {
         let mut s = SimState::new(seed, &cfg).unwrap();
         for _ in 0..20 {
@@ -428,13 +427,12 @@ fn the_trader_finds_the_fire_from_another_level_too() {
         }
         until_parked(&mut s, &cfg, 4);
         let level = |t: u32| s.world.level_at(t as usize);
-        levels += u32::from(level(visit(&s).stop) != level(s.camp.tile));
+        assert_eq!(level(visit(&s).stop), level(s.camp.tile), "seed {seed}");
         while s.trade.visit().is_some_and(|v| !v.by_the_fire(s.tick)) {
             s.step(&cfg);
         }
         assert!(s.trade.visit().is_some(), "seed {seed}: out in the cold");
     }
-    assert!(levels > 0, "none of these stops is on another level");
 }
 
 #[test]

@@ -64,5 +64,13 @@
         (id: 34, key: "stone_bridge", name: "Stone bridge", price: 2500, size: (1, 2), turns: 2, flat: true, span: 4, sale: Bridge),
         (id: 35, key: "brick_bridge", name: "Brick bridge", price: 3500, size: (1, 2), turns: 2, flat: true, span: 5, sale: Bridge),
         (id: 36, key: "covered_bridge", name: "Covered bridge", price: 5000, size: (1, 2), turns: 2, flat: true, span: 5, sale: Bridge),
+
+        // Stairs, from cheap to dear, sold in the same way. `climbs` is the
+        // most levels it goes up, and `size` its top and its foot.
+        (id: 37, key: "log_steps", name: "Log steps", price: 800, size: (1, 2), turns: 4, flat: true, climbs: 1, sale: Stairs),
+        (id: 38, key: "plank_stairs", name: "Plank stairs", price: 1400, size: (1, 2), turns: 4, flat: true, climbs: 1, sale: Stairs),
+        (id: 39, key: "stone_stairs", name: "Stone stairs", price: 2200, size: (1, 2), turns: 4, flat: true, climbs: 2, sale: Stairs),
+        (id: 40, key: "brick_stairs", name: "Brick stairs", price: 3000, size: (1, 2), turns: 4, flat: true, climbs: 2, sale: Stairs),
+        (id: 41, key: "garden_stairs", name: "Garden stairs", price: 4500, size: (1, 2), turns: 4, flat: true, climbs: 3, sale: Stairs),
     ],
 )

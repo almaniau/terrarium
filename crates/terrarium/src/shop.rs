@@ -130,7 +130,7 @@ pub fn goods(tab: Tab, sim: &SimState, cfg: &SimConfig) -> Vec<u16> {
 }
 
 /// What putting down a new one takes at once: nothing for the site of a
-/// project or a bridge.
+/// project, a bridge, or stairs.
 fn due(t: &Thing) -> u32 {
     if t.in_parts() { 0 } else { t.price }
 }
@@ -165,7 +165,7 @@ fn turn_of(item: u16, sim: &SimState, cfg: &SimConfig) -> Turn {
 
 /// Things that make lines: drawn by dragging.
 fn lines(item: u16) -> bool {
-    Item::of(item).is_some_and(|i| (i.flat() && !i.bridge()) || i.joins())
+    Item::of(item).is_some_and(|i| (i.flat() && !i.way()) || i.joins())
 }
 
 /// The north-west tile of something `size` tiles wide and deep held over
@@ -301,14 +301,19 @@ impl Shop {
     }
 
     /// What is in hand, and the tile it would go on. A bridge finds the bank
-    /// of the water under the mouse, and turns to go over it.
+    /// of the water under the mouse, and turns to go over it; stairs find the
+    /// ledge, and turn to go up it.
     fn under(&self, at: Vec2, sim: &mut SimState, cfg: &SimConfig) -> Option<(Hand, u32)> {
         let hand = self.hand?;
         let thing = cfg.catalog.thing(hand.item)?;
         let map = (sim.world.width(), sim.world.height());
-        if thing.span > 0 {
+        if thing.is_way() {
             let on = corner(at, (1, 1), map)?;
-            let spot = sim.bridge_spot(hand.item, on, hand.turn, cfg);
+            let spot = if thing.span > 0 {
+                sim.bridge_spot(hand.item, on, hand.turn, cfg)
+            } else {
+                sim.stairs_spot(hand.item, on, hand.turn, cfg)
+            };
             let (tile, turn) = spot.unwrap_or((on, hand.turn));
             return Some((Hand { turn, ..hand }, tile));
         }
@@ -1110,7 +1115,7 @@ mod tests {
         assert_eq!(today.len(), 4, "three specials and the season's");
         assert!(today.iter().all(|&i| sim.for_sale(i, &cfg)));
         assert!(goods(Tab::Yours, &sim, &cfg).is_empty());
-        let of_the_town = [24, 25, 26, 27, 32, 33, 34, 35, 36];
+        let of_the_town: Vec<u16> = (24..=27).chain(32..=41).collect();
         assert_eq!(goods(Tab::Town, &sim, &cfg), of_the_town);
         let (swing, bench) = (id(&cfg, "swing"), id(&cfg, "bench"));
         sim.overseer.owned = vec![swing, bench];
@@ -1562,6 +1567,60 @@ mod tests {
         sim.villagers[0].tile = home;
         let says = shop.press(Press::TakeAway, &mut sim, &cfg);
         assert_eq!(says.as_deref(), Some("+900 Sprigs"));
+        assert_eq!(sim.overseer.sprigs(), had);
+    }
+
+    /// A ledge near the fire that `item` can go up.
+    fn ledge(sim: &mut SimState, cfg: &SimConfig, item: u16) -> u32 {
+        let (w, fire) = (sim.world.width(), sim.camp.tile);
+        let far = |t: u32| (t % w).abs_diff(fire % w) + (t / w).abs_diff(fire / w);
+        let mut near: Vec<u32> = (0..sim.world.len() as u32)
+            .filter(|&t| far(t) < 60)
+            .collect();
+        near.sort_by_key(|&t| far(t));
+        let fits = |t: &u32| {
+            let spot = sim.stairs_spot(item, *t, 0, cfg);
+            spot.is_some_and(|(at, turn)| sim.can_place(item, at, turn, None, cfg).is_ok())
+        };
+        near.into_iter().find(fits).unwrap()
+    }
+
+    #[test]
+    fn stairs_find_the_ledge_and_are_paid_for_bit_by_bit() {
+        let (cfg, mut sim) = town();
+        let (log, had) = (id(&cfg, "log_steps"), sim.overseer.sprigs());
+        let at = ledge(&mut sim, &cfg, log);
+        let mut shop = Shop::default();
+        shop.press(Press::Card(log), &mut sim, &cfg);
+        assert!(!shop.drawing(), "one at a time");
+        // Away from any ledge it says why not.
+        let mut lawn = (0..sim.world.len() as u32).filter(|&t| sim.world.is_known(t as usize));
+        let away = |t: &u32| (0..4).all(|k| sim.stairs_spot(log, *t, k, &cfg).is_none());
+        let flat = lawn.find(away).unwrap();
+        let aim = shop.aim(over(&sim, flat), &mut sim, &cfg).unwrap();
+        assert_eq!(aim.tile, flat);
+        assert!(aim.can.is_err());
+        let aim = shop.aim(over(&sim, at), &mut sim, &cfg).unwrap();
+        assert_eq!(aim.can, Ok(()));
+        shop.put(over(&sim, at), &mut sim, &cfg);
+        let n = shop.picked().expect("the next thing to do is pay");
+        assert_eq!(sim.overseer.sprigs(), had, "its site is free");
+        let p = sim.overseer.placed[0].clone();
+        assert_eq!((p.tile, p.turn), (aim.tile, aim.hand.turn));
+        let say = talk(&p, false, &sim, &cfg);
+        assert_eq!(say.title, ("Log steps".into(), "0 of 800".into()));
+        shop.press(Press::Pay(250), &mut sim, &cfg);
+        assert!(!shop.finished());
+        shop.press(Press::Pay(550), &mut sim, &cfg);
+        assert!(shop.finished());
+        assert_eq!(sim.overseer.sprigs(), had - 800);
+        let p = sim.overseer.placed[0].clone();
+        assert_eq!(talk(&p, true, &sim, &cfg).next, None, "no order to them");
+        // There can be more than one, and another kind at any time.
+        assert!(sim.for_sale(log, &cfg) && sim.for_sale(id(&cfg, "stone_stairs"), &cfg));
+        shop.pick(n);
+        let says = shop.press(Press::TakeAway, &mut sim, &cfg);
+        assert_eq!(says.as_deref(), Some("+800 Sprigs"));
         assert_eq!(sim.overseer.sprigs(), had);
     }
 

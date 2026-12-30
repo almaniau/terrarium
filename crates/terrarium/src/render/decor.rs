@@ -13,6 +13,7 @@ use crate::art::bridges::{self, Style};
 use crate::art::decor::{self, BEATS, DONE, Dress, E, FACE, Item, Light, N, S, W};
 use crate::art::homes;
 use crate::art::sheet::{Sheet, Slot};
+use crate::art::stairs;
 use crate::art::year::Look;
 use crate::camera::{Camera, tile_at};
 use crate::render::lod;
@@ -35,7 +36,8 @@ pub struct Piece {
     pub tile: u32,
     pub turn: u8,
     pub joins: u8,
-    /// How far along a town project or a bridge is; `DONE` for all else.
+    /// How far along a town project, a bridge, or stairs are; `DONE` for all
+    /// else.
     pub stage: u8,
     /// Tiles of water under a bridge.
     pub long: u8,
@@ -104,12 +106,12 @@ impl Piece {
         Key::Placed(self.item, self.turn, joins, self.stage, self.beat)
     }
 
-    /// What stands before those on a bridge.
+    /// What stands before those on a bridge or stairs.
     fn over_key(&self) -> Key {
         Key::Over(self.item, self.turn, self.long, self.stage)
     }
 
-    /// Where on the ground what stands before those on a bridge stands: in
+    /// Where on the ground what stands before those on a way stands: in
     /// front of anybody on it, and behind whoever passes south of it.
     pub fn over_base(&self) -> f32 {
         self.foot.y + 0.1
@@ -309,9 +311,8 @@ impl DecorSprites {
                 ..dress
             };
             let tall = decor::tall(p.item, whole);
-            if let Some(style) = Style::of(p.item) {
+            if let Some(all) = decor::halves(p.item, dress) {
                 let keys = [p.key(), p.over_key()];
-                let all = bridges::parts(style, p.turn, p.long.into(), p.stage, look.season());
                 for (key, a) in keys.into_iter().zip(all) {
                     let c = &a.canvas;
                     self.sheet
@@ -417,13 +418,13 @@ impl DecorSprites {
         );
     }
 
-    /// Of a bridge, what people walk on: the rest is drawn by `draw_over`,
+    /// Of a bridge or stairs, what people walk on: the rest is drawn by `draw_over`,
     /// after them.
     pub fn draw(&self, p: &Piece, tint: Color, cam: &Camera, screen: Vec2) {
         self.draw_key(p, p.key(), tint, cam, screen);
     }
 
-    /// What stands before those on a bridge.
+    /// What stands before those on a bridge or stairs.
     pub fn draw_over(&self, p: &Piece, tint: Color, cam: &Camera, screen: Vec2) {
         self.draw_key(p, p.over_key(), tint, cam, screen);
     }
@@ -459,18 +460,14 @@ impl DecorSprites {
         let ink = |c: f32| 0.7 + 0.3 * c;
         let tint = Color::new(ink(tint.r), ink(tint.g), ink(tint.b), 0.8);
         self.draw(p, tint, cam, screen);
-        if p.item.bridge() {
+        if p.item.way() {
             self.draw_over(p, tint, cam, screen);
         }
     }
 
     /// The lights `p` gives off: where, in tiles, and how far they reach.
     pub fn lights(&self, p: &Piece) -> Vec<(Vec2, f32)> {
-        let key = if p.item.bridge() {
-            p.over_key()
-        } else {
-            p.key()
-        };
+        let key = if p.item.way() { p.over_key() } else { p.key() };
         let Some(extra) = self.extra.get(&key) else {
             return Vec::new();
         };
@@ -522,11 +519,22 @@ pub fn draw_shadow(p: &Piece, cam: &Camera, screen: Vec2) {
 
 /// How far from where they are somebody at `p` (in tiles) is drawn because
 /// they walk over one of the bridges among `placed`: between its rails, and as
-/// high as its deck is there.
+/// high as its deck is there. So with stairs that go east or west.
 pub fn on_deck(placed: &[Piece], p: Vec2) -> Vec2 {
     /// Tiles of either bank over which they fall in.
     const EASE: f32 = 0.75;
-    let bridges = placed.iter().filter(|b| b.stage == DONE);
+    let done = || placed.iter().filter(|b| b.stage == DONE);
+    let sideways = done().filter(|b| b.item.stairs() && b.turn % 2 == 1);
+    for s in sideways {
+        // Out from the lip, which is in the middle of it.
+        let out = p.x - s.foot.x;
+        let out = if s.turn == 1 { -out } else { out };
+        if (0.0..1.0).contains(&(s.foot.y - p.y)) && out.abs() < 1.5 {
+            let up = stairs::lift(out * TILE_PX as f32) / TILE_PX as f32;
+            return vec2(0.0, -up);
+        }
+    }
+    let bridges = done();
     for (b, style) in bridges.filter_map(|b| Some((b, Style::of(b.item)?))) {
         let (wide, deep) = b.size();
         let half = vec2(wide as f32, deep as f32) * 0.5;
@@ -559,10 +567,10 @@ const TALLEST: f32 = 5.5;
 
 /// Whether any of `p` can be seen between `min` and `max` (in tiles).
 pub fn in_view(p: &Piece, min: Vec2, max: Vec2) -> bool {
-    // A bridge reaches onto both banks.
+    // A bridge reaches onto both banks, and stairs out from their ledge.
     let (wide, deep) = p.size();
     let side = (wide as f32 * 0.5 + 1.0).max(2.0);
-    let (up, down) = if p.item.bridge() {
+    let (up, down) = if p.item.way() {
         (deep as f32 + 2.5, 1.0)
     } else {
         (TALLEST, 0.0)
@@ -964,6 +972,46 @@ mod tests {
                 let near = if turn == 1 { deep as f32 - 0.5 } else { 1.5 };
                 assert!(whole.over_base() > feet(near + on(0.5, near).y));
                 assert!(whole.over_base() < feet(deep as f32 + 0.5));
+            }
+        }
+    }
+
+    /// They come up to the top step and go down, without a jump, and nobody
+    /// beside the stairs is moved.
+    #[test]
+    fn whoever_climbs_stairs_goes_up_and_down_with_the_steps() {
+        for item in decor::STAIRS {
+            for turn in 0..4 {
+                let p = Piece::new(1, item, 20 * 64 + 20, turn, 64);
+                let sideways = turn % 2 == 1;
+                assert_eq!(p.size(), if sideways { (2, 1) } else { (1, 2) });
+                let on = |x: f32, y: f32| on_deck(&[p], vec2(20.0 + x, 20.0 + y));
+                if !sideways {
+                    assert_eq!(on(0.5, 0.5), Vec2::ZERO, "they are drawn upright");
+                    assert_eq!(on(0.5, 1.5), Vec2::ZERO);
+                    continue;
+                }
+                // From well up on the ledge to well out from its foot.
+                let along = (-10..=30).map(|k| on(k as f32 * 0.1, 0.5));
+                let mut along: Vec<Vec2> = along.collect();
+                if turn == 1 {
+                    along.reverse();
+                }
+                assert!(along.iter().all(|o| o.x == 0.0 && o.y <= 0.0));
+                assert_eq!((along[0], along[40]), (Vec2::ZERO, Vec2::ZERO));
+                let jump = along.windows(2).map(|p| p[0].distance(p[1]));
+                let jump = jump.fold(0.0, f32::max);
+                assert!(jump < 0.2, "{item:?} {turn}: jumps by {jump}");
+                let high = along.iter().map(|o| -o.y).fold(0.0, f32::max);
+                assert!((0.4..0.7).contains(&high), "{high}");
+                assert_eq!(on(1.0, -0.5), Vec2::ZERO);
+                assert_eq!(on(1.0, 1.5), Vec2::ZERO);
+                let site = Piece { stage: 2, ..p };
+                assert_eq!(on_deck(&[site], vec2(21.0, 20.5)), Vec2::ZERO);
+                // The near rail is drawn after them, and before whoever walks
+                // south of it.
+                let feet = |y: f32| 20.0 + y + crate::render::folk::FEET;
+                assert!(p.over_base() > feet(0.5) && p.over_base() < feet(1.5));
             }
         }
     }

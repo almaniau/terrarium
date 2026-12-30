@@ -91,7 +91,7 @@ pub(crate) mod v6;
 pub(crate) mod v7;
 
 pub const MAGIC: [u8; 4] = *b"TRRM";
-pub const FORMAT_VERSION: u32 = 25;
+pub const FORMAT_VERSION: u32 = 26;
 const HEADER_LEN: usize = 4 + 4 + 8 + 4;
 
 #[derive(Serialize)]
@@ -116,6 +116,7 @@ struct SaveRef<'a> {
     digs: &'a Digs,
     heights: &'a BTreeMap<u32, u8>,
     leveled: &'a BTreeMap<u32, u8>,
+    ways_built: bool,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +273,12 @@ struct SaveV24 {
     leveled: BTreeMap<u32, u8>,
 }
 
+#[derive(Deserialize)]
+struct SaveV26 {
+    before: SaveV24,
+    ways_built: bool,
+}
+
 #[derive(Debug)]
 pub struct Loaded {
     pub sim: SimState,
@@ -320,6 +327,7 @@ pub fn encode(sim: &SimState, saved_at_unix: u64) -> Result<Vec<u8>, SaveError> 
         digs: &sim.digs,
         heights: sim.land.heights(),
         leveled: sim.world.leveled(),
+        ways_built: sim.world.ways_are_built(),
     })?;
     let mut out = Vec::with_capacity(HEADER_LEN + body.len());
     out.extend_from_slice(&MAGIC);
@@ -486,11 +494,11 @@ fn decode_body(
         23 => postcard::from_bytes::<SaveV23>(body)?.into_loaded(),
         // The same shape: up to v24 bridges came by themselves, and brooks
         // parted the land.
-        24 | 25 => {
-            let s: SaveV24 = postcard::from_bytes(body)?;
+        24 | 25 => postcard::from_bytes::<SaveV24>(body)?.into_loaded(),
+        26 => {
+            let s: SaveV26 = postcard::from_bytes(body)?;
             let mut loaded = s.before.into_loaded();
-            let sim = &mut loaded.sim;
-            level::restore(&mut sim.land, &mut sim.world, s.heights, s.leveled);
+            loaded.sim.world.restore_ways(s.ways_built);
             loaded
         }
         v if v > FORMAT_VERSION => return Err(SaveError::TooNew(v)),
@@ -513,6 +521,10 @@ fn decode_body(
     sim.people.settle(&sim.villagers);
     if version < 15 && regions {
         sim.neighbors.drop_retired();
+    }
+    // Up to v25 every ledge had a way up by itself.
+    if version < 26 && regions {
+        sim.take_free_slopes(cfg);
     }
     Ok(loaded)
 }
@@ -538,6 +550,15 @@ impl<F> SaveV13<F> {
     fn into_loaded(self, finds: impl FnOnce(F, &mut Overseer) -> Finds) -> Loaded {
         let mut loaded = self.before.into_loaded(finds);
         loaded.sim.estate = self.estate;
+        loaded
+    }
+}
+
+impl SaveV24 {
+    fn into_loaded(self) -> Loaded {
+        let mut loaded = self.before.into_loaded();
+        let sim = &mut loaded.sim;
+        level::restore(&mut sim.land, &mut sim.world, self.heights, self.leveled);
         loaded
     }
 }

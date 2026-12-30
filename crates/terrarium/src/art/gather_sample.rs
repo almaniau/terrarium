@@ -86,17 +86,20 @@ fn around(sim: &SimState, cfg: &SimConfig, season: Season, at: (i32, i32)) -> St
     with_cart(sim, cfg, season, at, (0.0, false, &[]))
 }
 
-/// And with the trader's cart: how dark it is, whether its crates are in the
-/// air, and the tiles that are lit up.
-/// A bridge as the game draws it, on a picture from (`x0`, `y0`).
-pub(super) fn lay_bridge(
+/// A bridge or stairs as the game draws them, on a picture from (`x0`, `y0`).
+pub(super) fn lay_way(
     s: &mut Stage,
     p: &crate::render::decor::Piece,
     look: Look,
     (x0, y0): (i32, i32),
 ) {
-    let style = super::bridges::Style::of(p.item).expect("a bridge");
-    let [under, over] = super::bridges::parts(style, p.turn, p.long.into(), p.stage, look.season());
+    let dress = decor::Dress {
+        turn: p.turn,
+        long: p.long,
+        stage: p.stage,
+        ..decor::Dress::new(look)
+    };
+    let [under, over] = decor::halves(p.item, dress).expect("a bridge or stairs");
     let t = TILE as f32;
     let foot = (
         (p.foot.x * t).round() as i32 - x0 * TILE,
@@ -111,6 +114,8 @@ pub(super) fn lay_bridge(
     s.things.push((base, over.canvas, at));
 }
 
+/// And with the trader's cart: how dark it is, whether its crates are in the
+/// air, and the tiles that are lit up.
 pub(super) fn with_cart(
     sim: &SimState,
     cfg: &SimConfig,
@@ -182,7 +187,7 @@ pub(super) fn with_cart(
         }
     }
     for p in crate::render::decor::pieces(sim, cfg, None, None) {
-        if p.item.bridge() {
+        if p.item.way() {
             // `bridge_sample` lays those on the ground it paints.
             continue;
         }

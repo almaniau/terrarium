@@ -11,6 +11,7 @@ use super::canvas::{Canvas, Rgb, hex};
 use super::gather::{self, Wares};
 use super::kit::{self, O, Species, Stage, TILE};
 use super::notes;
+use super::stairs;
 use super::year::{self, Look};
 
 /// Everything that can be bought or built, in the shop's order.
@@ -58,6 +59,12 @@ pub enum Item {
     StoneBridge,
     BrickBridge,
     CoveredBridge,
+    // And stairs.
+    LogSteps,
+    PlankStairs,
+    StoneStairs,
+    BrickStairs,
+    GardenStairs,
 }
 
 use Item::*;
@@ -98,6 +105,14 @@ pub const BRIDGES: [Item; 5] = [
     CoveredBridge,
 ];
 
+pub const STAIRS: [Item; 5] = [
+    LogSteps,
+    PlankStairs,
+    StoneStairs,
+    BrickStairs,
+    GardenStairs,
+];
+
 /// Which sides carry on into the next tile.
 pub const N: u8 = 1;
 pub const E: u8 = 1 << 1;
@@ -123,7 +138,7 @@ pub struct Dress {
     /// Which way it faces, or which color a flower bed has.
     pub turn: u8,
     pub joins: u8,
-    /// 0 to `DONE`, for town projects and bridges.
+    /// 0 to `DONE`, for town projects, bridges, and stairs.
     pub stage: u8,
     /// Tiles of water under a bridge.
     pub long: u8,
@@ -183,6 +198,7 @@ impl Item {
         let all = shop.chain(&PROJECTS).chain(&STALLS);
         all.chain(&LATER)
             .chain(&BRIDGES)
+            .chain(&STAIRS)
             .copied()
             .nth(usize::from(id.checked_sub(1)?))
     }
@@ -192,14 +208,23 @@ impl Item {
         matches!(self, Windmill | Fountain)
     }
 
-    /// Lies on the ground, under whoever walks there. Of a bridge that is its
-    /// deck: what is before those on it stands.
+    /// Lies on the ground, under whoever walks there. Of a bridge or stairs
+    /// that is what they tread on: what is before those on it stands.
     pub fn flat(self) -> bool {
         let path = matches!(
             self,
             DirtPath | GravelPath | StonePath | BrickPath | SteppingStones
         );
-        path || self.bridge()
+        path || self.way()
+    }
+
+    /// A bridge or stairs: it opens a way, and people walk between its halves.
+    pub fn way(self) -> bool {
+        self.bridge() || self.stairs()
+    }
+
+    pub fn stairs(self) -> bool {
+        STAIRS.contains(&self)
     }
 
     pub fn bridge(self) -> bool {
@@ -226,17 +251,18 @@ impl Item {
             FlowerBed => 4,
             Bench | RailFence | PicketFence => 2,
             _ if self.bridge() => 2,
+            _ if self.stairs() => 4,
             _ => 1,
         }
     }
 
     /// Tiles wide and deep. A bridge is as long as the water is wide: this is
-    /// one tile of it.
+    /// one tile of it. Of stairs these are the tiles they join.
     pub fn size(self, turn: u8) -> (i32, i32) {
         match self {
             Bench if turn % 2 == 1 => (1, 2),
-            _ if self.bridge() && turn % 2 == 1 => (2, 1),
-            _ if self.bridge() => (1, 2),
+            _ if self.way() && turn % 2 == 1 => (2, 1),
+            _ if self.way() => (1, 2),
             Bench | Swing | PaperLanterns | CandleArch => (2, 1),
             PicnicTable | Fountain | Pavilion | Windmill | ClockTower => (2, 2),
             FruitStall | FlowerStall | CraftStall => (3, 1),
@@ -1209,6 +1235,7 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
     }
     let season = d.season;
     let bridge = |style| bridges::whole(style, d.turn, d.long.into(), d.stage, season);
+    let flight = |style| stairs::whole(style, d.turn, d.stage, season);
     match item {
         DirtPath | GravelPath | StonePath | BrickPath => path(item, d),
         SteppingStones => stepping_stones(season),
@@ -1238,7 +1265,28 @@ pub fn bake(item: Item, d: Dress) -> DecorArt {
         StoneBridge => bridge(Style::Stone),
         BrickBridge => bridge(Style::Brick),
         CoveredBridge => bridge(Style::Covered),
+        LogSteps => flight(stairs::Style::Log),
+        PlankStairs => flight(stairs::Style::Plank),
+        StoneStairs => flight(stairs::Style::Stone),
+        BrickStairs => flight(stairs::Style::Brick),
+        GardenStairs => flight(stairs::Style::Garden),
     }
+}
+
+/// The two pictures of a bridge or stairs: what people walk on with what is
+/// behind them, and what is before them.
+pub fn halves(item: Item, d: Dress) -> Option<[DecorArt; 2]> {
+    if let Some(style) = Style::of(item) {
+        return Some(bridges::parts(
+            style,
+            d.turn,
+            d.long.into(),
+            d.stage,
+            d.season,
+        ));
+    }
+    let style = stairs::Style::of(item)?;
+    Some(stairs::parts(style, d.turn, d.stage, d.season))
 }
 
 fn book_stand(season: Season) -> DecorArt {
@@ -1301,6 +1349,9 @@ pub fn card(item: Item, season: Season) -> Canvas {
         c.draw_a(&a, (CARD.0 - a.w) / 2, -up, 1.0);
         return c;
     }
+    if let Some(style) = stairs::Style::of(item) {
+        return stairs::card(style, season);
+    }
     if item.project() {
         // Too tall for a card: it shows from the top down.
         let a = bake(item, Dress::new(season));
@@ -1333,7 +1384,7 @@ mod tests {
     use crate::art::canvas::delta_e;
     use crate::art::kit::SEASONS;
 
-    /// Everything but bridges, which are not drawn tile by tile.
+    /// Everything but bridges and stairs, which are not drawn tile by tile.
     fn all() -> impl Iterator<Item = super::Item> {
         ALWAYS
             .into_iter()
@@ -1364,9 +1415,9 @@ mod tests {
         let things = &cfg.catalog.things;
         let shown: Vec<_> = things.iter().filter_map(|t| Item::of(t.id)).collect();
         let count = |i| shown.iter().filter(|&&x| x == i).count();
-        let mut every = all().chain(BRIDGES);
+        let mut every = all().chain(BRIDGES).chain(STAIRS);
         assert!(every.all(|i| count(i) == 1), "each once");
-        assert_eq!(shown.len(), all().count() + BRIDGES.len());
+        assert_eq!(shown.len(), all().count() + BRIDGES.len() + STAIRS.len());
         for t in things {
             let item = Item::of(t.id).unwrap();
             let name: String = format!("{item:?}").to_lowercase();
@@ -1384,10 +1435,11 @@ mod tests {
                 Sale::Season(_) => &SEASONAL,
                 Sale::Project => &PROJECTS,
                 Sale::Bridge => &BRIDGES,
+                Sale::Stairs => &STAIRS,
             };
             assert!(list.contains(&item), "{name}");
         }
-        assert_eq!((Item::of(0), Item::of(37)), (None, None));
+        assert_eq!((Item::of(0), Item::of(42)), (None, None));
     }
 
     #[test]

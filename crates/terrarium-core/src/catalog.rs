@@ -22,6 +22,8 @@ pub enum Sale {
     /// Over water, paid for in the same way: any of them, any number of
     /// times, one after another.
     Bridge,
+    /// Up a ledge, and otherwise the same.
+    Stairs,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -43,6 +45,10 @@ pub struct Thing {
     /// it takes: one long and two abreast.
     #[serde(default)]
     pub span: u32,
+    /// The most levels a flight of stairs goes up. `size` is all of it when it
+    /// goes down to the south: its top, and its foot below that.
+    #[serde(default)]
+    pub climbs: u32,
     pub sale: Sale,
 }
 
@@ -55,7 +61,12 @@ impl Thing {
 
     /// Its site is free, and it is paid for bit by bit.
     pub fn in_parts(&self) -> bool {
-        matches!(self.sale, Sale::Project | Sale::Bridge)
+        self.sale == Sale::Project || self.is_way()
+    }
+
+    /// A bridge or stairs: once it is paid for, it can be walked over.
+    pub fn is_way(&self) -> bool {
+        matches!(self.sale, Sale::Bridge | Sale::Stairs)
     }
 }
 
@@ -88,6 +99,12 @@ impl CatalogConfig {
                     "{name}: a bridge, and nothing else, has a span, lies flat, is two abreast, and turns two ways"
                 ));
             }
+            let stairs = t.sale == Sale::Stairs;
+            if stairs != (t.climbs > 0) || stairs && (!t.flat || t.size != (1, 2) || t.turns != 4) {
+                return Err(format!(
+                    "{name}: a flight of stairs, and nothing else, climbs, lies flat, is one tile wide, and turns four ways"
+                ));
+            }
             let before = &self.things[..i];
             if before.iter().any(|o| o.id == t.id || o.key == t.key) {
                 return Err(format!("{name}: its id or key is used twice"));
@@ -107,7 +124,7 @@ impl CatalogConfig {
         Ok(())
     }
 
-    /// What is still to be paid for a placed project or bridge; 0 for all
+    /// What is still to be paid for a placed project or way; 0 for all
     /// else.
     pub fn missing(&self, p: &Placed) -> u32 {
         let part = self.thing(p.item).filter(|t| t.in_parts());
@@ -162,6 +179,11 @@ impl SimState {
         self.half_paid(Sale::Bridge, cfg)
     }
 
+    /// The flight of stairs that still needs paying for.
+    pub fn stairs_under_way(&self, cfg: &SimConfig) -> Option<&Placed> {
+        self.half_paid(Sale::Stairs, cfg)
+    }
+
     pub(crate) fn half_paid(&self, sale: Sale, cfg: &SimConfig) -> Option<&Placed> {
         let of = |p: &&Placed| cfg.catalog.thing(p.item).is_some_and(|t| t.sale == sale);
         let mut placed = self.overseer.placed.iter().filter(of);
@@ -180,12 +202,15 @@ impl SimState {
         if thing.sale == Sale::Bridge {
             return self.bridge_under_way(cfg).is_none();
         }
+        if thing.sale == Sale::Stairs {
+            return self.stairs_under_way(cfg).is_none();
+        }
         self.overseer.owned.contains(&id)
             || match thing.sale {
                 Sale::Always => true,
                 Sale::Special => self.specials(cfg).contains(&id),
                 Sale::Season(season) => self.calendar(cfg).season == season,
-                Sale::Project | Sale::Bridge => false,
+                Sale::Project | Sale::Bridge | Sale::Stairs => false,
             }
     }
 }
@@ -208,6 +233,7 @@ mod tests {
         assert_eq!(of(|s| matches!(s, Sale::Season(_))), 4);
         assert_eq!(of(|s| *s == Sale::Project), 4);
         assert_eq!(of(|s| *s == Sale::Bridge), 5);
+        assert_eq!(of(|s| *s == Sale::Stairs), 5);
         for season in [
             Season::Spring,
             Season::Summer,
@@ -226,6 +252,11 @@ mod tests {
         assert_eq!((bench.size(0), bench.size(1)), ((2, 1), (1, 2)));
     }
 
+    fn last(c: &mut CatalogConfig, sale: Sale) -> &mut Thing {
+        let mut of = c.things.iter_mut().filter(|t| t.sale == sale);
+        of.next_back().unwrap()
+    }
+
     #[test]
     fn a_broken_catalog_is_refused() {
         for spoil in [
@@ -238,8 +269,12 @@ mod tests {
             |c| c.things[0].size = (4, 1),
             |c| c.things.retain(|t| t.sale != Sale::Always),
             |c| c.things[0].span = 3,
-            |c| c.things.last_mut().unwrap().span = 0,
-            |c| c.things.last_mut().unwrap().flat = false,
+            |c| last(c, Sale::Bridge).span = 0,
+            |c| last(c, Sale::Bridge).flat = false,
+            |c| last(c, Sale::Stairs).climbs = 0,
+            |c| last(c, Sale::Stairs).flat = false,
+            |c| last(c, Sale::Stairs).turns = 2,
+            |c| c.things[0].climbs = 1,
             |c| c.specials = 5,
             |c| c.most = 0,
             |c| c.undo = 0,

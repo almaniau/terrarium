@@ -338,7 +338,8 @@ impl SimState {
 
     /// Per tile: somebody could get there or right beside it, once what grows
     /// and stands in the way is gone. Still water is filled in from its
-    /// shore, so all of it is as near as that.
+    /// shore, so all of it is as near as that; so is all of what the player
+    /// built up or took down, stairs or not.
     pub fn lands(&self) -> Vec<bool> {
         let world = &self.world;
         let fire = self.camp.tile as usize;
@@ -354,14 +355,15 @@ impl SimState {
             }
         }
         let still = |i: usize| world.terrain_at(i).is_water() && !world.river_at(i);
+        let own = |i: usize| still(i) || path::is_shaped(world, i);
         let mut near = on.clone();
         next.extend((0..on.len()).filter(|&i| on[i]));
         while let Some(i) = next.pop() {
             for n in world.neighbors4(i) {
-                // From still water only on to more of it, not ashore.
-                if !near[n] && (on[i] || still(n)) {
+                // From there only on to more of it, not ashore.
+                if !near[n] && (on[i] || own(n)) {
                     near[n] = true;
-                    if still(n) {
+                    if own(n) {
                         next.push(n);
                     }
                 }
@@ -703,9 +705,12 @@ pub(crate) fn quiet_day(s: &mut SimState, cfg: &SimConfig) {
         let mut open: Vec<Mark> = {
             let (world, pf) = (&s.world, s.rt.pf.as_mut().expect("runtime initialized"));
             let left = s.land.marks.iter().filter(|m| m.left > 0);
-            left.filter(|m| ai::open_side(world, m.tile) && pf.reaches(world, from, m.tile))
-                .copied()
-                .collect()
+            left.filter(|m| {
+                ai::open_side(world, m.tile) && pf.reaches(world, from, m.tile)
+                    || pf.side_of(world, from, m.tile).is_some()
+            })
+            .copied()
+            .collect()
         };
         open.sort_by_key(|m| (chebyshev(w, m.tile, fire), m.tile));
         let any = !open.is_empty();

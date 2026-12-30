@@ -329,8 +329,9 @@ impl SimState {
         Ok(())
     }
 
-    /// Invite whoever is on card `slot`: they land on a shore and walk to the
-    /// town. Returns their id; takes nothing if refused.
+    /// Invite whoever is on card `slot`: they land on a shore, or come by land
+    /// where none is in reach, and walk to the town. Returns their id; takes
+    /// nothing if refused.
     pub fn invite(&mut self, slot: u8, cfg: &SimConfig) -> Result<u32, Refusal> {
         self.can_invite(slot, cfg)?;
         self.ensure_runtime(cfg);
@@ -340,6 +341,10 @@ impl SimState {
         let pf = self.rt.pf.as_mut().expect("runtime initialized");
         let (world, fire) = (&self.world, self.camp.tile);
         let site = player::landing_site(world, fire, cfg.people.lands, &mut rng, pf, cfg);
+        // Up on a ledge there is no shore to come from: they come by land.
+        let by_land =
+            |rng: &mut SplitMix64| self.way_in_by_land(cfg.people.lands, rng.below(1 << 20));
+        let site = site.or_else(|| by_land(&mut rng));
         let site = site.ok_or(Refusal::NoShore)?;
         self.overseer.spend(cfg.people.invite);
         let id = self.next_villager_id;

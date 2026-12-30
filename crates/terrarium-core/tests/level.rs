@@ -248,21 +248,26 @@ fn a_height_belongs_to_leveling_and_goes_with_its_mark() {
 }
 
 #[test]
-fn a_step_with_a_ramp_on_it_can_go_too() {
+fn a_ledge_nobody_can_climb_comes_down_from_its_foot() {
     let cfg = quiet();
-    let mut ramps = 0;
+    let mut done = 0;
     for seed in [3, 7, 42] {
         let mut s = town(seed, 3, &cfg);
-        for t in around(&s, 44) {
-            let up = s.world.neighbors4(t as usize).find(|&n| {
-                s.world.ramp_between(t as usize, n) && s.world.level_at(n) < level(&s, t)
-            });
-            let Some(low) = up else { continue };
-            let to = s.world.level_at(low);
-            ramps += u32::from(s.can_level(t, to, &cfg).is_ok());
-        }
+        let reach = in_reach(&s);
+        let up = around(&s, 40).into_iter().find(|&t| {
+            let mut sides = s.world.neighbors4(t as usize);
+            let foot = sides.find(|&n| reach.contains(&(n as u32)) && !reach.contains(&t));
+            let to = foot.map(|n| s.world.level_at(n));
+            to.is_some_and(|to| to < level(&s, t) && s.can_level(t, to, &cfg).is_ok())
+        });
+        let Some(t) = up else { continue };
+        let to = level(&s, t) - 1;
+        s.mark_level(t, to, &cfg).unwrap();
+        assert!(until_done(&mut s, &cfg, 6));
+        assert_eq!(level(&s, t), to, "island {seed}");
+        done += 1;
     }
-    assert!(ramps > 10, "{ramps}");
+    assert!(done >= 2, "{done}");
 }
 
 // ------------------------------------------------------------ what is done
@@ -298,8 +303,6 @@ fn a_piece_comes_down_all_at_once_when_it_is_all_worked() {
     assert_eq!(s.digs, Digs::default(), "no earth is left lying about");
     assert!(all.iter().all(|&t| s.land.is_cleared(t)));
     nobody_shut_in(&s, "it is down");
-    let reach = in_reach(&s);
-    assert!(all.iter().all(|t| reach.contains(t)));
 }
 
 #[test]
@@ -327,7 +330,7 @@ fn marks_under_the_cart_wait_until_it_is_gone() {
     let mut s = town(42, 3, &cfg);
     // All the ground around where it stops is to go up.
     let mut came = false;
-    for t in around(&s, 9) {
+    for t in around(&s, 14) {
         if level(&s, t) < 3 {
             let _ = s.mark_level(t, level(&s, t) + 1, &cfg);
         }
@@ -379,6 +382,46 @@ fn platform(s: &mut SimState, (wide, tall): (i32, i32), cfg: &SimConfig) -> Vec<
         }
     }
     panic!("nowhere for a platform");
+}
+
+/// The next island begins somewhere in the grass, and nobody sees where.
+#[test]
+fn a_platform_over_the_edge_of_the_island_goes_down_again_too() {
+    let cfg = quiet();
+    let mut s = town(42, 3, &cfg);
+    let edge = s.world.origin().0;
+    let w = s.world.width();
+    let blocks = around(&s, 40).into_iter().filter(|&t| t % w == edge - 3);
+    let blocks: Vec<Vec<u32>> = blocks
+        .map(|t| {
+            block(5, 4)
+                .iter()
+                .map(|&(x, y)| t + x as u32 + y as u32 * w)
+                .collect()
+        })
+        .collect();
+    let up = |s: &mut SimState, all: &Vec<u32>| {
+        let to = level(s, all[0]) + 1;
+        let flat = all.iter().all(|&t| level(s, t) + 1 == to);
+        let done = flat && all.iter().all(|&t| s.mark_level(t, to, &cfg).is_ok());
+        if !done {
+            all.iter().for_each(|&t| _ = s.unmark(t));
+        }
+        done && until_done(s, &cfg, 8)
+    };
+    let all = blocks.into_iter().find(|all| up(&mut s, all));
+    let all = all.expect("room for one on the edge");
+    let to = level(&s, all[0]) - 1;
+    for &t in &all {
+        assert_eq!(
+            s.mark_level(t, to, &cfg),
+            Ok(()),
+            "{:?}",
+            s.world.xy(t as usize)
+        );
+    }
+    assert!(until_done(&mut s, &cfg, 8));
+    assert!(all.iter().all(|&t| level(&s, t) == to));
 }
 
 #[test]
@@ -467,43 +510,24 @@ fn no_bridge_crosses_water_at_two_heights() {
 }
 
 #[test]
-fn water_may_take_the_place_of_stairs_and_others_come() {
-    let cfg = quiet();
-    let mut s = town(42, 3, &cfg);
-    let all = platform(&mut s, (5, 4), &cfg);
-    let on_stairs = |s: &SimState| {
-        let on = |t: &&u32| s.world.crossing_at(**t as usize) != 0;
-        all.iter().filter(on).copied().collect::<Vec<_>>()
-    };
-    let stairs = on_stairs(&s);
-    assert!(!stairs.is_empty(), "no way up");
-    water_on(&mut s, &stairs, &cfg);
-    let now = on_stairs(&s);
-    assert!(!now.is_empty(), "no other way up");
-    assert!(stairs.iter().all(|t| !now.contains(t)));
-    nobody_shut_in(&s, "water where the stairs were");
-}
-
-#[test]
 fn two_steps_take_twice_the_work() {
     let cfg = quiet();
     let mut found = false;
     for seed in [3, 7, 42, 99] {
         let mut s = town(seed, 3, &cfg);
         let reach = in_reach(&s);
-        let high = around(&s, 40)
-            .into_iter()
-            .find(|&t| reach.contains(&t) && level(&s, t) >= 2 && s.can_level(t, 0, &cfg).is_ok());
-        let Some(t) = high else { continue };
-        let steps = level(&s, t);
-        s.mark_level(t, 0, &cfg).unwrap();
-        assert_eq!(s.land.marks()[0].left, cfg.land.dig_units * steps);
+        let low = around(&s, 40).into_iter().find(|&t| {
+            let to = level(&s, t) + 2;
+            reach.contains(&t) && s.can_level(t, to, &cfg).is_ok()
+        });
+        let Some(t) = low else { continue };
+        let to = level(&s, t) + 2;
+        s.mark_level(t, to, &cfg).unwrap();
+        assert_eq!(s.land.marks()[0].left, cfg.land.dig_units * 2);
         assert!(until_done(&mut s, &cfg, 6));
-        if level(&s, t) == 0 {
-            found = true;
-        }
+        found |= level(&s, t) == to;
     }
-    assert!(found, "nowhere that high");
+    assert!(found, "nothing went that high");
 }
 
 #[test]

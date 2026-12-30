@@ -40,6 +40,8 @@ pub mod scenery;
 pub mod sheet;
 pub mod sprigs_sample;
 pub mod sprite;
+pub mod stairs;
+pub mod stairs_sample;
 pub mod trouble;
 pub mod turf;
 pub mod turf_sample;

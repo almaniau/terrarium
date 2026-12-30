@@ -439,11 +439,11 @@ fn food(seed: u64, job: Option<Job>) -> i64 {
 
 #[test]
 fn what_they_take_on_brings_in_food() {
-    let seeds = [42, 7, 5, 11];
+    let seeds = [42, 7, 5, 11, 3, 9, 21, 23];
     for job in [Job::Waters, Job::Cooks] {
         let sum = |j| seeds.iter().map(|&s| food(s, j)).sum::<i64>();
         let (with, without) = (sum(Some(job)), sum(None));
-        assert!(with > without + 20, "{job:?}: {with} against {without}");
+        assert!(with > without + 40, "{job:?}: {with} against {without}");
     }
 }
 

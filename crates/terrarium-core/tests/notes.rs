@@ -77,8 +77,11 @@ fn stand_id(cfg: &SimConfig) -> u16 {
 fn give_stand(s: &mut SimState, cfg: &SimConfig) -> u32 {
     s.overseer.grant(5_000, &cfg.economy);
     let (w, camp) = (s.world.width(), s.camp.tile);
-    let near = |t: &u32| (3..20).contains(&chebyshev(w, *t, camp));
-    let spots: Vec<u32> = (0..s.world.len() as u32).filter(near).collect();
+    let level = |t: u32| s.world.level_at(t as usize);
+    let near = |t: &u32| (3..20).contains(&chebyshev(w, *t, camp)) && level(*t) == level(camp);
+    let mut spots: Vec<u32> = (0..s.world.len() as u32).filter(near).collect();
+    // Close by, and not in some pocket of the woods.
+    spots.sort_by_key(|&t| (chebyshev(w, t, camp), t));
     let put = spots
         .into_iter()
         .find_map(|t| s.place(stand_id(cfg), t, 0, cfg).ok());

@@ -22,6 +22,8 @@ fn cfg() -> SimConfig {
 fn undivided() -> SimConfig {
     let mut c = cfg();
     (c.rivers.tries, c.rivers.town) = (0, 0);
+    // Nothing is made level or comes up for the town either.
+    (c.stairs.room, c.stairs.rocks, c.stairs.bushes) = (0, 0, 0);
     c
 }
 
@@ -36,13 +38,16 @@ fn region(w: &World, i: usize, side: u32) -> (u32, u32) {
 }
 
 /// Every tile that can be walked to from `from`, known or not.
+/// With stairs up every ledge at home.
 fn walked_from(w: &World, from: usize) -> Vec<bool> {
+    let dry = |i: usize| w.at_home(i) && !w.terrain_at(i).is_water();
     let mut seen = vec![false; w.len()];
     let mut queue = VecDeque::from([from]);
     seen[from] = true;
     while let Some(i) = queue.pop_front() {
         for j in w.neighbors4(i) {
-            if !seen[j] && passable(w, j as u32) && w.step_ok(i, j) {
+            let climbs = dry(i) && dry(j);
+            if !seen[j] && passable(w, j as u32) && (climbs || w.step_ok(i, j)) {
                 seen[j] = true;
                 queue.push_back(j);
             }

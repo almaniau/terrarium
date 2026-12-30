@@ -257,10 +257,23 @@ fn nothing_is_asked_for_where_nobody_can_get() {
             next.extend(s.world.neighbors4(i).filter(open));
         }
     }
-    let beside = |i: usize| on[i] || s.world.neighbors4(i).any(|n| on[n]);
+    // Up a ledge counts, as far as the land goes: from its rim they get to
+    // the rest of it in time.
     let dry = |&i: &usize| !s.world.terrain_at(i).is_water();
-    let wrong = (0..s.world.len()).filter(dry);
-    assert_eq!(wrong.filter(|&i| lands[i] && !beside(i)).count(), 0);
+    let mut joined = vec![false; s.world.len()];
+    let mut next: Vec<usize> = (0..on.len()).filter(|&i| on[i]).collect();
+    while let Some(i) = next.pop() {
+        if !std::mem::replace(&mut joined[i], true) && dry(&i) {
+            next.extend(s.world.neighbors4(i).filter(dry));
+        }
+    }
+    let up = (0..on.len()).filter(|&i| joined[i] && !on[i]).count();
+    assert!(up > 100, "{up} up a ledge");
+    for i in (0..s.world.len()).filter(dry) {
+        // Over a bridge they stand on water, and on the bank beside it.
+        let from_a_bridge = s.world.neighbors4(i).any(|n| on[n] && !dry(&n));
+        assert_eq!(lands[i], joined[i] || from_a_bridge, "{:?}", s.world.xy(i));
+    }
     let (mut here, mut beyond) = (0, 0);
     for t in 0..s.world.len() as u32 {
         if s.world.object_at(t as usize) != Some(Object::Tree) {

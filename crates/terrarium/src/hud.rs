@@ -1858,7 +1858,7 @@ mod tests {
             }
         }
         let bar =
-            |on, share| Player::new(Playing { song: 2, on, share }, [Press::Normal; 3], false);
+            |on, share| Player::new(Playing { song: 2, on, share, seen: 1.0 }, [Press::Normal; 3], false);
         assert_ne!(
             bar(true, 0.0).paint().rgba(),
             bar(false, 0.0).paint().rgba()
@@ -1877,6 +1877,7 @@ mod tests {
             song: 0,
             on: true,
             share: 0.0,
+            seen: 1.0,
         };
         let v = View {
             player: Some(playing),
@@ -1900,6 +1901,65 @@ mod tests {
         let r = tip_frame(&l, 60, 23, l.mail);
         assert!(r.at.y >= l.mail.rect().bottom());
         assert!(r.rect().right() <= size.x);
+    }
+
+    /// How well it is seen after `secs` of the mouse `over` its place.
+    fn peek(p: &mut Peek, over: bool, free: bool, secs: f32) -> f32 {
+        for _ in 0..(secs * 60.0).round() as i32 {
+            p.turn(over, free, 1.0 / 60.0);
+        }
+        p.seen()
+    }
+
+    #[test]
+    fn the_player_comes_when_the_mouse_rests_there_and_goes_again() {
+        let mut p = Peek::default();
+        assert_eq!(p.seen(), 0.0, "nobody asked for it");
+        assert_eq!(peek(&mut p, false, true, 60.0), 0.0);
+        for _ in 0..20 {
+            assert_eq!(peek(&mut p, true, true, 0.1), 0.0, "just passing");
+            assert_eq!(peek(&mut p, false, true, 0.1), 0.0);
+        }
+        let mut last = 0.0;
+        for _ in 0..60 {
+            let now = peek(&mut p, true, true, 1.0 / 60.0);
+            assert!((last..=last + 0.2).contains(&now), "it does not pop up");
+            last = now;
+        }
+        assert_eq!(last, 1.0);
+        assert_eq!(peek(&mut p, true, true, 60.0), 1.0, "as long as wanted");
+        assert_eq!(peek(&mut p, false, true, 0.2), 1.0, "a slip is forgiven");
+        assert_eq!(peek(&mut p, true, true, 0.1), 1.0);
+        assert_eq!(peek(&mut p, false, true, 1.5), 0.0);
+    }
+
+    #[test]
+    fn the_player_stays_away_while_something_else_is_done() {
+        let mut p = Peek::default();
+        assert_eq!(peek(&mut p, true, false, 10.0), 0.0, "digging there");
+        assert_eq!(peek(&mut p, true, true, 1.0), 1.0);
+        assert_eq!(peek(&mut p, true, false, 5.0), 1.0, "a press on it");
+    }
+
+    #[test]
+    fn the_player_that_is_not_seen_has_no_names() {
+        let (cfg, sim) = town();
+        let l = |player| {
+            let v = View { player, ..quiet() };
+            let size = vec2(1280.0, 720.0);
+            Plan::new(size, 2.0, Side::Right, (&sim, &cfg), &v, 0.0).layout
+        };
+        let now = Playing {
+            song: 0,
+            on: true,
+            share: 0.0,
+            seen: 0.5,
+        };
+        let shown = l(Some(now));
+        let on = shown.player.unwrap().sub(player_areas()[2]).center();
+        assert!(song_tip(&shown, on, now).is_none(), "not before it is there");
+        assert!(song_tip(&shown, on, Playing { seen: 1.0, ..now }).is_some());
+        assert!(l(None).player.is_none());
     }
 
     #[test]

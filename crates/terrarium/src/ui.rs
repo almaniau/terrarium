@@ -787,6 +787,33 @@ pub mod tests {
     }
 
     #[test]
+    fn the_player_that_is_not_seen_is_not_in_the_way() {
+        for (screen, s) in WINDOWS {
+            for p in every_state() {
+                let seen = Layout::new(screen, s, &p);
+                let gone = Layout::new(screen, s, &Parts { player: false, ..p });
+                assert!(gone.player.is_none());
+                assert_eq!(gone.chronicle.is_some(), seen.chronicle.is_some());
+                let Some(f) = seen.player else {
+                    assert!(!gone.over_music(vec2(1.0, screen.y - 1.0)));
+                    continue;
+                };
+                let at = f.rect().center();
+                assert!(!gone.contains(at), "{screen}: the world is in reach");
+                assert_eq!(gone.click(at), None);
+                // It is found where it will be, up to the edge of the screen.
+                for l in [&gone, &seen] {
+                    assert!(l.over_music(at) && l.over_music(f.at));
+                    assert!(!l.over_music(screen * 0.5), "{screen}");
+                }
+            }
+        }
+        let l = Layout::new(SCREEN, 2.0, &parts());
+        assert!(l.over_music(vec2(0.0, SCREEN.y)), "right in the corner");
+        assert!(!l.over_music(vec2(SCREEN.x, SCREEN.y)));
+    }
+
+    #[test]
     fn speed_controls_are_for_developers_only() {
         let dev = Parts {
             clock: 78 + SPEED_W,

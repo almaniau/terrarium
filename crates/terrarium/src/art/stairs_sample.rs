@@ -6,7 +6,7 @@ use terrarium_core::time::Season;
 use terrarium_core::{SimConfig, SimState};
 
 use super::book::View;
-use super::bridge_sample::{HOME, chart, near};
+use super::bridge_sample::{HOME, chart, near, view};
 use super::canvas::{Canvas, hex};
 use super::decor::{self, DONE, STAIRS};
 use super::kit::{self, TILE, TileMap};
@@ -126,6 +126,45 @@ fn buy(sim: &mut SimState, cfg: &SimConfig, (i, turn): (usize, u8), share: u32) 
     }
     println!("  nowhere for the {}", thing.key);
     None
+}
+
+/// Somebody on their way down each flight, a little farther on every one.
+fn climbers() -> (String, Canvas) {
+    let mut s = stage(&["............"; 16], &["111110000000"; 16], Season::Summer);
+    for (i, style) in STYLES.into_iter().enumerate() {
+        let y = 1 + 3 * i as i32;
+        lay(&mut s, style, (3, DONE), (5, y), Season::Summer);
+        for k in [-24, 5 * i as i32 - 2, 34] {
+            let at = (5 * TILE + k, y * TILE + 13 - lift(k as f32) as i32);
+            s.folk.push(walker(at, 2 * i as u32 + 1));
+        }
+    }
+    ("stairs-climb".into(), s.render(Light::Day))
+}
+
+/// Those that go east or west, and any flight there is in the town already.
+pub fn sides() -> Vec<(String, Canvas)> {
+    let (cfg, mut sim) = town();
+    at_hour(&mut sim, &cfg, (12, 29), 13 * 60);
+    let w = sim.world.width() as i32;
+    let mut out = vec![sheets(Season::Summer, DONE, "sheet").remove(1)];
+    out.push(sheets(Season::Winter, DONE, "snow").remove(1));
+    out.push(sheets(Season::Summer, 1, "site").remove(1));
+    for (k, p) in sim.overseer.placed.clone().iter().enumerate() {
+        let climbs = cfg.catalog.thing(p.item).is_some_and(|t| t.climbs > 0);
+        if climbs {
+            // As it will be once it is paid for.
+            sim.overseer.grant(9_000, &cfg.economy);
+            let _ = sim.pay_towards(p.id, cfg.catalog.missing(p), &cfg);
+            let at = (p.tile as i32 % w - 9, p.tile as i32 / w - 5);
+            out.push((
+                format!("stairs-own-{k}"),
+                view(&sim, &cfg, at, Light::Day, false),
+            ));
+        }
+    }
+    out.push(climbers());
+    out
 }
 
 pub fn all() -> Vec<(String, Canvas)> {

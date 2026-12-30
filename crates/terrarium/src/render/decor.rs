@@ -529,7 +529,7 @@ pub fn on_deck(placed: &[Piece], p: Vec2) -> Vec2 {
         // Out from the lip, which is in the middle of it.
         let out = p.x - s.foot.x;
         let out = if s.turn == 1 { -out } else { out };
-        if (0.0..1.0).contains(&(s.foot.y - p.y)) && out.abs() < 1.5 {
+        if (0.0..1.0).contains(&(s.foot.y - p.y)) && out.abs() < 2.5 {
             let up = stairs::lift(out * TILE_PX as f32) / TILE_PX as f32;
             return vec2(0.0, -up);
         }

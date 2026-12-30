@@ -113,6 +113,17 @@ fn buy(sim: &mut SimState, cfg: &SimConfig, style: Style, goal: Tile, share: u32
 /// 20 x 11 tiles from `from`, as the game draws them, with people on the
 /// bridges and stairs.
 pub(super) fn near(sim: &SimState, cfg: &SimConfig, from: Tile, light: Light) -> Canvas {
+    view(sim, cfg, from, light, true)
+}
+
+/// The same, with nobody on the bridges and stairs unless there are `people`.
+pub(super) fn view(
+    sim: &SimState,
+    cfg: &SimConfig,
+    from: Tile,
+    light: Light,
+    people: bool,
+) -> Canvas {
     let mut s = scene(sim, cfg, from, 0.0);
     let painter = paint::Painter::with_town(Look::today(sim, cfg), Some(sim.camp.tile));
     let built: Vec<_> = sim.buildings.iter().map(|b| (b.kind, b.tile)).collect();
@@ -122,7 +133,7 @@ pub(super) fn near(sim: &SimState, cfg: &SimConfig, from: Tile, light: Light) ->
     let pieces = decor::pieces(sim, cfg, None, None);
     for p in pieces.iter().filter(|p| p.item.way()) {
         super::gather_sample::lay_way(&mut s, p, Look::today(sim, cfg), from);
-        if p.stage < super::decor::DONE {
+        if p.stage < super::decor::DONE || !people {
             continue;
         }
         let (wide, deep) = p.size();

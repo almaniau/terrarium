@@ -145,7 +145,7 @@ fn climbers() -> (String, Canvas) {
 /// Those that go east or west, and any flight there is in the town already.
 pub fn sides() -> Vec<(String, Canvas)> {
     let (cfg, mut sim) = town();
-    at_hour(&mut sim, &cfg, (12, 29), 13 * 60);
+    at_hour(&mut sim, &cfg, (12, 29), 10 * 60);
     let w = sim.world.width() as i32;
     let mut out = vec![sheets(Season::Summer, DONE, "sheet").remove(1)];
     out.push(sheets(Season::Winter, DONE, "snow").remove(1));

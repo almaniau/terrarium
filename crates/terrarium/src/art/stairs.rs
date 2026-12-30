@@ -60,8 +60,7 @@ const CUT: i32 = 2;
 /// as a ledge looks from the front, and how far each one drops.
 const HIGH: i32 = kit::LEDGE_FACE;
 const DROP: i32 = 3;
-/// How thick a step is from the side. No wall stands under them, or the
-/// flight looks like a crate and not like a way up.
+/// How thick a step is from the side. What holds them up shows under them.
 const THICK: i32 = 4;
 /// From the side there are fewer steps, each a little longer.
 const SIDE: i32 = 4;
@@ -291,6 +290,8 @@ fn sideways(c: &mut Canvas, style: Style, season: Season) {
                 c.put(x, y, col);
                 if k == 0 && step > 0 {
                     c.put(x, y, if style == Log { EARTH[3] } else { r[3] });
+                } else if k == 1 && step > 0 {
+                    c.blend(x, y, O, 0.16);
                 }
                 let side = v.min(DEEP - 1 - v);
                 if season == Season::Winter && k > 0 && side < 2 {
@@ -323,19 +324,130 @@ fn sideways(c: &mut Canvas, style: Style, season: Season) {
     }
 }
 
+/// What holds up the steps of a flight that goes down to the east: each
+/// stands on the ground in its own way, and none on a plain wall, or the
+/// flight looks like a crate.
+fn support(c: &mut Canvas, style: Style, season: Season) {
+    let (ax, ay) = AT;
+    let r = ramp(style);
+    let first = ax - CUT;
+    let ground = ay + BASE;
+    // The first row under the steps, `k` along them.
+    let under = |k: i32| ground - HIGH + k / RUN * DROP + THICK;
+    let long = SIDE * RUN;
+    for k in CUT..long {
+        let x = first + k;
+        for y in under(k)..=ground {
+            let shade = if y == under(k) { 0.35 } else { 0.0 };
+            let h = speck(x, y * 5);
+            let col = match style {
+                // Trodden into a bank of earth.
+                Log if h.is_multiple_of(7) => EARTH[1],
+                Log => EARTH[2],
+                // Behind the posts it is dark.
+                Plank => PLANKS[3],
+                Stone | Brick => r[3],
+                Garden if season == Season::Winter && speck(x / 2, y / 2) % 5 < 2 => {
+                    if h.is_multiple_of(3) { ICE } else { SNOW }
+                }
+                Garden if y < ground => LEAF[1 + usize::from(!h.is_multiple_of(3))],
+                Garden => LEAF[2],
+            };
+            c.put(x, y, col);
+            let shade = match style {
+                Plank => 0.45,
+                Stone => 0.4,
+                _ => shade,
+            };
+            c.blend(x, y, O, shade);
+        }
+    }
+    match style {
+        Log => {}
+        Plank => {
+            // Posts on a sill, with a brace.
+            c.rect(first + CUT, ground - 1, long - CUT, 1, WOOD[0]);
+            c.rect(first + CUT, ground, long - CUT, 1, WOOD[2]);
+            for k in [CUT + 1, CUT + 7, CUT + 13] {
+                let tall = ground - under(k) + 1;
+                c.rect(first + k, under(k), 1, tall, WOOD[0]);
+                c.rect(first + k + 1, under(k), 1, tall, WOOD[1]);
+            }
+        }
+        Stone => {
+            // Boulders, the biggest against the ledge.
+            for (k, up, wide, tall) in [
+                (2, 0, 5, 4),
+                (2, 5, 3, 3),
+                (6, 3, 4, 4),
+                (8, 0, 5, 3),
+                (14, 0, 3, 2),
+            ] {
+                let (x, y) = (first + k, ground - up - tall + 1);
+                for b in 0..tall {
+                    for a in 0..wide {
+                        let corner = (a == 0 || a == wide - 1) && (b == 0 || b == tall - 1);
+                        if corner || y + b < under(k + a) {
+                            continue;
+                        }
+                        let col = if a + b < 3 && b < 2 {
+                            r[0]
+                        } else if b == tall - 1 || a == wide - 1 {
+                            r[2]
+                        } else {
+                            r[1]
+                        };
+                        c.put(x + a, y + b, col);
+                    }
+                }
+            }
+        }
+        Brick => {
+            // Courses on a pale footing.
+            for k in CUT..long {
+                for y in under(k) + 1..ground {
+                    let course = ground - y;
+                    let joint = (k + course % 2 * 2) % 5 == 0;
+                    let col = if joint {
+                        r[3]
+                    } else {
+                        r[1 + (course % 2) as usize]
+                    };
+                    c.put(first + k, y, col);
+                }
+                c.put(first + k, ground, PALE[2]);
+            }
+        }
+        Garden => {
+            for (n, k) in (CUT + 1..long - 5).step_by(3).enumerate() {
+                let y = under(k) + 1 + (speck(k, 3) % 3) as i32;
+                if y < ground && season != Season::Winter {
+                    c.put(first + k, y, BLOOMS[n % 4]);
+                }
+            }
+        }
+    }
+}
+
 /// The top step of a flight that goes down to the east lies open to the ground
-/// it leads to: no outline across the way. Under the steps it is dark.
-fn open_up(c: &mut Canvas) {
+/// it leads to: no outline across the way. Earth and leaves lie on the ground
+/// without a dark line around them.
+fn open_up(c: &mut Canvas, style: Style) {
     let (ax, ay) = AT;
     for v in 0..=DEEP + THICK {
         c.set(ax - CUT - 1, ay + BASE - HIGH - DEEP + v, [0; 4]);
     }
-    for k in CUT..(SIDE - 1) * RUN {
-        let low = ay + BASE - HIGH + k / RUN * DROP + THICK + 1;
-        for y in low..(low + 4).min(ay + BASE + 1) {
-            if c.get(ax - CUT + k, y).is_none_or(|p| p[3] == 0) {
-                c.rect_a(ax - CUT + k, y, 1, 1, O, 0.35);
-            }
+    let rim = match style {
+        Log => EARTH[3],
+        Garden => LEAF[2],
+        _ => return,
+    };
+    for x in ax..ax - CUT + SIDE * RUN - RUN {
+        // Here and there it lies a little farther out.
+        let y = ay + BASE + 1;
+        c.put(x, y, rim);
+        if speck(x / 2, 7).is_multiple_of(3) {
+            c.put(x, y + 1, rim);
         }
     }
 }
@@ -435,6 +547,7 @@ pub fn parts(style: Style, turn: u8, stage: u8, season: Season) -> [DecorArt; 2]
     let done = stage == DONE;
     let (ax, ay) = AT;
     if along {
+        support(&mut under, style, season);
         sideways(&mut under, style, season);
     } else {
         upright(&mut under, style, down == Down::North, season);
@@ -483,7 +596,7 @@ pub fn parts(style: Style, turn: u8, stage: u8, season: Season) -> [DecorArt; 2]
     edge(&mut under);
     edge(&mut over);
     if along && done {
-        open_up(&mut under);
+        open_up(&mut under, style);
     }
     if season == Season::Winter {
         snow(&mut under);

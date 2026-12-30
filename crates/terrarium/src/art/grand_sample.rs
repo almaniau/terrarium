@@ -4,7 +4,7 @@
 use terrarium_core::SimState;
 use terrarium_core::build::Lot;
 use terrarium_core::camp::BuildingKind;
-use terrarium_core::homes::Fine;
+use terrarium_core::homes::{Fine, Upgrade};
 use terrarium_core::time::Season;
 
 use super::canvas::Canvas;
@@ -12,12 +12,13 @@ use super::gather_sample::corner;
 use super::grand::{Grand, WALLS};
 use super::homes::{Home, Warmth};
 use super::light_sample::{at_hour, view};
-use super::move_sample::put;
+use super::move_sample::{asked, put};
 use super::preview::Light;
 use super::sprigs_sample::{Folk, Stage, ZOOM, folk, over};
 use super::ui_kit as ui;
 use super::water_sample;
 use crate::shelf::{NAME_H, plate, plate_w};
+use crate::tend::Button;
 
 fn step(n: u8, walls: u8, roof: usize) -> Home {
     Home {
@@ -70,6 +71,43 @@ fn sheet(homes: &[(Home, &str)], across: i32, people: &[Folk], season: Season) -
     c
 }
 
+/// One home of the town as it is played: asked about, paid for, built, and
+/// then dressed.
+fn played() -> Vec<(String, Canvas)> {
+    let (cfg, mut sim) = water_sample::town();
+    at_hour(&mut sim, &cfg, (7, 10), 11 * 60);
+    let big = |id: &u32| sim.estate.lot(*id).big;
+    let homes = sim.buildings.iter().filter(|b| b.kind == BuildingKind::Hut);
+    let ids: Vec<u32> = homes.map(|b| b.id).collect();
+    let id = ids.iter().copied().find(big).unwrap_or(ids[0]);
+    sim.overseer.grant(20_000, &cfg.economy);
+    let _ = sim.improve(id, Upgrade::Bigger, &cfg);
+    let mut out = Vec::new();
+    let mut shot = |name: &str, sim: &mut SimState, paint: bool, on: Button| {
+        out.push((
+            format!("steps-play-{name}"),
+            asked(sim, &cfg, id, (paint, on)),
+        ));
+    };
+    shot("1-next", &mut sim, false, Button::Grow(1));
+    for (n, name) in [(1, "2-site"), (2, "4-site")] {
+        sim.save_for(id, u32::MAX, &cfg).expect("it is paid for");
+        shot(name, &mut sim, false, Button::Brush);
+        for _ in 0..cfg.time.ticks_per_day + 5 {
+            sim.step(&cfg);
+        }
+        assert_eq!(sim.fine(id).step, n);
+        at_hour(&mut sim, &cfg, (7, 10 + u32::from(n)), 11 * 60);
+        if n == 1 {
+            sim.improve(id, Upgrade::Walls(3), &cfg).expect("it can");
+            shot("3-walls", &mut sim, true, Button::Do(Upgrade::Walls(2)));
+        }
+    }
+    sim.improve(id, Upgrade::Crown(2), &cfg).expect("it can");
+    shot("5-shapes", &mut sim, true, Button::Do(Upgrade::Arch(1)));
+    out
+}
+
 pub fn all() -> Vec<(String, Canvas)> {
     let four = [
         (step(0, 0, 0), "Cottage"),
@@ -118,6 +156,7 @@ pub fn all() -> Vec<(String, Canvas)> {
         sheet(&shapes, 3, &[], Season::Summer),
     ));
 
+    out.extend(played());
     let (cfg, mut sim) = water_sample::town();
     let mut homes: Vec<(i32, u32)> = sim
         .buildings

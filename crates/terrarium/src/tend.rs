@@ -301,7 +301,7 @@ impl Tend {
             // Bit by bit, as much as there is.
             Button::Grow(_) => {
                 let n = SAVE.min(sim.overseer.sprigs());
-                drop(sim.save_for(id, n, cfg));
+                let _ = sim.save_for(id, n, cfg);
             }
             // It goes in hand, and the shelf has that.
             Button::Move => {}

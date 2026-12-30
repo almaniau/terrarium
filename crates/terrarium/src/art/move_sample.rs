@@ -27,8 +27,14 @@ const REST: [(BuildingKind, (i32, i32)); 4] = [
     (BuildingKind::Storehouse, (-5, 0)),
 ];
 
-/// The town with the button beside building `id` pointed at.
-fn asked(sim: &mut SimState, cfg: &SimConfig, id: u32) -> Canvas {
+/// The town with `on` beside building `id` pointed at, with the paint out or
+/// not.
+pub(super) fn asked(
+    sim: &mut SimState,
+    cfg: &SimConfig,
+    id: u32,
+    (paint, on): (bool, Button),
+) -> Canvas {
     let b = sim
         .buildings
         .iter()
@@ -43,12 +49,12 @@ fn asked(sim: &mut SimState, cfg: &SimConfig, id: u32) -> Canvas {
     let screen = vec2(c.w as f32, c.h as f32);
     let yard = Yard::new(
         &facts,
-        false,
+        paint,
         (foot * (TILE * ZOOM) as f32, ZOOM as f32),
         screen,
         s,
     );
-    let p = yard.spot(Button::Move).expect("it can be moved").center();
+    let p = yard.spot(on).expect("it is there").center();
     let (w, h) = (c.w / SCALE, c.h / SCALE);
     over(&mut c, 0, 0, w, h, |u| {
         let (a, f) = tend::picture(&yard, &facts, Mouse { at: p, down: false });
@@ -90,8 +96,14 @@ pub fn all() -> Vec<(String, Canvas)> {
     let farms = ids(&sim, BuildingKind::Farm);
     let fire = sim.camp.tile;
     let mut out = vec![
-        ("move-home".into(), asked(&mut sim, &cfg, homes[0])),
-        ("move-farm".into(), asked(&mut sim, &cfg, farms[0])),
+        (
+            "move-home".into(),
+            asked(&mut sim, &cfg, homes[0], (false, Button::Move)),
+        ),
+        (
+            "move-farm".into(),
+            asked(&mut sim, &cfg, farms[0], (false, Button::Move)),
+        ),
         (
             "move-before".into(),
             view(&sim, &cfg, corner(&sim, fire), false, 1),

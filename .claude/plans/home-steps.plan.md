@@ -1,13 +1,12 @@
 # Plan: homes that grow in steps, worth saving for
 
 **Source**: the user, 2026-12-29: "how does upgrading houses work in animal crossing", and 2026-12-30: "Yes, plan it".
-**Status**: H1 is drawn (branch `home-steps`, `TERRARIUM_ART=steps`), and waits for the user's pick. No rule is built.
-**Seen in the pictures**: homes wall to wall cover each other's sides, and a home three tiles behind a tall one loses its door. With two free tiles between homes, all of each shows.
+**Status**: H1 to H3 are built on branch `home-steps`; H5 (the game) waits for the user's yes. Homes were repainted to stay on their two tiles, after the user saw a bench run into one. Evidence: `.claude/tdd/home-steps.tdd.md`.
 **Size**: medium without interiors, large with them.
 
 ## What is there today (a copy of the user's town, 2026-12-30)
 
-- 7 homes, 14 people, 16 beds, room for 18 people. One home is Bigger, four have a hearth, none has a garden or paint.
+- 6 homes, 14 people, 14 beds, room for 18 people. One home is Bigger, four have a hearth, none has a garden or paint.
 - A home can get: Bigger 180 (4 beds, not 2), hearth 90, garden 60, paint 20. All at once, in any order: a home is finished after a day's earnings, and then there is nothing left to do.
 - The town earned 494 Sprigs on that day; around 200 a day was counted two days before. 255 are held.
 - Three homes stand wall to wall. There is no room to make them wider.
@@ -32,7 +31,7 @@
 | Manor | 3,000 (6 to 15 days) | a balcony, a bay window, a grand chimney | roof and door shapes |
 
 1. Every home on its own, in this order. Hearth, garden, and paint stay as they are, at any step and any time.
-2. All seven homes to the top cost about 30,000 Sprigs: two to five months. Nobody has to.
+2. All six homes to the top cost about 26,000 Sprigs: two to five months. Nobody has to.
 3. No more beds after House: the town holds 24 people at most, and homes are not the limit. Who lives in a better home is in better spirits and wishes for less.
 4. Nothing is taken away: a Bigger home becomes a House, for nothing.
 5. The home shows the next step before it is paid for, as today: the mouse on the button turns it into it.

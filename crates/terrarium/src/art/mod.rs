@@ -36,6 +36,7 @@ pub mod notes2_sample;
 pub mod notes_sample;
 pub mod preview;
 pub mod props;
+pub mod rain_sample;
 pub mod scenery;
 pub mod sheet;
 pub mod sprigs_sample;

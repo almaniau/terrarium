@@ -335,7 +335,7 @@ fn in_town() -> Vec<(String, Canvas)> {
             if sim.showering(cfg) {
                 p.draw(&a, x - x0, y - y0);
                 p.multiply(hex(0xc4cfe0));
-                super::trouble::rain(&mut p, 1, 0.3);
+                super::trouble::rain(&mut p, 1, 0.3, (0, 0), |_, _| false);
             } else if matches!(s.species, Wild::Moth | Wild::Bat | Wild::Hedgehog) {
                 p.multiply(hex(0x5a5c94));
                 a.multiply(hex(0xb4b0d0));

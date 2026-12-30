@@ -271,3 +271,33 @@ pub fn rain(c: &mut Canvas, z: i32, t: f64) {
         c.rect_a((x + 3) * z, (y - 1) * z, z, z, RING.0, RING.2);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_falls_to_where_it_splashes() {
+        let mut landed = 0;
+        for i in 0..40 {
+            let tile = (i * 7, i * 3);
+            // Watched closely: the last that is seen of it in the air is right
+            // above the first that is seen on the ground.
+            let mut last: Option<(i32, i32)> = None;
+            for k in 0..600 {
+                let bits = rain_on(tile, f64::from(k) / 120.0, 1.0, false);
+                let air = bits.iter().filter(|b| b.falls).max_by_key(|b| b.y + b.h);
+                let ground = bits.iter().find(|b| !b.falls);
+                if let (Some((x, y)), Some(g), None) = (last, ground, air) {
+                    assert!((g.x - x).abs() <= 3 && (g.y - y).abs() <= 3, "{x},{y} {g:?}");
+                    let (tx, ty) = (tile.0 * PATCH, tile.1 * PATCH);
+                    assert!((tx - 4..tx + PATCH + 4).contains(&g.x), "{g:?}");
+                    assert!((ty - 4..ty + PATCH + 4).contains(&g.y), "{g:?}");
+                    landed += 1;
+                }
+                last = air.map(|b| (b.x, b.y + b.h));
+            }
+        }
+        assert!(landed > 80, "{landed}");
+    }
+}

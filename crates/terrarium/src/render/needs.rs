@@ -403,23 +403,69 @@ pub(crate) mod tests {
         assert_eq!(thinking(&sim, &cfg), [], "the clouds are gone at once");
     }
 
+    const SCREEN: Vec2 = vec2(1280.0, 720.0);
+
+    /// A town that is known all over, and the middle of it.
+    fn rainy() -> (SimState, Vec2) {
+        let (_, sim) = town(Need::Leak);
+        let w = sim.world.width();
+        let at = vec2((sim.camp.tile % w) as f32, (sim.camp.tile / w) as f32);
+        (sim, at)
+    }
+
+    fn rain(sim: &SimState, at: Vec2, scale: f32, t: f64) -> Vec<Wet> {
+        falling(&sim.world, &Camera::new(at, scale), SCREEN, t, 1.0)
+    }
+
     #[test]
-    fn rain_falls_evenly_and_moves() {
-        let size = (320, 180);
-        let (a, b) = (drops(1.0, size), drops(1.1, size));
-        assert_ne!(a, b);
-        for all in [&a, &b] {
-            for d in all.iter() {
-                assert!((-20..size.0 + 20).contains(&d.x) && (-20..size.1 + 20).contains(&d.y));
-            }
-            // As much in every quarter of the screen.
-            let mut n = [0usize; 4];
-            for d in all.iter() {
-                let q = usize::from(d.x >= size.0 / 2) + 2 * usize::from(d.y >= size.1 / 2);
-                n[q] += 1;
-            }
-            let (least, most) = (n.iter().min().unwrap(), n.iter().max().unwrap());
-            assert!(least * 2 > *most, "{n:?}");
+    fn rain_falls_on_the_world_and_not_on_the_screen() {
+        let (sim, at) = rainy();
+        let (a, b) = (
+            rain(&sim, at, 32.0, 5.0),
+            rain(&sim, at + vec2(3.0, 0.0), 32.0, 5.0),
+        );
+        // The view went three tiles to the right: all of it is three tiles
+        // farther left, like the houses.
+        let inside = |w: &&Wet| w.at.x > 200.0 && w.at.x < 1080.0;
+        let mut same = 0;
+        for w in a.iter().filter(inside) {
+            let there = w.at - vec2(96.0, 0.0);
+            assert!(b.iter().any(|o| o.at.distance(there) < 1.5), "{w:?}");
+            same += 1;
         }
+        assert!(same > 60, "{same}");
+        assert_ne!(a, rain(&sim, at, 32.0, 5.1), "it falls");
+    }
+
+    #[test]
+    fn as_much_rain_is_seen_from_near_as_from_far() {
+        let (sim, at) = rainy();
+        let much = |scale: f32| {
+            let all = (0..20).map(|i| rain(&sim, at, scale, f64::from(i) * 0.37));
+            all.flatten().map(|w| w.solid).sum::<f32>() / 20.0
+        };
+        let (near, mid) = (much(44.0), much(20.0));
+        assert!(mid < 1.8 * near && near < 1.8 * mid, "{near} {mid}");
+        // It is gone before the far view begins, and never all at once.
+        assert_eq!(much(lod::FAR_BELOW), 0.0);
+        let steps: Vec<f32> = (0..30).map(|i| much(5.0 + 0.5 * i as f32)).collect();
+        let jump = steps.windows(2).map(|w| (w[1] - w[0]).abs());
+        let jump = jump.fold(0.0, f32::max);
+        assert!(jump < 0.3 * near, "{jump} of {near}");
+    }
+
+    #[test]
+    fn no_rain_is_seen_where_nobody_has_been() {
+        let (sim, _) = rainy();
+        let w = sim.world.width();
+        let blank = |t: &u32| {
+            (0..12).all(|y| (0..20).all(|x| {
+                let i = (t + x + y * w) as usize;
+                i < sim.world.len() && !sim.world.is_known(i)
+            }))
+        };
+        let t = (0..w * sim.world.height()).find(blank).unwrap();
+        let at = vec2((t % w) as f32 + 10.0, (t / w) as f32 + 6.0);
+        assert!(rain(&sim, at, 96.0, 3.0).is_empty());
     }
 }

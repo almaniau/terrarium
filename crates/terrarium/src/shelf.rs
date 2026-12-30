@@ -1257,13 +1257,33 @@ mod tests {
     }
 
     #[test]
-    fn a_site_cannot_be_picked_up() {
+    fn a_site_is_picked_up_like_a_house() {
         let (cfg, mut sim) = town();
         let tile = site(&mut sim, BuildingKind::Well, &cfg);
         let id = sim.build(BuildingKind::Well, tile, &cfg).unwrap();
         let mut shelf = Shelf::default();
         shelf.press(Spot::Build, &mut sim, &cfg);
-        assert!(!shelf.lift(id, &sim, &cfg));
+        assert!(shelf.lift(id, &sim, &cfg));
+    }
+
+    #[test]
+    fn a_house_is_moved_without_the_buildings_out() {
+        let (cfg, mut sim, id) = with_well();
+        let mut shelf = Shelf::default();
+        assert!(!shelf.busy());
+        assert!(shelf.pick_up(id, &sim, &cfg));
+        assert!(shelf.busy(), "a click on the map is for the house");
+        assert_eq!(shelf.lifted(), Some(id));
+        assert_eq!(shelf.spots(), FRONT);
+        // Esc puts it back, and there is nothing else to close.
+        assert!(shelf.back() && !shelf.busy() && !shelf.back());
+
+        shelf.pick_up(id, &sim, &cfg);
+        let to = site(&mut sim, BuildingKind::Well, &cfg);
+        shelf.put(over(&sim, BuildingKind::Well, to), &mut sim, &cfg);
+        assert_eq!(sim.buildings.iter().find(|b| b.id == id).unwrap().tile, to);
+        assert!(!shelf.busy(), "and the town is as before");
+        assert!(!shelf.pick_up(9_999, &sim, &cfg));
     }
 
     #[test]

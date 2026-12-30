@@ -409,16 +409,92 @@ fn undo_moves_it_back_and_pays_back() {
 }
 
 #[test]
-fn a_site_does_not_move_and_staying_put_is_free() {
-    let (cfg, mut s) = rich(42);
-    let tile = site(&mut s, BuildingKind::Well, &cfg);
-    let id = s.build(BuildingKind::Well, tile, &cfg).unwrap();
-    let to = site(&mut s, BuildingKind::Well, &cfg);
-    assert_eq!(s.move_building(id, to, &cfg), Err(Refusal::NotFinished));
-    raise(&mut s, id, &cfg);
+fn moving_is_free_and_as_often_as_one_likes() {
+    let (cfg, mut s, id) = standing(BuildingKind::Well, 42);
+    let from = kind_and_tile(&s, id).1;
+    s.overseer = SimState::new(42, &cfg).unwrap().overseer;
     let had = s.overseer.sprigs();
-    assert_eq!(s.move_building(id, tile, &cfg), Ok(()));
+    let to = new_spot(&mut s, id, &cfg);
+    for tile in [to, from, to, to, from] {
+        assert_eq!(s.move_building(id, tile, &cfg), Ok(()));
+        assert_eq!(kind_and_tile(&s, id).1, tile);
+    }
     assert_eq!(s.overseer.sprigs(), had);
+}
+
+#[test]
+fn a_building_moves_while_it_is_still_being_built() {
+    for kind in KINDS {
+        let (cfg, mut s) = rich(42);
+        let tile = site(&mut s, kind, &cfg);
+        let id = s.build(kind, tile, &cfg).unwrap();
+        // Until something has been brought, and somebody works on it.
+        let begun = |s: &SimState| {
+            let b = s.buildings.iter().find(|b| b.id == id).unwrap();
+            b.progress > 0 && !b.complete()
+        };
+        for _ in 0..200_000 {
+            if begun(&s) {
+                break;
+            }
+            s.step(&cfg);
+        }
+        assert!(begun(&s), "{kind:?}");
+        let before = s.buildings.iter().find(|b| b.id == id).unwrap().clone();
+        let to = new_spot(&mut s, id, &cfg);
+        s.move_building(id, to, &cfg).unwrap();
+        let after = s.buildings.iter().find(|b| b.id == id).unwrap().clone();
+        assert_eq!(after, camp::Building { tile: to, ..before }, "all is kept");
+        raise(&mut s, id, &cfg);
+        assert_eq!(kind_and_tile(&s, id).1, to);
+        s.validate().unwrap();
+    }
+}
+
+#[test]
+fn moving_a_farm_site_leaves_the_fields_of_others_alone() {
+    let (cfg, mut s, farm) = standing(BuildingKind::Farm, 42);
+    let theirs = fields(&s, kind_and_tile(&s, farm).1);
+    let tile = site(&mut s, BuildingKind::Farm, &cfg);
+    let id = s.build(BuildingKind::Farm, tile, &cfg).unwrap();
+    let to = new_spot(&mut s, id, &cfg);
+    s.move_building(id, to, &cfg).unwrap();
+    assert_eq!(fields(&s, kind_and_tile(&s, farm).1), theirs);
+    assert!(
+        fields(&s, to).is_empty(),
+        "nothing is tilled before it stands"
+    );
+}
+
+/// The town by itself grows this far from the fire.
+const TOWN: u32 = 32;
+
+#[test]
+fn a_building_goes_as_far_as_the_town_can_grow() {
+    let mut beyond = 0;
+    for seed in SEEDS {
+        let (cfg, mut s, id) = standing(BuildingKind::Hut, seed);
+        let w = s.world.width();
+        let fire = s.camp.tile;
+        let far = |t: &u32| camp::chebyshev(w, *t, fire) > cfg.buildings.crowded_radius;
+        let spots: Vec<u32> = near_camp(&s, TOWN + 6).into_iter().filter(far).collect();
+        let mut to = None;
+        for t in spots {
+            if s.can_build(BuildingKind::Hut, t, Some(id), &cfg).is_ok() {
+                assert!(camp::chebyshev(w, t, fire) <= TOWN);
+                to = Some(t);
+            }
+        }
+        let Some(to) = to else { continue };
+        beyond += 1;
+        s.move_building(id, to, &cfg).unwrap();
+        let people = s.villagers.len();
+        steps(&mut s, &cfg, 3 * cfg.time.ticks_per_day);
+        assert!(s.villagers.len() >= people, "seed {seed}: nobody is lost");
+        let slept = s.buildings.iter().find(|b| b.id == id).unwrap();
+        assert!(!slept.residents.is_empty(), "seed {seed}: it is lived in");
+    }
+    assert!(beyond > 0, "there is room out there somewhere");
 }
 
 // ---------------------------------------------------------------- the land

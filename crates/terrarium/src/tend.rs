@@ -767,16 +767,29 @@ mod tests {
     }
 
     #[test]
-    fn only_a_finished_home_is_tended() {
+    fn every_building_can_be_moved_and_only_a_finished_home_is_tended() {
         let (cfg, mut sim, id) = town();
         let mut t = Tend::default();
-        assert!(t.facts(id, &mut sim, &cfg).is_some());
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        assert!(y.spot(Button::Move).is_some() && y.items.len() > 1);
         assert!(t.facts(9_999, &mut sim, &cfg).is_none());
+        let only_moved = |t: &mut Tend, sim: &mut SimState| {
+            let y = yard(t, id, sim, &cfg);
+            let all: Vec<_> = y.items.iter().map(|i| i.button).collect();
+            assert_eq!(all, [Button::Move]);
+            assert!(y.beds.is_empty());
+        };
         let b = sim.buildings.iter_mut().find(|b| b.id == id).unwrap();
         b.progress = 0;
-        assert!(t.facts(id, &mut sim, &cfg).is_none());
-        b_kind(&mut sim, id, BuildingKind::Well);
-        assert!(t.facts(id, &mut sim, &cfg).is_none());
+        only_moved(&mut t, &mut sim);
+        for kind in [
+            BuildingKind::Farm,
+            BuildingKind::Storehouse,
+            BuildingKind::Well,
+        ] {
+            b_kind(&mut sim, id, kind);
+            only_moved(&mut t, &mut sim);
+        }
     }
 
     fn b_kind(sim: &mut SimState, id: u32, kind: BuildingKind) {
@@ -852,6 +865,7 @@ mod tests {
             (Button::Do(Upgrade::Hearth), "Fireplace", Some(90)),
             (Button::Do(Upgrade::Garden), "Garden", Some(60)),
             (Button::Brush, "Paint", None),
+            (Button::Move, "Move", None),
         ] {
             assert_eq!(named(&y, what), (name, price));
             let f = t.facts(id, &mut sim, &cfg).unwrap();

@@ -60,6 +60,8 @@ pub struct Grain {
     pub bend: f32,
 }
 
+/// How high the weather reaches: more of it hisses, less of it rumbles.
+const SOFT: f32 = 1.0;
 /// From one hush of the rain to the next (s).
 pub const HUSH: f32 = 2.2;
 /// Lower than this (Hz) nothing is heard, only felt.
@@ -98,9 +100,9 @@ fn trim(sound: Sound) -> f32 {
         Sound::Dig => 0.35,
         Sound::Bird => 0.375,
         Sound::Fire => 2.587,
-        Sound::Wave => 0.135,
-        Sound::Wind => 0.10,
-        Sound::Drops => 0.16,
+        Sound::Wave => 0.15,
+        Sound::Wind => 0.13,
+        Sound::Drops => 0.05,
         Sound::Drizzle => 0.28,
     }
 }
@@ -327,28 +329,23 @@ fn struck(sound: Sound, d: &mut Dice) -> Vec<Hit> {
                 plop(lands + 0.15, hair(d, 330.0), 8.0, 0.18 * level, 1.6),
             ]
         }
-        // Two or three drops: most pat a leaf, some are round, and now and
-        // then one drips into a puddle.
+        // Three or four drops, each a soft pat with no edge to it, and now and
+        // then a round one.
         Sound::Drops => {
             let one = |d: &mut Dice| {
-                let (at, soft) = (d.between(0.0, 0.16), d.roll().powi(2));
-                let level = 0.25 + 0.75 * soft;
-                match d.roll() {
-                    k if k < 0.7 => {
-                        let clip = one_of(d, &[Step2, BookPlace1, SmallLeather1]);
-                        let (rate, hz) = (d.between(1.3, 2.1), d.between(1_300.0, 2_400.0));
-                        body(at, clip, rate, hz, d.between(0.016, 0.03), 0.8 * level)
-                    }
-                    k if k < 0.92 => plop(at, d.between(520.0, 900.0), 3.0, 0.2 * level, 1.25),
-                    _ => plop(at, d.between(380.0, 520.0), 5.0, 0.3 * level, 1.6),
+                let (at, level) = (d.between(0.0, 0.18), d.between(0.35, 1.0));
+                if d.roll() < 0.12 {
+                    return plop(at, SOFT * d.between(330.0, 520.0), 3.0, 0.7 * level, 1.2);
                 }
+                let pat = Kind::Brush {
+                    rate: d.between(0.8, 1.2),
+                    hz: SOFT * d.between(650.0, 1_050.0),
+                    secs: d.between(0.035, 0.06),
+                    from: d.between(0.02, 0.2),
+                };
+                hit(at, one_of(d, &[Cloth1, Cloth2, Cloth3, Cloth4]), level, pat)
             };
-            let mut all: Vec<Hit> = (0..2 + d.below(2)).map(|_| one(d)).collect();
-            // On a leaf it has a small edge.
-            let pats = all.iter().filter(|h| matches!(h.kind, Kind::Body { .. }));
-            let edges: Vec<Hit> = pats.map(|h| click(h.at, 0.5 * h.level)).collect();
-            all.extend(edges);
-            all
+            (0..3 + d.below(2)).map(|_| one(d)).collect()
         }
         _ => Vec::new(),
     }
@@ -364,7 +361,7 @@ fn muffled(sound: Sound, d: &mut Dice) -> Vec<Grain> {
         }
         // Two to four quick pips, each sliding up a little.
         Sound::Bird => {
-            let (hz, level) = (d.between(1_250.0, 1_750.0), d.between(0.1, 0.2));
+            let (hz, level) = (d.between(1_050.0, 1_450.0), d.between(0.05, 0.1));
             let (mut all, mut at) = (Vec::new(), 0.0);
             for _ in 0..2 + d.below(3) {
                 let (hz, bend) = (hz * d.between(0.9, 1.12), d.between(1.15, 1.4));
@@ -392,20 +389,20 @@ fn muffled(sound: Sound, d: &mut Dice) -> Vec<Grain> {
         }
         // It washes up, and runs back over the sand.
         Sound::Wave => vec![
-            air(d, 0.0, (3.4, 4.2), (300.0, 1_300.0), 0.62),
-            air(d, 1.5, (4.2, 5.2), (700.0, 2_800.0), 0.38),
+            air(d, 0.0, (3.4, 4.2), (170.0, 620.0), 0.62),
+            air(d, 1.5, (4.2, 5.2), (260.0, 1_000.0), 0.3),
         ],
         // A breeze that comes, and goes.
         Sound::Wind => {
             let then = d.between(1.6, 2.6);
             vec![
-                air(d, 0.0, (5.0, 6.5), (420.0, 1_900.0), 0.5),
-                air(d, then, (4.0, 5.5), (600.0, 2_600.0), 0.28),
+                air(d, 0.0, (5.0, 6.5), (180.0, 700.0), 0.5),
+                air(d, then, (4.0, 5.5), (240.0, 950.0), 0.25),
             ]
         }
         // The hush of many drops too far off to tell apart: each begins when
         // the one before it is loudest, so that it never stops.
-        Sound::Drizzle => vec![air(d, 0.0, (2.0 * HUSH, 2.0 * HUSH), (900.0, 3_000.0), 0.3)],
+        Sound::Drizzle => vec![air(d, 0.0, (2.0 * HUSH, 2.0 * HUSH), (220.0, 800.0), 0.3)],
         _ => Vec::new(),
     }
 }
@@ -414,11 +411,11 @@ fn muffled(sound: Sound, d: &mut Dice) -> Vec<Grain> {
 /// two pitches.
 fn air(d: &mut Dice, at: f32, secs: (f32, f32), (low, high): (f32, f32), level: f32) -> Grain {
     let len = d.between(secs.0, secs.1);
-    let g = grain(d, &[Clip::Air], (1.0, 1.0), level, at, high);
+    let g = grain(d, &[Clip::Air], (1.0, 1.0), level, at, SOFT * high);
     Grain {
         from: d.between(0.0, AIR_SECS - len - 0.1),
         len,
-        floor: low,
+        floor: SOFT * low,
         swell: Some(0.5),
         ..g
     }

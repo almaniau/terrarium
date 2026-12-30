@@ -24,6 +24,14 @@
         garden: 60,
         garden_food: 6,
         paint: 20,
+        // Then two floors, and then a manor: saved up for bit by bit, and
+        // built in `build_days`. One day in 4, or in 2 in a manor, those who
+        // live there are in good spirits.
+        two_floors: 1200,
+        manor: 3000,
+        build_days: 1,
+        glad_every: (4, 2),
+        glad_days: 3,
     ),
     // How often (ticks) the camp considers planning a new building.
     plan_every_ticks: 50,

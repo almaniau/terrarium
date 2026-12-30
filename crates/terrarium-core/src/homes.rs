@@ -4,18 +4,27 @@
 //! home at a time. What a home has is kept in its [`Lot`]; a garden is also
 //! marked on the ground, so that nothing else is put there.
 
+use serde::{Deserialize, Serialize};
+
 use crate::build::{Estate, Garden, Lot};
 use crate::camp::{self, Building, BuildingKind};
 use crate::config::{BuildingConfig, HomeConfig, SimConfig};
 use crate::neighbors;
 use crate::overseer::Edit;
-use crate::place::{Cover, Refusal, Undone, land_allows, settle};
+use crate::place::{Cover, Paid, Refusal, Undone, land_allows, settle};
 use crate::sim::SimState;
 use crate::troubles::Need;
 
 /// How many colors there are for a roof and for a door. 0 is as built.
 pub const ROOFS: u8 = 5;
 pub const DOORS: u8 = 5;
+/// How many kinds of walls there are, and shapes of roofs and doors.
+pub const WALLS: u8 = 7;
+pub const CROWNS: u8 = 3;
+pub const ARCHES: u8 = 3;
+/// The steps after a bigger home.
+pub const TWO_FLOORS: u8 = 1;
+pub const MANOR: u8 = 2;
 
 /// One thing done to a home.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -26,6 +35,42 @@ pub enum Upgrade {
     Garden,
     Roof(u8),
     Door(u8),
+    /// Of a home with two floors.
+    Walls(u8),
+    /// The shapes of the roof and the door of a manor.
+    Crown(u8),
+    Arch(u8),
+}
+
+/// What a home became after it was bigger (its own block in saves from v27).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fine {
+    pub building: u32,
+    /// 0 is a home as it was, then `TWO_FLOORS`, then `MANOR`.
+    pub step: u8,
+    /// Saved up for the next step.
+    pub paid: u32,
+    /// The tick the next step is built by; 0 while none is.
+    pub until: u64,
+    pub walls: u8,
+    pub crown: u8,
+    pub arch: u8,
+}
+
+impl Fine {
+    /// The next step is paid for, and going up.
+    pub fn building(&self) -> bool {
+        self.until > 0
+    }
+}
+
+/// What a home can become next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Next {
+    pub step: u8,
+    pub price: u32,
+    /// Not saved up for yet.
+    pub missing: u32,
 }
 
 impl Upgrade {
@@ -34,7 +79,11 @@ impl Upgrade {
             Upgrade::Bigger => h.bigger,
             Upgrade::Hearth => h.hearth,
             Upgrade::Garden => h.garden,
-            Upgrade::Roof(_) | Upgrade::Door(_) => h.paint,
+            Upgrade::Roof(_)
+            | Upgrade::Door(_)
+            | Upgrade::Walls(_)
+            | Upgrade::Crown(_)
+            | Upgrade::Arch(_) => h.paint,
         }
     }
 }
@@ -70,6 +119,13 @@ impl Estate {
     }
 }
 
+fn plain(building: u32) -> Fine {
+    Fine {
+        building,
+        ..Fine::default()
+    }
+}
+
 /// Beds the bigger homes have on top of what the town plans with.
 pub(crate) fn extra_beds(estate: &Estate, cfg: &BuildingConfig) -> u32 {
     let big = estate.lots.iter().filter(|l| l.big).count() as u32;
@@ -101,13 +157,16 @@ impl SimState {
         if !b.complete() {
             return Err(Refusal::NotFinished);
         }
-        let lot = self.estate.lot(id);
+        let (lot, fine) = (self.estate.lot(id), self.fine(id));
         let new = match what {
             Upgrade::Bigger => !lot.big && b.capacity < cfg.buildings.homes.beds,
             Upgrade::Hearth => !lot.hearth,
             Upgrade::Garden => lot.garden == Garden::None,
             Upgrade::Roof(c) => c < ROOFS && c != lot.roof,
             Upgrade::Door(c) => c < DOORS && c != lot.door,
+            Upgrade::Walls(c) => fine.step >= TWO_FLOORS && c < WALLS && c != fine.walls,
+            Upgrade::Crown(c) => fine.step >= MANOR && c < CROWNS && c != fine.crown,
+            Upgrade::Arch(c) => fine.step >= MANOR && c < ARCHES && c != fine.arch,
         };
         if !new {
             return Err(Refusal::NotForSale);
@@ -134,7 +193,7 @@ impl SimState {
         if !self.overseer.spend(paid) {
             return Err(Refusal::NotEnoughSprigs);
         }
-        let mut lot = self.estate.lot(id);
+        let (mut lot, mut fine) = (self.estate.lot(id), self.fine(id));
         // What it takes to undo it: the color there was.
         let mut was = what;
         match what {
@@ -146,8 +205,12 @@ impl SimState {
             Upgrade::Garden => {}
             Upgrade::Roof(c) => was = Upgrade::Roof(std::mem::replace(&mut lot.roof, c)),
             Upgrade::Door(c) => was = Upgrade::Door(std::mem::replace(&mut lot.door, c)),
+            Upgrade::Walls(c) => was = Upgrade::Walls(std::mem::replace(&mut fine.walls, c)),
+            Upgrade::Crown(c) => was = Upgrade::Crown(std::mem::replace(&mut fine.crown, c)),
+            Upgrade::Arch(c) => was = Upgrade::Arch(std::mem::replace(&mut fine.arch, c)),
         }
         self.estate.keep(lot);
+        self.keep_fine(fine);
         if what == Upgrade::Garden {
             self.lay_garden(id, garden);
         }
@@ -170,10 +233,12 @@ impl SimState {
         cfg: &SimConfig,
     ) -> Option<Undone> {
         let b = self.buildings.iter().find(|b| b.id == id)?;
-        let mut lot = self.estate.lot(id);
+        let (mut lot, mut fine) = (self.estate.lot(id), self.fine(id));
         match was {
             Upgrade::Bigger => {
-                if b.residents.len() as u32 > cfg.buildings.hut.capacity {
+                // Nor once it has become more than that.
+                let full = b.residents.len() as u32 > cfg.buildings.hut.capacity;
+                if full || fine != plain(id) {
                     return None;
                 }
                 lot.big = false;
@@ -186,10 +251,130 @@ impl SimState {
             }
             Upgrade::Roof(c) => lot.roof = c,
             Upgrade::Door(c) => lot.door = c,
+            Upgrade::Walls(c) => fine.walls = c,
+            Upgrade::Crown(c) => fine.crown = c,
+            Upgrade::Arch(c) => fine.arch = c,
         }
         self.estate.keep(lot);
+        self.keep_fine(fine);
         self.overseer.grant(paid, &cfg.economy);
         Some(Undone::Improved { back: paid })
+    }
+
+    /// What home `id` became after it was bigger.
+    pub fn fine(&self, id: u32) -> Fine {
+        let at = self.fine.binary_search_by_key(&id, |f| f.building);
+        at.map_or(plain(id), |i| self.fine[i])
+    }
+
+    /// Keep `fine`, or forget it if it says nothing.
+    fn keep_fine(&mut self, fine: Fine) {
+        let new = fine != plain(fine.building);
+        let all = &mut self.fine;
+        match all.binary_search_by_key(&fine.building, |f| f.building) {
+            Ok(i) if new => all[i] = fine,
+            Ok(i) => drop(all.remove(i)),
+            Err(i) if new => all.insert(i, fine),
+            Err(_) => {}
+        }
+    }
+
+    /// What home `id` can become next, if there is more: one step at a time,
+    /// and only after it is bigger.
+    pub fn next_step(&self, id: u32, cfg: &SimConfig) -> Option<Next> {
+        let home = |b: &Building| b.id == id && b.kind == BuildingKind::Hut && b.complete();
+        let (fine, h) = (self.fine(id), &cfg.buildings.homes);
+        if !self.estate.lot(id).big || fine.building() || !self.buildings.iter().any(home) {
+            return None;
+        }
+        let price = match fine.step {
+            0 => h.two_floors,
+            TWO_FLOORS => h.manor,
+            _ => return None,
+        };
+        Some(Next {
+            step: fine.step + 1,
+            price,
+            missing: price.saturating_sub(fine.paid),
+        })
+    }
+
+    /// Put `amount` towards the next step of home `id`, or only what is
+    /// missing if that is less; with all of it, building starts. Takes
+    /// nothing if refused.
+    pub fn save_for(&mut self, id: u32, amount: u32, cfg: &SimConfig) -> Result<Paid, Refusal> {
+        let next = self.next_step(id, cfg).ok_or(Refusal::NotForSale)?;
+        let amount = amount.min(next.missing);
+        // A price that went down may be paid already.
+        if amount == 0 && next.missing > 0 {
+            return Err(Refusal::NotForSale);
+        }
+        if !self.overseer.spend(amount) {
+            return Err(Refusal::NotEnoughSprigs);
+        }
+        let done = amount == next.missing;
+        let mut fine = self.fine(id);
+        if done {
+            let days = u64::from(cfg.buildings.homes.build_days);
+            fine.paid = 0;
+            fine.until = self.tick + days * u64::from(cfg.time.ticks_per_day);
+            // What is being built is not taken back.
+            let saved = |e: &Edit| matches!(e, Edit::Saved { id: of, .. } if *of == id);
+            self.overseer.journal.retain(|e| !saved(e));
+        } else {
+            fine.paid += amount;
+        }
+        self.keep_fine(fine);
+        if !done {
+            self.note(Edit::Saved { id, paid: amount }, cfg);
+        }
+        Ok(Paid { amount, done })
+    }
+
+    /// Take back `paid` that was saved up for home `id`.
+    pub(crate) fn unsave(&mut self, id: u32, paid: u32, cfg: &SimConfig) -> Option<Undone> {
+        let mut fine = self.fine(id);
+        fine.paid = fine.paid.checked_sub(paid)?;
+        self.keep_fine(fine);
+        self.overseer.grant(paid, &cfg.economy);
+        Some(Undone::Improved { back: paid })
+    }
+
+    /// Finish the steps whose time has come. Those who live there are glad.
+    pub(crate) fn raise_homes(&mut self, cfg: &SimConfig) {
+        let due = |f: &&mut Fine| f.building() && f.until <= self.tick;
+        let mut built = Vec::new();
+        for f in self.fine.iter_mut().filter(due) {
+            f.step += 1;
+            f.until = 0;
+            built.push(f.building);
+        }
+        for id in built {
+            self.cheer_home(id, cfg.buildings.homes.glad_days, cfg);
+        }
+    }
+
+    /// On some mornings those in the better homes are glad to live there.
+    pub(crate) fn glad_mornings(&mut self, day: i64, cfg: &SimConfig) {
+        let glad = |f: &&Fine| {
+            let every = match f.step {
+                0 => return false,
+                TWO_FLOORS => cfg.buildings.homes.glad_every[0],
+                _ => cfg.buildings.homes.glad_every[1],
+            };
+            (day + i64::from(f.building)).rem_euclid(i64::from(every)) == 0
+        };
+        let homes: Vec<u32> = self.fine.iter().filter(glad).map(|f| f.building).collect();
+        for id in homes {
+            self.cheer_home(id, 1, cfg);
+        }
+    }
+
+    fn cheer_home(&mut self, id: u32, days: u32, cfg: &SimConfig) {
+        let home = self.buildings.iter().find(|b| b.id == id);
+        for who in home.map_or(Vec::new(), |b| b.residents.clone()) {
+            self.cheer_up(who, days, cfg);
+        }
     }
 
     fn set_beds(&mut self, id: u32, beds: u32) {
@@ -303,6 +488,24 @@ impl SimState {
     /// After loading: only homes have been improved, only as far as this game
     /// knows, and the gardens lie on the ground again.
     pub(crate) fn settle_homes(&mut self, cfg: &SimConfig) {
+        let mut fine = std::mem::take(&mut self.fine);
+        fine.sort_by_key(|f| f.building);
+        fine.dedup_by_key(|f| f.building);
+        let home = |f: &Fine| {
+            let is = |b: &Building| b.id == f.building && b.kind == BuildingKind::Hut;
+            self.estate.lot(f.building).big && self.buildings.iter().any(|b| is(b) && b.complete())
+        };
+        fine.retain(home);
+        for mut f in fine {
+            f.step = f.step.min(MANOR);
+            if f.step == MANOR {
+                (f.paid, f.until) = (0, 0);
+            }
+            f.walls = if f.walls < WALLS { f.walls } else { 0 };
+            f.crown = if f.crown < CROWNS { f.crown } else { 0 };
+            f.arch = if f.arch < ARCHES { f.arch } else { 0 };
+            self.keep_fine(f);
+        }
         for mut lot in self.estate.lots.clone() {
             let b = self.buildings.iter().find(|b| b.id == lot.building);
             let home = b.is_some_and(|b| b.kind == BuildingKind::Hut && b.complete());

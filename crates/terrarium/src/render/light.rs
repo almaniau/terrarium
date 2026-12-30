@@ -632,7 +632,7 @@ mod tests {
                         warmth,
                         ..Home::default()
                     };
-                    let n = if big { 5 } else { 2 };
+                    let n = if big { 3 } else { 2 };
                     let all = &panes.of(home, season).panes;
                     let own = |p: &Pane| warmth == Warmth::Cold || p.1.len() >= 4;
                     assert!(all.iter().all(own), "{home:?} {season:?}");

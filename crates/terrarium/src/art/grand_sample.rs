@@ -1,7 +1,10 @@
 //! Homes in four steps, for approval: side by side, in every wall, roof, and
 //! door, and in a real town (`TERRARIUM_TOWN`, a copy of a save).
 
+use terrarium_core::SimState;
+use terrarium_core::build::Lot;
 use terrarium_core::camp::BuildingKind;
+use terrarium_core::homes::Fine;
 use terrarium_core::time::Season;
 
 use super::canvas::Canvas;
@@ -15,7 +18,6 @@ use super::sprigs_sample::{Folk, Stage, ZOOM, folk, over};
 use super::ui_kit as ui;
 use super::water_sample;
 use crate::shelf::{NAME_H, plate, plate_w};
-use crate::tend::SHOWN;
 
 fn step(n: u8, walls: u8, roof: usize) -> Home {
     Home {
@@ -133,22 +135,43 @@ pub fn all() -> Vec<(String, Canvas)> {
         shape(1, 0, 2, 0, 0, 0),
         shape(0, 0, 0, 0, 0, 0),
     ];
-    let show = |all: &dyn Fn(usize) -> Home| {
-        let all = homes.iter().enumerate().map(|(i, h)| (h.1, all(i)));
-        SHOWN.set(all.collect());
+    let show = |sim: &mut SimState, all: &dyn Fn(usize) -> Home| {
+        (sim.estate.lots, sim.fine) = (Vec::new(), Vec::new());
+        for (i, &(_, building)) in homes.iter().enumerate() {
+            let h = all(i);
+            sim.estate.lots.push(Lot {
+                building,
+                big: h.big,
+                hearth: h.warmth == Warmth::Hearth,
+                roof: h.roof as u8,
+                door: h.door as u8,
+                ..Lot::default()
+            });
+            sim.fine.push(Fine {
+                building,
+                step: h.grand.step,
+                until: u64::from(h.site) * u64::MAX,
+                walls: h.grand.walls,
+                crown: h.grand.crown,
+                arch: h.grand.arch,
+                ..Fine::default()
+            });
+        }
+        sim.estate.lots.sort_by_key(|l| l.building);
+        sim.fine.sort_by_key(|f| f.building);
     };
     let from = corner(&sim, sim.camp.tile);
     let from = (from.0, from.1 - 1);
     at_hour(&mut sim, &cfg, (7, 10), 13 * 60);
     out.push(("steps-4-now".into(), view(&sim, &cfg, from, false, 1)));
-    show(&|i| mixed[i % mixed.len()]);
+    show(&mut sim, &|i| mixed[i % mixed.len()]);
     out.push(("steps-5-town".into(), view(&sim, &cfg, from, false, 1)));
-    show(&|i| Home {
+    show(&mut sim, &|i| Home {
         roof: i % 5,
         ..step(3, (i % 7) as u8, 0)
     });
     out.push(("steps-6-manors".into(), view(&sim, &cfg, from, false, 1)));
-    show(&|i| mixed[i % mixed.len()]);
+    show(&mut sim, &|i| mixed[i % mixed.len()]);
     at_hour(&mut sim, &cfg, (7, 10), 21 * 60 + 30);
     out.push(("steps-7-night".into(), view(&sim, &cfg, from, false, 1)));
     at_hour(&mut sim, &cfg, (1, 20), 13 * 60);
@@ -184,6 +207,5 @@ pub fn all() -> Vec<(String, Canvas)> {
         }
     }
     out.push(("steps-9-room".into(), view(&sim, &cfg, from, false, 1)));
-    SHOWN.take();
     out
 }

@@ -1442,6 +1442,35 @@ mod tests {
         assert_eq!((Item::of(0), Item::of(42)), (None, None));
     }
 
+    /// Low down, where it would run into its neighbors, a thing keeps to the
+    /// tiles it stands on. Leaves, roofs, and sails reach over higher up.
+    #[test]
+    fn things_keep_to_the_tiles_they_stand_on() {
+        for season in SEASONS {
+            let tree = |i: &Item| matches!(i, Oak | Pine | Birch | FruitTree | BlossomTree);
+            for item in all().filter(|i| !tree(i)) {
+                for turn in 0..item.turns() {
+                    let a = bake(
+                        item,
+                        Dress {
+                            turn,
+                            ..Dress::new(season)
+                        },
+                    );
+                    let half = item.size(turn).0 * 8 + 2;
+                    let low = |p: &&(i32, i32)| p.1 > a.foot.1 - 20;
+                    for (x, y) in pixels(&a.canvas).iter().filter(low) {
+                        let off = x - a.foot.0;
+                        assert!(
+                            (-half..half).contains(&off),
+                            "{item:?} {turn} {season:?} at {x},{y}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_card_shows_its_thing_on_the_seasons_grass() {
         for season in SEASONS {

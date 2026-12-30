@@ -56,7 +56,11 @@ fn the_steps_come_one_after_another() {
     let h = cfg.buildings.homes.clone();
     assert_eq!((h.bigger, h.two_floors, h.manor), (180, 1_200, 3_000));
     let cottage = homes(&s)[1];
-    assert_eq!(s.next_step(cottage, &cfg), None, "a bigger home comes first");
+    assert_eq!(
+        s.next_step(cottage, &cfg),
+        None,
+        "a bigger home comes first"
+    );
     assert_eq!(s.save_for(cottage, 50, &cfg), Err(Refusal::NotForSale));
     for (step, price) in [(1, h.two_floors), (2, h.manor)] {
         let next = s.next_step(id, &cfg).unwrap();
@@ -174,7 +178,10 @@ fn a_better_home_is_worth_living_in() {
     let who = who.residents.clone();
     assert!(!who.is_empty());
     grow(&mut s, id, &cfg);
-    assert!(who.iter().all(|&v| s.good_spirits(v)), "they are glad of it");
+    assert!(
+        who.iter().all(|&v| s.good_spirits(v)),
+        "they are glad of it"
+    );
     // And again and again, more so in a manor.
     let glad = |s: &SimState| {
         let mut t = again(s, &cfg);
@@ -207,7 +214,7 @@ fn steps_survive_a_save_and_go_on_the_same() {
     }
     let mut u = again(&s, &cfg);
     for x in [&mut s, &mut t, &mut u] {
-        steps(x, &cfg, 5_000);
+        steps(x, &cfg, cfg.time.ticks_per_day + 5);
         assert_eq!(x.fine(id).step, 2);
     }
     assert_eq!((t.hash(), u.hash()), (s.hash(), s.hash()));

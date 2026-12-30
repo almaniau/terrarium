@@ -90,7 +90,7 @@ pub fn ladder(sim: &SimState) -> Option<Vec2> {
         .buildings
         .iter()
         .find(|b| Some(b.tile) == v.task.target)?;
-    let left = if sim.estate.lot(b.id).big { 17.0 } else { 11.5 };
+    let left = if sim.estate.lot(b.id).big { 12.5 } else { 11.5 };
     let foot = structures::foot(b.kind, b.tile, sim.world.width());
     Some(foot + vec2(-left, 2.0) / TILE_PX as f32)
 }

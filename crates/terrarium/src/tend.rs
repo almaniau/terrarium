@@ -7,11 +7,12 @@ use macroquad::prelude::*;
 use terrarium_core::build::{Garden, Lot};
 use terrarium_core::camp::{Building, BuildingKind};
 use terrarium_core::config::HomeConfig;
-use terrarium_core::homes::Upgrade;
+use terrarium_core::homes::{self, Fine, Next, Upgrade};
 use terrarium_core::troubles::Need;
 use terrarium_core::{SimConfig, SimState};
 
 use crate::art::canvas::{Canvas, Rgb, hex};
+use crate::art::grand::{self, Grand};
 use crate::art::homes::{DOORS, Home, ROOFS, Warmth};
 use crate::art::kit::O;
 use crate::art::trouble;
@@ -40,7 +41,12 @@ pub enum Button {
     Mend,
     /// Pick it up, to set it down somewhere else.
     Move,
+    /// Save up for its next step.
+    Grow(u8),
 }
+
+/// How much one click puts towards the next step of a home.
+const SAVE: u32 = 250;
 
 impl Button {
     /// What it is called, in a word or two.
@@ -65,6 +71,11 @@ impl Button {
             Button::Do(Upgrade::Garden) => "Garden",
             Button::Do(Upgrade::Roof(c)) => ROOF[usize::from(c)],
             Button::Do(Upgrade::Door(c)) => DOOR[usize::from(c)],
+            Button::Do(Upgrade::Walls(c)) => grand::WALLS[usize::from(c)],
+            Button::Do(Upgrade::Crown(c)) => grand::CROWNS[usize::from(c)],
+            Button::Do(Upgrade::Arch(c)) => grand::ARCHES[usize::from(c)],
+            Button::Grow(homes::MANOR) => "Manor",
+            Button::Grow(_) => "Two floors",
             Button::Brush => "Paint",
             Button::Mend => "Mend roof",
             Button::Move => "Move",
@@ -72,18 +83,9 @@ impl Button {
     }
 }
 
-thread_local! {
-    /// Homes as a picture for approval shows them, by building.
-    pub static SHOWN: std::cell::RefCell<Vec<(u32, Home)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
 /// How home `id` looks.
 pub fn home_look(sim: &SimState, id: u32) -> Home {
-    let shown = SHOWN.with_borrow(|s| s.iter().find(|x| x.0 == id).map(|x| x.1));
-    if let Some(h) = shown {
-        return h;
-    }
-    look_of(sim.estate.lot(id), need_of(sim, id))
+    look_of(sim.estate.lot(id), sim.fine(id), need_of(sim, id))
 }
 
 /// What home `id` lacks.
@@ -92,7 +94,7 @@ fn need_of(sim: &SimState, id: u32) -> Option<Need> {
     Some(t.need)
 }
 
-fn look_of(lot: Lot, need: Option<Need>) -> Home {
+fn look_of(lot: Lot, fine: Fine, need: Option<Need>) -> Home {
     Home {
         big: lot.big,
         warmth: match need {
@@ -103,7 +105,13 @@ fn look_of(lot: Lot, need: Option<Need>) -> Home {
         roof: usize::from(lot.roof),
         door: usize::from(lot.door),
         leaks: need == Some(Need::Leak),
-        ..Home::default()
+        grand: Grand {
+            step: fine.step,
+            walls: fine.walls,
+            crown: fine.crown,
+            arch: fine.arch,
+        },
+        site: fine.building(),
     }
 }
 
@@ -129,6 +137,9 @@ pub struct Facts {
     /// People can live there: the rest is about homes.
     home: bool,
     lot: Lot,
+    fine: Fine,
+    /// What it can become next.
+    next: Option<Next>,
     /// Who sleeps in each bed.
     beds: Vec<Option<String>>,
     /// Where a garden would go, if there is room for one.
@@ -156,6 +167,9 @@ impl Facts {
             Upgrade::Garden => l.garden != Garden::None,
             Upgrade::Roof(c) => l.roof == c,
             Upgrade::Door(c) => l.door == c,
+            Upgrade::Walls(c) => self.fine.walls == c,
+            Upgrade::Crown(c) => self.fine.crown == c,
+            Upgrade::Arch(c) => self.fine.arch == c,
         }
     }
 
@@ -167,26 +181,44 @@ impl Facts {
                 let need = self.need.filter(|&n| n != Need::Leak);
                 return Some(Preview {
                     id: self.id,
-                    home: look_of(self.lot, need),
+                    home: look_of(self.lot, self.fine, need),
+                    garden: None,
+                });
+            }
+            Button::Grow(step) => {
+                let mut fine = self.fine;
+                fine.step = step;
+                return Some(Preview {
+                    id: self.id,
+                    home: look_of(self.lot, fine, self.need),
                     garden: None,
                 });
             }
             Button::Brush | Button::Move => return None,
         };
-        if self.has(what) || what == Upgrade::Garden && self.garden.is_none() {
+        let none_yet = match what {
+            Upgrade::Garden => self.garden.is_none(),
+            Upgrade::Walls(_) => self.fine.step < homes::TWO_FLOORS,
+            Upgrade::Crown(_) | Upgrade::Arch(_) => self.fine.step < homes::MANOR,
+            _ => false,
+        };
+        if self.has(what) || none_yet {
             return None;
         }
-        let mut lot = self.lot;
+        let (mut lot, mut fine) = (self.lot, self.fine);
         match what {
             Upgrade::Bigger => lot.big = true,
             Upgrade::Hearth => lot.hearth = true,
             Upgrade::Garden => {}
             Upgrade::Roof(c) => lot.roof = c,
             Upgrade::Door(c) => lot.door = c,
+            Upgrade::Walls(c) => fine.walls = c,
+            Upgrade::Crown(c) => fine.crown = c,
+            Upgrade::Arch(c) => fine.arch = c,
         }
         Some(Preview {
             id: self.id,
-            home: look_of(lot, self.need),
+            home: look_of(lot, fine, self.need),
             garden: self.garden.filter(|_| what == Upgrade::Garden),
         })
     }
@@ -234,6 +266,8 @@ impl Tend {
             id,
             home,
             lot,
+            fine: sim.fine(id),
+            next: sim.next_step(id, cfg).filter(|_| home),
             beds,
             garden,
             need: need_of(sim, id),
@@ -264,6 +298,11 @@ impl Tend {
             // What it cannot be, or what cannot be paid, takes nothing.
             Button::Do(what) => drop(sim.improve(id, what, cfg)),
             Button::Mend => drop(sim.mend_roof(id, cfg)),
+            // Bit by bit, as much as there is.
+            Button::Grow(_) => {
+                let n = SAVE.min(sim.overseer.sprigs());
+                drop(sim.save_for(id, n, cfg));
+            }
             // It goes in hand, and the shelf has that.
             Button::Move => {}
         }
@@ -315,6 +354,8 @@ impl Yard {
                 Button::Do(what) if !facts.has(what) => Some(facts.price(what)),
                 Button::Mend => Some(facts.mend),
                 Button::Move => Some(facts.shift).filter(|&n| n > 0),
+                // What is still missing.
+                Button::Grow(_) => facts.next.map(|n| n.missing),
                 _ => None,
             };
             let room = button != Button::Do(Upgrade::Garden) || facts.garden.is_some();
@@ -322,29 +363,50 @@ impl Yard {
                 button,
                 area,
                 price,
-                can: room && price.is_none_or(|n| n <= facts.sprigs),
+                can: match button {
+                    Button::Grow(_) => facts.sprigs > 0,
+                    _ => room && price.is_none_or(|n| n <= facts.sprigs),
+                },
             }
         };
         // All from the foot of the house, in font pixels.
         let mut items = Vec::new();
         let mut beds = Vec::new();
         if paint {
-            // Roofs beside the roof, and doors beside the door.
-            let wide = 4 * POT_STEP + POT;
-            let from = far(if facts.lot.big { 27.0 } else { 18.0 }) + 12;
+            // Roofs beside the roof, and doors beside the door; between them
+            // the walls, and over them the shapes, once there are those.
+            let step = facts.fine.step;
+            let (walls, shapes) = (step >= homes::TWO_FLOORS, step >= homes::MANOR);
+            let across = if walls { i32::from(homes::WALLS) } else { 5 };
+            let wide = (across - 1) * POT_STEP + POT;
+            let from = far(18.0) + 12;
             let fits = foot.x + (from + wide) as f32 * s <= screen.x;
             let x = if fits { from } else { -from - wide };
-            let roofs = far(-33.0).min(-66);
+            let roofs = if walls { -78 } else { far(-33.0).min(-66) };
             for c in 0..5 {
                 let area = |y| (x + i32::from(c) * POT_STEP, y, POT, POT);
                 items.push(item(Button::Do(Upgrade::Roof(c)), area(roofs)));
                 items.push(item(Button::Do(Upgrade::Door(c)), area(-24)));
             }
+            let mut row = |n: u8, x0: i32, y: i32, what: fn(u8) -> Upgrade| {
+                for c in 0..n {
+                    let area = (x + x0 + i32::from(c) * POT_STEP, y, POT, POT);
+                    items.push(item(Button::Do(what(c)), area));
+                }
+            };
+            if walls {
+                row(homes::WALLS, 0, -51, Upgrade::Walls);
+            }
+            if shapes {
+                row(homes::CROWNS, 0, -105, Upgrade::Crown);
+                row(homes::ARCHES, 4 * POT_STEP, -105, Upgrade::Arch);
+            }
         } else {
-            let x = (far(27.0) + 8).max(2 * BED_STEP + TOKEN / 2 + 3);
+            let x = (far(20.0) + 8).max(2 * BED_STEP + TOKEN / 2 + 3);
             for (side, y, button) in [
                 (-x, -40, Button::Do(Upgrade::Bigger)),
                 (-x, -6, Button::Do(Upgrade::Hearth)),
+                (-x, -40, Button::Grow(facts.next.map_or(0, |n| n.step))),
                 (x, -40, Button::Do(Upgrade::Garden)),
                 (x, -6, Button::Brush),
                 (-x, -74, Button::Mend),
@@ -353,6 +415,7 @@ impl Yard {
                 let had = match button {
                     Button::Do(what) => facts.has(what),
                     Button::Mend => facts.need != Some(Need::Leak),
+                    Button::Grow(_) => facts.next.is_none(),
                     Button::Brush | Button::Move => false,
                 };
                 if !had && (facts.home || button == Button::Move) {
@@ -529,6 +592,10 @@ impl Part for Show {
                 Button::Move => token(Icon::Move, *on, &k),
                 Button::Do(Upgrade::Roof(n)) => pot(ROOFS[usize::from(n)][1]).scaled(2),
                 Button::Do(Upgrade::Door(n)) => pot(DOORS[usize::from(n)][0]).scaled(2),
+                Button::Do(Upgrade::Walls(n)) => grand::wall_card(n).scaled(2),
+                Button::Do(Upgrade::Crown(n)) => grand::crown_card(n).scaled(2),
+                Button::Do(Upgrade::Arch(n)) => grand::arch_card(n).scaled(2),
+                Button::Grow(_) => token(Icon::Build, *on, &k),
             };
             // The color it has is not for sale, and neither is what there
             // are no Sprigs for.
@@ -674,6 +741,102 @@ mod tests {
         let at = y.spot(what).unwrap().center();
         assert_eq!(y.pointed(at), Some(what));
         t.press(id, what, sim, cfg);
+    }
+
+    /// Pay for the next step of home `id` and let it be built.
+    fn grow(id: u32, sim: &mut SimState, cfg: &SimConfig) {
+        sim.save_for(id, u32::MAX, cfg).unwrap();
+        for _ in 0..cfg.time.ticks_per_day + 5 {
+            sim.step(cfg);
+        }
+    }
+
+    #[test]
+    fn the_next_step_is_paid_for_click_by_click() {
+        let (cfg, mut sim, id) = town();
+        let mut t = Tend::default();
+        let (two, manor) = (Button::Grow(1), Button::Grow(2));
+        assert!(yard(&mut t, id, &mut sim, &cfg).spot(two).is_none());
+        sim.improve(id, Upgrade::Bigger, &cfg).unwrap();
+        let mut left = cfg.buildings.homes.two_floors;
+        let was = home_look(&sim, id);
+        while left > 0 {
+            let y = yard(&mut t, id, &mut sim, &cfg);
+            assert_eq!(y.price(two), Some((left, true)));
+            assert!(y.spot(manor).is_none(), "one after another");
+            let had = sim.overseer.sprigs();
+            click(&mut t, two, id, &mut sim, &cfg);
+            left -= had - sim.overseer.sprigs();
+        }
+        // It goes up around the home, and there is nothing to click.
+        assert!(yard(&mut t, id, &mut sim, &cfg).spot(two).is_none());
+        assert_eq!(home_look(&sim, id), Home { site: true, ..was });
+        for _ in 0..cfg.time.ticks_per_day + 5 {
+            sim.step(&cfg);
+        }
+        let now = home_look(&sim, id);
+        assert_eq!((now.grand.step, now.site), (1, false));
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        assert_eq!(y.price(manor).unwrap().0, cfg.buildings.homes.manor);
+        assert_eq!((two.name(), manor.name()), ("Two floors", "Manor"));
+    }
+
+    #[test]
+    fn a_click_takes_no_more_than_there_is() {
+        let (cfg, mut sim, id) = town();
+        let mut t = Tend::default();
+        sim.improve(id, Upgrade::Bigger, &cfg).unwrap();
+        sim.overseer = SimState::new(1, &cfg).unwrap().overseer;
+        let had = sim.overseer.sprigs();
+        assert!(had > 0 && had < 250);
+        click(&mut t, Button::Grow(1), id, &mut sim, &cfg);
+        assert_eq!((sim.overseer.sprigs(), sim.fine(id).paid), (0, had));
+        let y = yard(&mut t, id, &mut sim, &cfg);
+        assert_eq!(y.price(Button::Grow(1)), Some((1_200 - had, false)));
+    }
+
+    #[test]
+    fn the_mouse_on_the_next_step_shows_it() {
+        let (cfg, mut sim, id) = town();
+        sim.improve(id, Upgrade::Bigger, &cfg).unwrap();
+        let mut t = Tend::default();
+        let f = t.facts(id, &mut sim, &cfg).unwrap();
+        let p = f.preview(Button::Grow(1)).unwrap();
+        assert_eq!((p.id, p.home.grand.step), (id, 1));
+        assert!(f.preview(Button::Do(Upgrade::Walls(1))).is_none());
+    }
+
+    #[test]
+    fn the_paint_has_walls_with_two_floors_and_shapes_with_a_manor() {
+        let (cfg, mut sim, id) = town();
+        sim.overseer.grant(5_000, &cfg.economy);
+        sim.improve(id, Upgrade::Bigger, &cfg).unwrap();
+        let mut t = Tend::default();
+        t.press(id, Button::Brush, &mut sim, &cfg);
+        let count = |t: &mut Tend, sim: &mut SimState| {
+            for (screen, s) in WINDOWS {
+                let f = t.facts(id, sim, &cfg).unwrap();
+                let y = Yard::new(&f, true, (screen * 0.5, 4.0), screen, s);
+                let spots = y.spots();
+                let whole = Rect::new(0.0, 0.0, screen.x, screen.y);
+                for (i, a) in spots.iter().enumerate() {
+                    assert!(inside(a, &whole), "{a:?} on {screen:?}");
+                    assert!(spots[..i].iter().all(|b| !a.overlaps(b)));
+                }
+            }
+            yard(t, id, sim, &cfg).items.len()
+        };
+        assert_eq!(count(&mut t, &mut sim), 10);
+        grow(id, &mut sim, &cfg);
+        assert_eq!(count(&mut t, &mut sim), 17);
+        click(&mut t, Button::Do(Upgrade::Walls(3)), id, &mut sim, &cfg);
+        assert_eq!(home_look(&sim, id).grand.walls, 3);
+        grow(id, &mut sim, &cfg);
+        assert_eq!(count(&mut t, &mut sim), 23);
+        click(&mut t, Button::Do(Upgrade::Crown(2)), id, &mut sim, &cfg);
+        click(&mut t, Button::Do(Upgrade::Arch(1)), id, &mut sim, &cfg);
+        let g = home_look(&sim, id).grand;
+        assert_eq!((g.step, g.walls, g.crown, g.arch), (2, 3, 2, 1));
     }
 
     #[test]
@@ -924,9 +1087,14 @@ mod tests {
     #[test]
     fn names_and_prices_stay_on_the_screen_and_off_what_they_name() {
         let (cfg, mut sim, id) = needing(Need::Leak);
+        sim.overseer.grant(10_000, &cfg.economy);
+        let _ = sim.improve(id, Upgrade::Bigger, &cfg);
         let mut t = Tend::default();
-        for paint in [false, true] {
-            if paint {
+        for (paint, manor) in [(false, false), (true, false), (true, true)] {
+            if manor {
+                grow(id, &mut sim, &cfg);
+                grow(id, &mut sim, &cfg);
+            } else if paint {
                 click(&mut t, Button::Brush, id, &mut sim, &cfg);
             }
             let f = t.facts(id, &mut sim, &cfg).unwrap();

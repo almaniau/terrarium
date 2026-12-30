@@ -212,6 +212,11 @@ pub enum Edit {
         paid: u32,
         was: Upgrade,
     },
+    /// Sprigs saved up for the next step of a home.
+    Saved {
+        id: u32,
+        paid: u32,
+    },
 }
 
 /// How charming the town is (filled in from O4).

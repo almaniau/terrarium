@@ -7,7 +7,7 @@ use super::buildings::{
     self, BRASS, GLASS, GLINT, SNOW, STONE, WOOD, flower_box, outline, snow_on, window,
 };
 use super::canvas::{Canvas, Rgb, hex};
-use super::homes::{DOORS, HEARTH, Home, HomeArt, ROOFS, Warmth};
+use super::homes::{DOORS, HEARTH, Home, HomeArt, ROOFS, Warmth, cold, leak, logs};
 use super::kit::O;
 
 /// What is chosen for the tallest homes.
@@ -24,6 +24,8 @@ pub struct Grand {
 }
 
 pub const WALLS: [&str; 7] = ["Plaster", "Timber", "Brick", "Stone", "Sage", "Rose", "Sky"];
+pub const CROWNS: [&str; 3] = ["Shingles", "Thatch", "Bell roof"];
+pub const ARCHES: [&str; 3] = ["Square door", "Round door", "Double door"];
 
 /// Lit, plain, and joint or shade of each wall.
 const SKINS: [[Rgb; 3]; 7] = [
@@ -289,80 +291,118 @@ pub fn bake(h: Home, season: Season) -> HomeArt {
     } else {
         manor(h, season)
     };
-    if h.warmth == Warmth::Hearth {
-        warm(&mut a.canvas);
+    match h.warmth {
+        Warmth::Hearth => warm(&mut a.canvas),
+        Warmth::Cold => cold(
+            &mut a.canvas,
+            X0,
+            WIDE,
+            if h.grand.step == 1 { 30 } else { 33 },
+        ),
+        Warmth::Plain => {}
     }
     a
 }
+
+/// A picture of its own for each kind of wall, 12 by 12 like a pot of paint.
+pub fn wall_card(walls: u8) -> Canvas {
+    let mut c = Canvas::new(12, 12);
+    c.rect(0, 0, 12, 12, O);
+    wall(&mut c, (1, 1, 10, 10), walls);
+    c
+}
+
+pub fn crown_card(shape: u8) -> Canvas {
+    let mut c = Canvas::new(12, 12);
+    crown(&mut c, (2, 9), (1, 11), 4, &ROOFS[0], shape);
+    outline(&mut c);
+    c
+}
+
+pub fn arch_card(arch: u8) -> Canvas {
+    let mut c = Canvas::new(16, 16);
+    c.rect(0, 0, 16, 16, SKINS[0][1]);
+    door(&mut c, 8, 15, DOORS[0], arch);
+    let mut card = Canvas::new(12, 12);
+    card.draw_region(&c, 2, 2, 12, 12, 0, 0);
+    card
+}
+
+/// Poles and planks to stand on, around a home whose foot is `foot`: people
+/// go on living in it, so every window and the door stay free.
+pub fn scaffold(c: &mut Canvas, (mid, foot): (i32, i32)) {
+    let mut s = Canvas::new(c.w, c.h);
+    for y in [foot - 19, foot - 36] {
+        s.rect(mid - 15, y, 30, 2, WOOD[0]);
+        s.rect(mid - 15, y + 1, 30, 1, WOOD[1]);
+    }
+    for x in [mid - 15, mid + 13] {
+        s.rect(x, 3, 2, foot - 3, WOOD[1]);
+        s.rect(x + 1, 3, 1, foot - 3, WOOD[2]);
+    }
+    outline(&mut s);
+    c.draw(&s, 0, 0);
+}
+
+/// Both stand on two tiles, like every home: their walls are as wide as
+/// those, and only an eave reaches over.
+const X0: i32 = 8;
+const WIDE: i32 = 28;
+const MID: i32 = X0 + WIDE / 2;
 
 fn two_floors(h: Home, season: Season) -> HomeArt {
     let ramp = &ROOFS[h.roof % ROOFS.len()];
     let paint = DOORS[h.door % DOORS.len()];
     let g = h.grand;
     let (winter, hearth) = (season == Season::Winter, h.warmth == Warmth::Hearth);
-    let (x0, wide, mid, foot) = (6, 44, 28, 62);
+    let (x0, wide, mid, foot) = (X0, WIDE, MID, 62);
     let (eave, floor) = (29, 44);
-    let mut c = Canvas::new(62, foot + 2);
-    let (upper, lower) = (
-        (x0, eave, wide, floor - eave),
-        (x0, floor, wide, foot - floor),
-    );
+    let mut c = Canvas::new(2 * MID + 2, foot + 2);
+    let upper = (x0, eave, wide, floor - eave);
     wall(&mut c, upper, g.walls);
-    wall(&mut c, lower, g.walls);
+    wall(&mut c, (x0, floor, wide, foot - floor), g.walls);
     if g.walls == 1 {
-        beams(&mut c, upper, &[13, 29], &[(2, 12), (42, 32)]);
-        beams(&mut c, lower, &[], &[]);
+        beams(&mut c, upper, &[13], &[(2, 12), (25, 15)]);
     }
-    let sill = if g.walls == 1 { BEAM } else { TRIM };
-    c.rect(x0, floor - 1, wide, 2, sill[0]);
-    c.rect(x0, floor, wide, 1, sill[1]);
     base(&mut c, x0, foot, wide);
     outline(&mut c);
     let mut lights = Vec::new();
-    for x in [x0 + 5, mid - 3, x0 + 33] {
-        window(&mut c, x, 34, 5, 5);
+    for x in [x0 + 4, x0 + 19] {
+        window(&mut c, x, 35, 5, 5);
         if g.walls != 1 {
-            shutters(&mut c, x, 34, paint);
+            shutters(&mut c, x, 35, paint);
         }
-        lights.push((x + 2, 36, 14));
+        lights.push((x + 2, 37, 14));
     }
-    for x in [x0 + 3, x0 + 34] {
-        window(&mut c, x, foot - 13, 7, 6);
-        flower_box(&mut c, x, foot - 6, 7, season);
-        lights.push((x + 3, foot - 10, 16));
+    for x in [x0 + 2, x0 + 21] {
+        window(&mut c, x, foot - 12, 5, 6);
+        flower_box(&mut c, x, foot - 5, 5, season);
+        lights.push((x + 2, foot - 10, 15));
     }
     door(&mut c, mid, foot, paint, g.arch);
-    // The porch: two posts, a step, and a small roof.
+    // The porch runs along the whole front, on a post at each end.
     let mut p = Canvas::new(c.w, c.h);
-    for x in [mid - 10, mid + 8] {
-        p.rect(x, floor + 3, 2, foot - floor - 3, TRIM[0]);
-        p.rect(x + 1, floor + 3, 1, foot - floor - 3, TRIM[1]);
+    for x in [x0 - 1, x0 + wide - 1] {
+        p.rect(x, floor + 2, 2, foot - floor - 2, TRIM[0]);
+        p.rect(x + 1, floor + 2, 1, foot - floor - 2, TRIM[1]);
     }
-    p.rect(mid - 11, foot, 22, 1, WOOD[0]);
+    p.rect(mid - 6, foot - 1, 12, 1, WOOD[0]);
     outline(&mut p);
     c.draw(&p, 0, 0);
-    roof(
-        &mut c,
-        (floor - 3, floor + 2),
-        (mid - 13, mid + 13),
-        16,
-        (ramp, 0),
-        winter,
-    );
-    roof(
-        &mut c,
-        (8, eave + 1),
-        (x0 - 4, x0 + wide + 4),
-        28,
-        (ramp, g.crown),
-        winter,
-    );
-    chimney(&mut c, (mid + 7, 4, 7, 14), 0, hearth, winter);
-    c.rect(x0, eave + 3, wide, 1, dark(SKINS[usize::from(g.walls)][2]));
+    let along = (x0 - 2, x0 + wide + 2);
+    roof(&mut c, (floor - 3, floor + 1), along, 26, (ramp, 0), winter);
+    if hearth {
+        logs(&mut c, x0 + 18, foot - 3);
+    }
+    roof(&mut c, (8, eave + 1), along, 16, (ramp, g.crown), winter);
+    if h.leaks {
+        leak(&mut c, x0, foot, eave, ramp);
+    }
+    chimney(&mut c, (mid + 3, 4, 6, 14), 0, hearth, winter);
     HomeArt {
         canvas: c,
         foot: (mid, foot),
-        chimney: (mid + 10, 2),
+        chimney: (mid + 6, 2),
         lights,
     }
 }
@@ -372,112 +412,77 @@ fn manor(h: Home, season: Season) -> HomeArt {
     let paint = DOORS[h.door % DOORS.len()];
     let g = h.grand;
     let (winter, hearth) = (season == Season::Winter, h.warmth == Warmth::Hearth);
-    let (x0, wide, foot) = (6, 44, 68);
-    let (eave, floor, mid) = (35, 50, 27);
-    let mut c = Canvas::new(62, foot + 2);
-    let body = (x0, eave, wide - 6, foot - eave);
-    wall(&mut c, body, g.walls);
-    base(&mut c, x0, foot, wide - 6);
+    let (x0, foot) = (X0, 68);
+    let (eave, floor) = (32, 50);
+    let mut c = Canvas::new(2 * MID + 2, foot + 2);
+    // The house, with its gable to the front, and a tower at its side.
+    let (house, tower) = (17, 12);
+    let mid = x0 + house / 2;
+    wall(&mut c, (x0, eave, house, foot - eave), g.walls);
+    base(&mut c, x0, foot, house);
     outline(&mut c);
-    roof(
-        &mut c,
-        (13, eave + 1),
-        (x0 - 4, x0 + wide),
-        30,
-        (ramp, g.crown),
-        winter,
-    );
     let mut lights = Vec::new();
-    // The middle stands out, with a gable of its own.
-    let front = (mid - 9, 27, 18, foot - 27);
-    let mut f = Canvas::new(c.w, c.h);
-    wall(&mut f, front, g.walls);
-    base(&mut f, front.0, foot, front.2);
-    outline(&mut f);
-    c.draw(&f, 0, 0);
-    roof(
-        &mut c,
-        (17, 28),
-        (mid - 12, mid + 12),
-        4,
-        (ramp, g.crown),
-        winter,
-    );
     // A tall window opens on the balcony.
-    window(&mut c, mid - 3, 34, 6, 8);
-    shutters(&mut c, mid - 3, 35, paint);
-    lights.push((mid, 37, 15));
+    window(&mut c, mid - 2, 36, 5, 7);
+    if g.walls != 1 {
+        shutters(&mut c, mid - 2, 37, paint);
+    }
+    lights.push((mid, 39, 15));
     door(&mut c, mid, foot, paint, g.arch);
     let mut b = Canvas::new(c.w, c.h);
-    b.rect(mid - 11, floor - 2, 22, 2, TRIM[1]);
-    b.rect(mid - 11, floor - 7, 22, 1, TRIM[0]);
-    for x in (mid - 11..mid + 11).step_by(3) {
+    b.rect(x0 - 1, floor - 2, house + 1, 2, TRIM[1]);
+    b.rect(x0 - 1, floor - 7, house + 1, 1, TRIM[0]);
+    for x in (x0 - 1..x0 + house).step_by(3) {
         b.rect(x, floor - 7, 1, 6, TRIM[0]);
     }
     outline(&mut b);
     c.draw(&b, 0, 0);
     if !winter {
-        for (i, x) in (mid - 10..mid + 11).step_by(4).enumerate() {
+        for (i, x) in (x0..x0 + house - 1).step_by(4).enumerate() {
             c.rect(x, floor - 8, 2, 2, hex(0x5a9a52));
             c.put(x, floor - 8, [hex(0xf4a0b8), hex(0xf6c64a)][i % 2]);
         }
     }
-    // The bay window on the left, and a plain one over it.
-    let bay = (x0 - 1, foot - 15, 12, 15);
-    let mut b = Canvas::new(c.w, c.h);
-    wall(&mut b, bay, g.walls);
-    base(&mut b, bay.0, foot, bay.2);
-    outline(&mut b);
-    c.draw(&b, 0, 0);
-    window(&mut c, bay.0 + 2, foot - 11, 7, 6);
-    lights.push((bay.0 + 5, foot - 8, 16));
-    roof(
-        &mut c,
-        (foot - 19, foot - 14),
-        (bay.0 - 2, bay.0 + bay.2 + 2),
-        8,
-        (ramp, 0),
-        winter,
-    );
-    window(&mut c, x0 + 3, 39, 5, 5);
-    lights.push((x0 + 5, 41, 14));
-    // The turret on the right, round, so it is lit from the left.
-    let t = (x0 + 31, 27, 13, foot - 27);
+    let gable = (x0 - 2, x0 + house + 2);
+    roof(&mut c, (12, eave + 1), gable, 5, (ramp, g.crown), winter);
+    if h.leaks {
+        leak(&mut c, x0 + 1, foot, eave, ramp);
+    }
+    // The tower is round, so it is lit from the left.
+    let t = (x0 + house - 1, 26, tower, foot - 26);
     let mut d = Canvas::new(c.w, c.h);
     wall(&mut d, t, g.walls);
     for y in t.1..foot {
-        for x in t.0 + 9..t.0 + t.2 {
+        for x in t.0 + 8..t.0 + t.2 {
             d.put(x, y, dark(d.rgb(x, y)));
         }
     }
     base(&mut d, t.0, foot, t.2);
-    d.rect(t.0, floor - 1, t.2, 2, TRIM[1]);
     outline(&mut d);
     c.draw(&d, 0, 0);
-    for y in [33, foot - 13] {
-        window(&mut c, t.0 + 4, y, 5, 6);
-        lights.push((t.0 + 6, y + 2, 15));
-    }
-    flower_box(&mut c, t.0 + 4, foot - 6, 5, season);
-    roof(
-        &mut c,
-        (8, 28),
-        (t.0 - 3, t.0 + t.2 + 3),
-        2,
-        (ramp, if g.crown == 1 { 1 } else { 2 }),
-        winter,
-    );
+    let middle = t.0 + t.2 / 2;
+    window(&mut c, middle - 2, 33, 5, 6);
+    lights.push((middle, 35, 15));
+    // Its foot is a bay window, under a small roof.
+    window(&mut c, middle - 4, foot - 13, 8, 7);
+    c.rect(middle, foot - 13, 1, 7, O);
+    lights.push((middle - 2, foot - 10, 13));
+    lights.push((middle + 2, foot - 10, 13));
+    flower_box(&mut c, middle - 4, foot - 5, 8, season);
+    let bay = (t.0 - 1, t.0 + t.2 + 1);
+    roof(&mut c, (foot - 19, foot - 15), bay, 9, (ramp, 0), winter);
+    let cap = (ramp, if g.crown == 1 { 1 } else { 2 });
+    roof(&mut c, (8, 27), (t.0 - 2, t.0 + t.2 + 1), 2, cap, winter);
     // A weather vane.
-    c.rect(t.0 + 6, 2, 1, 6, O);
-    c.rect(t.0 + 2, 4, 9, 1, BRASS);
-    c.rect(t.0 + 2, 3, 1, 3, BRASS);
-    c.rect(t.0 + 3, 3, 1, 3, BRASS);
-    c.rect(t.0 + 9, 3, 1, 3, BRASS);
-    chimney(&mut c, (x0 + 7, 7, 9, 14), 2, hearth, winter);
+    c.rect(middle - 1, 2, 1, 6, O);
+    c.rect(middle - 4, 4, 7, 1, BRASS);
+    c.rect(middle - 4, 3, 1, 3, BRASS);
+    c.rect(middle + 1, 3, 1, 3, BRASS);
+    chimney(&mut c, (x0, 9, 7, 16), 2, hearth, winter);
     HomeArt {
         canvas: c,
-        foot: (28, foot),
-        chimney: (x0 + 11, 4),
+        foot: (MID, foot),
+        chimney: (x0 + 3, 6),
         lights,
     }
 }

@@ -556,6 +556,35 @@ mod tests {
         }
     }
 
+    /// Whoever comes to a side flight walks straight on to its top step: it
+    /// lies level with the ground up there, with nothing across the way. From
+    /// there every step is lower.
+    #[test]
+    fn a_side_flight_begins_level_with_the_ledge_and_only_goes_down() {
+        assert_eq!(lift(-(TILE as f32)), 0.0);
+        let long = SIDE * RUN - CUT;
+        assert!(lift(0.0).abs() <= 3.0, "{} above the ground", lift(0.0));
+        let out: Vec<f32> = (0..long).map(|k| lift(k as f32)).collect();
+        assert!(out.windows(2).all(|p| p[0] >= p[1]), "{out:?}");
+        assert!(out[0] - out[out.len() - 1] >= 6.0, "hardly a climb: {out:?}");
+        assert_eq!(lift((long + TILE) as f32), 0.0);
+        let dark = |c: &Canvas, x: i32, y: i32| {
+            let p = c.get(x, y).filter(|p| p[3] > 0);
+            p.is_some_and(|p| p[..3].iter().all(|&v| v < 90))
+        };
+        for style in STYLES {
+            for (turn, lip) in [(1, SIZE.0 - 1 - AT.0 + CUT + 1), (3, AT.0 - CUT - 1)] {
+                let [under, over] = parts(style, turn, DONE, Season::Summer);
+                // Where their feet are when they come up to it.
+                for y in AT.1 + 8..AT.1 + 12 {
+                    for c in [&under.canvas, &over.canvas] {
+                        assert!(!dark(c, lip, y), "{style:?} {turn}: shut at {y}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn no_two_flights_look_alike_whichever_way_they_go() {
         for season in SEASONS {

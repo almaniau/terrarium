@@ -976,8 +976,8 @@ mod tests {
         }
     }
 
-    /// They come up to the top step and go down, without a jump, and nobody
-    /// beside the stairs is moved.
+    /// They walk straight on to the top step and go down, without a jump, and
+    /// nobody beside the stairs is moved.
     #[test]
     fn whoever_climbs_stairs_goes_up_and_down_with_the_steps() {
         for item in decor::STAIRS {
@@ -997,13 +997,14 @@ mod tests {
                 if turn == 1 {
                     along.reverse();
                 }
-                assert!(along.iter().all(|o| o.x == 0.0 && o.y <= 0.0));
+                assert!(along.iter().all(|o| o.x == 0.0));
                 assert_eq!((along[0], along[40]), (Vec2::ZERO, Vec2::ZERO));
                 let jump = along.windows(2).map(|p| p[0].distance(p[1]));
                 let jump = jump.fold(0.0, f32::max);
                 assert!(jump < 0.2, "{item:?} {turn}: jumps by {jump}");
-                let high = along.iter().map(|o| -o.y).fold(0.0, f32::max);
-                assert!((0.4..0.7).contains(&high), "{high}");
+                let most = |down: f32| along.iter().map(|o| o.y * down).fold(0.0, f32::max);
+                assert!(most(-1.0) < 0.2, "{} above the ledge", most(-1.0));
+                assert!((0.3..0.5).contains(&most(1.0)), "{} down", most(1.0));
                 assert_eq!(on(1.0, -0.5), Vec2::ZERO);
                 assert_eq!(on(1.0, 1.5), Vec2::ZERO);
                 let site = Piece { stage: 2, ..p };

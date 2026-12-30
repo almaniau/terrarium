@@ -72,8 +72,17 @@ impl Button {
     }
 }
 
+thread_local! {
+    /// Homes as a picture for approval shows them, by building.
+    pub static SHOWN: std::cell::RefCell<Vec<(u32, Home)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// How home `id` looks.
 pub fn home_look(sim: &SimState, id: u32) -> Home {
+    let shown = SHOWN.with_borrow(|s| s.iter().find(|x| x.0 == id).map(|x| x.1));
+    if let Some(h) = shown {
+        return h;
+    }
     look_of(sim.estate.lot(id), need_of(sim, id))
 }
 
@@ -94,6 +103,7 @@ fn look_of(lot: Lot, need: Option<Need>) -> Home {
         roof: usize::from(lot.roof),
         door: usize::from(lot.door),
         leaks: need == Some(Need::Leak),
+        ..Home::default()
     }
 }
 

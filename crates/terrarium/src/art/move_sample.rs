@@ -60,7 +60,7 @@ fn asked(sim: &mut SimState, cfg: &SimConfig, id: u32) -> Canvas {
 }
 
 /// Set building `id` down as near to `to` (from the fire) as it fits.
-fn put(sim: &mut SimState, cfg: &SimConfig, id: u32, to: (i32, i32)) {
+pub(super) fn put(sim: &mut SimState, cfg: &SimConfig, id: u32, to: (i32, i32)) {
     let (w, h) = (sim.world.width(), sim.world.height());
     let (fx, fy) = sim.world.xy(sim.camp.tile as usize);
     let at = (fy as i32 + to.1) as u32 * w + (fx as i32 + to.0) as u32;

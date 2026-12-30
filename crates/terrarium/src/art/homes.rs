@@ -10,6 +10,7 @@ use super::buildings::{
     outline, window,
 };
 use super::canvas::{Canvas, Rgb, hex};
+use super::grand::{self, Grand};
 use super::kit::O;
 
 /// Roofs, each lit to dark: clay, slate blue, moss, plum, and straw.
@@ -58,6 +59,8 @@ pub struct Home {
     pub door: usize,
     /// A storm took some shingles.
     pub leaks: bool,
+    /// Taller than those.
+    pub grand: Grand,
 }
 
 pub struct HomeArt {
@@ -72,6 +75,9 @@ pub struct HomeArt {
 /// A home as it stands in the town: small ones without a hearth are the
 /// hand-drawn hut, in their own colors.
 pub fn look(h: Home, season: Season) -> HomeArt {
+    if h.grand.step > 0 {
+        return grand::bake(h, season);
+    }
     if h.big || h.warmth != Warmth::Plain || h.leaks {
         return bake(h, season);
     }
@@ -479,6 +485,7 @@ mod looks {
                             roof,
                             door,
                             leaks: false,
+                            ..Home::default()
                         };
                         let c = look(h, season).canvas.rgba();
                         assert!(!seen.contains(&c), "{season:?} {h:?}");

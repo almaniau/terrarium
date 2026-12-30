@@ -155,7 +155,8 @@ impl SimState {
         if foot.iter().any(|&t| self.trade.takes_up(t, self.tick)) {
             return Err(Refusal::Taken);
         }
-        let far = b.max_radius.max(b.crowded_radius);
+        // As far as the town goes by itself where there is no room nearer.
+        let far = b.max_radius.max(b.crowded_radius).max(camp::AROUND_TOWN);
         if camp::chebyshev(world.width(), self.camp.tile, tile) > far {
             return Err(Refusal::TooFar);
         }
@@ -279,15 +280,12 @@ impl SimState {
         Ok(id)
     }
 
-    /// Move a finished building, its people and fields with it. Staying put
-    /// is free.
+    /// Move a building, its people and fields with it, or what was brought
+    /// for it so far.
     pub fn move_building(&mut self, id: u32, tile: u32, cfg: &SimConfig) -> Result<(), Refusal> {
         let b = self.buildings.iter().find(|b| b.id == id);
         let b = b.ok_or(Refusal::NotForSale)?;
         let (kind, from) = (b.kind, b.tile);
-        if !b.complete() {
-            return Err(Refusal::NotFinished);
-        }
         if from == tile {
             return Ok(());
         }
@@ -306,7 +304,9 @@ impl SimState {
         let i = self.buildings.iter().position(|b| b.id == id);
         let i = i.expect("the caller found it");
         let (kind, from) = (self.buildings[i].kind, self.buildings[i].tile);
-        let food = self.lift_fields(kind, from);
+        // A site has no fields yet.
+        let stands = self.buildings[i].complete();
+        let food = stands.then(|| self.lift_fields(kind, from)).flatten();
         self.lift_garden(id);
         let old = camp::footprint(&self.world, kind, from);
         self.buildings[i].tile = tile;

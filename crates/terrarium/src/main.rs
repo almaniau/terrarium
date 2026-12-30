@@ -1271,7 +1271,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                     && y.contains(mouse_now)
                 {
                     if let (Some(b), Some(id)) = (y.pointed(mouse_now), selected_building) {
-                        tend.press(id, b, &mut sim, &cfg);
+                        if b == tend::Button::Move {
+                            shelf.pick_up(id, &sim, &cfg);
+                        } else {
+                            tend.press(id, b, &mut sim, &cfg);
+                        }
                     }
                 } else {
                     ui_action = layout.click(mouse_now).or(ui_action);

@@ -386,7 +386,7 @@ impl Shelf {
 
     /// A click on the map is for what is out on the shelf.
     pub fn busy(&self) -> bool {
-        self.building() || self.shaping()
+        self.building() || self.shaping() || self.held.is_some()
     }
 
     /// The building that hangs in the air and not where it stood.
@@ -446,10 +446,15 @@ impl Shelf {
         None
     }
 
-    /// Pick up a building that stands, if the Sprigs to move it are there.
+    /// A click on building `id` while the buildings are out.
     pub fn lift(&mut self, id: u32, sim: &SimState, cfg: &SimConfig) -> bool {
-        let stands = sim.buildings.iter().any(|b| b.id == id && b.complete());
-        let can = self.stock && stands && cfg.buildings.move_price <= sim.overseer.sprigs();
+        self.stock && self.pick_up(id, sim, cfg)
+    }
+
+    /// Pick up a building, if the Sprigs to move it are there.
+    pub fn pick_up(&mut self, id: u32, sim: &SimState, cfg: &SimConfig) -> bool {
+        let there = sim.buildings.iter().any(|b| b.id == id);
+        let can = there && cfg.buildings.move_price <= sim.overseer.sprigs();
         if can {
             self.known = None;
             self.held = Some(Held::Moving(id));
@@ -997,9 +1002,13 @@ impl Rack {
         }
     }
 
-    /// The price of moving the house whose foot is at `foot` (on the screen).
+    /// The price of moving the house whose foot is at `foot` (on the screen),
+    /// if it has one.
     pub fn hang_price(&mut self, foot: Vec2, s: f32, cfg: &SimConfig, night: bool) {
         let n = cfg.buildings.move_price;
+        if n == 0 {
+            return;
+        }
         let w = tag_w(n);
         let at = foot - vec2(w as f32 * 0.5 * s, 0.0);
         let f = Frame {

@@ -38,6 +38,8 @@ pub enum Button {
     Brush,
     /// Have the roof mended.
     Mend,
+    /// Pick it up, to set it down somewhere else.
+    Move,
 }
 
 impl Button {
@@ -65,6 +67,7 @@ impl Button {
             Button::Do(Upgrade::Door(c)) => DOOR[usize::from(c)],
             Button::Brush => "Paint",
             Button::Mend => "Mend roof",
+            Button::Move => "Move",
         }
     }
 }
@@ -109,10 +112,12 @@ pub struct Preview {
     pub garden: Option<u32>,
 }
 
-/// What there is to know about a home that is being tended.
+/// What there is to know about a building that was clicked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
     id: u32,
+    /// People can live there: the rest is about homes.
+    home: bool,
     lot: Lot,
     /// Who sleeps in each bed.
     beds: Vec<Option<String>>,
@@ -123,6 +128,8 @@ pub struct Facts {
     cost: HomeConfig,
     /// What it costs to have the roof mended.
     mend: u32,
+    /// And to have it moved.
+    shift: u32,
 }
 
 impl Facts {
@@ -154,7 +161,7 @@ impl Facts {
                     garden: None,
                 });
             }
-            Button::Brush => return None,
+            Button::Brush | Button::Move => return None,
         };
         if self.has(what) || what == Upgrade::Garden && self.garden.is_none() {
             return None;
@@ -184,11 +191,9 @@ pub struct Tend {
 }
 
 impl Tend {
-    /// What there is to know about home `id`; None if it is not one.
+    /// What there is to know about building `id`; None if there is none.
     pub fn facts(&mut self, id: u32, sim: &mut SimState, cfg: &SimConfig) -> Option<Facts> {
-        if !is_home(sim, id) {
-            return None;
-        }
+        let home = is_home(sim, id);
         if self.known.is_some_and(|(of, ..)| of != id) {
             self.put_away();
         }
@@ -200,20 +205,24 @@ impl Tend {
                 garden
             }
             _ => {
-                let garden = sim.garden_site(id, cfg);
+                let garden = home.then(|| sim.garden_site(id, cfg)).flatten();
                 self.known = Some((id, lot, sim.tick, garden));
                 garden
             }
         };
         let b = sim.buildings.iter().find(|b| b.id == id)?;
-        let mut beds: Vec<Option<String>> = b
-            .residents
-            .iter()
-            .map(|&who| sim.villager(who).map(|v| v.name.clone()))
-            .collect();
-        beds.resize(beds.len().max(b.capacity as usize), None);
+        let mut beds: Vec<Option<String>> = Vec::new();
+        if home {
+            beds = b
+                .residents
+                .iter()
+                .map(|&who| sim.villager(who).map(|v| v.name.clone()))
+                .collect();
+            beds.resize(beds.len().max(b.capacity as usize), None);
+        }
         Some(Facts {
             id,
+            home,
             lot,
             beds,
             garden,
@@ -221,6 +230,7 @@ impl Tend {
             sprigs: sim.overseer.sprigs(),
             cost: cfg.buildings.homes.clone(),
             mend: cfg.troubles.mend_price,
+            shift: cfg.buildings.move_price,
         })
     }
 
@@ -244,6 +254,8 @@ impl Tend {
             // What it cannot be, or what cannot be paid, takes nothing.
             Button::Do(what) => drop(sim.improve(id, what, cfg)),
             Button::Mend => drop(sim.mend_roof(id, cfg)),
+            // It goes in hand, and the shelf has that.
+            Button::Move => {}
         }
         self.known = None;
     }
@@ -292,6 +304,7 @@ impl Yard {
             let price = match button {
                 Button::Do(what) if !facts.has(what) => Some(facts.price(what)),
                 Button::Mend => Some(facts.mend),
+                Button::Move => Some(facts.shift).filter(|&n| n > 0),
                 _ => None,
             };
             let room = button != Button::Do(Upgrade::Garden) || facts.garden.is_some();
@@ -325,13 +338,14 @@ impl Yard {
                 (x, -40, Button::Do(Upgrade::Garden)),
                 (x, -6, Button::Brush),
                 (-x, -74, Button::Mend),
+                (x, -74, Button::Move),
             ] {
                 let had = match button {
                     Button::Do(what) => facts.has(what),
                     Button::Mend => facts.need != Some(Need::Leak),
-                    Button::Brush => false,
+                    Button::Brush | Button::Move => false,
                 };
-                if !had {
+                if !had && (facts.home || button == Button::Move) {
                     let half = TOKEN / 2;
                     items.push(item(button, (side - half, y - half, TOKEN, TOKEN)));
                 }
@@ -502,12 +516,13 @@ impl Part for Show {
                 Button::Do(Upgrade::Garden) => token(Icon::Sprout, *on, &k),
                 Button::Brush => token(Icon::Brush, *on, &k),
                 Button::Mend => mend(*on, &k),
+                Button::Move => token(Icon::Move, *on, &k),
                 Button::Do(Upgrade::Roof(n)) => pot(ROOFS[usize::from(n)][1]).scaled(2),
                 Button::Do(Upgrade::Door(n)) => pot(DOORS[usize::from(n)][0]).scaled(2),
             };
             // The color it has is not for sale, and neither is what there
             // are no Sprigs for.
-            let new = i.price.is_some() || i.button == Button::Brush;
+            let new = i.price.is_some() || matches!(i.button, Button::Brush | Button::Move);
             let up = if *on && new && i.can { 3 } else { 0 };
             c.draw_a(&a, x, y - up, if new && i.can { 1.0 } else { 0.45 });
         }

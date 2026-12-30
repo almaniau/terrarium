@@ -763,6 +763,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     // A picture makes no sound.
     let mut speaker = args.shot.is_none().then(|| Speaker::start(random_seed()));
     let mut jukebox = Jukebox::new(random_seed());
+    let mut peek = hud::Peek::default();
     let mut dice = Dice::new(random_seed());
     let mut scene = Scene::default();
     let mut watch = Watch::default();
@@ -992,10 +993,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         friend: selected.is_some() && !shelf.busy(),
                         dev: args.dev,
                         modal: $modal.map(|kind| (kind, &$lines[..], $progress)),
-                        player: speaker.is_some().then(|| hud::Playing {
+                        player: (peek.seen() > 0.0).then(|| hud::Playing {
                             song: jukebox.song(),
                             on: settings.plays(),
                             share: jukebox.share(),
+                            seen: peek.seen(),
                         }),
                     }
                 };
@@ -1252,6 +1254,17 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             } else {
                 Vec2::from(mouse_position())
             };
+            // The music player comes to a mouse with nothing else to do.
+            let there = speaker.is_some()
+                && playing
+                && modal.is_none()
+                && layout.over_music(mouse_now)
+                && platform::mouse_is_here();
+            let free = !is_mouse_button_down(MouseButton::Left)
+                && !shelf.busy()
+                && shop.hand().is_none()
+                && !over_ui(mouse_now);
+            peek.turn(there, free, get_frame_time());
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && layout.over_chronicle(mouse_now) {
                 let len = sim.chronicle.len();

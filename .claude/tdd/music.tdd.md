@@ -21,10 +21,14 @@ Source: the user, 2026-12-29: Apple Cider, Bossa Town, Cozy Puzzle, "and everyth
 | 9 | The tray menu has Music and Next song | `desktop.rs` |
 | 10 | The player overlaps nothing in six window sizes, each button does what it shows and has a name | `ui.rs`, `hud.rs` |
 
+| 11 | The player is not there, and not in the way of a click, until the mouse rests 0.25 s in its corner; it fades in, stays 0.6 s after the mouse leaves, and never comes while a tool is held or the button is down | `hud.rs: the_player_comes_when_the_mouse_rests_there_and_goes_again`, `the_player_stays_away_while_something_else_is_done`, `ui.rs: the_player_that_is_not_seen_is_not_in_the_way` |
+
+Row 11 was asked for after the first pictures ("have it be invisible unless i want to select it"): RED e308920 does not build (no `Peek`, `over_music`); GREEN 794 app tests.
+
 ## Measured
 - 40 MB of songs, compiled into the game. 88 s of a song take 0.14 s of work.
 - Pictures: `TERRARIUM_ART=player`.
 
 ## Not covered
-- Not heard from real speakers: the tests read the samples. `platform::away` (music stops after 10 min without mouse or keys) has no test.
+- Not heard from real speakers: the tests read the samples. `platform::away` (music stops after 10 min without mouse or keys) has no test, and neither has `platform::mouse_is_here`.
 - The player is hidden while the shop is open, and in small windows with the story open.

@@ -381,6 +381,46 @@ pub struct Playing {
     pub on: bool,
     /// How far it has come, 0 to 1.
     pub share: f32,
+    /// How well the player is seen, 0 to 1.
+    pub seen: f32,
+}
+
+/// The music player is only there for a mouse that rests where it is.
+#[derive(Default)]
+pub struct Peek {
+    open: bool,
+    /// How long the mouse has said otherwise (s).
+    wait: f32,
+    seen: f32,
+}
+
+impl Peek {
+    /// How long the mouse rests before it comes, how long it stays when the
+    /// mouse has left, and how long both take (s).
+    const REST: f32 = 0.25;
+    const STAY: f32 = 0.6;
+    const FADE: f32 = 0.15;
+
+    /// `dt` later, with the mouse `over` its place, and `free`: not busy with
+    /// anything else.
+    pub fn turn(&mut self, over: bool, free: bool, dt: f32) {
+        let want = over && (free || self.open);
+        if want == self.open {
+            self.wait = 0.0;
+        } else {
+            self.wait += dt;
+            if self.wait >= if want { Self::REST } else { Self::STAY } {
+                (self.open, self.wait) = (want, 0.0);
+            }
+        }
+        let to = if self.open { 1.0 } else { 0.0 };
+        let step = dt / Self::FADE;
+        self.seen += (to - self.seen).clamp(-step, step);
+    }
+
+    pub fn seen(&self) -> f32 {
+        self.seen
+    }
 }
 
 /// Where its words start, and how wide they are.
@@ -448,7 +488,7 @@ pub fn player_picture(l: &Layout, p: Playing, mouse: Mouse, night: bool) -> Vec<
 
 /// What the button of the player at `p` is called.
 fn song_tip(l: &Layout, p: Vec2, now: Playing) -> Option<(&'static str, Frame)> {
-    let f = l.player?;
+    let f = l.player.filter(|_| now.seen >= 1.0)?;
     let i = player_areas().iter().position(|a| f.sub(*a).contains(p))?;
     let play = if now.on { "Pause" } else { "Play" };
     Some((["Previous song", play, "Next song"][i], f))
@@ -1236,7 +1276,7 @@ pub struct View<'a> {
     pub dev: bool,
     /// The centered panel, its lines, and the progress of catching up.
     pub modal: Option<(Modal, &'a [String], Option<f32>)>,
-    /// What the music player shows, if there is one.
+    /// What the music player shows while it is out.
     pub player: Option<Playing>,
 }
 
@@ -1378,7 +1418,7 @@ impl Hud {
         if let (Some(f), Some(p)) = (l.player, v.player) {
             let press = player_areas().map(|a| pressed(mouse, &f, a));
             self.player
-                .draw(Player::new(p, press, night), f, still, 1.0);
+                .draw(Player::new(p, press, night), f, still, p.seen);
         }
 
         let unread = sim.mailbox.unread();
@@ -1857,8 +1897,18 @@ mod tests {
                 assert_eq!(ui::fit(t, PLAYER_TEXT), t);
             }
         }
-        let bar =
-            |on, share| Player::new(Playing { song: 2, on, share, seen: 1.0 }, [Press::Normal; 3], false);
+        let bar = |on, share| {
+            Player::new(
+                Playing {
+                    song: 2,
+                    on,
+                    share,
+                    seen: 1.0,
+                },
+                [Press::Normal; 3],
+                false,
+            )
+        };
         assert_ne!(
             bar(true, 0.0).paint().rgba(),
             bar(false, 0.0).paint().rgba()
@@ -1957,7 +2007,10 @@ mod tests {
         };
         let shown = l(Some(now));
         let on = shown.player.unwrap().sub(player_areas()[2]).center();
-        assert!(song_tip(&shown, on, now).is_none(), "not before it is there");
+        assert!(
+            song_tip(&shown, on, now).is_none(),
+            "not before it is there"
+        );
         assert!(song_tip(&shown, on, Playing { seen: 1.0, ..now }).is_some());
         assert!(l(None).player.is_none());
     }

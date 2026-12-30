@@ -324,7 +324,7 @@ pub struct Parts {
     pub friend: bool,
     /// The clock has pause and speed buttons.
     pub dev: bool,
-    /// There is music to change.
+    /// The music player is out.
     pub player: bool,
 }
 
@@ -345,6 +345,8 @@ pub struct Layout {
     pub chronicle: Option<Frame>,
     pub modal: Option<(Modal, Frame)>,
     pub player: Option<Frame>,
+    /// Where it is, or would be.
+    music: Option<Frame>,
     /// The highest a box about something in the world goes.
     pub top: f32,
     /// Where a panel at the right starts.
@@ -468,7 +470,7 @@ impl Layout {
         });
         // Low in the corner no panel is in, or on top of the shelf where that
         // is in the way. The shop has the whole foot of the screen.
-        let player = (p.player && !p.shop).then(|| {
+        let music = (!p.shop).then(|| {
             let taken = if p.shelf > 0 { long } else { 0 };
             let beside = (w - taken) / 2 >= EDGE + PLAYER_W + GAP;
             let x = match p.dock {
@@ -479,6 +481,7 @@ impl Layout {
             let f = frame(x, low - PLAYER_H, PLAYER_W, PLAYER_H);
             (beside || !p.chronicle).then_some(f)
         });
+        let music = music.flatten();
         Self {
             s,
             screen,
@@ -493,7 +496,8 @@ impl Layout {
             dock,
             chronicle,
             modal,
-            player: player.flatten(),
+            player: music.filter(|_| p.player),
+            music,
             top: (UNDER_SIGN - 4) as f32 * s,
             right_top: right_top as f32 * s,
             dev: p.dev,
@@ -504,6 +508,15 @@ impl Layout {
     pub fn chronicle_rows(&self) -> usize {
         self.chronicle.map_or(0, |c| {
             ((c.h - CHRONICLE_HEAD - 8) / CHRONICLE_LINE).max(0) as usize
+        })
+    }
+
+    /// Is `p` where the music player is or would be, up to the edge of the
+    /// screen?
+    pub fn over_music(&self, p: Vec2) -> bool {
+        self.music.is_some_and(|f| {
+            let (r, m) = (f.rect(), (EDGE + 1) as f32 * self.s);
+            Rect::new(r.x - m, r.y - m, r.w + 2.0 * m, r.h + 2.0 * m).contains(p)
         })
     }
 

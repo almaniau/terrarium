@@ -19,12 +19,12 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
-    GetClassNameW, GetForegroundWindow, GetParent, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, HWND_BOTTOM, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA,
-    SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetParent, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, HWND_BOTTOM, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed,
+    LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
     SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CHILD, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
 
 use crate::desktop::{Foreground, InFront, Rect};
@@ -76,6 +76,19 @@ pub fn is_minimized() -> bool {
 pub fn is_focused() -> Option<bool> {
     // SAFETY: GetForegroundWindow has no preconditions.
     game_hwnd().map(|h| unsafe { GetForegroundWindow() } == h)
+}
+
+/// The window under the mouse is the game's.
+pub fn mouse_is_here() -> bool {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: `at` lives until the call returns; WindowFromPoint takes any point.
+    let under = unsafe {
+        if GetCursorPos(&mut at) == 0 {
+            return false;
+        }
+        WindowFromPoint(at)
+    };
+    game_hwnd() == Some(under)
 }
 
 pub fn initial_window_size(logical_w: i32, logical_h: i32) -> (i32, i32) {

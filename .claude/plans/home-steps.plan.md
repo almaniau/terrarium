@@ -1,7 +1,7 @@
 # Plan: homes that grow in steps, worth saving for
 
 **Source**: the user, 2026-12-29: "how does upgrading houses work in animal crossing", and 2026-12-30: "Yes, plan it".
-**Status**: H1 to H3 are built on branch `home-steps`; H5 (the game) waits for the user's yes. Homes were repainted to stay on their two tiles, after the user saw a bench run into one. Evidence: `.claude/tdd/home-steps.tdd.md`.
+**Status**: H1 to H5 are done: built on branch `home-steps`, and in the user's game since 2026-12-30. Homes were repainted to stay on their two tiles, after the user saw a bench run into one. Evidence: `.claude/tdd/home-steps.tdd.md`.
 **Size**: medium without interiors, large with them.
 
 ## What is there today (a copy of the user's town, 2026-12-30)

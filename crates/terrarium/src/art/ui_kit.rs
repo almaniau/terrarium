@@ -558,7 +558,10 @@ fn rows(i: Icon) -> &'static [&'static str] {
             "........oo.", ".......orro", "......oyrro", ".....oyyyo.", "....oyyyo..", "...oyyyo...", "..oyyyo....", ".okyyo.....", ".okko......", "ooko.......", "ooo........",
         ],
         Icon::Move => &[
-            ".....oo.....", "....oyyo....", "...oyyyyo...", "..ooooyooo..", ".oo..oyo.oo.", "oyooooyoooyo", "oyyyyyyyyyyo", "oyooooyoooyo", ".oo..oyo.oo.", "..ooooyooo..", "...oyyyyo...", "....oyyo....", ".....oo.....",
+            "......o......", ".....oro.....", "....orrro....", "...ooorooo...",
+            "..oo.oro.oo..", ".oroooroooro.", "orrrrrrrrrrro", ".oRoooRoooRo.",
+            "..oo.oRo.oo..", "...oooRooo...", "....oRRRo....", ".....oRo.....",
+            "......o......",
         ],
         Icon::Scarf => &[
             "..ooooooo...", ".orrkkrrkko.", "orrooooorro.", "okko...okko.", "orro...orro.", ".okkooorro..", "..orrkkrro..", "...ookrrko..", ".....orrko..", ".....okkro..", ".....orrko..", ".....oroko..",

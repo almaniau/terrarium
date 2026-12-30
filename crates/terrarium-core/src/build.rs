@@ -362,7 +362,10 @@ impl SimState {
             .flat_map(|b| camp::around(&self.world, kind, b.tile))
             .collect();
         let mut food = 0;
-        for t in camp::around(&self.world, kind, tile) {
+        // Barns were one tile once: some still stand on what they tilled.
+        let mut tilled = camp::around(&self.world, kind, tile);
+        tilled.extend(camp::footprint(&self.world, kind, tile));
+        for t in tilled {
             let i = t as usize;
             if self.world.terrain_at(i) == Terrain::Farmland && !shared.contains(&t) {
                 food += u32::from(self.world.amount_at(i));

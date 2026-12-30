@@ -391,6 +391,22 @@ fn moving_a_farm_takes_its_fields_and_food_along() {
 }
 
 #[test]
+fn an_old_barn_leaves_no_field_behind_where_it_stood() {
+    let (cfg, mut s, id) = standing(BuildingKind::Farm, 42);
+    let from = kind_and_tile(&s, id).1;
+    // Barns were one tile once, and what they tilled came to lie under them.
+    let under = camp::footprint(&s.world, BuildingKind::Farm, from);
+    s.world.set_terrain(under[0] as usize, Terrain::Farmland);
+    let to = new_spot(&mut s, id, &cfg);
+    s.move_building(id, to, &cfg).unwrap();
+    let new = fields(&s, to);
+    for t in under.into_iter().filter(|t| !new.contains(t)) {
+        assert_eq!(s.world.terrain_at(t as usize), Terrain::Grass);
+    }
+    assert!(s.world.availability_consistent());
+}
+
+#[test]
 fn undo_moves_it_back_and_pays_back() {
     for kind in KINDS {
         let (cfg, mut s, id) = standing(kind, 42);

@@ -479,6 +479,21 @@ mod tests {
         }
     }
 
+    /// Cloth is scratchy, however much it is muffled.
+    #[test]
+    fn no_weather_is_made_of_cloth() {
+        use Clip::*;
+        let mut dice = Dice::new(5);
+        for s in [Sound::Wind, Sound::Wave, Sound::Drops, Sound::Drizzle] {
+            for t in (0..50).map(|_| take(s, &mut dice)) {
+                let (g, h) = (t.grains.iter(), t.hits.iter());
+                let mut clips = g.map(|g| g.clip).chain(h.map(|h| h.clip));
+                let cloth = |c| matches!(c, Cloth1 | Cloth2 | Cloth3 | Cloth4 | Air);
+                assert!(!clips.any(cloth), "{s:?}");
+            }
+        }
+    }
+
     #[test]
     fn what_the_world_does_by_itself_is_ambience() {
         for s in ALL {

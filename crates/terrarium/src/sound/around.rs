@@ -285,6 +285,33 @@ mod tests {
     }
 
     #[test]
+    fn wind_is_heard_in_the_trees_and_nowhere_else() {
+        let (sim, _) = town();
+        let w = sim.world.width();
+        let kind = |t: u32| sim.world.terrain_at(t as usize);
+        let all = w * sim.world.height();
+        let known = |t: &u32| sim.world.is_known(*t as usize);
+        let woods = |t: u32| {
+            let at = |x: u32, y: u32| (t + x).checked_sub(4).map(|t| t + y * w);
+            let near = (0..9).flat_map(|x| (0..5).map(move |y| (x, y)));
+            near.filter_map(|(x, y)| at(x, y).filter(|&t| t < all))
+                .filter(|&t| kind(t) == Terrain::Forest)
+                .count()
+        };
+        let ear = |t: u32| hear(vec2((t % w) as f32, (t / w) as f32 + 2.0), 40.0, 1.0).wind;
+        let deep = (0..all).filter(known).max_by_key(|&t| woods(t)).unwrap();
+        assert!(ear(deep) > 0.5, "{} in the woods", ear(deep));
+        let bare = |&t: &u32| {
+            let (x, y) = (t % w, t / w);
+            (0..all)
+                .filter(|&o| (o % w).abs_diff(x) < 26 && (o / w).abs_diff(y) < 18)
+                .all(|o| kind(o) != Terrain::Forest)
+        };
+        let bare = (0..all).step_by(37).find(bare).unwrap();
+        assert_eq!(ear(bare), 0.0, "no tree, no wind");
+    }
+
+    #[test]
     fn the_sea_drowns_the_wind() {
         let (sim, cfg) = town();
         let w = sim.world.width();

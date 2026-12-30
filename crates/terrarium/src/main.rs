@@ -663,6 +663,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut pending = Some(start_effect);
     let link = DesktopLink::start(settings.parsed_hotkey(), icon_rgba::<4096>(32).to_vec());
     let mut covered = false;
+    // Not known yet, and silence is no surprise.
+    let mut at_desktop = false;
     let mut on_battery = platform::on_battery();
     let mut last_cover_check = Instant::now();
     let mut last_battery_check = Instant::now();
@@ -785,6 +787,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         let on_desktop = desk.mode() == Mode::Wallpaper;
         if on_desktop && last_cover_check.elapsed() >= COVER_CHECK_EVERY {
             covered = platform::desktop_covered();
+            at_desktop = platform::at_desktop(at_desktop);
             last_cover_check = Instant::now();
         }
         if last_battery_check.elapsed() >= BATTERY_CHECK_EVERY {
@@ -886,6 +889,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
         let ears = Ears {
             on: settings.sound,
             on_desktop: settings.sound_on_desktop,
+            at_desktop,
             wallpaper: desk.mode() == Mode::Wallpaper,
             hidden: !window.renders(),
             focused: platform::is_focused().unwrap_or(true),

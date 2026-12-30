@@ -37,7 +37,8 @@ pub struct Settings {
     pub needs: bool,
     /// Sound while playing. The tray menu and V switch it.
     pub sound: bool,
-    /// Sound as the wallpaper too. Off unless the player turns it on.
+    /// Sound as the wallpaper too, while the player is at the desktop. The
+    /// tray menu switches it.
     pub sound_on_desktop: bool,
     /// How loud the world is, 0 to 100...
     pub ambience_volume: u32,
@@ -54,7 +55,7 @@ pub const MAX_FPS: u32 = 60;
 /// The volume at which sounds are as loud as they were made.
 pub const PLAIN_VOLUME: u32 = 60;
 /// The settings version this build writes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The desktop and battery rates the game wrote for itself before version 1.
 /// Motion looked choppy at 15, so a file still on them moves to the new ones.
 const OLD_RATES: (u32, u32) = (15, 5);
@@ -70,7 +71,7 @@ impl Default for Settings {
             autostart: false,
             needs: true,
             sound: true,
-            sound_on_desktop: false,
+            sound_on_desktop: true,
             ambience_volume: PLAIN_VOLUME,
             effects_volume: PLAIN_VOLUME,
             version: VERSION,
@@ -96,13 +97,18 @@ impl Settings {
     /// Bring a file from an older version up to this one. Only rates the
     /// game chose for itself change; rates the player picked are kept.
     fn upgraded(mut self) -> Self {
-        if self.version < VERSION {
+        if self.version < 1 {
             if (self.wallpaper_fps, self.battery_fps) == OLD_RATES {
                 let new = Self::default();
                 (self.wallpaper_fps, self.battery_fps) = (new.wallpaper_fps, new.battery_fps);
             }
-            self.version = VERSION;
         }
+        // It played over every other window then, so it was off, and that was
+        // written down unasked.
+        if self.version < 2 {
+            self.sound_on_desktop = true;
+        }
+        self.version = self.version.max(VERSION);
         self
     }
 
@@ -128,7 +134,7 @@ impl Settings {
         };
         match Self::from_ron(&text) {
             Ok(s) => {
-                let old_rates = (s.version < VERSION).then_some((s.wallpaper_fps, s.battery_fps));
+                let old_rates = (s.version < 1).then_some((s.wallpaper_fps, s.battery_fps));
                 let s = s.sanitized();
                 // Write the new rates back so the file says what is in use.
                 if old_rates == Some(OLD_RATES)

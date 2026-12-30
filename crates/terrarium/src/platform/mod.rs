@@ -137,6 +137,19 @@ pub fn desktop_covered() -> bool {
     }
 }
 
+/// True while the player is at the desktop the game lives on, and not in
+/// another window. `was` is what it said before.
+pub fn at_desktop(was: bool) -> bool {
+    #[cfg(windows)]
+    {
+        crate::desktop::at_desktop(windows::foreground(), windows::nothing_open, was)
+    }
+    #[cfg(not(windows))]
+    {
+        was
+    }
+}
+
 /// Start with the computer, or not, to match the settings.
 pub fn sync_autostart(enabled: bool, command: &str) -> Result<(), String> {
     #[cfg(windows)]

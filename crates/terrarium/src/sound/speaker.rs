@@ -5,6 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use super::clips::Clip;
 use super::mixer::{Mixer, OUT_RATE};
 use super::{Dice, Shot, hand};
 use crate::platform::SoundOut;
@@ -72,6 +73,8 @@ impl Drop for Speaker {
 }
 
 fn run(rx: &Receiver<Word>, mut dice: Dice) {
+    // Made before it is needed, so that no sound waits for it.
+    Clip::Air.samples();
     let mut mixer = Mixer::new(&mut dice);
     let mut out: Option<SoundOut> = None;
     let mut heard = Instant::now();

@@ -125,7 +125,13 @@ impl Voice {
             Some(share) => (all * share, all * share),
             None => (ATTACK * SECOND, all * HOLD),
         };
-        (t / up).min((all - t) / (all - down)).min(1.0)
+        let open = (t / up).min((all - t) / (all - down)).min(1.0);
+        // What swells has no corners.
+        if self.swell.is_some() {
+            open * open * (3.0 - 2.0 * open)
+        } else {
+            open
+        }
     }
 
     fn next(&mut self) -> f32 {
@@ -133,9 +139,15 @@ impl Voice {
             self.wait -= 1;
             return 0.0;
         }
-        if self.bend != 1.0 && self.age.is_multiple_of(SLIDE) {
-            let gone = self.age as f32 / self.lasts as f32;
-            self.low.tune(self.hz * self.bend.powf(gone), self.ring);
+        if self.age.is_multiple_of(SLIDE) {
+            if self.swell.is_some() {
+                // Louder air is brighter, too.
+                self.low
+                    .tune(self.hz * (0.6 + 0.4 * self.shape()), self.ring);
+            } else if self.bend != 1.0 {
+                let gone = self.age as f32 / self.lasts as f32;
+                self.low.tune(self.hz * self.bend.powf(gone), self.ring);
+            }
         }
         let at = self.from + self.age as f32 * self.step;
         let (i, part) = (at as usize, at.fract());
@@ -477,9 +489,15 @@ mod tests {
         let (mut m, mut dice) = (mixer(), Dice::new(21));
         let mut one = || {
             play(&mut m, shot(s), &mut dice);
-            let x = hear(&mut m, 4.0);
+            let long = if s.group() == Group::Ambience {
+                9.5
+            } else {
+                4.0
+            };
+            let x = hear(&mut m, long);
             let x: Vec<f32> = x.iter().step_by(2).map(|&v| f32::from(v)).collect();
-            let from = x.iter().position(|v| v.abs() > 0.05 * most(&x)).unwrap();
+            let faint = 0.05 * most(&x);
+            let from = x.iter().position(|v| v.abs() > faint).unwrap();
             x[from..].to_vec()
         };
         (0..8).map(|_| one()).collect()
@@ -620,6 +638,30 @@ mod tests {
         }
     }
 
+    /// Rain goes on for hours: it has to cost next to nothing.
+    #[test]
+    fn a_minute_of_rain_is_quickly_mixed() {
+        use super::super::scene::{Around, Scene};
+        let rain = Around {
+            rain: 1.0,
+            storm: true,
+            ..Around::default()
+        };
+        let (mut m, mut scene, mut dice) = (mixer(), Scene::default(), Dice::new(4));
+        hear(&mut m, 0.1);
+        let since = std::time::Instant::now();
+        for i in 0..60 * 30 {
+            for s in scene.play(&rain, f64::from(i) / 30.0, &mut dice) {
+                play(&mut m, s, &mut dice);
+            }
+            hear(&mut m, 1.0 / 30.0);
+        }
+        let took = since.elapsed().as_secs_f32();
+        println!("{took} s for a minute");
+        // Far more than it takes, for computers that are slow or busy.
+        assert!(cfg!(debug_assertions) || took < 6.0, "{took} s");
+    }
+
     /// Writes what the game would play, to listen to: every sound eight
     /// times, and a minute of each scene. `TERRARIUM_SOUND` is the folder.
     #[test]
@@ -661,6 +703,13 @@ mod tests {
         });
         let quiet = Around::default();
         let scenes = [
+            (
+                "breeze",
+                Around {
+                    wind: 1.0,
+                    ..quiet.clone()
+                },
+            ),
             (
                 "day in the meadow",
                 Around {

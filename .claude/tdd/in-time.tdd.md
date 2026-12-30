@@ -21,10 +21,16 @@ The user: "The sounds dont feel correct because they aren't synced with the anim
 | A sound is heard when it is due, however much is ahead of it | `sound/speaker.rs` `a_sound_is_heard_when_it_is_due_however_much_is_ahead_of_it` |
 | The cart is heard as it stops | `sound/around.rs` `the_cart_is_heard_as_it_stops_and_not_as_it_sets_out` |
 | Rain that is drawn is heard, with no wind in it | `rain_that_is_drawn_is_heard_and_no_wind_howls_in_it` |
-| Rain has no holes, goes on when the player does something, and only a storm has thunder, seldom | `sound/scene.rs`, two tests |
-| Only thunder rumbles | `sound/mixer.rs` `only_thunder_rumbles` |
+| Rain has no holes, goes on when the player does something, and falls harder in a storm | `sound/scene.rs`, two tests |
+| No weather rumbles | `sound/mixer.rs` `no_weather_rumbles` |
+| Wind, sea, and the hush of rain are smooth and take their time | `wind_and_sea_are_smooth_and_take_their_time` |
+| A minute of rain is quickly mixed | `a_minute_of_rain_is_quickly_mixed` (0.3 s) |
 
-RED: 9b820e9 does not compile without the new parts. GREEN: 759 app tests, clippy and fmt clean, the same world hash (core untouched), bench targets PASS.
+RED: 9b820e9 does not compile without the new parts. GREEN: 761 app tests, clippy and fmt clean, the same world hash (core untouched), bench targets PASS.
+
+## The second try at the weather
+
+The user, on the page: "Why does the weather sound like thunder? its not even thundering and it doesnt match the vibe at all. Just simple wind effects/whnatever fits the weather like animal crossings". With the low part gone it still rolled: single strokes of cloth, slowed down, get louder and softer in lumps (the wind strayed 72% from its own slow rise and fall). Now wind, sea, and the hush of rain are cut from moving air: many short strokes one into the other (7%; noise of the same shape has 5%). RED 0.56 in the game's own test. Thunder is gone.
 
 ## What Animal Crossing does
 

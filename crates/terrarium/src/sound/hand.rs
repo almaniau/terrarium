@@ -5,7 +5,7 @@
 //! time but for a hair, so that it is known by ear; work is never twice alike.
 //! No squeaks, no jingle, and no tunes.
 
-use super::clips::Clip;
+use super::clips::{AIR_SECS, Clip};
 use super::struck::{Hit, Kind};
 use super::{Dice, Group};
 use crate::art::acts::THROWN;
@@ -27,14 +27,13 @@ pub enum Sound {
     Wind,
     Drops,
     Drizzle,
-    Thunder,
 }
 
 impl Sound {
     pub fn group(self) -> Group {
         match self {
             Sound::Bird | Sound::Fire | Sound::Wave | Sound::Wind => Group::Ambience,
-            Sound::Drops | Sound::Drizzle | Sound::Thunder => Group::Ambience,
+            Sound::Drops | Sound::Drizzle => Group::Ambience,
             _ => Group::Effects,
         }
     }
@@ -52,7 +51,7 @@ pub struct Grain {
     pub from: f32,
     pub len: f32,
     pub hz: f32,
-    /// What is lower than this (Hz) is taken out, or it rumbles like thunder.
+    /// What is lower than this (Hz) is taken out, or it rumbles.
     pub floor: f32,
     pub swell: Option<f32>,
     /// How much it rings at `hz` (1: not at all), and what `hz` has slid to
@@ -61,6 +60,8 @@ pub struct Grain {
     pub bend: f32,
 }
 
+/// From one hush of the rain to the next (s).
+pub const HUSH: f32 = 2.2;
 /// Lower than this (Hz) nothing is heard, only felt.
 const FLOOR: f32 = 84.0;
 /// To the end of the recording.
@@ -97,11 +98,10 @@ fn trim(sound: Sound) -> f32 {
         Sound::Dig => 0.35,
         Sound::Bird => 0.375,
         Sound::Fire => 2.587,
-        Sound::Wave => 0.95,
-        Sound::Wind => 0.75,
+        Sound::Wave => 0.135,
+        Sound::Wind => 0.10,
         Sound::Drops => 0.16,
-        Sound::Drizzle => 1.6,
-        Sound::Thunder => 0.3,
+        Sound::Drizzle => 0.28,
     }
 }
 
@@ -391,64 +391,41 @@ fn muffled(sound: Sound, d: &mut Dice) -> Vec<Grain> {
             }
         }
         // It washes up, and runs back over the sand.
-        Sound::Wave => {
-            let foam = d.between(0.6, 0.9);
-            let (sea, wash) = ([Cloth1, Cloth3], [Cloth4, Cloth2]);
-            let up = grain(d, &sea, (0.3, 0.36), 0.4, 0.0, 1_500.0);
-            let back = grain(d, &wash, (0.32, 0.4), 0.26, foam, 2_600.0);
-            let floor = |g: Grain, floor| Grain { floor, ..g };
+        Sound::Wave => vec![
+            air(d, 0.0, (3.4, 4.2), (300.0, 1_300.0), 0.62),
+            air(d, 1.5, (4.2, 5.2), (700.0, 2_800.0), 0.38),
+        ],
+        // A breeze that comes, and goes.
+        Sound::Wind => {
+            let then = d.between(1.6, 2.6);
             vec![
-                swell(floor(up, 320.0), 0.4),
-                swell(floor(back, 600.0), 0.35),
+                air(d, 0.0, (5.0, 6.5), (420.0, 1_900.0), 0.5),
+                air(d, then, (4.0, 5.5), (600.0, 2_600.0), 0.28),
             ]
         }
-        // A breeze in the leaves: two gusts, one into the other.
-        Sound::Wind => {
-            let gust = |d: &mut Dice, level, at| {
-                let hz = d.between(1_700.0, 2_300.0);
-                let g = grain(d, &[Cloth4, Cloth3, Cloth2], (0.3, 0.38), level, at, hz);
-                swell(Grain { floor: 480.0, ..g }, 0.5)
-            };
-            let at = d.between(0.6, 1.0);
-            vec![gust(d, 0.34, 0.0), gust(d, 0.22, at)]
-        }
-        // The hush of many drops too far off to tell apart.
-        Sound::Drizzle => {
-            let g = grain(
-                d,
-                &[Cloth1, Cloth2, Cloth3, Cloth4],
-                (0.4, 0.55),
-                0.3,
-                0.0,
-                2_600.0,
-            );
-            vec![swell(Grain { floor: 500.0, ..g }, 0.5)]
-        }
-        // Far off, it rolls over and away.
-        Sound::Thunder => {
-            let (mut all, mut at, mut level) = (Vec::new(), 0.0, 0.7);
-            for _ in 0..4 + d.below(2) {
-                let hz = d.between(170.0, 260.0);
-                let g = grain(d, &[Cloth1, Cloth3, Cloth4], (0.16, 0.22), level, at, hz);
-                all.push(swell(Grain { floor: 55.0, ..g }, 0.4));
-                at += d.between(0.5, 1.0);
-                level *= d.between(0.6, 0.95);
-            }
-            all
-        }
+        // The hush of many drops too far off to tell apart: each begins when
+        // the one before it is loudest, so that it never stops.
+        Sound::Drizzle => vec![air(d, 0.0, (2.0 * HUSH, 2.0 * HUSH), (900.0, 3_000.0), 0.3)],
         _ => Vec::new(),
     }
 }
 
-fn swell(g: Grain, share: f32) -> Grain {
+/// Moving air at `at` that comes and goes softly over some seconds, between
+/// two pitches.
+fn air(d: &mut Dice, at: f32, secs: (f32, f32), (low, high): (f32, f32), level: f32) -> Grain {
+    let len = d.between(secs.0, secs.1);
+    let g = grain(d, &[Clip::Air], (1.0, 1.0), level, at, high);
     Grain {
-        swell: Some(share),
+        from: d.between(0.0, AIR_SECS - len - 0.1),
+        len,
+        floor: low,
+        swell: Some(0.5),
         ..g
     }
 }
 
 #[cfg(test)]
-pub(super) const ALL: [Sound; 16] = [
+pub(super) const ALL: [Sound; 15] = [
     Sound::Place,
     Sound::Mark,
     Sound::Coins,
@@ -464,7 +441,6 @@ pub(super) const ALL: [Sound; 16] = [
     Sound::Wind,
     Sound::Drops,
     Sound::Drizzle,
-    Sound::Thunder,
 ];
 
 #[cfg(test)]
@@ -498,9 +474,7 @@ mod tests {
                 assert!((0.1..=4.0).contains(&g.rate), "{s:?} {g:?}");
                 assert!(g.level > 0.0 && g.level < 1.0, "{s:?} {g:?}");
                 assert!(g.at >= 0.0 && g.from >= 0.0 && g.len > 0.0, "{s:?} {g:?}");
-                // Only thunder is that low.
-                let low = if s == Sound::Thunder { 150.0 } else { 250.0 };
-                assert!((low..=HIGHEST).contains(&g.hz), "{s:?} {g:?}");
+                assert!((250.0..=HIGHEST).contains(&g.hz), "{s:?} {g:?}");
                 assert!(g.floor < 0.5 * g.hz, "{s:?} {g:?}");
                 let whole = g.clip.samples().len() as f32 / super::super::clips::RATE as f32;
                 assert!(g.from < whole, "{s:?} starts past the end of {:?}", g.clip);
@@ -512,7 +486,7 @@ mod tests {
     fn what_the_world_does_by_itself_is_ambience() {
         for s in ALL {
             use Sound::*;
-            let alone = matches!(s, Bird | Fire | Wave | Wind | Drops | Drizzle | Thunder);
+            let alone = matches!(s, Bird | Fire | Wave | Wind | Drops | Drizzle);
             assert_eq!(s.group() == Group::Ambience, alone, "{s:?}");
         }
     }

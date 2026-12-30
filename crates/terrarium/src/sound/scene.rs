@@ -1,6 +1,7 @@
 //! What is heard, and when: only what is close by, one thing after the other,
 //! with quiet in between.
 
+use super::hand::HUSH;
 use super::{Dice, Shot, Sound};
 use crate::art::acts::{self, Act};
 
@@ -13,11 +14,9 @@ const FIRE: (f32, f32) = (0.15, 1.3);
 const EMBERS: (f32, (f32, f32)) = (0.2, (3.0, 8.0));
 /// Between one round of work that is heard and the next, half way off.
 const WORK: (f32, f32) = (5.0, 11.0);
-/// Drops in a shower and in a storm, the hush of it, and thunder.
+/// Drops in a shower and in a storm.
 const SHOWER: (f32, f32) = (0.12, 0.24);
 const POUR: (f32, f32) = (0.07, 0.15);
-const HUSH: (f32, f32) = (0.5, 0.9);
-const THUNDER: (f32, f32) = (45.0, 100.0);
 /// How loud a shower is, next to a storm.
 const LIGHT: f32 = 0.8;
 /// What is far off is also heard less often, down to this share.
@@ -103,8 +102,8 @@ struct Bout {
 pub struct Scene {
     /// When each of the layers is next heard.
     layers: [Option<f64>; 4],
-    /// The same for drops, their hush, and thunder.
-    rain: [Option<f64>; 3],
+    /// The same for drops and their hush.
+    rain: [Option<f64>; 2],
     bout: Option<Bout>,
     /// When work is next heard.
     work: f64,
@@ -208,26 +207,20 @@ impl Scene {
         Some(shot)
     }
 
-    /// Drops all along, a hush that comes and goes, and in a storm a far-off
-    /// roll now and then.
+    /// Drops all along, and the hush behind them.
     fn pour(&mut self, around: &Around, t: f64, dice: &mut Dice) -> Vec<Shot> {
         let mut out = Vec::new();
         if around.rain <= 0.0 {
-            self.rain = [None; 3];
+            self.rain = [None; 2];
             return out;
         }
         let drops = if around.storm { POUR } else { SHOWER };
-        let first = [0.0, 0.0, dice.between(THUNDER.0 / 3.0, THUNDER.0)];
         let layers = [
             (Sound::Drops, drops, 0.9),
-            (Sound::Drizzle, HUSH, 0.6),
-            (Sound::Thunder, THUNDER, 0.3),
+            (Sound::Drizzle, (HUSH, HUSH), 0.3),
         ];
-        for (((sound, every, wide), next), first) in
-            layers.into_iter().zip(&mut self.rain).zip(first)
-        {
-            let due = *next.get_or_insert(t + f64::from(first));
-            if t < due || sound == Sound::Thunder && !around.storm {
+        for ((sound, every, wide), next) in layers.into_iter().zip(&mut self.rain) {
+            if t < *next.get_or_insert(t) {
                 continue;
             }
             out.push(Shot {
@@ -526,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn rain_is_there_all_along_and_thunder_seldom_and_only_in_a_storm() {
+    fn rain_is_there_all_along_and_harder_in_a_storm() {
         let wet = |rain, storm| Around {
             rain,
             storm,
@@ -542,8 +535,6 @@ mod tests {
             assert!(hole < 1.0, "{hole} s without a drop");
         }
         assert!(of(&storm, Sound::Drops) > of(&shower, Sound::Drops) * 5 / 4);
-        assert_eq!(of(&shower, Sound::Thunder), 0);
-        assert!((4..=14).contains(&of(&storm, Sound::Thunder)));
         assert!(listen(&wet(0.0, false), 60.0).is_empty());
     }
 

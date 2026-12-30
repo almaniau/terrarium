@@ -160,13 +160,15 @@ controls: WASD/arrows or drag to pan, wheel or +/- to zoom, double-click to cent
           (with --dev: Space to pause, 1/2/3 for 1x/2x/4x speed)
 desktop:  Ctrl+Alt+T (set in settings.ron) or the tray icon brings the world
           forward full screen to play; Ctrl+Alt+T or Esc sends it back to the
-          desktop; quit from the tray menu
+          desktop; quit from the tray menu. The wallpaper is heard while
+          the desktop is in front, and not while another window is
 shop:     pick a thing, then click where it goes (drag for paths, fences,
           and hedges); R turns it, Ctrl+Z undoes, right-click or Esc puts it
           away; click a placed thing to move it or take it away. Town
           projects take a free site: pay towards them as you like
 shelf:    4 build: take a building and click where it goes, or click one of
-          the town's to pick it up; 5 invite somebody; 6 an event for the
+          the town's to pick it up (or click any building, and then the
+          arrows beside it: moving is free); 5 invite somebody; 6 an event for the
           whole town, and a second click calls it off; 7 the land: take an
           axe, a rock, a sapling, a spade, or a heap of earth and drag over
           the map to mark what the town should fell, clear, plant, dig out

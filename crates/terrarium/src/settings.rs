@@ -97,11 +97,9 @@ impl Settings {
     /// Bring a file from an older version up to this one. Only rates the
     /// game chose for itself change; rates the player picked are kept.
     fn upgraded(mut self) -> Self {
-        if self.version < 1 {
-            if (self.wallpaper_fps, self.battery_fps) == OLD_RATES {
-                let new = Self::default();
-                (self.wallpaper_fps, self.battery_fps) = (new.wallpaper_fps, new.battery_fps);
-            }
+        if self.version < 1 && (self.wallpaper_fps, self.battery_fps) == OLD_RATES {
+            let new = Self::default();
+            (self.wallpaper_fps, self.battery_fps) = (new.wallpaper_fps, new.battery_fps);
         }
         // It played over every other window then, so it was off, and that was
         // written down unasked.

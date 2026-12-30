@@ -583,13 +583,41 @@ mod tests {
     }
 
     #[test]
-    fn only_thunder_rumbles() {
+    fn no_weather_rumbles() {
         for s in [Sound::Wind, Sound::Wave, Sound::Drizzle, Sound::Drops] {
             let low = middle(takes(s).iter().map(|x| rumbles(x)).collect());
-            assert!(low < 0.3, "{s:?}: {low} of it is a rumble");
+            assert!(low < 0.25, "{s:?}: {low} of it is a rumble");
         }
-        let low = middle(takes(Sound::Thunder).iter().map(|x| rumbles(x)).collect());
-        assert!(low > 0.6, "thunder: {low}");
+    }
+
+    /// How much the loudness of `x` jumps about, next to its slow rise and
+    /// fall: thunder rolls in lumps, a breeze does not.
+    fn lumps(x: &[f32]) -> f32 {
+        let loud: Vec<f32> = x
+            .chunks_exact(ms(60.0))
+            .map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt())
+            .collect();
+        let top = most(&loud);
+        let off = loud.windows(9).filter(|w| w[4] > 0.25 * top).map(|w| {
+            let slow = w.iter().sum::<f32>() / 9.0;
+            ((w[4] - slow) / slow).powi(2)
+        });
+        let off: Vec<f32> = off.collect();
+        (off.iter().sum::<f32>() / off.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn wind_and_sea_are_smooth_and_take_their_time() {
+        for s in [Sound::Wind, Sound::Wave, Sound::Drizzle] {
+            let all = takes(s);
+            let rough = middle(all.iter().map(|x| lumps(x)).collect());
+            assert!(rough < 0.12, "{s:?}: {rough}");
+            for x in &all {
+                let half = most(x) / 2.0;
+                let up = x.iter().position(|v| v.abs() > half).unwrap() as f32 / SECOND;
+                assert!(up > 0.4, "{s:?} is there after {up} s");
+            }
+        }
     }
 
     /// Writes what the game would play, to listen to: every sound eight

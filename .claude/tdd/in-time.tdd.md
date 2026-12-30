@@ -41,18 +41,17 @@ The user: "It sounds harsh instead of smooth". It was even, but 42% of the wind 
 
 The user: "Just look at how animal crossing does their ambience, this version is hard to listen to because its scaratchy". All of it was still made of cloth, and each raindrop was a scrap of it (roughness 1.68, where even noise has 0.34). RED: `no_weather_is_made_of_cloth`, `wind_is_heard_in_the_trees_and_nowhere_else`.
 
-Now sea and leaves are two CC0 recordings by BigSoundBank (0265, 0659), softened and warmed (`target/tools/nature.py`: 150 Hz to 2.6 kHz, minus 4.5 dB an octave), drops are round, wind is heard only where trees are and from their side, and the sea laps all along at the shore (`the_sea_at_the_shore_never_stops`). `OPEN` in `hand.rs` is how high it reaches: 950 (Warm) and 2400 (Natural) are on the page.
+Now sea and leaves are two CC0 recordings by BigSoundBank (0265, 0659), softened and warmed (`target/tools/nature.py`: 150 Hz to 2.6 kHz, minus 4.5 dB an octave), drops are round, wind is heard only where trees are and from their side, and the sea laps all along at the shore (`the_sea_at_the_shore_never_stops`). `OPEN` in `hand.rs` is how high it reaches: 950 (Warm) and 2400 (Natural) were on the page, and the user chose Warm.
 
 ## What Animal Crossing does
 
 - Wind is heard through the trees, at each tree, and not as a background; rain sounds different on trees, ground, and roofs ([Brandon Cole](http://www.brandoncole.net/?p=439)).
 - The music steps back at the shore so that the waves are heard ([GameMusic](https://gamemusic.net/the-sound-of-animal-crossing-new-horizons/)).
 - Gaps between sounds are left on purpose, and what is far from the middle is dampened; real recordings are used for some animals and things (Famitsu and Denfaminico, below).
-
 - Rain thins the music's high notes so that the drops stay clear ([Famitsu](https://www.famitsu.com/news/202009/08205356.html), [Denfaminico](https://news.denfaminicogamer.jp/kikakuthetower/200906b), one talk), and drums drop out of the music when it rains ([GameMusic](https://gamemusic.net/?p=20207), a player's essay).
 - Its rain is falling drops that splatter on the ground, and its storm is that with thunder now and then ([Nookipedia](https://www.nookipedia.com/wiki/Soundscape)). Thunderstorms come only in heavy rain ([Nookipedia](https://nookipedia.com/wiki/Weather), from a caption).
 - No source was found on how loud or how often thunder is, or on how swings and sounds are timed.
 
 ## Not checked
 
-Nobody has heard it yet but on the listening page (`target/sound-sample/Terrarium sounds, in time.html`), and the timing has not been measured by ear in the running game.
+The user listened on a page and chose Warm; it is in their game. The timing has not been measured by ear in the running game.

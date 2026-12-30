@@ -624,5 +624,32 @@ mod tests {
         assert!(s.sound && s.sound_on_desktop, "it brings the sound with it");
         assert!(s.switch(Effect::ToggleDesktopSound) && s.sound && !s.sound_on_desktop);
         assert!(s.switch(Effect::ToggleNeeds) && !s.needs);
+        assert!(s.switch(Effect::ToggleMusic) && !s.music && s.sound);
+        s.sound = false;
+        assert!(s.switch(Effect::ToggleMusic));
+        assert!(s.music && s.sound, "it brings the sound with it");
+        assert!(!s.switch(Effect::NextSong), "which song is on is not kept");
+    }
+
+    #[test]
+    fn a_file_from_before_there_was_music_has_it_on() {
+        let old = Settings::from_ron("(sound: true, version: 2)").unwrap();
+        let old = old.sanitized();
+        assert!(old.music && old.music_volume == PLAIN_VOLUME);
+        let loud = Settings::from_ron("(music: false, music_volume: 900)").unwrap();
+        let loud = loud.sanitized();
+        assert!(!loud.music && loud.music_volume == 100);
+    }
+
+    #[test]
+    fn music_is_on_only_with_the_sound() {
+        let mut s = Settings::default();
+        assert!(s.plays());
+        s.sound = false;
+        assert!(!s.plays());
+        s.play(true);
+        assert!(s.plays() && s.sound);
+        s.play(false);
+        assert!(!s.plays() && s.sound, "the town is still heard");
     }
 }

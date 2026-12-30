@@ -369,7 +369,7 @@ mod tests {
 
     fn mixer() -> Mixer {
         let mut m = Mixer::new(&mut Dice::new(1));
-        m.volumes(1.0, 1.0);
+        m.volumes(1.0, 1.0, 0.0);
         let mut out = vec![0; 2 * OUT_RATE as usize];
         m.fill(&mut out);
         m
@@ -414,6 +414,26 @@ mod tests {
             assert!(m.silent(), "{s:?} never ends");
             assert_eq!(top(&hear(&mut m, 0.1)), 0, "{s:?}");
         }
+    }
+
+    #[test]
+    fn music_plays_under_the_sounds_and_no_louder_than_the_town() {
+        let mut m = mixer();
+        m.put(0, 1);
+        assert!(m.silent(), "it was not asked for yet");
+        m.volumes(1.0, 1.0, 1.0);
+        assert!(!m.silent());
+        hear(&mut m, 5.0);
+        let x = hear(&mut m, 20.0);
+        let mean: f64 = x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / x.len() as f64;
+        let db = 10.0 * (mean / 32_768f64.powi(2)).log10();
+        assert!((-52.0..-38.0).contains(&db), "{db} dB");
+        assert!(m.music().1 > 0);
+        m.hush();
+        assert!(!m.silent(), "only the sounds are dropped");
+        m.volumes(0.0, 0.0, 0.0);
+        hear(&mut m, 1.0);
+        assert!(m.silent() && top(&hear(&mut m, 0.1)) == 0);
     }
 
     #[test]

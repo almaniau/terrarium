@@ -388,7 +388,8 @@ mod tests {
                 Switches {
                     needs: true,
                     sound: true,
-                    desktop_sound: false
+                    desktop_sound: false,
+                    music: true
                 }
             ),
             [
@@ -397,6 +398,8 @@ mod tests {
                 item("Town needs", Event::TrayToggleNeeds, true),
                 item("Sound", Event::TrayToggleSound, true),
                 item("Sound on the desktop", Event::TrayToggleDesktopSound, false),
+                item("Music", Event::TrayToggleMusic, true),
+                item("Next song", Event::TrayNextSong, false),
                 item("Quit", Event::TrayQuit, false),
             ]
         );
@@ -408,7 +411,8 @@ mod tests {
             },
         );
         assert_eq!(other[1].label, "Resume drawing");
-        assert!(!other[2].ticked && !other[3].ticked && other[4].ticked);
+        let ticked = other.map(|i| i.ticked);
+        assert_eq!(ticked, [false, false, false, false, true, false, false, false]);
     }
 
     #[test]
@@ -420,6 +424,8 @@ mod tests {
             assert_eq!(m.handle(Event::TrayToggleSound), Effect::ToggleSound);
             let desk = m.handle(Event::TrayToggleDesktopSound);
             assert_eq!(desk, Effect::ToggleDesktopSound);
+            assert_eq!(m.handle(Event::TrayToggleMusic), Effect::ToggleMusic);
+            assert_eq!(m.handle(Event::TrayNextSong), Effect::NextSong);
             assert_eq!(m.mode(), was, "and nothing else changes");
         }
     }

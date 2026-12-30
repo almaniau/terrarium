@@ -629,6 +629,7 @@ pub mod tests {
                         shop,
                         friend,
                         dev,
+                        player: true,
                     });
                 }
             }
@@ -709,6 +710,37 @@ pub mod tests {
         let l = Layout::new(SCREEN, 2.0, &parts());
         assert_eq!(l.click(SCREEN * 0.5), None, "the world is in reach");
         assert!(!l.contains(SCREEN * 0.5));
+    }
+
+    #[test]
+    fn the_music_player_is_in_a_lower_corner_and_does_what_it_shows() {
+        for (screen, s) in WINDOWS {
+            for p in every_state() {
+                let l = Layout::new(screen, s, &p);
+                let Some(f) = l.player else {
+                    assert!(p.shop || p.chronicle, "{screen}: {p:?}");
+                    continue;
+                };
+                assert!(!p.shop, "the shop has its place");
+                assert!(f.at.y > screen.y * 0.4, "{screen}");
+                let does = [UiAction::SongBack, UiAction::Song, UiAction::SongNext];
+                for (a, d) in player_areas().into_iter().zip(does) {
+                    assert!(inside(&f.sub(a), &f.rect()));
+                    assert_eq!(l.click(f.sub(a).center()), Some(d), "{screen}");
+                }
+                let name = f.sub((PLAYER_W - 20, 4, 4, 4)).center();
+                assert_eq!(l.click(name), Some(UiAction::Nothing));
+            }
+        }
+        let l = |p: &Parts| Layout::new(SCREEN, 2.0, p).player;
+        let on = Parts { player: true, ..parts() };
+        let f = l(&on).expect("it is there");
+        assert_eq!(f.at.x, EDGE as f32 * 2.0);
+        assert_eq!(f.rect().bottom(), SCREEN.y - EDGE as f32 * 2.0);
+        let left = Some((Dock::Villager, 180, Side::Left));
+        let f = l(&Parts { dock: left, ..on }).expect("on the other side");
+        assert_eq!(f.rect().right(), SCREEN.x - EDGE as f32 * 2.0);
+        assert!(l(&parts()).is_none());
     }
 
     #[test]

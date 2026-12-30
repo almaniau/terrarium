@@ -1739,6 +1739,44 @@ mod tests {
     }
 
     #[test]
+    fn the_player_has_room_for_every_song() {
+        for s in &SONGS {
+            for t in [s.name, s.by] {
+                assert_eq!(ui::fit(t, PLAYER_TEXT), t);
+            }
+        }
+        let bar = |on, share| Player::new(Playing { song: 2, on, share }, [Press::Normal; 3], false);
+        assert_ne!(bar(true, 0.0).paint().rgba(), bar(false, 0.0).paint().rgba());
+        assert_ne!(bar(true, 0.0).paint().rgba(), bar(true, 0.5).paint().rgba());
+        assert!(bar(true, 0.5) == bar(true, 0.5001), "it is not painted for nothing");
+    }
+
+    #[test]
+    fn the_players_buttons_have_names() {
+        let (cfg, sim) = town();
+        let playing = Playing { song: 0, on: true, share: 0.0 };
+        let v = View { player: Some(playing), ..quiet() };
+        let size = vec2(1280.0, 720.0);
+        let l = Plan::new(size, 2.0, Side::Right, (&sim, &cfg), &v, 0.0).layout;
+        let f = l.player.expect("it is there");
+        let says = |i: usize, on: bool| {
+            let p = f.sub(player_areas()[i]).center();
+            song_tip(&l, p, Playing { on, ..playing }).map(|t| t.0)
+        };
+        assert_eq!(says(0, true), Some("Previous song"));
+        assert_eq!(says(1, true), Some("Pause"));
+        assert_eq!(says(1, false), Some("Play"));
+        assert_eq!(says(2, true), Some("Next song"));
+        assert!(song_tip(&l, size * 0.5, playing).is_none());
+        // There is no room for a name under it.
+        let r = tip_frame(&l, 60, 23, f);
+        assert!(r.rect().bottom() <= f.rect().y && r.at.x >= 0.0);
+        let r = tip_frame(&l, 60, 23, l.mail);
+        assert!(r.at.y >= l.mail.rect().bottom());
+        assert!(r.rect().right() <= size.x);
+    }
+
+    #[test]
     fn lamplight_comes_with_the_dark() {
         assert!(!by_night(0.0) && !by_night(0.3));
         assert!(by_night(0.7) && by_night(1.0));

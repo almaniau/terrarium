@@ -586,9 +586,20 @@ mod tests {
     }
 
     #[test]
-    fn sound_is_for_playing_and_not_for_the_wallpaper() {
+    fn the_wallpaper_has_sound_until_it_is_switched_off() {
         let s = Settings::from_ron("(needs: false)").unwrap();
-        assert!(s.sound && !s.sound_on_desktop, "also in older files");
+        assert!(s.sound && s.sound_on_desktop, "also in older files");
+        // Nobody chose what the game wrote before it knew who is listening.
+        let old = "(sound_on_desktop: false, version: 1)";
+        let old = Settings::from_ron(old).unwrap().sanitized();
+        assert!(old.sound_on_desktop && old.version == VERSION);
+        let off = format!("(sound_on_desktop: false, version: {VERSION})");
+        let off = Settings::from_ron(&off).unwrap().sanitized();
+        assert!(!off.sound_on_desktop, "and what is chosen now stays");
+        // Rates from version 1 were chosen.
+        let slow = "(wallpaper_fps: 15, battery_fps: 5, version: 1)";
+        let slow = Settings::from_ron(slow).unwrap().sanitized();
+        assert_eq!((slow.wallpaper_fps, slow.battery_fps), (15, 5));
         assert_eq!(Settings::loudness(PLAIN_VOLUME), 1.0);
         assert_eq!(Settings::loudness(0), 0.0);
         assert!(Settings::loudness(100) > 2.0);
@@ -604,6 +615,7 @@ mod tests {
         let mut s = Settings::default();
         assert!(!s.switch(Effect::Quit));
         assert!(s.switch(Effect::ToggleSound) && !s.sound && s.needs);
+        assert!(s.switch(Effect::ToggleDesktopSound) && !s.sound_on_desktop);
         assert!(s.switch(Effect::ToggleDesktopSound));
         assert!(s.sound && s.sound_on_desktop, "it brings the sound with it");
         assert!(s.switch(Effect::ToggleDesktopSound) && s.sound && !s.sound_on_desktop);

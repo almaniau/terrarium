@@ -703,10 +703,11 @@ mod tests {
     }
 
     #[test]
-    fn the_wallpaper_is_silent_unless_asked() {
+    fn the_wallpaper_is_heard_only_by_who_is_at_it() {
         let play = Ears {
             on: true,
             on_desktop: false,
+            at_desktop: true,
             wallpaper: false,
             hidden: false,
             focused: true,
@@ -754,5 +755,13 @@ mod tests {
             .open()
         );
         assert!(!Ears { on: false, ..asked }.open());
+        // Looking on while working in another window.
+        assert!(
+            !Ears {
+                at_desktop: false,
+                ..asked
+            }
+            .open()
+        );
     }
 }

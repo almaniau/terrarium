@@ -10,6 +10,7 @@ use super::buildings::{
     outline, window,
 };
 use super::canvas::{Canvas, Rgb, hex};
+use super::grand::{self, Grand};
 use super::kit::O;
 
 /// Roofs, each lit to dark: clay, slate blue, moss, plum, and straw.
@@ -58,6 +59,10 @@ pub struct Home {
     pub door: usize,
     /// A storm took some shingles.
     pub leaks: bool,
+    /// Taller than those.
+    pub grand: Grand,
+    /// The next step is going up around it.
+    pub site: bool,
 }
 
 pub struct HomeArt {
@@ -72,6 +77,14 @@ pub struct HomeArt {
 /// A home as it stands in the town: small ones without a hearth are the
 /// hand-drawn hut, in their own colors.
 pub fn look(h: Home, season: Season) -> HomeArt {
+    if h.site {
+        let mut a = look(Home { site: false, ..h }, season);
+        grand::scaffold(&mut a.canvas, a.foot);
+        return a;
+    }
+    if h.grand.step > 0 {
+        return grand::bake(h, season);
+    }
     if h.big || h.warmth != Warmth::Plain || h.leaks {
         return bake(h, season);
     }
@@ -179,15 +192,12 @@ fn door(c: &mut Canvas, x: i32, y: i32, col: [Rgb; 2]) {
 }
 
 /// Split logs, stacked against the wall for the hearth.
-fn logs(c: &mut Canvas, x: i32, y: i32) {
-    c.rect(x - 1, y - 1, 11, 8, O);
-    for row in 0..2 {
-        for i in 0..3 {
-            let (lx, ly) = (x + i * 3, y + row * 3);
-            c.rect(lx, ly, 3, 3, WOOD[2]);
-            c.rect(lx, ly, 2, 2, hex(0xecc994));
-            c.put(lx + 1, ly + 1, hex(0xc99a64));
-        }
+pub(super) fn logs(c: &mut Canvas, x: i32, y: i32) {
+    c.rect(x - 1, y - 1, 11, 5, O);
+    for lx in [x, x + 3, x + 6] {
+        c.rect(lx, y, 3, 3, WOOD[2]);
+        c.rect(lx, y, 2, 2, hex(0xecc994));
+        c.put(lx + 1, y + 1, hex(0xc99a64));
     }
 }
 
@@ -196,7 +206,7 @@ pub fn bake(h: Home, season: Season) -> HomeArt {
     let paint = DOORS[h.door % DOORS.len()];
     // Walls from `x0`, `wide` across, from row `wall` to the ground.
     let (w, tall, x0, wide, wall) = if h.big {
-        (62, 54, 6, 44, 32)
+        (46, 58, 8, 28, 36)
     } else {
         (46, 46, 9, 26, 26)
     };
@@ -214,9 +224,10 @@ pub fn bake(h: Home, season: Season) -> HomeArt {
     for x in (x0 + 3..x0 + wide - 2).step_by(5) {
         c.put(x, foot - 2, STONE[3]);
     }
-    let (top, eave) = if h.big { (7, 33) } else { (9, 27) };
-    let ridge = if h.big { 24 } else { 12 };
-    gable(&mut c, top, eave, x0 - 4, x0 + wide + 4, ridge, roof);
+    let (top, eave) = if h.big { (9, 37) } else { (9, 27) };
+    let ridge = if h.big { 14 } else { 12 };
+    // As far as the two tiles it stands on, and no further.
+    gable(&mut c, top, eave, mid - 16, mid + 16, ridge, roof);
     outline(&mut c);
     if winter {
         buildings::snow_on(&mut c, roof, top + 9, eave);
@@ -224,12 +235,12 @@ pub fn bake(h: Home, season: Season) -> HomeArt {
     if h.big {
         // A room under the roof looks out through it.
         let mut d = Canvas::new(w, tall);
-        d.rect(mid - 6, 19, 12, 9, WALL);
-        d.rect(mid + 5, 19, 1, 9, WALL_SHADE);
-        gable(&mut d, 13, 19, mid - 9, mid + 9, 6, roof);
+        d.rect(mid - 5, 23, 10, 9, WALL);
+        d.rect(mid + 4, 23, 1, 9, WALL_SHADE);
+        gable(&mut d, 17, 23, mid - 8, mid + 8, 5, roof);
         outline(&mut d);
         if winter {
-            buildings::snow_on(&mut d, roof, 15, 19);
+            buildings::snow_on(&mut d, roof, 19, 23);
         }
         c.draw(&d, 0, 0);
     }
@@ -256,54 +267,28 @@ pub fn bake(h: Home, season: Season) -> HomeArt {
     c.rect(x0, eave + 1, wide, 1, WALL_SHADE);
     door(&mut c, mid - 3, foot - 11, paint);
     let row = foot - 12;
-    let sides: &[i32] = if h.big {
-        &[x0 + 3, x0 + 11, x0 + 28, x0 + 36]
-    } else {
-        &[x0 + 2, x0 + 19]
-    };
-    for &x in sides {
+    let sides = [x0 + 2, x0 + wide - 7];
+    for x in sides {
         window(&mut c, x, row, 5, 5);
         buildings::flower_box(&mut c, x, row + 6, 5, season);
     }
     let mut lights: Vec<_> = sides.iter().map(|x| (x + 2, row + 2, 16)).collect();
     if h.big {
-        window(&mut c, mid - 3, 21, 5, 5);
-        lights.push((mid, 23, 14));
+        window(&mut c, mid - 3, 25, 5, 5);
+        lights.push((mid - 1, 27, 14));
     }
     match h.warmth {
         Warmth::Plain => {}
         Warmth::Hearth => {
             panes(&mut c, LIT, GLOW);
-            logs(&mut c, x0 + wide - 1, foot - 7);
+            logs(&mut c, x0 + wide - 10, foot - 3);
         }
         Warmth::Cold => {
-            panes(&mut c, COLD, ICE);
-            for (i, x) in (x0 - 2..x0 + wide + 2).step_by(3).enumerate() {
-                for k in 0..[4, 2, 5, 3][i % 4] {
-                    c.put(x, eave + 1 + k, if k == 0 { SNOW_SHADE } else { ICE });
-                }
-            }
+            cold(&mut c, x0, wide, eave);
         }
     }
     if h.leaks {
-        let (hx, hy) = (x0 + 1, eave - 10);
-        for (y, a, b) in [
-            (0, 3, 7),
-            (1, 1, 9),
-            (2, 0, 9),
-            (3, 1, 10),
-            (4, 2, 8),
-            (5, 4, 7),
-        ] {
-            c.rect(hx + a, hy + y, b - a, 1, hex(0x3a2a33));
-        }
-        // Bare laths, and shingles that fell.
-        c.rect(hx + 1, hy + 2, 8, 1, WOOD[1]);
-        c.rect(hx + 4, hy, 1, 5, WOOD[2]);
-        for (x, y) in [(x0 - 6, foot - 1), (x0 - 2, foot + 1), (x0 + 5, foot)] {
-            c.rect(x, y, 3, 1, roof[1]);
-            c.rect(x, y + 1, 3, 1, roof[3]);
-        }
+        leak(&mut c, x0, foot, eave, roof);
     }
     HomeArt {
         canvas: c,
@@ -313,16 +298,48 @@ pub fn bake(h: Home, season: Season) -> HomeArt {
     }
 }
 
+/// Frost on the panes and ice along the eave.
+pub(super) fn cold(c: &mut Canvas, x0: i32, wide: i32, eave: i32) {
+    panes(c, COLD, ICE);
+    for (i, x) in (x0 - 1..x0 + wide + 1).step_by(3).enumerate() {
+        for k in 0..[4, 2, 5, 3][i % 4] {
+            c.put(x, eave + 1 + k, if k == 0 { SNOW_SHADE } else { ICE });
+        }
+    }
+}
+
+/// A hole in the roof over the wall at `x0`, and what fell from it.
+pub(super) fn leak(c: &mut Canvas, x0: i32, foot: i32, eave: i32, roof: &[Rgb; 5]) {
+    let (hx, hy) = (x0 + 1, eave - 10);
+    for (y, a, b) in [
+        (0, 3, 7),
+        (1, 1, 9),
+        (2, 0, 9),
+        (3, 1, 10),
+        (4, 2, 8),
+        (5, 4, 7),
+    ] {
+        c.rect(hx + a, hy + y, b - a, 1, hex(0x3a2a33));
+    }
+    // Bare laths, and shingles that fell.
+    c.rect(hx + 1, hy + 2, 8, 1, WOOD[1]);
+    c.rect(hx + 4, hy, 1, 5, WOOD[2]);
+    for (x, y) in [(x0 - 3, foot - 1), (x0, foot + 1), (x0 + 5, foot)] {
+        c.rect(x, y, 3, 1, roof[1]);
+        c.rect(x, y + 1, 3, 1, roof[3]);
+    }
+}
+
 /// A garden by the door: a tilled bed behind a low fence.
 pub fn garden(season: Season) -> Canvas {
-    let mut c = Canvas::new(38, 24);
-    c.rect(1, 4, 36, 17, hex(0x8a5f45));
+    let mut c = Canvas::new(34, 24);
+    c.rect(1, 4, 32, 17, hex(0x8a5f45));
     for y in [10, 16] {
-        c.rect(1, y, 36, 2, hex(0x6d4838));
+        c.rect(1, y, 32, 2, hex(0x6d4838));
     }
     let winter = season == Season::Winter;
     for i in 0..10 {
-        let (x, y) = (3 + i % 5 * 7, 5 + i / 5 * 7);
+        let (x, y) = (2 + i % 5 * 6, 5 + i / 5 * 7);
         let (leaf, lit, head) = match (season, i % 2) {
             (Season::Winter, _) => (SNOW_SHADE, SNOW, SNOW),
             (Season::Autumn, 0) => (hex(0x4c8c48), hex(0x7aa84e), hex(0xe88a3a)),
@@ -345,9 +362,9 @@ pub fn garden(season: Season) -> Canvas {
     outline(&mut c);
     // A low fence along the front.
     let (post, rail) = (hex(0xfaf2e0), hex(0xdccbb0));
-    c.rect(0, 18, 38, 4, O);
-    c.rect(1, 19, 36, 2, rail);
-    for x in (1..37).step_by(7) {
+    c.rect(0, 18, 34, 4, O);
+    c.rect(1, 19, 32, 2, rail);
+    for x in (1..33).step_by(6) {
         c.rect(x - 1, 15, 4, 9, O);
         c.rect(x, 16, 2, 7, post);
         if winter {
@@ -398,6 +415,80 @@ mod tests {
             ];
             for h in changed {
                 assert!(!same(&plain, &bake(h, season).canvas), "{h:?} {season:?}");
+            }
+        }
+    }
+
+    /// Every step, wall, and shape there is, plain, cold, or being built.
+    fn every() -> Vec<Home> {
+        let mut all = Vec::new();
+        for warmth in [Warmth::Plain, Warmth::Hearth, Warmth::Cold] {
+            for (big, step) in [(false, 0), (true, 0), (true, 1), (true, 2)] {
+                for (leaks, site) in [(false, false), (true, false), (false, true)] {
+                    if site && (!big || step == 2) {
+                        continue;
+                    }
+                    let walls = if step > 0 { 7 } else { 1 };
+                    let shapes = if step > 0 { 3 } else { 1 };
+                    for k in 0..walls * shapes {
+                        all.push(Home {
+                            big,
+                            warmth,
+                            leaks,
+                            site,
+                            grand: Grand {
+                                step,
+                                walls: k % walls,
+                                crown: k / walls,
+                                arch: k / walls,
+                            },
+                            ..Home::default()
+                        });
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// Two homes side by side, or a home and a bench, do not run into each
+    /// other: only the outline of an eave reaches over.
+    #[test]
+    fn homes_keep_to_the_two_tiles_they_stand_on() {
+        for season in crate::art::kit::SEASONS {
+            for h in every() {
+                let a = look(h, season);
+                for y in 0..a.canvas.h {
+                    for x in 0..a.canvas.w {
+                        let inside = (x - a.foot.0 + 17) >= 0 && x - a.foot.0 < 17;
+                        let solid = a.canvas.get(x, y).is_some_and(|p| p[3] > 0);
+                        assert!(inside || !solid, "{h:?} {season:?} at {x},{y}");
+                    }
+                }
+                assert!(a.canvas.h <= 70, "{h:?} hides too much behind it");
+            }
+            assert!(garden(season).w <= 34);
+        }
+    }
+
+    #[test]
+    fn every_step_wall_and_shape_is_told_from_the_others() {
+        for season in crate::art::kit::SEASONS {
+            let mut seen: Vec<Canvas> = Vec::new();
+            for h in every() {
+                let c = look(h, season).canvas;
+                assert!(!seen.iter().any(|s| same(s, &c)), "{h:?} {season:?}");
+                seen.push(c);
+            }
+        }
+    }
+
+    #[test]
+    fn every_window_of_a_home_lights_up() {
+        for h in every().into_iter().filter(|h| h.warmth != Warmth::Cold) {
+            let a = look(h, Season::Summer);
+            for i in 0..a.lights.len() {
+                assert!(a.glass(i).len() >= 3, "{h:?} window {i}");
             }
         }
     }
@@ -479,6 +570,7 @@ mod looks {
                             roof,
                             door,
                             leaks: false,
+                            ..Home::default()
                         };
                         let c = look(h, season).canvas.rgba();
                         assert!(!seen.contains(&c), "{season:?} {h:?}");

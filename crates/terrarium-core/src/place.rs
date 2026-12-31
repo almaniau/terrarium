@@ -769,6 +769,7 @@ impl SimState {
                 &Edit::Built { id } => self.unbuild(id, cfg).map(Ok),
                 &Edit::Shifted { id, tile } => self.carry_back(id, tile, cfg),
                 &Edit::Improved { id, paid, was } => self.unimprove(id, paid, was, cfg).map(Ok),
+                &Edit::Saved { id, paid } => self.unsave(id, paid, cfg).map(Ok),
             };
             match done {
                 None => {}

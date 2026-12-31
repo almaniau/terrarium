@@ -1652,7 +1652,7 @@ pub fn shots(path: &Path) -> Result<(), String> {
     let known = [
         "cart", "visit", "need", "notes", "land", "light", "water", "clear", "level", "fixes",
         "heights", "falls", "turf", "year", "bridges", "stairs", "sides", "swings", "rain",
-        "mound", "move", "player",
+        "mound", "move", "player", "steps",
     ]
     .contains(&only.as_str());
     let wants = |what: &str| !known || only == what;
@@ -1692,6 +1692,9 @@ pub fn shots(path: &Path) -> Result<(), String> {
     }
     if only == "move" {
         all.extend(super::move_sample::all());
+    }
+    if only == "steps" {
+        all.extend(super::grand_sample::all());
     }
     if only == "player" {
         all.extend(super::player_sample::all());

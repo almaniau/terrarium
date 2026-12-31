@@ -566,7 +566,8 @@ pub fn draw(
                     let shown = selected.preview.filter(|p| p.id == b.id);
                     let home = shown.map_or(now, |p| p.home);
                     // See-through while it is only a thought; paint is not.
-                    let other = (home.big, home.warmth) != (now.big, now.warmth);
+                    let size = |h: homes::Home| (h.big, h.warmth, h.grand.step);
+                    let other = size(home) != size(now);
                     let solid = if other { GHOST } else { 1.0 };
                     let tint = Color::new(1.0, 1.0, 1.0, solid);
                     if lit == Some(b.id) {

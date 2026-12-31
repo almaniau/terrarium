@@ -15,6 +15,7 @@ use crate::explore;
 use crate::finds::{self, Finds};
 use crate::gather::{self, Gatherings};
 use crate::hash::Fnv64;
+use crate::homes::Fine;
 use crate::land::{self, Land};
 use crate::neighbors::{self, Neighbors, Personality};
 use crate::notes::{self, Notes};
@@ -111,6 +112,9 @@ pub struct SimState {
     /// The buildings the player had a hand in: saved as its own block (v13).
     #[serde(skip)]
     pub estate: Estate,
+    /// The homes that grew further, by building: saved as its own block (v27).
+    #[serde(skip)]
+    pub fine: Vec<Fine>,
     /// Newcomers, presents, and helpers: saved as its own block (v15).
     #[serde(skip)]
     pub(crate) people: People,
@@ -265,6 +269,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            fine: Vec::new(),
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
@@ -367,6 +372,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            fine: Vec::new(),
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
@@ -402,6 +408,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            fine: Vec::new(),
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
@@ -439,6 +446,7 @@ impl SimState {
             overseer: Overseer::default(),
             finds: Finds::default(),
             estate: Estate::default(),
+            fine: Vec::new(),
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
@@ -478,6 +486,7 @@ impl SimState {
             overseer: Overseer::new(&cfg.economy),
             finds: Finds::default(),
             estate: Estate::default(),
+            fine: Vec::new(),
             people: People::default(),
             gather: Gatherings::default(),
             trade: Trade::default(),
@@ -721,6 +730,7 @@ impl SimState {
             neighbors::new_day(self, cfg, cal.day, quiet);
             people::new_day(self, cfg, cal.day, quiet);
             gather::new_day(self);
+            self.glad_mornings(cal.day, cfg);
             land::new_day(self, cal.day, cfg);
             if quiet {
                 self.quiet_meals(cfg, cal.season);
@@ -1161,6 +1171,7 @@ impl SimState {
         explore::step(self, cfg);
         finds::step(self, cal.day, cfg);
         gather::step(self, &cal, cfg);
+        self.raise_homes(cfg);
         trade::step(self, &cal, cfg);
         visitors::step(self, &cal, cfg);
         troubles::step(self, &cal, cfg);
@@ -1192,6 +1203,10 @@ impl SimState {
         // A town the player never built in is the town it was before v13.
         if !self.estate.lots.is_empty() {
             h.bytes(&postcard::to_stdvec(&self.estate).expect("the estate always serializes"));
+        }
+        // A town whose homes grew no further is the town it was before v27.
+        if !self.fine.is_empty() {
+            h.bytes(&postcard::to_stdvec(&self.fine).expect("the homes always serialize"));
         }
         // A town nobody was invited to or given anything in is the town it
         // was before v15.

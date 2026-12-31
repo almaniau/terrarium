@@ -463,8 +463,9 @@ fn older_town(cfg: &SimConfig) -> Vec<u8> {
         s.world.set_terrain(i, Terrain::Grass);
     }
     let mut bytes = save::encode(&s, 0).unwrap();
-    // It did not say yet whether slopes come by themselves.
-    assert_eq!(bytes.pop(), Some(0));
+    // It did not say yet which homes grew further, nor whether slopes come
+    // by themselves.
+    assert_eq!((bytes.pop(), bytes.pop()), (Some(0), Some(0)));
     let body = bytes.split_off(20);
     bytes[4..8].copy_from_slice(&25u32.to_le_bytes());
     bytes[8..16].copy_from_slice(&(body.len() as u64).to_le_bytes());

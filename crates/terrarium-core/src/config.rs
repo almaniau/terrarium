@@ -181,8 +181,18 @@ pub struct HomeConfig {
     pub garden: u32,
     /// Food a garden brings in per day at 100% season.
     pub garden_food: u8,
-    /// A roof or a door in another color.
+    /// A roof or a door in another color, walls of something else, or a roof
+    /// or a door of another shape.
     pub paint: u32,
+    /// The steps after a bigger home, saved up for bit by bit.
+    pub two_floors: u32,
+    pub manor: u32,
+    /// Days it takes to build one.
+    pub build_days: u32,
+    /// One day in so many, those in a home with two floors and in a manor are
+    /// in good spirits, and for `glad_days` when it has just been built.
+    pub glad_every: [u32; 2],
+    pub glad_days: u32,
 }
 
 /// How farm fields grow (M4b).
@@ -566,6 +576,13 @@ impl SimConfig {
             return Err(invalid(
                 "buildings.ron",
                 "a bigger home must sleep at least as many as a hut",
+            ));
+        }
+        let h = &b.homes;
+        if h.two_floors == 0 || h.manor == 0 || h.build_days == 0 || h.glad_every.contains(&0) {
+            return Err(invalid(
+                "buildings.ron",
+                "homes: two_floors, manor, build_days, and glad_every must be > 0",
             ));
         }
         self.neighbors

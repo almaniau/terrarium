@@ -246,7 +246,7 @@ fn nothing_is_asked_for_where_nobody_can_get() {
     let mut s = SimState::new(42, &cfg).unwrap();
     s.step(&cfg);
     let near = in_reach(&s, true);
-    let lands = s.lands();
+    let lands = s.lands(&cfg);
     assert!(near.iter().all(|&t| lands[t as usize]));
     // Nor along the sea to a shore across the river.
     let mut on = vec![false; s.world.len()];
@@ -257,10 +257,27 @@ fn nothing_is_asked_for_where_nobody_can_get() {
             next.extend(s.world.neighbors4(i).filter(open));
         }
     }
-    let beside = |i: usize| on[i] || s.world.neighbors4(i).any(|n| on[n]);
+    // Up a ledge counts, as far as the land goes: from its rim they get to
+    // the rest of it in time.
     let dry = |&i: &usize| !s.world.terrain_at(i).is_water();
-    let wrong = (0..s.world.len()).filter(dry);
-    assert_eq!(wrong.filter(|&i| lands[i] && !beside(i)).count(), 0);
+    let w = s.world.width();
+    let markable = |i: &usize| {
+        let near = camp::chebyshev(w, *i as u32, s.camp.tile) <= cfg.land.farthest;
+        near && dry(i) && s.world.is_known(*i)
+    };
+    let mut joined = vec![false; s.world.len()];
+    let mut next: Vec<usize> = (0..on.len()).filter(|&i| on[i]).collect();
+    while let Some(i) = next.pop() {
+        if !std::mem::replace(&mut joined[i], true) && markable(&i) {
+            next.extend(s.world.neighbors4(i).filter(markable));
+        }
+    }
+    let up = (0..on.len()).filter(|&i| joined[i] && !on[i]).count();
+    assert!(up > 100, "{up} up a ledge");
+    for i in (0..s.world.len()).filter(dry) {
+        let beside = s.world.neighbors4(i).any(|n| on[n]);
+        assert_eq!(lands[i], joined[i] || beside, "{:?}", s.world.xy(i));
+    }
     let (mut here, mut beyond) = (0, 0);
     for t in 0..s.world.len() as u32 {
         if s.world.object_at(t as usize) != Some(Object::Tree) {

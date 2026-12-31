@@ -147,7 +147,7 @@ fn trees_are_felled_rocks_cleared_and_open_ground_planted() {
     let cfg = quiet();
     let mut s = town(42, 2, &cfg);
     let mut tried = BTreeSet::new();
-    let lands = s.lands();
+    let lands = s.lands(&cfg);
     for t in around(&s, 30) {
         if !s.world.is_known(t as usize) || !lands[t as usize] {
             continue;

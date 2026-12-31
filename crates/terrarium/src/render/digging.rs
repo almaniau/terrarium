@@ -56,7 +56,7 @@ impl Ground {
     /// block somebody's way takes a search, so that is told under the mouse
     /// only (`why`).
     pub fn of(sim: &SimState, cfg: &SimConfig, spade: Spade, from: Vec2, to: Vec2) -> Ground {
-        Self::within(&sim.lands(), sim, cfg, spade, (from, to))
+        Self::within(&sim.lands(cfg), sim, cfg, spade, (from, to))
     }
 
     /// The same, with the land people can get to (`SimState::lands`).
@@ -238,7 +238,7 @@ impl Digging {
         let rev = sim.world.passage_rev();
         let lands = match self.lands.take() {
             Some(l) if l.0 == rev => l.1,
-            _ => sim.lands(),
+            _ => sim.lands(cfg),
         };
         self.ground = Ground::within(&lands, sim, cfg, spade, (from, to));
         self.lands = Some((rev, lands));

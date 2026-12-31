@@ -2,9 +2,10 @@
 // it. Ticks are slow ticks: 12,000 a day, so 500 an hour. Embedded at build
 // time.
 (
-    // How far from the fire anything can be marked, in tiles, and how much.
+    // How far from the fire anything can be marked, in tiles, and how much: a
+    // whole mound.
     farthest: 48,
-    most: 300,
+    most: 2000,
     // Water may cut land off, but never so much that fewer tiles than this can
     // be walked to from the fire.
     roam: 1500,

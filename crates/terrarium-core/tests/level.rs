@@ -270,6 +270,118 @@ fn a_ledge_nobody_can_climb_comes_down_from_its_foot() {
     assert!(done >= 2, "{done}");
 }
 
+/// A block of `n` by `n` on top of a mound that nobody can climb, with its
+/// first row right over the foot, and the height of the foot. All of `rock`
+/// or none of it.
+fn mound(s: &mut SimState, n: i32, rock: bool, cfg: &SimConfig) -> (Vec<u32>, u8) {
+    let (w, reach) = (s.world.width() as i32, in_reach(s));
+    let found = around(s, 44).into_iter().find_map(|t| {
+        let is = level(s, t);
+        let foot = |t: i32| reach.contains(&(t as u32)) && level(s, t as u32) + 1 == is;
+        // Into the mound, away from the foot.
+        [w, -w, 1, -1].into_iter().find_map(|into| {
+            let along = if into.abs() == w { 1 } else { w };
+            let rows = (0..n).flat_map(|y| (0..n).map(move |x| (x, y)));
+            let all: Vec<u32> = rows
+                .map(|(x, y)| (t as i32 + x * along + y * into) as u32)
+                .collect();
+            let on_top = |&t: &u32| {
+                let i = t as usize;
+                let near = camp::neighbors8(&s.world, t);
+                i < s.world.len()
+                    && s.world.is_known(i)
+                    && level(s, t) == is
+                    && !reach.contains(&t)
+                    && chebyshev(w as u32, t, s.camp.tile) <= cfg.land.farthest
+                    && s.world.terrain_at(i) != Terrain::Mountain
+                    && near
+                        .iter()
+                        .all(|&n| !wet(s, n) && s.world.object_at(n as usize).is_none())
+            };
+            let up = is > 0 && foot(t as i32 - into) && all.iter().all(on_top);
+            // Its middle is nowhere near a place to stand.
+            let deep = |&t: &u32| {
+                camp::neighbors8(&s.world, t)
+                    .iter()
+                    .all(|n| !reach.contains(n))
+            };
+            (up && all.iter().any(deep)).then(|| (all, is - 1))
+        })
+    });
+    let (all, to) = found.expect("a mound");
+    if rock {
+        for &t in &all {
+            s.world.set_terrain(t as usize, Terrain::Mountain);
+        }
+        s.world.refresh_passage();
+    }
+    (all, to)
+}
+
+/// Islands with such a mound.
+const MOUNDS: [u64; 3] = [2, 17, 22];
+
+#[test]
+fn a_whole_mound_can_be_marked_and_comes_down_from_its_rim() {
+    let cfg = quiet();
+    for seed in MOUNDS {
+        for rock in [false, true] {
+            let mut s = town(seed, 3, &cfg);
+            let (all, to) = mound(&mut s, 5, rock, &cfg);
+            for &t in &all {
+                assert_eq!(
+                    s.mark_level(t, to, &cfg),
+                    Ok(()),
+                    "island {seed}, rock {rock}"
+                );
+            }
+            let mut some = false;
+            for _ in 0..12 * a_day(&cfg) {
+                if s.land.marks().is_empty() {
+                    break;
+                }
+                s.camp.food = s.camp.food.max(200);
+                s.step(&cfg);
+                let down = all.iter().filter(|&&t| level(&s, t) == to).count();
+                some |= down > 0 && down < all.len();
+            }
+            assert!(
+                s.land.marks().is_empty(),
+                "island {seed}: they get to all of it"
+            );
+            assert!(
+                all.iter().all(|&t| level(&s, t) == to),
+                "island {seed}, rock {rock}"
+            );
+            nobody_shut_in(&s, "the mound is down");
+            assert!(some, "island {seed}, rock {rock}: from the rim inward");
+        }
+    }
+}
+
+#[test]
+fn a_whole_mound_goes_while_the_player_is_away_and_after_a_reload() {
+    let cfg = quiet();
+    for seed in MOUNDS {
+        let mut s = town(seed, 3, &cfg);
+        let (all, to) = mound(&mut s, 5, true, &cfg);
+        for &t in &all {
+            assert_eq!(s.mark_level(t, to, &cfg), Ok(()));
+        }
+        steps(&mut s, &cfg, a_day(&cfg) / 2);
+        let mut again = reloaded(&s, &cfg);
+        steps(&mut s, &cfg, a_day(&cfg) / 2);
+        steps(&mut again, &cfg, a_day(&cfg) / 2);
+        assert_eq!(s.hash(), again.hash(), "the same after a reload");
+        for _ in 0..20 {
+            s.camp.food = 400;
+            s.quiet_day(&cfg);
+        }
+        assert!(s.land.marks().is_empty(), "island {seed}");
+        assert!(all.iter().all(|&t| level(&s, t) == to), "island {seed}");
+    }
+}
+
 // ------------------------------------------------------------ what is done
 
 #[test]

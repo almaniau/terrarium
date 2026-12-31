@@ -30,6 +30,7 @@ pub mod land_sample;
 pub mod level_sample;
 pub mod light;
 mod light_sample;
+pub mod mound_sample;
 pub mod need_sample;
 pub mod notes;
 pub mod notes2_sample;

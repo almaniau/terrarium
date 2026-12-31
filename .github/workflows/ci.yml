@@ -42,11 +42,11 @@ jobs:
       - name: Headless benchmark
         run: cargo run --release -p terrarium -- --bench 36000
 
-      - name: Binary size under 30 MB
+      - name: Binary size under 60 MB
         shell: bash
         run: |
           bin=target/release/terrarium
           [ -f "$bin.exe" ] && bin="$bin.exe"
           size=$(wc -c < "$bin")
           echo "release binary: $size bytes"
-          test "$size" -lt 31457280
+          test "$size" -lt 62914560

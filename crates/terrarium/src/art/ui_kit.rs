@@ -424,6 +424,8 @@ pub enum Icon {
     Water,
     Eye,
     Pen,
+    // What a building offers.
+    Move,
 }
 
 #[rustfmt::skip]
@@ -554,6 +556,12 @@ fn rows(i: Icon) -> &'static [&'static str] {
         ],
         Icon::Pen => &[
             "........oo.", ".......orro", "......oyrro", ".....oyyyo.", "....oyyyo..", "...oyyyo...", "..oyyyo....", ".okyyo.....", ".okko......", "ooko.......", "ooo........",
+        ],
+        Icon::Move => &[
+            "......o......", ".....oro.....", "....orrro....", "...ooorooo...",
+            "..oo.oro.oo..", ".oroooroooro.", "orrrrrrrrrrro", ".oRoooRoooRo.",
+            "..oo.oRo.oo..", "...oooRooo...", "....oRRRo....", ".....oRo.....",
+            "......o......",
         ],
         Icon::Scarf => &[
             "..ooooooo...", ".orrkkrrkko.", "orrooooorro.", "okko...okko.", "orro...orro.", ".okkooorro..", "..orrkkrro..", "...ookrrko..", ".....orrko..", ".....okkro..", ".....orrko..", ".....oroko..",

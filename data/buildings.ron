@@ -10,9 +10,10 @@
     // Waters nearby farms (see crops.well_bonus).
     well: (wood: 5, stone: 20, work_ticks: 900, capacity: 0, price: 100),
     store_food: 30,
-    // Sprigs to move a finished building. `price` above is what one more
-    // costs when the player chooses it: the Sprigs pay for the materials.
-    move_price: 40,
+    // Sprigs to move a building. Free, so that a town can be tried out.
+    // `price` above is what one more costs when the player chooses it: the
+    // Sprigs pay for the materials.
+    move_price: 0,
     // What can be done to a home, in Sprigs: beds for `beds` people, a hearth,
     // a garden that brings in `garden_food` a day (by the season, like the
     // fields), and a coat of paint for the roof or the door.
@@ -29,7 +30,8 @@
     // Buildings are placed within this many tiles of the camp...
     max_radius: 14,
     // ...or this many, once there is no room because of what the player placed
-    // (the town by itself up to 32, when there is no room nearer),
+    // (the town by itself up to 32, when there is no room nearer, and what
+    // the player builds or moves too),
     crowded_radius: 22,
     // ...and at least this many tiles (Chebyshev) from each other and the
     // fire. Farms keep one more tile clear so their fields fit.

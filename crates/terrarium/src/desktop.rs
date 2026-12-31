@@ -209,13 +209,21 @@ impl Rect {
     }
 }
 
+/// What kind of window is in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InFront {
+    /// The desktop itself, or the game.
+    Desktop,
+    Taskbar,
+    Window,
+}
+
 /// The window in front, as the platform layer sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Foreground {
     pub rect: Rect,
     pub maximized: bool,
-    /// The desktop itself, the taskbar, or the game: never covers the world.
-    pub shell: bool,
+    pub what: InFront,
 }
 
 /// Share of the monitor a window must hide before drawing stops.
@@ -224,7 +232,8 @@ pub const COVERED_SHARE: f64 = 0.95;
 /// True when the front window hides (nearly) all of `monitor`, so drawing
 /// the wallpaper would be wasted.
 pub fn desktop_covered(front: Option<Foreground>, monitor: Rect) -> bool {
-    let Some(f) = front.filter(|f| !f.shell) else {
+    // The desktop, the taskbar, and the game never cover the world.
+    let Some(f) = front.filter(|f| f.what == InFront::Window) else {
         return false;
     };
     let overlap = Rect {
@@ -235,6 +244,18 @@ pub fn desktop_covered(front: Option<Foreground>, monitor: Rect) -> bool {
     };
     let share = overlap.area() as f64 / monitor.area().max(1) as f64;
     share >= COVERED_SHARE || (f.maximized && share >= 0.5)
+}
+
+/// Whether somebody is at the desktop, and not in a window on any screen.
+/// `bare` tells whether no window is open, and `was` is how it was before:
+/// the taskbar is in front on the way from one window to the next.
+pub fn at_desktop(front: Option<Foreground>, bare: impl Fn() -> bool, was: bool) -> bool {
+    match front.map(|f| f.what) {
+        Some(InFront::Desktop) => true,
+        Some(InFront::Window) => false,
+        Some(InFront::Taskbar) => was || bare(),
+        None => was,
+    }
 }
 
 #[cfg(test)]
@@ -409,9 +430,43 @@ mod tests {
         let shell = Foreground {
             rect: MON,
             maximized: true,
-            shell: true,
+            what: InFront::Desktop,
         };
         assert!(!desktop_covered(Some(shell), MON));
+    }
+
+    fn front(what: InFront) -> Option<Foreground> {
+        Some(Foreground {
+            rect: MON,
+            maximized: false,
+            what,
+        })
+    }
+
+    #[test]
+    fn somebody_is_at_the_desktop_once_it_is_in_front() {
+        for was in [false, true] {
+            assert!(at_desktop(front(InFront::Desktop), || true, was));
+            assert!(at_desktop(front(InFront::Desktop), || false, was));
+            for bare in [false, true] {
+                // On any screen, and however small it is.
+                assert!(!at_desktop(front(InFront::Window), || bare, was));
+            }
+        }
+    }
+
+    #[test]
+    fn the_taskbar_counts_only_with_nothing_else_open() {
+        let bar = front(InFront::Taskbar);
+        // The last window was put away from there.
+        assert!(at_desktop(bar, || true, false));
+        // On the way from one window to the next.
+        assert!(!at_desktop(bar, || false, false));
+        // Clicked from the desktop, with a window open on another screen.
+        assert!(at_desktop(bar, || false, true));
+        // Nothing is in front for a moment while windows change places.
+        assert!(!at_desktop(None, || true, false));
+        assert!(at_desktop(None, || false, true));
     }
 
     #[test]
@@ -424,13 +479,13 @@ mod tests {
                 bottom: 1040,
             },
             maximized: true,
-            shell: false,
+            what: InFront::Window,
         };
         assert!(desktop_covered(Some(max), MON));
         let full = Foreground {
             rect: MON,
             maximized: false,
-            shell: false,
+            what: InFront::Window,
         };
         assert!(desktop_covered(Some(full), MON));
     }
@@ -445,7 +500,7 @@ mod tests {
                 bottom: 700,
             },
             maximized: false,
-            shell: false,
+            what: InFront::Window,
         };
         assert!(!desktop_covered(Some(small), MON));
         let elsewhere = Foreground {
@@ -456,7 +511,7 @@ mod tests {
                 bottom: 1080,
             },
             maximized: true,
-            shell: false,
+            what: InFront::Window,
         };
         assert!(!desktop_covered(Some(elsewhere), MON));
     }

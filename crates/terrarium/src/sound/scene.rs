@@ -319,7 +319,10 @@ impl Watch {
 #[derive(Clone, Copy, Debug)]
 pub struct Ears {
     pub on: bool,
+    /// The wallpaper may be heard...
     pub on_desktop: bool,
+    /// ...by somebody at the desktop, and not in another window.
+    pub at_desktop: bool,
     /// The world is the wallpaper.
     pub wallpaper: bool,
     /// Covered, minimized, or not drawn.
@@ -333,7 +336,7 @@ pub struct Ears {
 impl Ears {
     pub fn open(self) -> bool {
         let here = if self.wallpaper {
-            self.on_desktop
+            self.on_desktop && self.at_desktop
         } else {
             self.focused
         };
@@ -703,10 +706,11 @@ mod tests {
     }
 
     #[test]
-    fn the_wallpaper_is_silent_unless_asked() {
+    fn the_wallpaper_is_heard_only_by_who_is_at_it() {
         let play = Ears {
             on: true,
             on_desktop: false,
+            at_desktop: true,
             wallpaper: false,
             hidden: false,
             focused: true,
@@ -754,5 +758,13 @@ mod tests {
             .open()
         );
         assert!(!Ears { on: false, ..asked }.open());
+        // Looking on while working in another window.
+        assert!(
+            !Ears {
+                at_desktop: false,
+                ..asked
+            }
+            .open()
+        );
     }
 }

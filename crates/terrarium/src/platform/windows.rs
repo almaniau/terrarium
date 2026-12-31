@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -21,10 +22,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
     SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CHILD, WS_EX_LAYERED,
-    WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 
-use crate::desktop::{Foreground, Rect};
+use crate::desktop::{Foreground, InFront, Rect};
 
 /// Cached handle of the game window. miniquad creates it on the main thread
 /// and does not expose it, so we find it once by enumerating that thread's
@@ -269,6 +270,46 @@ pub fn raise_window() {
     }
 }
 
+fn kind_of(class: &str) -> InFront {
+    match class {
+        "Progman" | "WorkerW" => InFront::Desktop,
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => InFront::Taskbar,
+        _ => InFront::Window,
+    }
+}
+
+/// Stops at the first window somebody could be working in.
+unsafe extern "system" fn find_open(hwnd: HWND, out: LPARAM) -> i32 {
+    // SAFETY: `out` is the bool owned by `nothing_open`, `hwnd` comes from
+    // EnumWindows, and the attribute is a u32 of the size given.
+    unsafe {
+        let tool = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as isize != 0;
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || tool {
+            return 1;
+        }
+        // An app put to sleep still says that it is visible.
+        let mut cloaked = 0u32;
+        let size = size_of::<u32>() as u32;
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), size);
+        let mut r: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut r);
+        let seen = cloaked == 0 && r.right > r.left && r.bottom > r.top;
+        if !seen || kind_of(&class_of(hwnd)) != InFront::Window || game_hwnd() == Some(hwnd) {
+            return 1;
+        }
+        *(out as *mut bool) = true;
+    }
+    0
+}
+
+/// No window is open on any screen: they are all closed or put away.
+pub fn nothing_open() -> bool {
+    let mut open = false;
+    // SAFETY: the callback only writes the bool while this call lasts.
+    unsafe { EnumWindows(Some(find_open), &raw mut open as LPARAM) };
+    !open
+}
+
 /// The window in front, or None when nothing is.
 pub fn foreground() -> Option<Foreground> {
     // SAFETY: plain Win32 queries on a handle the system just gave us.
@@ -277,11 +318,10 @@ pub fn foreground() -> Option<Foreground> {
         if fg.is_null() {
             return None;
         }
-        let shell = game_hwnd() == Some(fg)
-            || matches!(
-                class_of(fg).as_str(),
-                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-            );
+        let what = match class_of(fg).as_str() {
+            _ if game_hwnd() == Some(fg) => InFront::Desktop,
+            class => kind_of(class),
+        };
         let mut r = RECT {
             left: 0,
             top: 0,
@@ -297,7 +337,7 @@ pub fn foreground() -> Option<Foreground> {
                 bottom: r.bottom,
             },
             maximized: IsZoomed(fg) != 0,
-            shell,
+            what,
         })
     }
 }

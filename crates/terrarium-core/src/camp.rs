@@ -299,9 +299,20 @@ fn tile_ok_for_camp(world: &World, i: usize) -> bool {
 /// Known open grass or sand, clear of anything standing there, and not the end
 /// of a ramp or bridge.
 fn buildable(world: &World, t: u32) -> bool {
+    let land = world.terrain_at(t as usize);
+    matches!(land, Terrain::Grass | Terrain::Sand) && clear(world, t)
+}
+
+/// The same, or a bare hilltop: it looks like a meadow and is as flat. The
+/// town leaves those alone by itself.
+fn buildable_by_choice(world: &World, t: u32) -> bool {
+    let hilltop = world.terrain_at(t as usize) == Terrain::Hills && clear(world, t);
+    hilltop || buildable(world, t)
+}
+
+fn clear(world: &World, t: u32) -> bool {
     let i = t as usize;
     world.is_known(i)
-        && matches!(world.terrain_at(i), Terrain::Grass | Terrain::Sand)
         && world.resource_at(i) == Resource::None
         && world.object_at(i).is_none()
         && !world.decor_at(i)
@@ -314,13 +325,27 @@ fn buildable(world: &World, t: u32) -> bool {
 /// round (or its sprite hangs out over the river), with an open tile on
 /// that level beside its own tile to work from.
 pub(crate) fn fits(world: &World, kind: BuildingKind, tile: u32) -> bool {
+    fits_on(world, kind, tile, buildable)
+}
+
+/// The same for a building the player puts there.
+pub(crate) fn fits_by_choice(world: &World, kind: BuildingKind, tile: u32) -> bool {
+    fits_on(world, kind, tile, buildable_by_choice)
+}
+
+fn fits_on(
+    world: &World,
+    kind: BuildingKind,
+    tile: u32,
+    open: impl Fn(&World, u32) -> bool,
+) -> bool {
     let foot = footprint(world, kind, tile);
     let (wide, tall) = size(kind);
     let level = world.level_at(tile as usize);
     foot.len() as u32 == wide * tall
         && foot
             .iter()
-            .all(|&t| buildable(world, t) && world.level_at(t as usize) == level)
+            .all(|&t| open(world, t) && world.level_at(t as usize) == level)
         && around(world, kind, tile).into_iter().all(|r| {
             let i = r as usize;
             !world.terrain_at(i).is_water() && !world.deck_at(i) && !world.dug_at(i)

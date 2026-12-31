@@ -146,10 +146,8 @@ impl SimState {
         }
         for &t in &foot {
             land_allows(world, t)?;
-            match world.terrain_at(t as usize) {
-                Terrain::Forest => return Err(Refusal::Wild),
-                Terrain::Hills => return Err(Refusal::Ground),
-                _ => {}
+            if world.terrain_at(t as usize) == Terrain::Forest {
+                return Err(Refusal::Wild);
             }
         }
         if foot.iter().any(|&t| self.trade.takes_up(t, self.tick)) {
@@ -160,7 +158,7 @@ impl SimState {
         if camp::chebyshev(world.width(), self.camp.tile, tile) > far {
             return Err(Refusal::TooFar);
         }
-        if !camp::fits(world, kind, tile) {
+        if !camp::fits_by_choice(world, kind, tile) {
             return Err(Refusal::Ground);
         }
         let others: Vec<Building> = self

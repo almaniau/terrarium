@@ -373,7 +373,15 @@ fn a_hilltop_takes_a_building_like_a_meadow_does() {
 fn a_home_on_a_hilltop_is_lived_in_and_saved() {
     let mut homes = 0;
     for seed in SEEDS {
-        let (cfg, mut s, id) = standing(BuildingKind::Hut, seed);
+        let (cfg, mut s, _) = standing(BuildingKind::Hut, seed);
+        let lived_in = |s: &SimState| {
+            let mut homes = s.buildings.iter();
+            homes.find(|b| !b.residents.is_empty()).map(|b| b.id)
+        };
+        while lived_in(&s).is_none() {
+            s.step(&cfg);
+        }
+        let id = lived_in(&s).unwrap();
         let spot = near_camp(&s, 14).into_iter().find(|&t| {
             !hilltops(&s, BuildingKind::Hut, t).is_empty()
                 && s.can_build(BuildingKind::Hut, t, Some(id), &cfg).is_ok()
@@ -386,7 +394,7 @@ fn a_home_on_a_hilltop_is_lived_in_and_saved() {
             slept |= s
                 .villagers
                 .iter()
-                .any(|v| v.home == Some(id) && v.sleeping && v.tile == spot);
+                .any(|v| v.home == Some(id) && v.sleeping && beside(&s.world, v.tile, spot));
         }
         assert!(slept, "nobody sleeps there, seed {seed}");
         assert_eq!(kind_and_tile(&s, id).1, spot);

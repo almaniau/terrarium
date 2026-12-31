@@ -16,7 +16,7 @@ Inspirations: cozy real-time life sims (persistent world on the real clock, slow
 | Performance | Idle CPU under 5% on a mid-range laptop. RAM under 150 MB at 500 villagers. Launch to playable under 2 seconds. |
 | Frame pacing | Playing: capped at 60 FPS, 5 FPS unfocused, no rendering when minimized. On the desktop: 30 FPS (10 on battery, both set in `settings.ron`; a file still on the old 15 and 5 defaults moves up to these, rates the player chose are kept), and no rendering while a window covers the desktop or drawing is paused from the tray. The simulation keeps ticking in every state. |
 | Simulation | Fixed-timestep simulation, decoupled from rendering. Deterministic given a seed (same seed + same player actions = same world). |
-| Size | Release binary under 30 MB. No runtime installs required for the player. |
+| Size | Release binary under 60 MB (30 MB before the background songs, which are 41 MB). No runtime installs required for the player. |
 | Assets | All art is original: drawn in code or hand-placed as pixel grids in `data/art/` (embedded in the binary). No third-party or copyrighted assets. |
 | Save | Autosave every 60 seconds and on exit. Single versioned save file with migration support. Corrupt-save recovery via a rolling backup. |
 

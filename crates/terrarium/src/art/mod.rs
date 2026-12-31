@@ -36,6 +36,7 @@ pub mod need_sample;
 pub mod notes;
 pub mod notes2_sample;
 pub mod notes_sample;
+pub mod player_sample;
 pub mod preview;
 pub mod props;
 pub mod rain_sample;

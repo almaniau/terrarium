@@ -21,11 +21,12 @@ use crate::art::trouble;
 use crate::art::ui_kit::{self as ui, Icon, LINE, Press, Skin};
 use crate::art::visitor::hat_icon;
 use crate::naming::NameEntry;
+use crate::sound::music::SONGS;
 use crate::story;
 use crate::ui::{
     Area, CHRONICLE_HEAD, CHRONICLE_LINE, DOCK_W, Dock as Docked, Frame, KNOB, Layout, Modal,
-    Mouse, Parts, SIGN_H, SPEED_W, Side, chronicle_window, close_area, dock_room, modal_room,
-    speed_areas, villager_areas,
+    Mouse, PLAYER_H, PLAYER_W, Parts, SIGN_H, SPEED_W, Side, chronicle_window, close_area,
+    dock_room, modal_room, player_areas, speed_areas, villager_areas,
 };
 
 /// Clear pixels around every part, for its shadow and what sticks out.
@@ -369,6 +370,148 @@ impl Part for Clock {
             }
         }
         c
+    }
+}
+
+/// What the music player tells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Playing {
+    /// One of `SONGS`.
+    pub song: usize,
+    pub on: bool,
+    /// How far it has come, 0 to 1.
+    pub share: f32,
+    /// How well the player is seen, 0 to 1.
+    pub seen: f32,
+}
+
+/// The music player is only there for a mouse that rests where it is.
+#[derive(Default)]
+pub struct Peek {
+    open: bool,
+    /// How long the mouse has said otherwise (s).
+    wait: f32,
+    seen: f32,
+}
+
+impl Peek {
+    /// How long the mouse rests before it comes, how long it stays when the
+    /// mouse has left, and how long both take (s).
+    const REST: f32 = 0.25;
+    const STAY: f32 = 0.6;
+    const FADE: f32 = 0.15;
+
+    /// `dt` later, with the mouse `over` its place, and `free`: not busy with
+    /// anything else.
+    pub fn turn(&mut self, over: bool, free: bool, dt: f32) {
+        let want = over && (free || self.open);
+        if want == self.open {
+            self.wait = 0.0;
+        } else {
+            self.wait += dt;
+            if self.wait >= if want { Self::REST } else { Self::STAY } {
+                (self.open, self.wait) = (want, 0.0);
+            }
+        }
+        let to = if self.open { 1.0 } else { 0.0 };
+        let step = dt / Self::FADE;
+        self.seen += (to - self.seen).clamp(-step, step);
+    }
+
+    pub fn seen(&self) -> f32 {
+        self.seen
+    }
+}
+
+/// Where its words start, and how wide they are.
+const PLAYER_X: i32 = 75;
+const PLAYER_TEXT: i32 = PLAYER_W - PLAYER_X - 8;
+
+/// The music player.
+#[derive(Clone, Debug, PartialEq)]
+struct Player {
+    song: usize,
+    on: bool,
+    /// How much of its line is full, in pixels.
+    done: i32,
+    /// The mouse on its three buttons.
+    press: [Press; 3],
+    night: bool,
+}
+
+impl Player {
+    fn new(p: Playing, press: [Press; 3], night: bool) -> Self {
+        Player {
+            song: p.song,
+            on: p.on,
+            done: (p.share.clamp(0.0, 1.0) * PLAYER_TEXT as f32) as i32,
+            press,
+            night,
+        }
+    }
+}
+
+impl Part for Player {
+    fn paint(&self) -> Canvas {
+        let k = ui::skin(self.night);
+        let mut c = sheet(PLAYER_W, PLAYER_H);
+        ui::wood(&mut c, AT, AT, PLAYER_W, PLAYER_H, &k);
+        let play = if self.on { Icon::Pause } else { Icon::Play };
+        let all = player_areas().into_iter().zip(self.press);
+        for ((a, p), i) in all.zip([Icon::Before, play, Icon::Next]) {
+            arrow(&mut c, (AT, AT), a, i, &k, p);
+        }
+        let s = &SONGS[self.song];
+        let x = AT + PLAYER_X;
+        ui::text(&mut c, x, AT + 6, s.name, k.chalk);
+        ui::text(&mut c, x, AT + 17, s.by, k.button[0]);
+        c.rect(x, AT + PLAYER_H - 6, PLAYER_TEXT, 1, k.wood[2]);
+        c.rect(x, AT + PLAYER_H - 6, self.done, 1, k.button[0]);
+        c
+    }
+}
+
+/// The player as it is in `l` with the mouse at `mouse`, and the name of the
+/// button under it, for a picture.
+pub fn player_picture(l: &Layout, p: Playing, mouse: Mouse, night: bool) -> Vec<(Canvas, Frame)> {
+    let Some(f) = l.player else {
+        return Vec::new();
+    };
+    let press = player_areas().map(|a| pressed(mouse, &f, a));
+    let mut all = vec![(Player::new(p, press, night).paint(), f)];
+    if let Some((name, about)) = song_tip(l, mouse.at, p) {
+        let n = Note::new(None, vec![(name.into(), Ink::Plain)], night);
+        all.push((n.paint(), tip_frame(l, n.w(), n.h(), about)));
+    }
+    all
+}
+
+/// What the button of the player at `p` is called.
+fn song_tip(l: &Layout, p: Vec2, now: Playing) -> Option<(&'static str, Frame)> {
+    let f = l.player.filter(|_| now.seen >= 1.0)?;
+    let i = player_areas().iter().position(|a| f.sub(*a).contains(p))?;
+    let play = if now.on { "Pause" } else { "Play" };
+    Some((["Previous song", play, "Next song"][i], f))
+}
+
+/// Where a name `w` by `h` goes: under what it is about, or over it where
+/// there is no room.
+fn tip_frame(l: &Layout, w: i32, h: i32, about: Frame) -> Frame {
+    let s = l.s;
+    let r = about.rect();
+    let (wide, tall) = (w as f32 * s, h as f32 * s);
+    let under = r.bottom() + 5.0 * s;
+    let y = if under + tall <= l.screen.y {
+        under
+    } else {
+        r.y - 5.0 * s - tall
+    };
+    let x = r.x.min(l.screen.x - wide - 8.0 * s);
+    Frame {
+        at: vec2(x, y),
+        w,
+        h,
+        s,
     }
 }
 
@@ -1133,6 +1276,8 @@ pub struct View<'a> {
     pub dev: bool,
     /// The centered panel, its lines, and the progress of catching up.
     pub modal: Option<(Modal, &'a [String], Option<f32>)>,
+    /// What the music player shows while it is out.
+    pub player: Option<Playing>,
 }
 
 /// Where everything is this frame, and what the larger panels say.
@@ -1170,6 +1315,7 @@ impl Plan {
             friend: v.friend,
             shop: v.shop,
             dev: v.dev,
+            player: v.player.is_some(),
         };
         Plan {
             layout: Layout::new(screen, want, &parts),
@@ -1219,6 +1365,7 @@ fn tip_at(
 pub struct Hud {
     sign: Painted<Sign>,
     clock: Painted<Clock>,
+    player: Painted<Player>,
     knobs: [Painted<Round>; 3],
     dock: Painted<Dock>,
     journal: Painted<Journal>,
@@ -1267,6 +1414,12 @@ impl Hud {
             night,
         };
         self.clock.draw(clock, l.clock, still, 1.0);
+
+        if let (Some(f), Some(p)) = (l.player, v.player) {
+            let press = player_areas().map(|a| pressed(mouse, &f, a));
+            self.player
+                .draw(Player::new(p, press, night), f, still, p.seen);
+        }
 
         let unread = sim.mailbox.unread();
         let shaken = (wiggle(self.mail.age(unread, now)) * 2.0).round() * s;
@@ -1346,13 +1499,12 @@ impl Hud {
             };
             self.name.draw(name, f, still, 1.0);
         }
-        if let Some((lines, about)) = tip_at(l, mouse.at, (sim, cfg)) {
+        let song = v.player.and_then(|p| song_tip(l, mouse.at, p));
+        let song = song.map(|(name, f)| (vec![name.to_string()], f));
+        if let Some((lines, about)) = tip_at(l, mouse.at, (sim, cfg)).or(song) {
             let lines = lines.into_iter().map(|t| (t, Ink::Plain)).collect();
             let n = Note::new(None, lines, night);
-            let r = about.rect();
-            let w = n.w() as f32 * s;
-            let x = r.x.min(l.screen.x - w - 8.0 * s);
-            let f = n.frame(vec2(x, r.bottom() + 5.0 * s), s);
+            let f = tip_frame(l, n.w(), n.h(), about);
             self.tip.draw(n, f, still, 1.0);
         }
     }
@@ -1736,6 +1888,131 @@ mod tests {
             assert_eq!(sign(&sim).need_at(), None);
             assert_ne!(with, sign(&sim).paint().rgba());
         }
+    }
+
+    #[test]
+    fn the_player_has_room_for_every_song() {
+        for s in &SONGS {
+            for t in [s.name, s.by] {
+                assert_eq!(ui::fit(t, PLAYER_TEXT), t);
+            }
+        }
+        let bar = |on, share| {
+            Player::new(
+                Playing {
+                    song: 2,
+                    on,
+                    share,
+                    seen: 1.0,
+                },
+                [Press::Normal; 3],
+                false,
+            )
+        };
+        assert_ne!(
+            bar(true, 0.0).paint().rgba(),
+            bar(false, 0.0).paint().rgba()
+        );
+        assert_ne!(bar(true, 0.0).paint().rgba(), bar(true, 0.5).paint().rgba());
+        assert!(
+            bar(true, 0.5) == bar(true, 0.5001),
+            "it is not painted for nothing"
+        );
+    }
+
+    #[test]
+    fn the_players_buttons_have_names() {
+        let (cfg, sim) = town();
+        let playing = Playing {
+            song: 0,
+            on: true,
+            share: 0.0,
+            seen: 1.0,
+        };
+        let v = View {
+            player: Some(playing),
+            ..quiet()
+        };
+        let size = vec2(1280.0, 720.0);
+        let l = Plan::new(size, 2.0, Side::Right, (&sim, &cfg), &v, 0.0).layout;
+        let f = l.player.expect("it is there");
+        let says = |i: usize, on: bool| {
+            let p = f.sub(player_areas()[i]).center();
+            song_tip(&l, p, Playing { on, ..playing }).map(|t| t.0)
+        };
+        assert_eq!(says(0, true), Some("Previous song"));
+        assert_eq!(says(1, true), Some("Pause"));
+        assert_eq!(says(1, false), Some("Play"));
+        assert_eq!(says(2, true), Some("Next song"));
+        assert!(song_tip(&l, size * 0.5, playing).is_none());
+        // There is no room for a name under it.
+        let r = tip_frame(&l, 60, 23, f);
+        assert!(r.rect().bottom() <= f.rect().y && r.at.x >= 0.0);
+        let r = tip_frame(&l, 60, 23, l.mail);
+        assert!(r.at.y >= l.mail.rect().bottom());
+        assert!(r.rect().right() <= size.x);
+    }
+
+    /// How well it is seen after `secs` of the mouse `over` its place.
+    fn peek(p: &mut Peek, over: bool, free: bool, secs: f32) -> f32 {
+        for _ in 0..(secs * 60.0).round() as i32 {
+            p.turn(over, free, 1.0 / 60.0);
+        }
+        p.seen()
+    }
+
+    #[test]
+    fn the_player_comes_when_the_mouse_rests_there_and_goes_again() {
+        let mut p = Peek::default();
+        assert_eq!(p.seen(), 0.0, "nobody asked for it");
+        assert_eq!(peek(&mut p, false, true, 60.0), 0.0);
+        for _ in 0..20 {
+            assert_eq!(peek(&mut p, true, true, 0.1), 0.0, "just passing");
+            assert_eq!(peek(&mut p, false, true, 0.1), 0.0);
+        }
+        let mut last = 0.0;
+        for _ in 0..60 {
+            let now = peek(&mut p, true, true, 1.0 / 60.0);
+            assert!((last..=last + 0.2).contains(&now), "it does not pop up");
+            last = now;
+        }
+        assert_eq!(last, 1.0);
+        assert_eq!(peek(&mut p, true, true, 60.0), 1.0, "as long as wanted");
+        assert_eq!(peek(&mut p, false, true, 0.2), 1.0, "a slip is forgiven");
+        assert_eq!(peek(&mut p, true, true, 0.1), 1.0);
+        assert_eq!(peek(&mut p, false, true, 1.5), 0.0);
+    }
+
+    #[test]
+    fn the_player_stays_away_while_something_else_is_done() {
+        let mut p = Peek::default();
+        assert_eq!(peek(&mut p, true, false, 10.0), 0.0, "digging there");
+        assert_eq!(peek(&mut p, true, true, 1.0), 1.0);
+        assert_eq!(peek(&mut p, true, false, 5.0), 1.0, "a press on it");
+    }
+
+    #[test]
+    fn the_player_that_is_not_seen_has_no_names() {
+        let (cfg, sim) = town();
+        let l = |player| {
+            let v = View { player, ..quiet() };
+            let size = vec2(1280.0, 720.0);
+            Plan::new(size, 2.0, Side::Right, (&sim, &cfg), &v, 0.0).layout
+        };
+        let now = Playing {
+            song: 0,
+            on: true,
+            share: 0.0,
+            seen: 0.5,
+        };
+        let shown = l(Some(now));
+        let on = shown.player.unwrap().sub(player_areas()[2]).center();
+        assert!(
+            song_tip(&shown, on, now).is_none(),
+            "not before it is there"
+        );
+        assert!(song_tip(&shown, on, Playing { seen: 1.0, ..now }).is_some());
+        assert!(l(None).player.is_none());
     }
 
     #[test]

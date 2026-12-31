@@ -11,18 +11,20 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
     RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, EnumWindows, FindWindowExW, FindWindowW, GWL_EXSTYLE, GWL_STYLE,
-    GetClassNameW, GetForegroundWindow, GetParent, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, HWND_BOTTOM, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed, LWA_ALPHA,
-    SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetParent, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, HWND_BOTTOM, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed,
+    LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SMTO_NORMAL, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes,
     SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_CHILD, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WindowFromPoint,
 };
 
 use crate::desktop::{Foreground, InFront, Rect};
@@ -74,6 +76,19 @@ pub fn is_minimized() -> bool {
 pub fn is_focused() -> Option<bool> {
     // SAFETY: GetForegroundWindow has no preconditions.
     game_hwnd().map(|h| unsafe { GetForegroundWindow() } == h)
+}
+
+/// The window under the mouse is the game's.
+pub fn mouse_is_here() -> bool {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: `at` lives until the call returns; WindowFromPoint takes any point.
+    let under = unsafe {
+        if GetCursorPos(&mut at) == 0 {
+            return false;
+        }
+        WindowFromPoint(at)
+    };
+    game_hwnd() == Some(under)
 }
 
 pub fn initial_window_size(logical_w: i32, logical_h: i32) -> (i32, i32) {
@@ -300,6 +315,23 @@ unsafe extern "system" fn find_open(hwnd: HWND, out: LPARAM) -> i32 {
         *(out as *mut bool) = true;
     }
     0
+}
+
+/// How long ago the mouse or a key was last touched, in any program.
+pub fn untouched() -> std::time::Duration {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` has its size filled in and lives until the call returns.
+    let ago = unsafe {
+        if GetLastInputInfo(&mut last) == 0 {
+            0
+        } else {
+            GetTickCount().wrapping_sub(last.dwTime)
+        }
+    };
+    std::time::Duration::from_millis(ago.into())
 }
 
 /// No window is open on any screen: they are all closed or put away.

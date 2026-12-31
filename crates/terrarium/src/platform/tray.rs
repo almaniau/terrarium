@@ -33,6 +33,7 @@ struct Ctx {
     needs: Arc<AtomicBool>,
     sound: Arc<AtomicBool>,
     desktop_sound: Arc<AtomicBool>,
+    music: Arc<AtomicBool>,
     icon: HICON,
     taskbar_created: u32,
 }
@@ -48,6 +49,7 @@ pub struct Tray {
     needs: Arc<AtomicBool>,
     sound: Arc<AtomicBool>,
     desktop_sound: Arc<AtomicBool>,
+    music: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -57,9 +59,9 @@ impl Tray {
         let hwnd = Arc::new(AtomicIsize::new(0));
         let paused = Arc::new(AtomicBool::new(false));
         let off = || Arc::new(AtomicBool::new(false));
-        let (needs, sound, desktop_sound) = (off(), off(), off());
+        let [needs, sound, desktop_sound, music] = [off(), off(), off(), off()];
         let (h, p) = (hwnd.clone(), paused.clone());
-        let switches = [needs.clone(), sound.clone(), desktop_sound.clone()];
+        let switches = [&needs, &sound, &desktop_sound, &music].map(Arc::clone);
         let thread = std::thread::Builder::new()
             .name("tray".into())
             .spawn(move || run(tx, h, p, switches, hotkey, icon_rgba))
@@ -71,6 +73,7 @@ impl Tray {
             needs,
             sound,
             desktop_sound,
+            music,
             thread,
         }
     }
@@ -88,6 +91,7 @@ impl Tray {
         self.sound.store(on.sound, Ordering::Relaxed);
         self.desktop_sound
             .store(on.desktop_sound, Ordering::Relaxed);
+        self.music.store(on.music, Ordering::Relaxed);
     }
 }
 
@@ -113,7 +117,7 @@ fn run(
     tx: Sender<Signal>,
     hwnd_out: Arc<AtomicIsize>,
     paused: Arc<AtomicBool>,
-    [needs, sound, desktop_sound]: [Arc<AtomicBool>; 3],
+    [needs, sound, desktop_sound, music]: [Arc<AtomicBool>; 4],
     hotkey: Hotkey,
     icon_rgba: Vec<u8>,
 ) {
@@ -157,6 +161,7 @@ fn run(
                 needs,
                 sound,
                 desktop_sound,
+                music,
                 icon,
                 taskbar_created,
             })
@@ -278,6 +283,7 @@ unsafe fn show_menu(hwnd: HWND) {
                     needs: on(&x.needs),
                     sound: on(&x.sound),
                     desktop_sound: on(&x.desktop_sound),
+                    music: on(&x.music),
                 };
                 (on(&x.paused), switches)
             })

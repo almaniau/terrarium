@@ -72,6 +72,7 @@ use render::{ChunkCache, MapView};
 use settings::Settings;
 use shelf::{Rack, Shelf};
 use shop::{Bubble, Counter, Panel, Shop};
+use sound::music::Jukebox;
 use sound::scene::{Ears, Scene, Watch};
 use sound::{Dice, Shot, Speaker};
 use tend::{Tend, Tokens, Yard};
@@ -95,6 +96,8 @@ const CATCH_UP_FRAME: Duration = Duration::from_millis(12);
 const CATCH_UP_FRAME_DESKTOP: Duration = Duration::from_millis(50);
 const COVER_CHECK_EVERY: Duration = Duration::from_millis(500);
 const BATTERY_CHECK_EVERY: Duration = Duration::from_secs(30);
+/// Music stops when nobody has touched the computer for this long.
+const AWAY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// Villagers the desktop view may drift to, spread across the population.
 const DIORAMA_VILLAGERS: usize = 8;
 const DESKTOP_REFUSED: &str = "The desktop could not host the world, so it stays a window.";
@@ -580,9 +583,12 @@ fn modal_view(
 fn apply(effect: Effect, desk: &mut ModeMachine, notice: &mut Option<(String, f64)>) -> bool {
     match effect {
         // The needs are switched where the settings are.
-        Effect::None | Effect::ToggleNeeds | Effect::ToggleSound | Effect::ToggleDesktopSound => {
-            false
-        }
+        Effect::None
+        | Effect::ToggleNeeds
+        | Effect::ToggleSound
+        | Effect::ToggleDesktopSound
+        | Effect::ToggleMusic
+        | Effect::NextSong => false,
         Effect::Attach => {
             if platform::attach_to_desktop() {
                 false
@@ -614,6 +620,7 @@ fn keep_switches(now: &Settings, path: &Path) {
         s.needs = now.needs;
         s.sound = now.sound;
         s.sound_on_desktop = now.sound_on_desktop;
+        s.music = now.music;
     });
     if let Err(e) = kept {
         eprintln!("settings: {}: {e}", path.display());
@@ -755,6 +762,8 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
     let mut placed: Vec<Piece> = Vec::new();
     // A picture makes no sound.
     let mut speaker = args.shot.is_none().then(|| Speaker::start(random_seed()));
+    let mut jukebox = Jukebox::new(random_seed());
+    let mut peek = hud::Peek::default();
     let mut dice = Dice::new(random_seed());
     let mut scene = Scene::default();
     let mut watch = Watch::default();
@@ -767,7 +776,11 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             match signal {
                 Signal::Desktop(e) => {
                     let effect = desk.handle(e);
-                    if settings.switch(effect) {
+                    if effect == Effect::NextSong {
+                        jukebox.next();
+                        settings.play(true);
+                    }
+                    if settings.switch(effect) || effect == Effect::NextSong {
                         sim.set_needs(settings.needs);
                         keep_switches(&settings, &settings_path);
                     }
@@ -785,6 +798,7 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             needs: settings.needs,
             sound: settings.sound,
             desktop_sound: settings.sound_on_desktop,
+            music: settings.music,
         });
         let on_desktop = desk.mode() == Mode::Wallpaper;
         if on_desktop && last_cover_check.elapsed() >= COVER_CHECK_EVERY {
@@ -898,14 +912,26 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             catching_up: catch_up.is_some(),
         };
         if let Some(s) = &mut speaker {
+            jukebox.turn(s.music(), get_time());
+            if let Some((song, ticket)) = jukebox.cue() {
+                s.song(song, ticket);
+            }
             if ears.open() {
                 let loud = Settings::loudness;
+                // Nobody plays to an empty room, and a computer that plays
+                // does not go to sleep.
+                let music = settings.plays() && !platform::away(AWAY_AFTER);
                 s.volumes(
                     loud(settings.ambience_volume),
                     loud(settings.effects_volume),
+                    if music {
+                        loud(settings.music_volume)
+                    } else {
+                        0.0
+                    },
                 );
             } else {
-                s.volumes(0.0, 0.0);
+                s.volumes(0.0, 0.0, 0.0);
                 scene.rest();
                 watch.rest();
             }
@@ -967,6 +993,12 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         friend: selected.is_some() && !shelf.busy(),
                         dev: args.dev,
                         modal: $modal.map(|kind| (kind, &$lines[..], $progress)),
+                        player: (peek.seen() > 0.0).then(|| hud::Playing {
+                            song: jukebox.song(),
+                            on: settings.plays(),
+                            share: jukebox.share(),
+                            seen: peek.seen(),
+                        }),
                     }
                 };
             }
@@ -1222,6 +1254,17 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
             } else {
                 Vec2::from(mouse_position())
             };
+            // The music player comes to a mouse with nothing else to do.
+            let there = speaker.is_some()
+                && playing
+                && modal.is_none()
+                && layout.over_music(mouse_now)
+                && platform::mouse_is_here();
+            let free = !is_mouse_button_down(MouseButton::Left)
+                && !shelf.busy()
+                && shop.hand().is_none()
+                && !over_ui(mouse_now);
+            peek.turn(there, free, get_frame_time());
             let wheel = mouse_wheel().1;
             if wheel != 0.0 && layout.over_chronicle(mouse_now) {
                 let len = sim.chronicle.len();
@@ -1360,6 +1403,17 @@ async fn game(args: Args, cfg: SimConfig, started: Instant) {
                         (letter, ledger_open) = (None, false);
                         (selected, selected_building, following) = (None, None, false);
                     }
+                }
+                Some(a @ (UiAction::SongBack | UiAction::Song | UiAction::SongNext)) => {
+                    let on = a != UiAction::Song || !settings.plays();
+                    match a {
+                        UiAction::SongBack => jukebox.back(),
+                        UiAction::SongNext => jukebox.next(),
+                        _ if on => jukebox.go_on(),
+                        _ => {}
+                    }
+                    settings.play(on);
+                    keep_switches(&settings, &settings_path);
                 }
                 Some(UiAction::Nothing) | None => {}
             }

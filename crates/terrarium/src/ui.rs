@@ -31,6 +31,9 @@ const SPOT_W: i32 = 67;
 /// And for one of many small things.
 const SMALL_W: i32 = 43;
 pub const SHELF_H: i32 = 78;
+/// The music player.
+pub const PLAYER_W: i32 = 170;
+pub const PLAYER_H: i32 = 35;
 /// From the top of the shelf's room down to its board.
 pub const PLANK: i32 = 44;
 /// The shelf at its longest.
@@ -83,6 +86,10 @@ pub enum UiAction {
     CloseModal,
     /// Swallowed click on a panel background.
     Nothing,
+    /// The song before, on or off, and the next one.
+    SongBack,
+    Song,
+    SongNext,
 }
 
 /// What the centered panel shows. While it is open it takes every click.
@@ -317,6 +324,8 @@ pub struct Parts {
     pub friend: bool,
     /// The clock has pause and speed buttons.
     pub dev: bool,
+    /// The music player is out.
+    pub player: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -335,6 +344,9 @@ pub struct Layout {
     pub dock: Option<(Dock, Frame)>,
     pub chronicle: Option<Frame>,
     pub modal: Option<(Modal, Frame)>,
+    pub player: Option<Frame>,
+    /// Where it is, or would be.
+    music: Option<Frame>,
     /// The highest a box about something in the world goes.
     pub top: f32,
     /// Where a panel at the right starts.
@@ -350,6 +362,11 @@ pub fn speed_areas(clock_w: i32) -> [Area; 4] {
         let x = clock_w - 6 - 18 * (4 - i as i32);
         (x, 4, 17, 17)
     })
+}
+
+/// Back, on or off, and next, on the music player.
+pub fn player_areas() -> [Area; 3] {
+    [(6, 8, 19, 19), (26, 6, 23, 23), (50, 8, 19, 19)]
 }
 
 /// How much wider the clock is with them.
@@ -451,6 +468,20 @@ impl Layout {
             let knob = |i: usize| frame(x + i as i32 * (KNOB + 5), y + PLANK - 8, KNOB, KNOB);
             std::array::from_fn(knob)
         });
+        // Low in the corner no panel is in, or on top of the shelf where that
+        // is in the way. The shop has the whole foot of the screen.
+        let music = (!p.shop).then(|| {
+            let taken = if p.shelf > 0 { long } else { 0 };
+            let beside = (w - taken) / 2 >= EDGE + PLAYER_W + GAP;
+            let x = match p.dock {
+                Some((_, _, Side::Left)) => w - EDGE - PLAYER_W,
+                _ => EDGE,
+            };
+            let low = if beside { h - EDGE } else { y - 4 };
+            let f = frame(x, low - PLAYER_H, PLAYER_W, PLAYER_H);
+            (beside || !p.chronicle).then_some(f)
+        });
+        let music = music.flatten();
         Self {
             s,
             screen,
@@ -465,6 +496,8 @@ impl Layout {
             dock,
             chronicle,
             modal,
+            player: music.filter(|_| p.player),
+            music,
             top: (UNDER_SIGN - 4) as f32 * s,
             right_top: right_top as f32 * s,
             dev: p.dev,
@@ -475,6 +508,15 @@ impl Layout {
     pub fn chronicle_rows(&self) -> usize {
         self.chronicle.map_or(0, |c| {
             ((c.h - CHRONICLE_HEAD - 8) / CHRONICLE_LINE).max(0) as usize
+        })
+    }
+
+    /// Is `p` where the music player is or would be, up to the edge of the
+    /// screen?
+    pub fn over_music(&self, p: Vec2) -> bool {
+        self.music.is_some_and(|f| {
+            let (r, m) = (f.rect(), (EDGE + 1) as f32 * self.s);
+            Rect::new(r.x - m, r.y - m, r.w + 2.0 * m, r.h + 2.0 * m).contains(p)
         })
     }
 
@@ -489,6 +531,7 @@ impl Layout {
         all.extend(self.friend.into_iter().flatten());
         all.extend(self.dock.map(|(_, f)| f));
         all.extend(self.chronicle);
+        all.extend(self.player);
         all
     }
 
@@ -569,6 +612,13 @@ impl Layout {
                 return Some(UiAction::Rename);
             }
         }
+        if let Some(f) = self.player {
+            let does = [UiAction::SongBack, UiAction::Song, UiAction::SongNext];
+            let mut all = player_areas().into_iter().zip(does);
+            if let Some((_, a)) = all.find(|(a, _)| f.sub(*a).contains(p)) {
+                return Some(a);
+            }
+        }
         self.contains(p).then_some(UiAction::Nothing)
     }
 }
@@ -629,6 +679,7 @@ pub mod tests {
                         shop,
                         friend,
                         dev,
+                        player: true,
                     });
                 }
             }
@@ -709,6 +760,70 @@ pub mod tests {
         let l = Layout::new(SCREEN, 2.0, &parts());
         assert_eq!(l.click(SCREEN * 0.5), None, "the world is in reach");
         assert!(!l.contains(SCREEN * 0.5));
+    }
+
+    #[test]
+    fn the_music_player_is_in_a_lower_corner_and_does_what_it_shows() {
+        for (screen, s) in WINDOWS {
+            for p in every_state() {
+                let l = Layout::new(screen, s, &p);
+                let Some(f) = l.player else {
+                    assert!(p.shop || p.chronicle, "{screen}: {p:?}");
+                    continue;
+                };
+                assert!(!p.shop, "the shop has its place");
+                assert!(f.at.y > screen.y * 0.4, "{screen}");
+                let does = [UiAction::SongBack, UiAction::Song, UiAction::SongNext];
+                for (a, d) in player_areas().into_iter().zip(does) {
+                    assert!(inside(&f.sub(a), &f.rect()));
+                    assert_eq!(l.click(f.sub(a).center()), Some(d), "{screen}");
+                }
+                let name = f.sub((PLAYER_W - 20, 4, 4, 4)).center();
+                assert_eq!(l.click(name), Some(UiAction::Nothing));
+            }
+        }
+        let l = |p: &Parts| Layout::new(SCREEN, 2.0, p).player;
+        let on = Parts {
+            player: true,
+            ..parts()
+        };
+        let f = l(&on).expect("it is there");
+        assert_eq!(f.at.x, EDGE as f32 * 2.0);
+        assert_eq!(f.rect().bottom(), SCREEN.y - EDGE as f32 * 2.0);
+        let left = Some((Dock::Villager, 180, Side::Left));
+        let f = l(&Parts { dock: left, ..on }).expect("on the other side");
+        assert_eq!(f.rect().right(), SCREEN.x - EDGE as f32 * 2.0);
+        let full = Parts { shelf: 6, ..on };
+        let f = l(&full).expect("beside the shelf");
+        assert_eq!(f.rect().bottom(), SCREEN.y - EDGE as f32 * 2.0);
+        assert!(l(&parts()).is_none());
+    }
+
+    #[test]
+    fn the_player_that_is_not_seen_is_not_in_the_way() {
+        for (screen, s) in WINDOWS {
+            for p in every_state() {
+                let seen = Layout::new(screen, s, &p);
+                let gone = Layout::new(screen, s, &Parts { player: false, ..p });
+                assert!(gone.player.is_none());
+                assert_eq!(gone.chronicle.is_some(), seen.chronicle.is_some());
+                let Some(f) = seen.player else {
+                    assert!(!gone.over_music(vec2(1.0, screen.y - 1.0)));
+                    continue;
+                };
+                let at = f.rect().center();
+                assert!(!gone.contains(at), "{screen}: the world is in reach");
+                assert_eq!(gone.click(at), None);
+                // It is found where it will be, up to the edge of the screen.
+                for l in [&gone, &seen] {
+                    assert!(l.over_music(at) && l.over_music(f.at));
+                    assert!(!l.over_music(screen * 0.5), "{screen}");
+                }
+            }
+        }
+        let l = Layout::new(SCREEN, 2.0, &parts());
+        assert!(l.over_music(vec2(0.0, SCREEN.y)), "right in the corner");
+        assert!(!l.over_music(vec2(SCREEN.x, SCREEN.y)));
     }
 
     #[test]

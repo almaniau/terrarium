@@ -5,6 +5,8 @@ pub mod around;
 mod clips;
 mod hand;
 mod mixer;
+pub mod music;
+mod qoa;
 pub mod scene;
 mod speaker;
 mod struck;

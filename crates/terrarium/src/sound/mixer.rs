@@ -4,6 +4,7 @@ use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
 
 use super::clips;
 use super::hand::{Grain, Take};
+use super::music::Deck;
 use super::{Dice, Group};
 
 /// Samples a second, for each ear.
@@ -223,6 +224,8 @@ pub struct Mixer {
     dull: f32,
     /// Samples the room still rings for.
     rings: usize,
+    /// Music is not in the room, but over it.
+    deck: Deck,
 }
 
 impl Mixer {
@@ -251,6 +254,7 @@ impl Mixer {
             at: 0,
             dull: 0.0,
             rings: 0,
+            deck: Deck::default(),
         }
     }
 
@@ -274,10 +278,25 @@ impl Mixer {
         self.volumes[group as usize].to > 0.0
     }
 
-    /// How loud the two groups are: 0 is off, 1 is as they were made. It gets
-    /// there without a click.
-    pub fn volumes(&mut self, ambience: f32, effects: f32) {
-        let at_once = self.silent();
+    /// Put on a song. `ticket` is what `music` calls it.
+    pub fn put(&mut self, song: usize, ticket: u32) {
+        self.deck.put(song, ticket);
+    }
+
+    /// Which song is on, by its ticket, and how far it has come.
+    pub fn music(&self) -> (u32, u32) {
+        self.deck.state()
+    }
+
+    pub fn plays_music(&self) -> bool {
+        self.deck.plays()
+    }
+
+    /// How loud the two groups and the music are: 0 is off, 1 is as they were
+    /// made. It gets there without a click.
+    pub fn volumes(&mut self, ambience: f32, effects: f32, music: f32) {
+        self.deck.volume(music);
+        let at_once = self.voices.is_empty() && self.dry.is_empty() && self.rings == 0;
         for (v, to) in self.volumes.iter_mut().zip([ambience, effects]) {
             v.to = to;
             if at_once {
@@ -286,7 +305,7 @@ impl Mixer {
         }
     }
 
-    /// Drop everything.
+    /// Drop every sound. A song waits where it is.
     pub fn hush(&mut self) {
         self.voices.clear();
         self.dry.clear();
@@ -296,7 +315,7 @@ impl Mixer {
 
     /// Nothing left to hear.
     pub fn silent(&self) -> bool {
-        self.voices.is_empty() && self.dry.is_empty() && self.rings == 0
+        self.voices.is_empty() && self.dry.is_empty() && self.rings == 0 && !self.deck.plays()
     }
 
     /// The next stretch, left and right by turns.
@@ -315,6 +334,9 @@ impl Mixer {
                 sum[0] += x * d.ears[0];
                 sum[1] += x * d.ears[1];
             }
+            let music = self.deck.next();
+            sum[0] += music[0];
+            sum[1] += music[1];
             *ears = sum.map(|x| (press(x) * 32_767.0) as i16);
         }
         let volumes = self.volumes;
@@ -369,7 +391,7 @@ mod tests {
 
     fn mixer() -> Mixer {
         let mut m = Mixer::new(&mut Dice::new(1));
-        m.volumes(1.0, 1.0);
+        m.volumes(1.0, 1.0, 0.0);
         let mut out = vec![0; 2 * OUT_RATE as usize];
         m.fill(&mut out);
         m
@@ -417,6 +439,26 @@ mod tests {
     }
 
     #[test]
+    fn music_plays_under_the_sounds_and_no_louder_than_the_town() {
+        let mut m = mixer();
+        m.put(0, 1);
+        assert!(m.silent(), "it was not asked for yet");
+        m.volumes(1.0, 1.0, 1.0);
+        assert!(!m.silent());
+        hear(&mut m, 5.0);
+        let x = hear(&mut m, 20.0);
+        let mean: f64 = x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / x.len() as f64;
+        let db = 10.0 * (mean / 32_768f64.powi(2)).log10();
+        assert!((-52.0..-38.0).contains(&db), "{db} dB");
+        assert!(m.music().1 > 0);
+        m.hush();
+        assert!(!m.silent(), "only the sounds are dropped");
+        m.volumes(0.0, 0.0, 0.0);
+        hear(&mut m, 1.0);
+        assert!(m.silent() && top(&hear(&mut m, 0.1)) == 0);
+    }
+
+    #[test]
     fn a_crowd_of_sounds_never_breaks_up() {
         let (mut m, mut dice) = (mixer(), Dice::new(9));
         for s in ALL.iter().cycle().take(140) {
@@ -447,7 +489,7 @@ mod tests {
         let (mut m, mut dice) = (mixer(), Dice::new(4));
         play(&mut m, shot(Sound::Wind), &mut dice);
         hear(&mut m, 0.8);
-        m.volumes(0.0, 0.0);
+        m.volumes(0.0, 0.0, 0.0);
         // The volume goes first, and then the room falls quiet.
         let x = hear(&mut m, 0.7);
         let steps = x.as_chunks::<2>().0.iter().map(|p| i32::from(p[0]));
@@ -462,7 +504,7 @@ mod tests {
     #[test]
     fn the_first_sound_after_a_quiet_time_is_whole() {
         let mut m = Mixer::new(&mut Dice::new(1));
-        m.volumes(1.0, 1.0);
+        m.volumes(1.0, 1.0, 0.0);
         let grains = take(Sound::Chop, &mut Dice::new(8));
         m.play(&grains, Group::Effects, 1.0, 0.0, 0.0);
         let first = top(&hear(&mut m, 1.0));
@@ -477,7 +519,7 @@ mod tests {
     #[test]
     fn each_group_has_its_own_volume() {
         let (mut m, mut dice) = (mixer(), Dice::new(4));
-        m.volumes(0.0, 1.0);
+        m.volumes(0.0, 1.0, 0.0);
         hear(&mut m, 1.0);
         play(&mut m, shot(Sound::Wave), &mut dice);
         assert!(m.silent());

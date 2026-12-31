@@ -53,6 +53,8 @@ fn kit_sheet(night: bool) -> Canvas {
         Icon::Close,
         Icon::Pause,
         Icon::Play,
+        Icon::Before,
+        Icon::Next,
     ];
     c.rect(16, 169, 388, 28, k.paper);
     for (i, icon) in icons.into_iter().enumerate() {

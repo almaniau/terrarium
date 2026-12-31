@@ -1,7 +1,9 @@
 //! Hands sounds to the computer, from a thread of its own. With nothing to
 //! hear it sleeps, and lets go of the speakers so the computer can too.
 
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -20,25 +22,34 @@ const AGAIN: Duration = Duration::from_secs(5);
 enum Word {
     /// And when it was asked for.
     Play(Shot, Instant),
-    Volumes(f32, f32),
+    Volumes(f32, f32, f32),
+    /// Which song, and its ticket.
+    Song(usize, u32),
 }
 
 pub struct Speaker {
     tx: Option<Sender<Word>>,
     thread: Option<JoinHandle<()>>,
-    volumes: (f32, f32),
+    volumes: (f32, f32, f32),
+    ticket: u32,
+    /// The ticket of the song that is on, and how far it has come.
+    music: Arc<AtomicU64>,
 }
 
 impl Speaker {
     pub fn start(seed: u64) -> Self {
         let (tx, rx) = channel();
+        let music = Arc::new(AtomicU64::new(0));
+        let tell = music.clone();
         let thread = std::thread::Builder::new()
             .name("sound".into())
-            .spawn(move || run(&rx, Dice::new(seed)));
+            .spawn(move || run(&rx, Dice::new(seed), &tell));
         Self {
             tx: Some(tx),
             thread: thread.ok(),
-            volumes: (0.0, 0.0),
+            volumes: (0.0, 0.0, 0.0),
+            ticket: 0,
+            music,
         }
     }
 
@@ -53,13 +64,27 @@ impl Speaker {
         self.say(Word::Play(shot, Instant::now()));
     }
 
-    /// How loud the world is, and how loud everything else: 0 is off, 1 is
-    /// as it was made.
-    pub fn volumes(&mut self, ambience: f32, effects: f32) {
-        if self.volumes != (ambience, effects) {
-            self.volumes = (ambience, effects);
-            self.say(Word::Volumes(ambience, effects));
+    /// How loud the world is, how loud everything else, and the music: 0 is
+    /// off, 1 is as it was made.
+    pub fn volumes(&mut self, ambience: f32, effects: f32, music: f32) {
+        if self.volumes != (ambience, effects, music) {
+            self.volumes = (ambience, effects, music);
+            self.say(Word::Volumes(ambience, effects, music));
         }
+    }
+
+    /// Put on a song, unless this ticket was used for it before.
+    pub fn song(&mut self, song: usize, ticket: u32) {
+        if self.ticket != ticket {
+            self.ticket = ticket;
+            self.say(Word::Song(song, ticket));
+        }
+    }
+
+    /// The ticket of the song that is on, and how far it has come.
+    pub fn music(&self) -> (u32, u32) {
+        let both = self.music.load(Ordering::Relaxed);
+        ((both >> 32) as u32, both as u32)
     }
 }
 
@@ -72,7 +97,7 @@ impl Drop for Speaker {
     }
 }
 
-fn run(rx: &Receiver<Word>, mut dice: Dice) {
+fn run(rx: &Receiver<Word>, mut dice: Dice, tell: &AtomicU64) {
     // Made before it is needed, so that no sound waits for it.
     Clip::Sea.samples();
     let mut mixer = Mixer::new(&mut dice);
@@ -82,15 +107,20 @@ fn run(rx: &Receiver<Word>, mut dice: Dice) {
     let mut block = vec![0i16; 2 * BLOCK];
     let mut asked: Vec<(Shot, Instant)> = Vec::new();
     loop {
+        let unheard = mixer.plays_music();
         let mut take = |word| match word {
             Word::Play(shot, at) => asked.push((shot, at)),
-            Word::Volumes(ambience, effects) => mixer.volumes(ambience, effects),
+            Word::Volumes(ambience, effects, music) => mixer.volumes(ambience, effects, music),
+            Word::Song(song, ticket) => mixer.put(song, ticket),
         };
-        // With the speakers closed there is nothing to do but wait.
+        // With the speakers closed there is nothing to do but wait, if there is
+        // music for them just until they can be tried again.
         if out.is_none() {
-            match rx.recv() {
+            let long = if unheard { AGAIN } else { Duration::MAX };
+            match rx.recv_timeout(long) {
                 Ok(word) => take(word),
-                Err(_) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
         loop {
@@ -102,7 +132,8 @@ fn run(rx: &Receiver<Word>, mut dice: Dice) {
         }
         asked.retain(|(s, _)| mixer.hears(s.sound.group()));
         // They take a moment to open, which counts too.
-        if out.is_none() && !asked.is_empty() && refused.is_none_or(|r| r.elapsed() >= AGAIN) {
+        let wanted = !asked.is_empty() || mixer.plays_music();
+        if out.is_none() && wanted && refused.is_none_or(|r| r.elapsed() >= AGAIN) {
             out = SoundOut::open(OUT_RATE, BLOCK);
             refused = out.is_none().then(Instant::now);
             heard = Instant::now();
@@ -123,6 +154,11 @@ fn run(rx: &Receiver<Word>, mut dice: Dice) {
             heard = Instant::now();
         }
         mixer.fill(&mut block);
+        let (ticket, share) = mixer.music();
+        tell.store(
+            u64::from(ticket) << 32 | u64::from(share),
+            Ordering::Relaxed,
+        );
         let lost = !speakers.write(&block);
         if lost {
             // Unplugged, most likely.

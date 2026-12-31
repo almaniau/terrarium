@@ -319,6 +319,96 @@ fn new_spot(s: &mut SimState, id: u32, cfg: &SimConfig) -> u32 {
         .expect("somewhere else fits")
 }
 
+/// Bare tiles of a hilltop under a building of `kind` on `tile`.
+fn hilltops(s: &SimState, kind: BuildingKind, tile: u32) -> Vec<u32> {
+    let mut foot = camp::footprint(&s.world, kind, tile);
+    foot.retain(|&t| {
+        let i = t as usize;
+        s.world.is_known(i)
+            && s.world.terrain_at(i) == Terrain::Hills
+            && s.world.object_at(i).is_none()
+    });
+    foot
+}
+
+/// A hilltop looks like a meadow and is as flat, so it is judged like one: a
+/// house was once refused for one tile of it that nobody could see.
+#[test]
+fn a_hilltop_takes_a_building_like_a_meadow_does() {
+    let (mut fine, mut rocks) = (0, 0);
+    for seed in SEEDS {
+        let (cfg, mut s, id) = standing(BuildingKind::Hut, seed);
+        for t in near_camp(&s, 14) {
+            let foot = camp::footprint(&s.world, BuildingKind::Hut, t);
+            let rock = |&t: &u32| {
+                s.world.terrain_at(t as usize) == Terrain::Hills
+                    && s.world.object_at(t as usize).is_some()
+            };
+            if foot.iter().any(rock) {
+                let can = s.can_build(BuildingKind::Hut, t, Some(id), &cfg);
+                assert!(can.is_err(), "through a rock at {t}, seed {seed}");
+                rocks += 1;
+                continue;
+            }
+            let hills = hilltops(&s, BuildingKind::Hut, t);
+            if hills.is_empty() {
+                continue;
+            }
+            let can = s.can_build(BuildingKind::Hut, t, Some(id), &cfg);
+            for &h in &hills {
+                s.world.set_terrain(h as usize, Terrain::Grass);
+            }
+            let meadow = s.can_build(BuildingKind::Hut, t, Some(id), &cfg);
+            for &h in &hills {
+                s.world.set_terrain(h as usize, Terrain::Hills);
+            }
+            assert_eq!(can, meadow, "at {t}, seed {seed}");
+            fine += u32::from(can.is_ok());
+        }
+    }
+    assert!(fine > 50 && rocks > 5, "{fine} {rocks}");
+}
+
+#[test]
+fn a_home_on_a_hilltop_is_lived_in_and_saved() {
+    let mut homes = 0;
+    for seed in SEEDS {
+        let (cfg, mut s, _) = standing(BuildingKind::Hut, seed);
+        let lived_in = |s: &SimState| {
+            let mut homes = s.buildings.iter();
+            homes.find(|b| !b.residents.is_empty()).map(|b| b.id)
+        };
+        while lived_in(&s).is_none() {
+            s.step(&cfg);
+        }
+        let id = lived_in(&s).unwrap();
+        let spot = near_camp(&s, 14).into_iter().find(|&t| {
+            !hilltops(&s, BuildingKind::Hut, t).is_empty()
+                && s.can_build(BuildingKind::Hut, t, Some(id), &cfg).is_ok()
+        });
+        let Some(spot) = spot else { continue };
+        s.move_building(id, spot, &cfg).unwrap();
+        let mut slept = false;
+        for _ in 0..3 * cfg.time.ticks_per_day {
+            s.step(&cfg);
+            slept |= s
+                .villagers
+                .iter()
+                .any(|v| v.home == Some(id) && v.sleeping && beside(&s.world, v.tile, spot));
+        }
+        assert!(slept, "nobody sleeps there, seed {seed}");
+        assert_eq!(kind_and_tile(&s, id).1, spot);
+        let kept = save::encode(&s, 0).unwrap();
+        let mut again = save::decode(&kept, &cfg).unwrap().sim;
+        assert_eq!(again.hash(), s.hash());
+        steps(&mut s, &cfg, 500);
+        steps(&mut again, &cfg, 500);
+        assert_eq!(again.hash(), s.hash());
+        homes += 1;
+    }
+    assert!(homes > 0, "no hilltop near any town");
+}
+
 #[test]
 fn moving_a_home_takes_its_people_along() {
     for seed in SEEDS {
